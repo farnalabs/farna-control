@@ -144,6 +144,61 @@ class AzureReposConnector(ConnectorBase):
                         records=_safe_records(body, "value"),
                         total=_safe_paging_total(body, "count"),
                     )
+                case "repo":
+                    project = q.filters["project"]
+                    repo = q.filters["repo"]
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}",
+                        params={"api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "ref":
+                    project = q.filters["project"]
+                    repo = q.filters["repo"]
+                    ref = q.filters.get("ref", "main")
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": f"heads/{ref}", "api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    body = r.json()
+                    return ConnectorResult(records=_safe_records(body, "value"))
+                case "branches":
+                    project = q.filters["project"]
+                    repo = q.filters["repo"]
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": "heads/", "api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    body = r.json()
+                    return ConnectorResult(records=_safe_records(body, "value"))
+                case "tree":
+                    project = q.filters["project"]
+                    repo = q.filters["repo"]
+                    ref = q.filters.get("ref", "main")
+                    tree_params: dict[str, Any] = {
+                        "recursionLevel": "full",
+                        "versionDescriptor.version": ref,
+                        "api-version": "7.0",
+                    }
+                    if q.filters.get("path") and q.filters["path"] != ".":
+                        tree_params["scopePath"] = q.filters["path"]
+                    r = await client.get(f"/{project}/_apis/git/repositories/{repo}/items", params=tree_params)
+                    r.raise_for_status()
+                    body = r.json()
+                    return ConnectorResult(records=_safe_records(body, "value"))
+                case "pull":
+                    project = q.filters["project"]
+                    repo = q.filters["repo"]
+                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}",
+                        params={"api-version": "7.0"},
+                    )
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
                 case "file":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
@@ -201,6 +256,31 @@ class AzureReposConnector(ConnectorBase):
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
+                case "branch":
+                    project = payload.data["project"]
+                    repo = payload.data["repo"]
+                    source_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+                    refs_r = await client.get(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"filter": f"heads/{source_ref}", "api-version": "7.0"},
+                    )
+                    refs_r.raise_for_status()
+                    refs = _safe_records(refs_r.json(), "value")
+                    if not refs:
+                        raise ValueError("Azure Repos source ref not found")
+                    source_sha = refs[0].get("objectId", "")
+                    target_ref = "refs/heads/" + str(payload.data["branch"])
+                    ref_body = [{"name": target_ref, "oldObjectId": "0" * 40, "newObjectId": source_sha}]
+                    r = await client.post(
+                        f"/{project}/_apis/git/repositories/{repo}/refs",
+                        params={"api-version": "7.0"},
+                        json=ref_body,
+                    )
+                    r.raise_for_status()
+                    branch_result = r.json()
+                    if isinstance(branch_result, dict):
+                        return {str(key): value for key, value in branch_result.items()}
+                    return {"value": branch_result}
                 case "file":
                     project = payload.data["project"]
                     repo = payload.data["repo"]

@@ -1227,6 +1227,9 @@ class GitHubConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         handlers: dict[str, Callable[[ConnectorQuery], Awaitable[ConnectorResult]]] = {
             "repos": self._query_repos,
+            "repo": self._query_repo,
+            "ref": self._query_ref,
+            "branches": self._query_branches,
             "file": self._query_file,
             "tree": self._query_tree,
             "pulls": self._query_pulls,
@@ -1255,6 +1258,27 @@ class GitHubConnector(ConnectorBase):
         r = await self._call_api("GET", "/user/repos", params={"per_page": q.limit})
         data: list[dict[str, Any]] = self._parse_json(r)
         return self._paginated_result(data, r)
+
+    async def _query_repo(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "repo"), "repo")
+        r = await self._call_api("GET", f"/repos/{owner_repo}")
+        return self._result([self._parse_json_object(r)], r)
+
+    async def _query_ref(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "ref"), "ref")
+        ref = self._require_filter(q.filters, "ref", "ref")
+        r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{ref}")
+        info = self._parse_json_object(r)
+        return self._result([{"ref": ref, "sha": info.get("sha")}], r)
+
+    async def _query_branches(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "branches"), "branches")
+        params: dict[str, Any] = {"per_page": q.limit}
+        if q.cursor and q.cursor.isdigit():
+            params["page"] = int(q.cursor)
+        r = await self._call_api("GET", f"/repos/{owner_repo}/branches", params=params)
+        branches: list[dict[str, Any]] = self._parse_json(r)
+        return self._paginated_result(branches, r)
 
     async def _query_file(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "file")

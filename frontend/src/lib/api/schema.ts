@@ -4981,6 +4981,106 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/connectors/{connector_id}/code-source": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Descriptor Endpoint
+         * @description Return code-source provider capabilities and native terminology for one connector.
+         */
+        get: operations["connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Repositories Endpoint
+         * @description List repositories/projects for onboarding with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Branches Endpoint
+         * @description List branches for a repository/project with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Connector Code Source Pull Requests Endpoint
+         * @description List open pull/merge requests for a repository/project with a bounded limit and cursor.
+         */
+        get: operations["connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Connector Code Source Operation Endpoint
+         * @description Run one provider-neutral code-source operation against a connector.
+         */
+        post: operations["connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/library/contribute": {
         parameters: {
             query?: never;
@@ -14473,6 +14573,147 @@ export interface components {
             errors: {
                 [key: string]: string;
             }[];
+        };
+        /** CodeSourceDescriptorResponse */
+        CodeSourceDescriptorResponse: {
+            /** Provider */
+            provider: string;
+            /** Capabilities */
+            capabilities: string[];
+            terminology: components["schemas"]["CodeSourceTerminology"];
+        };
+        /** CodeSourceListItem */
+        CodeSourceListItem: {
+            /** Id */
+            id?: string | number | null;
+            /** Name */
+            name?: string | null;
+            /** Url */
+            url?: string | null;
+            /** Default Branch */
+            default_branch?: string | null;
+            /** Commit Sha */
+            commit_sha?: string | null;
+            /** Protected */
+            protected?: boolean | null;
+            /** Number */
+            number?: string | number | null;
+            /** Title */
+            title?: string | null;
+            /** State */
+            state?: string | null;
+            /** Source Branch */
+            source_branch?: string | null;
+            /** Target Branch */
+            target_branch?: string | null;
+        };
+        /** CodeSourceListResponse */
+        CodeSourceListResponse: {
+            /** Provider */
+            provider: string;
+            /** Items */
+            items: components["schemas"]["CodeSourceListItem"][];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Limit */
+            limit: number;
+        };
+        /** CodeSourceOperationRequest */
+        CodeSourceOperationRequest: {
+            /**
+             * Operation
+             * @enum {string}
+             */
+            operation: "get_repository" | "resolve_ref" | "read_file" | "list_files" | "get_pull_request" | "create_branch" | "push_branch" | "create_pull_request" | "post_pull_request_review" | "tracker_read";
+            /** Owner */
+            owner?: string | null;
+            /** Repository */
+            repository?: string | null;
+            /** Workspace */
+            workspace?: string | null;
+            /**
+             * Ref
+             * @default main
+             */
+            ref: string;
+            /** Subfolder */
+            subfolder?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Number */
+            number?: string | null;
+            /** Branch */
+            branch?: string | null;
+            /**
+             * From Ref
+             * @default main
+             */
+            from_ref: string;
+            /**
+             * Title
+             * @default
+             */
+            title: string;
+            /**
+             * Source Branch
+             * @default
+             */
+            source_branch: string;
+            /**
+             * Target Branch
+             * @default main
+             */
+            target_branch: string;
+            /**
+             * Description
+             * @default
+             */
+            description: string;
+            /**
+             * Content
+             * @default
+             */
+            content: string;
+            /**
+             * Message
+             * @default Update via Farna Control
+             */
+            message: string;
+            /**
+             * Decision
+             * @default comment
+             */
+            decision: string;
+            /**
+             * Body
+             * @default
+             */
+            body: string;
+            /**
+             * Limit
+             * @default 50
+             */
+            limit: number;
+            /** Cursor */
+            cursor?: string | null;
+        };
+        /** CodeSourceOperationResponse */
+        CodeSourceOperationResponse: {
+            /** Operation */
+            operation: string;
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            };
+        };
+        /** CodeSourceTerminology */
+        CodeSourceTerminology: {
+            /** Repository */
+            repository: string;
+            /** Pull Request */
+            pull_request: string;
+            /** Review */
+            review: string;
         };
         /** CollectionCreateRequest */
         CollectionCreateRequest: {
@@ -37375,6 +37616,186 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConnectorHealthResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceDescriptorResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+                owner?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get: {
+        parameters: {
+            query: {
+                repository: string;
+                owner?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get: {
+        parameters: {
+            query: {
+                repository: string;
+                owner?: string | null;
+                limit?: number;
+                cursor?: string | null;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                connector_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CodeSourceOperationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CodeSourceOperationResponse"];
                 };
             };
             /** @description Validation Error */

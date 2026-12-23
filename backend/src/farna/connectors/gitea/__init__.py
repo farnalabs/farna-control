@@ -139,6 +139,47 @@ class GiteaConnector(ConnectorBase):
                     r.raise_for_status()
                     data = _safe_records_list(r.json())
                     return ConnectorResult(records=data, total=len(data))
+                case "repo":
+                    owner_repo = q.filters["repo"]
+                    r = await client.get(f"/repos/{owner_repo}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "ref" | "branch":
+                    owner_repo = q.filters["repo"]
+                    ref = q.filters.get("ref") or q.filters.get("name")
+                    r = await client.get(f"/repos/{owner_repo}/branches/{ref}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "branches":
+                    owner_repo = q.filters["repo"]
+                    params: dict[str, Any] = {"limit": q.limit}
+                    if q.cursor and q.cursor.isdigit():
+                        params["page"] = int(q.cursor)
+                    r = await client.get(f"/repos/{owner_repo}/branches", params=params)
+                    r.raise_for_status()
+                    data = _safe_records_list(r.json())
+                    return ConnectorResult(records=data, total=len(data))
+                case "tree":
+                    owner_repo = q.filters["repo"]
+                    ref = q.filters.get("ref", "main")
+                    params = {"ref": ref}
+                    if q.filters.get("recursive"):
+                        params["recursive"] = "true"
+                    r = await client.get(f"/repos/{owner_repo}/git/trees/{ref}", params=params)
+                    r.raise_for_status()
+                    body = r.json()
+                    entries = _safe_records_list(body.get("tree", []) if isinstance(body, dict) else [])
+                    path = q.filters.get("path")
+                    if path:
+                        prefix = str(path).rstrip("/") + "/"
+                        entries = [entry for entry in entries if (entry.get("path") or "").startswith(prefix)]
+                    return ConnectorResult(records=entries, total=len(entries))
+                case "pull":
+                    owner_repo = q.filters["repo"]
+                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    r = await client.get(f"/repos/{owner_repo}/pulls/{number}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
                 case "file":
                     owner_repo = q.filters["repo"]
                     path = q.filters["path"]
@@ -186,6 +227,8 @@ class GiteaConnector(ConnectorBase):
                         "content": payload.data["content"],
                         "message": payload.data.get("message", "Update via Farna Control"),
                     }
+                    if payload.data.get("branch"):
+                        body["branch"] = payload.data["branch"]
                     if payload.data.get("sha"):
                         body["sha"] = payload.data["sha"]
                     # Gitea uses PUT for create/update of file contents
@@ -230,5 +273,26 @@ class GiteaConnector(ConnectorBase):
                     r.raise_for_status()
                     issue: dict[str, Any] = r.json()
                     return issue
+                case "branch":
+                    owner_repo = payload.data["repo"]
+                    body = {
+                        "new_branch_name": payload.data["branch"],
+                        "old_branch_name": payload.data.get("from_ref", payload.data.get("ref", "main")),
+                    }
+                    r = await client.post(f"/repos/{owner_repo}/branches", json=body)
+                    r.raise_for_status()
+                    result = r.json()
+                    return result if isinstance(result, dict) else {"result": result}
+                case "review":
+                    owner_repo = payload.data["repo"]
+                    number = payload.data.get("pull_number") or payload.data.get("index")
+                    body = {
+                        "event": payload.data["event"],
+                        "body": payload.data.get("body", ""),
+                    }
+                    r = await client.post(f"/repos/{owner_repo}/pulls/{number}/reviews", json=body)
+                    r.raise_for_status()
+                    review = r.json()
+                    return review if isinstance(review, dict) else {"result": review}
                 case _:
                     raise ValueError(f"Unsupported Gitea write resource: {payload.resource!r}")

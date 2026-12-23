@@ -7,6 +7,7 @@ in any response — only a boolean `has_credentials` field indicates presence.
 import json
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Any, Literal
 
@@ -31,6 +32,14 @@ from farna.api.team_scope import validate_owner_team_for_create, validate_team_t
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.connectors.base import ON_UNKNOWN_MODES, ConnectorPermissionError
+from farna.connectors.code_source import (
+    CodeSourceAccessDeniedError,
+    CodeSourceError,
+    CodeSourceMissingScopeError,
+    CodeSourceNotFoundError,
+    CodeSourceRateLimitError,
+    UnsupportedCodeSourceCapabilityError,
+)
 from farna.connectors.github import DEFAULT_BASE_URL as GITHUB_DEFAULT_BASE_URL
 from farna.connectors.github import (
     REQUIRED_FINE_GRAINED_PERMISSIONS as GITHUB_REQUIRED_FINE_GRAINED_PERMISSIONS,
@@ -835,6 +844,78 @@ class ConnectorHealthResponse(BaseModel):
     detail: str = ""
 
 
+class CodeSourceTerminology(BaseModel):
+    repository: str
+    pull_request: str
+    review: str
+
+
+class CodeSourceDescriptorResponse(BaseModel):
+    provider: str
+    capabilities: list[str]
+    terminology: CodeSourceTerminology
+
+
+class CodeSourceListItem(BaseModel):
+    id: str | int | None = None
+    name: str | None = None
+    url: str | None = None
+    default_branch: str | None = None
+    commit_sha: str | None = None
+    protected: bool | None = None
+    number: str | int | None = None
+    title: str | None = None
+    state: str | None = None
+    source_branch: str | None = None
+    target_branch: str | None = None
+
+
+class CodeSourceListResponse(BaseModel):
+    provider: str
+    items: list[CodeSourceListItem]
+    next_cursor: str | None = None
+    limit: int
+
+
+class CodeSourceOperationRequest(BaseModel):
+    operation: Literal[
+        "get_repository",
+        "resolve_ref",
+        "read_file",
+        "list_files",
+        "get_pull_request",
+        "create_branch",
+        "push_branch",
+        "create_pull_request",
+        "post_pull_request_review",
+        "tracker_read",
+    ]
+    owner: str | None = None
+    repository: str | None = None
+    workspace: str | None = None
+    ref: str = "main"
+    subfolder: str | None = None
+    path: str | None = None
+    number: str | None = None
+    branch: str | None = None
+    from_ref: str = "main"
+    title: str = ""
+    source_branch: str = ""
+    target_branch: str = "main"
+    description: str = ""
+    content: str = ""
+    message: str = "Update via Farna Control"
+    decision: str = "comment"
+    body: str = ""
+    limit: int = Field(default=50, ge=1, le=100)
+    cursor: str | None = None
+
+
+class CodeSourceOperationResponse(BaseModel):
+    operation: str
+    result: dict[str, Any]
+
+
 @router.get("/{connector_id}/health")
 @handle_db_errors("connectors.connector_health_endpoint")
 async def connector_health_endpoint(
@@ -900,6 +981,215 @@ async def connector_health_endpoint(
                 detail="Failed to check connector health.",
             ) from None
     return ConnectorHealthResponse(ok=result.ok, detail=result.detail)
+
+
+async def _run_code_source_operation(
+    *,
+    connector_id: uuid.UUID,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    settings: Settings,
+    operation: Callable[[ConnectorHub], Awaitable[Any]],
+) -> Any:
+    """Load one connector through the hub and run a code-source operation.
+
+    Uses the same tenant, decryption and ACL boundary as the health route.
+    Typed code-source failures are mapped to distinct HTTP statuses so the
+    onboarding UI can branch on them.
+    """
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        ci = await get_connector_instance(session, connector_id)
+        if ci is None or ci.organisation_id != principal.organisation_id:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_CONNECTOR_NOT_FOUND)
+        try:
+            secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
+            async with ConnectorHub(secrets_backend=secrets_backend) as hub:
+                await hub.initialise([ci])
+                skipped = getattr(hub, "skipped", {})
+                if connector_id in skipped:
+                    raise HTTPException(
+                        status_code=status.HTTP_502_BAD_GATEWAY,
+                        detail=f"Connector could not be initialised: {skipped[connector_id]}",
+                    )
+                return await operation(hub)
+        except ConnectorDecryptError:
+            logger.exception("connectors.code_source.decrypt_failed connector_id=%s", connector_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to decrypt connector credentials.",
+            ) from None
+        except ConnectorPermissionError as exc:
+            logger.exception("connectors.code_source.denied connector_id=%s", connector_id)
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Operation not permitted: {exc}",
+            ) from None
+        except UnsupportedCodeSourceCapabilityError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"{exc.error_code}: {exc}",
+            ) from None
+        except CodeSourceNotFoundError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{exc.error_code}: {exc}") from None
+        except (CodeSourceAccessDeniedError, CodeSourceMissingScopeError) as exc:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"{exc.error_code}: {exc}") from None
+        except CodeSourceRateLimitError as exc:
+            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=f"{exc.error_code}: {exc}") from None
+        except HTTPException:
+            raise
+        except CodeSourceError as exc:
+            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"{exc.error_code}: {exc}") from None
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+        except Exception:
+            logger.exception("Unexpected error in code-source operation connector_id=%s", connector_id)
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail="Failed to run code-source operation.",
+            ) from None
+
+
+def _code_source_list_response(result: Any) -> CodeSourceListResponse:
+    return CodeSourceListResponse(
+        provider=result.provider.value,
+        items=[CodeSourceListItem(**item) for item in result.items],
+        next_cursor=result.next_cursor,
+        limit=result.limit,
+    )
+
+
+@router.get("/{connector_id}/code-source")
+async def connector_code_source_descriptor_endpoint(
+    connector_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    settings: Settings = Depends(get_settings),
+) -> CodeSourceDescriptorResponse:
+    """Return code-source provider capabilities and native terminology for one connector."""
+    descriptor = await _run_code_source_operation(
+        connector_id=connector_id,
+        session=session,
+        principal=principal,
+        settings=settings,
+        operation=lambda hub: _async_code_source_descriptor(hub, connector_id),
+    )
+    return CodeSourceDescriptorResponse(
+        provider=descriptor["provider"],
+        capabilities=descriptor["capabilities"],
+        terminology=CodeSourceTerminology(**descriptor["terminology"]),
+    )
+
+
+async def _async_code_source_descriptor(hub: ConnectorHub, connector_id: uuid.UUID) -> dict[str, Any]:
+    return hub.code_source_descriptor(connector_id)
+
+
+@router.get("/{connector_id}/code-source/repositories")
+async def connector_code_source_repositories_endpoint(
+    connector_id: uuid.UUID,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = Query(default=None),
+    owner: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    settings: Settings = Depends(get_settings),
+) -> CodeSourceListResponse:
+    """List repositories/projects for onboarding with a bounded limit and cursor."""
+    result = await _run_code_source_operation(
+        connector_id=connector_id,
+        session=session,
+        principal=principal,
+        settings=settings,
+        operation=lambda hub: hub.code_source_repositories(connector_id, limit=limit, cursor=cursor, owner=owner),
+    )
+    return _code_source_list_response(result)
+
+
+@router.get("/{connector_id}/code-source/branches")
+async def connector_code_source_branches_endpoint(
+    connector_id: uuid.UUID,
+    repository: str = Query(..., min_length=1),
+    owner: str | None = Query(default=None),
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    settings: Settings = Depends(get_settings),
+) -> CodeSourceListResponse:
+    """List branches for a repository/project with a bounded limit and cursor."""
+    result = await _run_code_source_operation(
+        connector_id=connector_id,
+        session=session,
+        principal=principal,
+        settings=settings,
+        operation=lambda hub: hub.code_source_branches(connector_id, repository=repository, owner=owner, limit=limit, cursor=cursor),
+    )
+    return _code_source_list_response(result)
+
+
+@router.get("/{connector_id}/code-source/pull-requests")
+async def connector_code_source_pull_requests_endpoint(
+    connector_id: uuid.UUID,
+    repository: str = Query(..., min_length=1),
+    owner: str | None = Query(default=None),
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = Query(default=None),
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    settings: Settings = Depends(get_settings),
+) -> CodeSourceListResponse:
+    """List open pull/merge requests for a repository/project with a bounded limit and cursor."""
+    result = await _run_code_source_operation(
+        connector_id=connector_id,
+        session=session,
+        principal=principal,
+        settings=settings,
+        operation=lambda hub: hub.code_source_pull_requests(connector_id, repository=repository, owner=owner, limit=limit, cursor=cursor),
+    )
+    return _code_source_list_response(result)
+
+
+@router.post("/{connector_id}/code-source/operations")
+async def connector_code_source_operation_endpoint(
+    connector_id: uuid.UUID,
+    payload: CodeSourceOperationRequest,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    settings: Settings = Depends(get_settings),
+) -> CodeSourceOperationResponse:
+    """Run one provider-neutral code-source operation against a connector."""
+    result = await _run_code_source_operation(
+        connector_id=connector_id,
+        session=session,
+        principal=principal,
+        settings=settings,
+        operation=lambda hub: hub.code_source_operation(
+            connector_id,
+            payload.operation,
+            owner=payload.owner,
+            repository=payload.repository,
+            workspace=payload.workspace,
+            ref=payload.ref,
+            subfolder=payload.subfolder,
+            path=payload.path,
+            number=payload.number,
+            branch=payload.branch,
+            from_ref=payload.from_ref,
+            title=payload.title,
+            source_branch=payload.source_branch,
+            target_branch=payload.target_branch,
+            description=payload.description,
+            content=payload.content,
+            message=payload.message,
+            decision=payload.decision,
+            body=payload.body,
+            limit=payload.limit,
+            cursor=payload.cursor,
+        ),
+    )
+    return CodeSourceOperationResponse(operation=payload.operation, result=result)
 
 
 async def _reject_re_scope_that_breaks_a_bound_pipeline(

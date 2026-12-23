@@ -124,6 +124,51 @@ class BitbucketConnector(ConnectorBase):
             match q.resource:
                 case "repos":
                     return await self._query_repos(client, q)
+                case "repo":
+                    workspace = self._require_filter(q.filters, "workspace", "repo")
+                    repo = self._require_filter(q.filters, "repo", "repo")
+                    r = await client.get(f"/repositories/{workspace}/{repo}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "ref":
+                    workspace = self._require_filter(q.filters, "workspace", "ref")
+                    repo = self._require_filter(q.filters, "repo", "ref")
+                    ref = self._require_filter(q.filters, "ref", "ref")
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{ref}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
+                case "branches":
+                    workspace = self._require_filter(q.filters, "workspace", "branches")
+                    repo = self._require_filter(q.filters, "repo", "branches")
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches", params={"pagelen": q.limit})
+                    r.raise_for_status()
+                    body = r.json()
+                    return ConnectorResult(records=_safe_records(body, "values"), total=_safe_paging_total(body, "size"))
+                case "tree":
+                    workspace = self._require_filter(q.filters, "workspace", "tree")
+                    repo = self._require_filter(q.filters, "repo", "tree")
+                    ref = q.filters.get("ref", "main")
+                    path = q.filters.get("path", "")
+                    r = await client.get(
+                        f"/repositories/{workspace}/{repo}/src/{ref}/{path}",
+                        headers={**self._headers(), "Accept": "application/json"},
+                    )
+                    r.raise_for_status()
+                    try:
+                        body = r.json()
+                    except ValueError:
+                        return ConnectorResult(records=[{"path": path, "content": r.text, "ref": ref}])
+                    if not isinstance(body, dict) or not isinstance(body.get("values"), list):
+                        return ConnectorResult(records=[{"path": path, "content": r.text, "ref": ref}])
+                    entries = [{"path": item} if isinstance(item, str) else item for item in body["values"]]
+                    return ConnectorResult(records=entries, total=len(entries))
+                case "pull":
+                    workspace = self._require_filter(q.filters, "workspace", "pull")
+                    repo = self._require_filter(q.filters, "repo", "pull")
+                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    r = await client.get(f"/repositories/{workspace}/{repo}/pullrequests/{number}")
+                    r.raise_for_status()
+                    return ConnectorResult(records=[r.json()])
                 case "file":
                     return await self._query_file(client, q)
                 case "pulls":
@@ -134,8 +179,9 @@ class BitbucketConnector(ConnectorBase):
                     raise ValueError(f"Unsupported Bitbucket resource: {q.resource!r}")
 
     @staticmethod
-    def _require_filter(q: ConnectorQuery, key: str, resource: str) -> str:
-        value = q.filters.get(key)
+    def _require_filter(q: ConnectorQuery | dict[str, Any], key: str, resource: str) -> str:
+        filters = q.filters if isinstance(q, ConnectorQuery) else q
+        value = filters.get(key)
         if not value:
             raise ValueError(f"Bitbucket {resource} query requires '{key}' filter")
         return cast(str, value)
@@ -201,6 +247,37 @@ class BitbucketConnector(ConnectorBase):
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
+                case "branch":
+                    workspace = payload.data["workspace"]
+                    repo = payload.data["repo"]
+                    source_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{source_ref}")
+                    source_r.raise_for_status()
+                    source_body = source_r.json()
+                    target_hash = source_body.get("target", {}).get("hash", "")
+                    r = await client.post(
+                        f"/repositories/{workspace}/{repo}/refs/branches",
+                        json={"name": payload.data["branch"], "target": {"hash": target_hash}},
+                    )
+                    r.raise_for_status()
+                    created_branch: dict[str, Any] = r.json()
+                    return created_branch
+                case "pull_review":
+                    workspace = payload.data["workspace"]
+                    repo = payload.data["repo"]
+                    number = payload.data["pull_number"]
+                    decision = payload.data.get("decision")
+                    if decision in {"approve", "request_changes"}:
+                        action = "approve" if decision == "approve" else "request-changes"
+                        r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
+                    else:
+                        r = await client.post(
+                            f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                            json={"content": {"raw": payload.data.get("body", "")}},
+                        )
+                    r.raise_for_status()
+                    review_result: dict[str, Any] = r.json()
+                    return review_result
                 case "file":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]
