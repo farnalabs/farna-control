@@ -768,6 +768,43 @@ def test_punctuation_prefixed_sensitive_keys_are_refused(body: str) -> None:
 @pytest.mark.parametrize(
     ("assignment", "secret"),
     [
+        ("Set token value: mysecretword in the config.", "mysecretword"),
+        ("Configure token value: Passw0rd123! for auth.", "Passw0rd123!"),
+        ("token values: mysecretword in the config.", "mysecretword"),
+        ("token values: [hunter2] in the config.", "hunter2"),
+        ("api key value: mysecretword for the client.", "mysecretword"),
+        ("database url primary: huntertwo for prod.", "huntertwo"),
+        ("Use token auth: hunter2 in prod.", "hunter2"),
+        ("The token value: mysecretword in the config.", "mysecretword"),
+    ],
+    ids=[
+        "token-value-prose-tail",
+        "token-value-secret-tail",
+        "token-values-prose-tail",
+        "token-values-flow-tail",
+        "api-key-value-prose-tail",
+        "database-url-primary-prose-tail",
+        "token-auth-short-secret-tail",
+        "the-token-value-prose-tail",
+    ],
+)
+def test_spaced_compound_assignments_with_trailing_prose_are_refused(assignment: str, secret: str) -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body(assignment, rule_id="spaced-prose-tail")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert secret not in str(body_info.value)
+    frontmatter_source = {
+        ".farna/resources/rules/spacedprosetail.md": f"---\nkind: rule\nid: spacedprosetail\ndisplayName: Spaced prose tail\n{assignment}\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert secret not in str(front_info.value)
+
+
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
         ("token value: mysecretword", "mysecretword"),
         ("password value: hunter2", "hunter2"),
         ("token values: mysecretword", "mysecretword"),

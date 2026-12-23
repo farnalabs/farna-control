@@ -83,6 +83,26 @@ _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
+_NON_PROSE_KEY_TAIL_WORDS: Final[frozenset[str]] = frozenset(
+    {
+        "value",
+        "values",
+        "enc",
+        "primary",
+        "url",
+        "token",
+        "tokens",
+        "secret",
+        "secrets",
+        "key",
+        "keys",
+        "password",
+        "passwords",
+        "credential",
+        "credentials",
+    },
+)
+_ASSIGNMENT_TAIL_WORDS: Final[frozenset[str]] = frozenset({"value", "values", "enc", "primary", "url"})
 _LOOSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keywords"})
 _NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~", "true", "false"})
 _FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
@@ -505,7 +525,7 @@ def _flow_list_is_secret(text: str, match: re.Match[str]) -> bool:
     return any(_flow_list_element_is_secret(element) for element in inner.split(","))
 
 
-def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: bool) -> bool:
+def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: bool, allow_prose: bool) -> bool:
     value = match.group("value")
     raw = value.strip()
     if raw.startswith("["):
@@ -520,16 +540,28 @@ def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: boo
         return False
     if quoted:
         return True
+    if not allow_prose:
+        return True
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
     return not remainder or remainder.startswith("#")
+
+
+def _key_has_assignment_tail(key: str) -> bool:
+    words = key.split()
+    return bool(words) and words[-1].lower() in _ASSIGNMENT_TAIL_WORDS
 
 
 def _is_prose_key_phrase(key: str, text: str, match: re.Match[str]) -> bool:
     words = key.split()
     if len(words) < 2 or any(not word.isalpha() for word in words):
         return False
+    if words[-1].lower() in _NON_PROSE_KEY_TAIL_WORDS:
+        return False
     if set(_key_words(words[-1])) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
+        return False
+    value = match.group("value")
+    if not value.isalpha() or len(value) > 6:
         return False
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
@@ -545,7 +577,12 @@ def _has_sensitive_assignment(text: str) -> bool:
         if " " in key and _is_prose_key_phrase(key, text, match):
             continue
         if _is_plural_sensitive_key(normalized_key):
-            if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
+            if _plural_assignment_is_secret(
+                text,
+                match,
+                strict=_is_strict_plural_sensitive_key(normalized_key),
+                allow_prose=not _key_has_assignment_tail(key),
+            ):
                 return True
             continue
         return True
