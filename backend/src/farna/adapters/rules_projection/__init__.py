@@ -66,6 +66,7 @@ _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer\s+([^\s\"'}]+)")
+_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\\u([0-9a-fA-F]{4})")
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
 )
@@ -317,12 +318,17 @@ def _iter_sensitive_assignments(text: str) -> Iterator[tuple[str, re.Match[str]]
         key = match.group("key").strip("\"'")
         if _is_sensitive_assignment_key(key):
             yield key, match
-            position = match.end()
-        else:
-            position = match.start() + 1
+        position = match.start() + 1
+
+
+def _decode_unicode_escapes(text: str) -> str:
+    return _UNICODE_ESCAPE_PATTERN.sub(lambda match: chr(int(match.group(1), 16)), text)
 
 
 def _masked_text(text: str) -> str:
+    decoded = _decode_unicode_escapes(text)
+    if decoded != text:
+        text = decoded
     masked = mask_secret_values_in_text(text)
     for _key, match in _iter_sensitive_assignments(masked):
         return f"{masked[: match.start('value')]}{SENSITIVE_VALUE_MASK}"
@@ -394,7 +400,10 @@ def _is_placeholder_assignment_value(value: str) -> bool:
 
 
 def _looks_like_assignment_secret(value: str) -> bool:
-    stripped = value.strip().strip("\"'`.,;:!?")
+    raw = value.strip().strip("\"'`")
+    if raw in {"|", ">", "|-", ">-", "|+", ">+"} or raw.endswith(":"):
+        return True
+    stripped = raw.strip(".,;:!?")
     if not stripped or " " in stripped:
         return False
     if any(character.isdigit() for character in stripped):
@@ -419,20 +428,13 @@ def _has_sensitive_assignment(text: str) -> bool:
 
 
 def _has_credential(text: str) -> bool:
-    scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", text)
-    scrubbed = _strip_benign_bearer_prose(scrubbed)
-    return mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(text)
-
-
-def _contains_assignment_secret(value: Any) -> bool:
-    if isinstance(value, str):
-        return not _is_placeholder_assignment_value(value) and _looks_like_assignment_secret(value)
-    if isinstance(value, (bool, int, float)):
-        return True
-    if isinstance(value, Mapping):
-        return any(_contains_assignment_secret(item) for item in value.values())
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return any(_contains_assignment_secret(item) for item in value)
+    decoded = _decode_unicode_escapes(text)
+    candidates = (text, decoded) if decoded != text else (text,)
+    for candidate in candidates:
+        scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", candidate)
+        scrubbed = _strip_benign_bearer_prose(scrubbed)
+        if mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(candidate):
+            return True
     return False
 
 
@@ -440,23 +442,7 @@ def _credential_in_value(value: Any) -> bool:
     if isinstance(value, str):
         return _has_credential(value)
     if isinstance(value, Mapping):
-        for key, item in value.items():
-            if isinstance(key, str) and _is_sensitive_assignment_key(key):
-                normalized_key = _normalize_assignment_key(key)
-                if _is_plural_sensitive_key(normalized_key):
-                    if _contains_assignment_secret(item):
-                        return True
-                elif isinstance(item, str):
-                    if not _is_placeholder_assignment_value(item):
-                        return True
-                elif isinstance(item, (Mapping, list, tuple, set, frozenset)):
-                    if bool(item):
-                        return True
-                elif item is not None:
-                    return True
-            if _credential_in_value(key) or _credential_in_value(item):
-                return True
-        return False
+        return any(_credential_in_value(item) for item in value.values())
     if isinstance(value, (list, tuple, set, frozenset)):
         return any(_credential_in_value(item) for item in value)
     return False
