@@ -908,12 +908,13 @@ def _resolve_relative_path(schema: ScimSchema, relative: str, original: str) -> 
         raise _ScimProjectionError(f"Unknown SCIM attribute path {original!r}") from None
     if not attribute.implemented:
         raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
-    if len(segments) == 1:
-        return (attribute.name,)
-    top = schema.find(segments[0])
-    if not top.implemented:
-        raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
-    return (top.name, attribute.name)
+    path = [attribute.name]
+    if len(segments) > 1:
+        top = schema.find(segments[0])
+        if not top.implemented:
+            raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+        path.insert(0, top.name)
+    return tuple(path)
 
 
 def _scim_projection(
