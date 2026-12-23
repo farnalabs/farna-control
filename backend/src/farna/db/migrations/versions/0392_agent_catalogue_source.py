@@ -23,7 +23,7 @@ Drops ``catalogue_source``, restoring the exact pre-0392 shape. **DATA LOSS**
 for every catalogue provenance recorded after this migration.
 
 Revision ID: 0392_agent_catalogue_source
-Revises: 0395_node_environment_profile_pins
+Revises: 0392_node_environment_profile_pins
 Create Date: 2026-12-22
 """
 
@@ -34,7 +34,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0392_agent_catalogue_source"
-down_revision: str | None = "0395_node_environment_profile_pins"
+down_revision: str | None = "0392_node_environment_profile_pins"
 branch_labels = None
 depends_on = None
 

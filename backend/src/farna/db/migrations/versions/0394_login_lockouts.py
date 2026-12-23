@@ -34,7 +34,7 @@ Downgrade
 Drops ``login_lockouts``. **DATA LOSS** for every failure record and active
 lockout at downgrade time.
 
-Revision ID: 0394_login_lockouts
+Revision ID: 0390_login_lockouts
 Revises: 0390_org_api_keys_revocation_reason
 Create Date: 2026-12-22
 """
@@ -44,7 +44,7 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0394_login_lockouts"
+revision: str = "0390_login_lockouts"
 down_revision: str | None = "0390_org_api_keys_revocation_reason"
 branch_labels = None
 depends_on = None
