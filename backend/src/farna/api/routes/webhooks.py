@@ -1999,11 +1999,6 @@ async def _dispatch_ticket_to_pr_delivery(
     engine: AsyncEngine,
     raw_config: Any,
 ) -> None:
-    """Run the governed ticket-to-PR loop for an accepted tracker run (background).
-
-    Runs only when the trigger opts in through ``config_json.ticket_to_pr``.
-    Errors are logged and never surface onto the accepted tracker delivery.
-    """
     try:
         await execute_ticket_to_pr_trigger_delivery(
             engine=engine,

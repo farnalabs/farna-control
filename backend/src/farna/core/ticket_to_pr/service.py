@@ -23,6 +23,7 @@ from farna.core.ticket_to_pr.evidence import (
     DEDUPE_OUTCOME_PENDING,
     PULL_REQUEST_EVIDENCE_KEY,
     TICKET_LINKAGE_EVIDENCE_KEY,
+    _first_text,
     build_dedupe_outcome_evidence,
     build_pull_request_evidence,
     build_ticket_linkage_evidence,
@@ -164,14 +165,6 @@ def _normalise_repository(repository: str) -> str:
             error_code="ticket_to_pr.repository_required",
         )
     return repository.strip()
-
-
-def _first_text(payload: Mapping[str, Any], keys: tuple[str, ...]) -> str | None:
-    for key in keys:
-        value = payload.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
 
 
 def _pull_request_number(payload: Mapping[str, Any]) -> int | None:
@@ -364,7 +357,6 @@ async def _verify_recorded_decisions(
     subject: str,
     decision_ids: Sequence[Any],
 ) -> None:
-    """Verify recorded decisions exist for this run and allow every write action."""
     if not decision_ids:
         raise PolicyWriteRefusedError(action=TICKET_TO_PR_WRITE_ACTIONS[0], reason=_REASON_DECISION_MISSING)
     parsed: list[uuid.UUID] = []
@@ -433,7 +425,6 @@ async def _renew_lease(
     delivery_id: uuid.UUID,
     lease_token: str,
 ) -> None:
-    """Refresh the write lease periodically until the run releases it."""
     while True:
         try:
             await asyncio.sleep(_LEASE_RENEW_INTERVAL_SECONDS)

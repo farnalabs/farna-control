@@ -303,7 +303,6 @@ _REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def _validate_git_ref(ref: Any, resource: str) -> str:
-    """Validate a git ref before it is interpolated into a URL path."""
     value = ref.strip() if isinstance(ref, str) else ""
     if not value:
         raise ValueError(f"GitHub {resource} requires a non-empty git ref")
@@ -317,7 +316,6 @@ def _validate_git_ref(ref: Any, resource: str) -> str:
 
 
 def _validate_branch_ref(branch: Any, resource: str) -> str:
-    """Validate a branch ref name before it is interpolated into a URL path."""
     branch_name = branch.strip() if isinstance(branch, str) else ""
     if not branch_name:
         raise ValueError(f"GitHub {resource} requires a non-empty 'branch' name")
@@ -1271,13 +1269,7 @@ class GitHubConnector(ConnectorBase):
 
     @redacting
     async def get_branch(self, owner_repo: str, branch: str) -> dict[str, Any] | None:
-        """Read one branch ref; return ``None`` when the branch does not exist.
-
-        A 404 on the ref API is ambiguous between a missing branch and an
-        inaccessible repository, so the repository metadata is read before
-        reporting the branch as absent -- an inaccessible repository fails loudly
-        instead of being treated as proof the branch does not exist.
-        """
+        """Read one branch ref; return ``None`` when the branch does not exist."""
         validated_repo = _validate_owner_repo(owner_repo, "branch")
         branch_name = _validate_branch_ref(branch, "branch read")
         encoded_branch = quote(branch_name, safe="/")
