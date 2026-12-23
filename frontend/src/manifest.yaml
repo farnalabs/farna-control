@@ -8062,6 +8062,12 @@ elements:
       - testid: snippet-empty-create
         type: button
         dynamic_testid: false
+      - testid: snippet-folder-empty
+        type: element
+        dynamic_testid: false
+      - testid: snippet-folder-empty-create
+        type: button
+        dynamic_testid: false
       - testid: snippet-no-matches
         type: element
         dynamic_testid: false
@@ -8088,6 +8094,9 @@ elements:
         dynamic_testid: false
       - testid: snippet-status
         type: element
+        dynamic_testid: false
+      - testid: snippet-retry
+        type: button
         dynamic_testid: false
       - testid: snippet-editor-dialog
         type: element
@@ -8116,6 +8125,9 @@ elements:
       - testid: snippet-editor-save
         type: button
         dynamic_testid: false
+      - testid: snippet-editor-error
+        type: element
+        dynamic_testid: false
       - testid: snippet-folder-dialog
         type: element
         dynamic_testid: false
@@ -8128,6 +8140,9 @@ elements:
       - testid: snippet-folder-save
         type: button
         dynamic_testid: false
+      - testid: snippet-folder-error
+        type: element
+        dynamic_testid: false
       - testid: snippet-delete-dialog
         type: element
         dynamic_testid: false
@@ -8136,6 +8151,9 @@ elements:
         dynamic_testid: false
       - testid: snippet-delete-confirm
         type: button
+        dynamic_testid: false
+      - testid: snippet-delete-error
+        type: element
         dynamic_testid: false
     /agents/:id:
       - testid: agent-detail-back-link
@@ -8886,12 +8904,12 @@ features:
             - "[x] Agents and Snippets are reachable at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[ ] Agent list, detail, create, edit, publish and version history management UI"
-            - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
+            - "[x] The /agents/snippets snippet library lists snippets with simple folder navigation and folder creation, debounced search and tag filter chips backed by URL query state, and reloads when the route query changes externally (back/forward or deep link) without duplicate requests for its own replace; a monotonic request token plus AbortController drops stale responses so an older filter response never overwrites a newer one (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/__tests__/AgentSnippetsView.spec.ts)"
+            - "[x] The snippet viewer renders the latest version as escaped plain-text source with no v-html, and the editor creates and edits snippets with folder and comma-separated tag assignment, saving a new immutable version only when the body changed; the delete dialog warns that a snippet referenced by an agent version cannot be deleted and surfaces the server's usage conflict inside the dialog, while load, save, folder and delete failures each render in their own assertive error region and success renders in a polite live region with all visible copy translated under views.AgentSnippetsView; empty-library, empty-folder and no-match states plus loading and retry states are distinct, and static testids are registered in the product map (frontend/src/views/agents/AgentSnippetsView.vue, frontend/src/locales/en-US.js, frontend/src/__tests__/AgentSnippetsView.spec.ts, frontend/src/manifest.yaml)"
             - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
             - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
             - "Agent management UI is delivered by FAR-3527"
-            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered

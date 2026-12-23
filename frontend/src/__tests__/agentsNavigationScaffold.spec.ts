@@ -219,7 +219,8 @@ describe('Agents navigation and route scaffolding', () => {
 
   it('renders the Snippets page with the snippets tab active', async () => {
     const wrapper = await mountAt('/agents/snippets', AgentSnippetsView)
-    expect(wrapper.find('[data-testid="agent-snippets-placeholder"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="snippet-library"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Snippet library')
     expect(wrapper.get('[data-testid="agents-tab-snippets"]').attributes('aria-current')).toBe('page')
     expect(wrapper.get('[data-testid="agents-tab-snippets"]').attributes('aria-selected')).toBe('true')
     expect(wrapper.get('[data-testid="agents-tab-agents"]').attributes('href')).toBe('/agents')
