@@ -78,6 +78,7 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -395,6 +396,12 @@ async def trigger_pipeline(
 
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
         return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: mint-time per-node environment-profile validation refusal is a
+        # structured validation error (never a generic tool failure). Caught at the
+        # tool level so the enclosing _session transaction rolls back the snapshot.
+        _log.warning("trigger_pipeline refused — environment profile binding invalid code=%s", exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

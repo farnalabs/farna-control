@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
+from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
 from farna.core.graph_validator import (
     GraphValidator,
     check_sandbox_only_field_placement,
@@ -1459,6 +1460,11 @@ async def materialize_import(
     # ``strip_declared_policy_gates`` only pops ``policy_gate``.
     graph_nodes = _normalize_graph_nodes(sections.pipeline_info, ctx.warnings)
     _reject_sandbox_only_fields_off_sandbox(graph_nodes)
+    # FAR-3512: importer must apply the same per-node/composite environment
+    # profile validation as every other graph writer — flag, node type,
+    # same-org existence and team visibility against the import's owner team —
+    # BEFORE any schema/agent/pipeline row is written.
+    await validate_node_environment_profile_bindings(session, graph_nodes, org_id, owner_team_id)
 
     existing_agent_names = await get_existing_agent_names(session, org_id)
     existing_pipeline_names = await get_existing_pipeline_names(session, org_id)
@@ -1822,7 +1828,10 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
         if not isinstance(node, dict):
             cleaned.append(node)
             continue
-        unknown = {key for key in node if not key.startswith("_") and key not in _GRAPH_NODE_FIELDS}
+        if "_resolved_environment_profile_id" in node:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+        unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:
             cleaned.append(node)
             continue

@@ -194,6 +194,27 @@ def resolve_policy_gate_checks(
     return None
 
 
+def resolve_node_environment_profiles(
+    entity: PipelineEntity,
+    current_entities: dict[str, Any],
+) -> str | None:
+    """Validate declared node/composite environment_profile_id references at plan time."""
+    nodes = entity.graph.nodes if entity.graph is not None else []
+    declared = [(node, node.environment_profile_id) for node in nodes if node.environment_profile_id is not None]
+    if not declared:
+        return None
+    profiles_error = current_entities.get("environment_profiles_error")
+    if profiles_error:
+        return f"cannot resolve node environment_profile_id references: {profiles_error}"
+    profiles = current_entities.get("environment_profiles") or {}
+    for node, profile_id in declared:
+        if node.node_type not in ("sandbox_agent", "composite"):
+            return f"environment_profile_id is only allowed on sandbox_agent and composite nodes (node {node.id!s})"
+        if str(profile_id) not in profiles:
+            return f"node {node.id!s} environment_profile_id {profile_id!s} does not resolve to an environment profile in this organisation (apply never auto-creates environment profiles)"
+    return None
+
+
 def _entity_map(current_entities: dict[str, Any], key: str) -> dict[str, Any]:
     """The named entity map, defaulting to an empty one when absent."""
     return current_entities.get(key) or {}
@@ -282,6 +303,9 @@ def _plan_pipeline_view(
     gate_error = resolve_policy_gate_checks(entity, current_entities)
     if gate_error is not None:
         return gate_error
+    environment_profile_error = resolve_node_environment_profiles(entity, current_entities)
+    if environment_profile_error is not None:
+        return environment_profile_error
     try:
         business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
     except ApplyEntityResolutionError as exc:

@@ -24,6 +24,7 @@ from farna.api.routes.runs import RunNotFoundError
 from farna.api.services.run_application import _validate_run_input_basics
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -489,6 +490,41 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
 
     assert resp.status_code == 409
     assert state in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("node_environment_profile_invalid", "node_environment_profile_invalid: node 'n1' environment_profile_id 'x' does not resolve"),
+        ("environment_profile_team_mismatch", "environment_profile_team_mismatch: environment profile 'x' for sandbox node 'n1' is team-private"),
+        ("node_environment_profile_binding_disabled", "node_environment_profile_binding_disabled: feature flag required"),
+    ],
+)
+def test_trigger_run_environment_profile_binding_error_returns_typed_422(
+    client: TestClient,
+    code: str,
+    message: str,
+) -> None:
+    """FAR-3512 review MAJOR 2: a mint-time EnvironmentProfileBindingError is a
+    typed 422 validation response carrying the code, never a generic 500, and
+    no run row is created."""
+    pipeline = _make_pipeline()
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=EnvironmentProfileBindingError(message, error_code=code),
+        ),
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+    assert resp.status_code == 422
+    assert code in resp.json()["detail"]
+    create_run_mock.assert_not_called()
 
 
 def test_trigger_run_deployment_drain_returns_typed_409(client: TestClient) -> None:

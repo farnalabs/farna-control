@@ -38,8 +38,9 @@ _log = logging.getLogger(__name__)
 
 # Internal error_code marker grammar for ``_mark_run_failed`` (the primitive's
 # error_code is a code-owned constant — validated before it is inlined into
-# the raw SQL so no caller can smuggle SQL through it).
-_MARKER_ERROR_CODE_RE = re.compile(r"[a-z_]{1,64}")
+# the raw SQL so no caller can smuggle SQL through it). Dots are allowed for
+# the canonical dotted taxonomy codes.
+_MARKER_ERROR_CODE_RE = re.compile(r"(?=.{1,64}$)[a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)*")
 
 # ``_mark_run_failed``'s SQL template. __ERROR_CODE__ / __TERMINAL_LIST__ /
 # __CLAIM_FENCE__ are substituted with code-owned constants only (see the
@@ -182,10 +183,11 @@ async def _mark_run_failed(
     only (rowcount 0) and leave the row for operator reconciliation.
 
     *error_code* is the failure marker written to ``runs.error_code``
-    (default ``task_failure``; the FAR-583 dual-write orchestration passes
-    ``dual_write_failed``). It is validated against the internal marker
-    grammar before being inlined — it is a code-owned constant, never user
-    input.
+    (default ``task_failure``, canonicalised to ``harness.worker_failed``; the
+    FAR-583 dual-write orchestration passes ``dual_write_failed``). It is
+    canonicalised through the shared write-time mapping and validated against
+    the internal marker grammar before being inlined — it is a code-owned
+    constant, never user input.
 
     *error_detail* is sanitized (secret-pattern redaction) BEFORE the UPDATE —
     ``runs.error_detail`` is ``Text`` (widened from ``String(5000)`` by
@@ -238,8 +240,10 @@ async def _mark_run_failed(
     expiry RAISES (see the *lock_timeout_ms* contract above) rather than
     returning 0.
     """
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
     from farna.db.models.run import TERMINAL_STATUSES
 
+    error_code = canonicalize_error_code_for_write(error_code) or error_code
     if not _MARKER_ERROR_CODE_RE.fullmatch(error_code):
         raise ValueError(f"invalid error_code marker: {error_code!r}")
     # Dynamic SQL via the __PLACEHOLDER__ + str.replace pattern (the

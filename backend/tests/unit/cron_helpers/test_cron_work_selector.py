@@ -389,3 +389,40 @@ async def test_work_selector_create_run_unbound_slot_rejects_naming_slot_and_req
     assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     create_run.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_work_selector_environment_profile_binding_error_records_typed_skip() -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    trigger = SimpleNamespace(id=_TRIGGER_ID, pipeline_id=_PIPELINE_ID, config_json={}, cron_timezone="UTC")
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    create_run = AsyncMock()
+    with (
+        patch.object(cron_helpers, "_count_active_runs", new=AsyncMock(return_value=0)),
+        patch.object(cron_helpers, "_build_polling_connector", new=AsyncMock(return_value=(MagicMock(), None))),
+        patch.object(cron_helpers, "_run_poll_query", new=AsyncMock(return_value=(_records(1), None))),
+        patch.object(cron_helpers, "_auto_create_snapshot", new=AsyncMock(side_effect=error)),
+        patch.object(cron_helpers, "_log_event", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))) as log_event,
+        patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance,
+        patch("farna.core.trigger_engine.polling._close_polling_resources", new=AsyncMock()),
+        patch("farna.db.crud.run.create_run", new=create_run),
+    ):
+        result = await cron_helpers._fire_cron_work_selector(
+            _session(),
+            trigger=trigger,
+            selector=_selector(wip_limit=2),
+            org_id=_ORG_ID,
+            pipeline_id=_PIPELINE_ID,
+            snapshot_id=None,
+            cron_expression="0 * * * *",
+            advance_next_fire_at=False,
+        )
+    assert result == {
+        "status": "skipped",
+        "reason": "environment_profile_binding_invalid",
+        "error_code": "node_environment_profile_invalid",
+    }
+    create_run.assert_not_awaited()
+    assert log_event.await_args.kwargs["result"] == "validation_failed"
+    advance.assert_awaited_once()

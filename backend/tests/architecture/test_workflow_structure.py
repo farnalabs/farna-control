@@ -878,10 +878,14 @@ def test_signing_canary_traverses_nested_signatures() -> None:
     violations: list[str] = []
     if SPC_NESTED_SIGNATURE_OID not in run:
         violations.append(f"  signing-canary.yml: missing nested signature OID {SPC_NESTED_SIGNATURE_OID}")
-    if "UnauthenticatedAttributes" not in run:
-        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnauthenticatedAttributes")
+    if "UnauthenticatedAttributes" in run:
+        violations.append("  signing-canary.yml: uses the nonexistent SignerInfo.UnauthenticatedAttributes; the property is UnsignedAttributes")
+    if "UnsignedAttributes" not in run:
+        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnsignedAttributes")
     if "SignedCms" not in run or ".Decode(" not in run:
         violations.append("  signing-canary.yml: does not decode nested SignedCms")
+    if ".Values" not in run:
+        violations.append("  signing-canary.yml: does not read the attribute's .Values AsnEncodedDataCollection")
     assert not violations, "signing-canary.yml does not traverse nested signatures to find the company identity:\n" + "\n".join(violations)
 
 

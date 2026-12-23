@@ -20304,6 +20304,11 @@ export interface components {
             composite_output_mapping?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Environment Profile Id
+             * @description Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.
+             */
+            environment_profile_id?: string | null;
             /** Parameter Set Id */
             parameter_set_id?: string | null;
             /** Parameter Overrides */
@@ -20549,6 +20554,8 @@ export interface components {
             label?: string | null;
             /** Description */
             description?: string | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -24053,6 +24060,10 @@ export interface components {
             model_backend_pins_json?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Environment Profile Pins Json */
+            environment_profile_pins_json?: {
+                [key: string]: unknown;
+            } | null;
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */

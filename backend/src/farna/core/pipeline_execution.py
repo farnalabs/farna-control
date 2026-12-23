@@ -62,9 +62,13 @@ from farna.core.dispatch_phases import (
     PHASE_SPEND_CHECK,
     PHASE_STREAMING,
 )
-from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES
+from farna.core.pipeline_engine.error_codes import (
+    CHECK_BLOCKED_RAW_CODES,
+    canonicalize_error_code_for_write,
+    canonicalize_error_for_write,
+)
 from farna.db.background import background_session
-from farna.db.crud.run import get_run
+from farna.db.crud.run import CAPACITY_MARKERS, get_run
 from farna.db.models.run_attempt import (
     ATTEMPT_TERMINAL_REASON_COMPLETED,
     ATTEMPT_TERMINAL_REASON_DEADLINE,
@@ -565,7 +569,7 @@ _WORKER_LOST_TRIAGE_ERROR_CODE = "harness.worker_lost"
 # a wedge spanning the whole age bound, so crediting it would OVERSTATE sandbox
 # spend (the FAR-1993 rationale; that class is booked from a heartbeat
 # liveness window on the reconcile path, which this sweep does not compute).
-_SWEEP_DERIVED_COST_ERROR_CODES: frozenset[str] = frozenset({"worker_lost", _WORKER_LOST_TRIAGE_ERROR_CODE})
+_SWEEP_DERIVED_COST_ERROR_CODES: frozenset[str] = frozenset({"worker_lost", "harness.dispatch_failed", _WORKER_LOST_TRIAGE_ERROR_CODE})
 
 # Per-tick cap on that pass. Each booking opens its own fail-open session (RLS
 # scope + bounded row lock + re-read + finalize), so a mass worker-loss backlog
@@ -725,16 +729,16 @@ def _saq_zero_progress_ingest_context(emission: _SaqZeroProgressEmission) -> dic
 #   - ``executor_heartbeat_lost``: the heartbeat loop failed fail-closed (3
 #     consecutive DB/network failures) — the run is cancelled, the sandbox is
 #     killed by id, and the run terminal-failed (token-guarded).
-EXECUTOR_SETUP_FAILED_ERROR_CODE = "executor_setup_failed"
-EXECUTOR_STALLED_ERROR_CODE = "executor_stalled"
-EXECUTOR_FAILED_ERROR_CODE = "executor_failed"
-EXECUTOR_HEARTBEAT_LOST_ERROR_CODE = "executor_heartbeat_lost"
+EXECUTOR_SETUP_FAILED_ERROR_CODE = "harness.executor_failed"
+EXECUTOR_STALLED_ERROR_CODE = "agent.stall"
+EXECUTOR_FAILED_ERROR_CODE = "harness.executor_failed"
+EXECUTOR_HEARTBEAT_LOST_ERROR_CODE = "harness.executor_heartbeat_lost"
 # FAR-369 (defense-in-depth): a node started executing but did not COMPLETE
 # within its configured ``timeout_seconds`` — independent of idle/activity.
 # Distinct from EXECUTOR_STALLED_ERROR_CODE (the short setup-grace,
 # claimed-but-nodeless zombie) so analytics/alerting can tell a half-alive
 # stalled node from a run that never dispatched a node at all.
-NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node_deadline_exceeded"
+NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node.deadline_exceeded"
 
 # FAR-604 P0: bounded retry for the heartbeat-loss terminal classification
 # write. When a DB deadlock storm kills the heartbeat loop (fail-closed after
@@ -1362,16 +1366,18 @@ def _heartbeat_failure(
 _ATTEMPT_STALL_CODES: frozenset[str] = frozenset(
     {
         EXECUTOR_STALLED_ERROR_CODE,
+        "executor_stalled",
         "executor.stalled",
+        "agent.stall",
     }
 )
 
-#: Error codes that identify a node-deadline kill. The run row carries the
-#: underscore spelling written by ``fail_run_terminal``; the executor's
-#: node-level taxonomy uses the dotted form.
+#: Error codes that identify a node-deadline kill (legacy raw spelling, the
+#: canonical dotted form written now, and the node-level timeout code).
 _ATTEMPT_DEADLINE_CODES: frozenset[str] = frozenset(
     {
         NODE_DEADLINE_EXCEEDED_ERROR_CODE,
+        "node_deadline_exceeded",
         "node.deadline_exceeded",
         "node.timeout",
     }
@@ -1382,12 +1388,14 @@ _ATTEMPT_DEADLINE_CODES: frozenset[str] = frozenset(
 _ATTEMPT_WORKER_LOST_CODES: frozenset[str] = frozenset(
     {
         EXECUTOR_HEARTBEAT_LOST_ERROR_CODE,
+        "executor_heartbeat_lost",
         "harness.executor_heartbeat_lost",
         _WORKER_LOST_TRIAGE_ERROR_CODE,
         "worker_lost",
         "harness.dispatch_failed",
         "never_dispatched",
         "no_progress",
+        "run.no_progress",
     }
 )
 
@@ -1401,6 +1409,7 @@ _ATTEMPT_GUARD_CAP_CODES: frozenset[str] = (
             "node.runaway",
             "cost_ceiling_exceeded",
             "harness.retry_budget_exhausted",
+            "retry_budget_exhausted",
         }
     )
     | CHECK_BLOCKED_RAW_CODES
@@ -1686,6 +1695,14 @@ async def fail_run_terminal(
     """
     # No except-clause here by design (FAR-1601): the bound's 55P03 — like any
     # other DB failure — propagates to the caller (fail visibly; see docstring).
+    # FAR-3057: canonicalise at the writer boundary so a legacy spelling or raw
+    # exception class name can never persist as the stored code; a raw class
+    # name is retained in error_detail. Capacity markers remain raw scheduling
+    # state, matching the shared update_run_status/transition_run boundary.
+    if error_code not in CAPACITY_MARKERS:
+        canonical_code, canonical_detail = canonicalize_error_for_write(error_code, error_detail)
+        error_code = canonical_code or error_code
+        error_detail = canonical_detail if canonical_detail is not None else error_detail
     async with aeng.connect() as c, c.begin():
         # FAR-1601: bound FIRST, before the terminal write takes the lock.
         await _bound_hot_runs_row_lock(c)
@@ -4001,7 +4018,7 @@ async def _sweep_org_stale_runs(
     never_result = await conn.execute(
         text(
             "UPDATE runs "
-            "SET status = 'failed', error_code = 'never_dispatched', "
+            "SET status = 'failed', error_code = 'harness.dispatch_failed', "
             "error_detail = :detail, completed_at = now() "
             "WHERE status = 'pending' "
             "AND organisation_id = :oid "
@@ -4017,9 +4034,11 @@ async def _sweep_org_stale_runs(
             # immediately and killed the retry (34/34 harness.dispatch_failed
             # deaths, FAR-1603 RCA). claim_count=0 is the discriminator: the
             # reset run carries claim_count >= 1. The error_code exclusion is
-            # belt-and-braces against the reset marker.
+            # belt-and-braces against the reset marker (legacy raw spelling and
+            # the canonical dotted form).
             "AND claim_count = 0 "
-            "AND (error_code IS DISTINCT FROM 'heartbeat_stale') "
+            "AND (error_code IS DISTINCT FROM 'heartbeat_stale' "
+            "     AND error_code IS DISTINCT FROM 'harness.heartbeat_stale') "
             "AND cancellation_requested = false "
             "AND (error_code IS NULL OR error_code NOT IN ('org_capacity_limited', 'pipeline_capacity')) "
             # FAR-3135: an admission-deferred run (a deploy drain persisted a
@@ -4102,7 +4121,7 @@ async def _sweep_org_stale_runs(
     lost_result = await conn.execute(
         text(
             "UPDATE runs "
-            "SET status = 'failed', error_code = 'worker_lost', "
+            "SET status = 'failed', error_code = 'harness.dispatch_failed', "
             "error_detail = :detail, completed_at = now() "
             "WHERE status = 'running' "
             "AND organisation_id = :oid "
@@ -4276,7 +4295,7 @@ async def _sweep_org_saq_zero_progress_runs(
         text(assembled),
         {
             "oid": str(org_id),
-            "code": EXECUTOR_STALLED_ERROR_CODE,
+            "code": canonicalize_error_code_for_write(EXECUTOR_STALLED_ERROR_CODE) or EXECUTOR_STALLED_ERROR_CODE,
             "detail": _SAQ_ZERO_PROGRESS_DETAIL_PREFIX_FMT.format(age=max_age_minutes),
             "final_key": FINAL_ATTEMPT_KEY,
             # FAR-1649: bind the SHARED phase constant — raw SQL and the ORM

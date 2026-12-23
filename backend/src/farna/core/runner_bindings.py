@@ -283,7 +283,7 @@ def _frozen_backend_rows(  # NOSONAR S3776 - one frozen backend row-selection st
     return rows
 
 
-async def _resolve_frozen_agent_bindings(
+async def _resolve_frozen_agent_bindings(  # NOSONAR S3776 - frozen binding resolution contract
     *,
     session_factory: Any,
     org_uuid: uuid.UUID,
@@ -315,14 +315,19 @@ async def _resolve_frozen_agent_bindings(
     bindings = _frozen_bindings_for_agent(entry)
     if not bindings:
         return None
+    from farna.core.environment_profile_pinning import get_node_profile_binding_context
+
     frozen_profile = frozen_environment_profile(env_slot)
-    if environment_profile_id is not None and frozen_profile is None:
+    node_ctx = get_node_profile_binding_context()
+    per_node_profile = node_ctx is not None and environment_profile_id is not None and node_ctx.effective_profile_id == str(environment_profile_id)
+    if environment_profile_id is not None and frozen_profile is None and not per_node_profile:
         raise LocalProviderBindingsRefusedError(
             agent_label,
             reason=(f"Runner bindings refused (fail-closed): agent '{agent_label}' carries bindings but its environment profile '{environment_profile_id}' was not frozen in the run binding snapshot; refusing binding injection."),
         )
+    live_profile_override = per_node_profile and (frozen_profile is None or getattr(frozen_profile, "id", None) != environment_profile_id)
     opted_in, profile_rationale = (True, None)
-    if frozen_profile is not None:
+    if not live_profile_override and frozen_profile is not None:
         opted_in, profile_rationale = _profile_opt_in_from_profile(frozen_profile, agent_label)
     if not opted_in:
         raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
@@ -331,6 +336,10 @@ async def _resolve_frozen_agent_bindings(
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_uuid)
         await set_rls_execution_context(session)
+        if live_profile_override:
+            opted_in, profile_rationale = await _profile_opt_in_state(session, org_uuid, environment_profile_id, agent_label)
+            if not opted_in:
+                raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
         credential_result = await session.execute(
             select(
                 ModelBackend.id,

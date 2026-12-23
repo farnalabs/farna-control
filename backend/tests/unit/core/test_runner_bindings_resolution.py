@@ -775,3 +775,64 @@ async def test_resolve_live_inactive_backend_refuses_injection() -> None:
             org_id=org_id,
             agent_id=agent_id,
         )
+
+
+@pytest.mark.asyncio
+async def test_resolve_frozen_per_node_profile_live_override_refuses_local_without_opt_in() -> None:
+    from farna.core.environment_profile_pinning import NodeProfileBindingContext, reset_node_profile_binding_context, set_node_profile_binding_context
+
+    org_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    backend_id = uuid.uuid4()
+    node_profile_id = uuid.uuid4()
+    snapshots = _frozen_snapshot(org_id=org_id, agent_id=agent_id, backend_id=backend_id, profile=None)
+    live_profile = _frozen_profile(node_profile_id, org_id, provider_type="local", config_json={})
+    session_factory, _session = _make_session([_make_result(scalar=live_profile)])
+    token = set_node_profile_binding_context(NodeProfileBindingContext(node_id="n", effective_profile_id=str(node_profile_id), scope_source="node", pinned_digest=None, has_pin=False))
+    try:
+        with patch("farna.db.rls.set_rls_org"), patch("farna.db.rls.set_rls_execution_context"), pytest.raises(LocalProviderBindingsRefusedError):
+            await resolve_agent_bindings(
+                session_factory=session_factory,
+                org_id=org_id,
+                agent_id=agent_id,
+                environment_profile_id=node_profile_id,
+                frozen_snapshot=snapshots,
+            )
+    finally:
+        reset_node_profile_binding_context(token)
+
+
+@pytest.mark.asyncio
+async def test_resolve_frozen_per_node_profile_live_override_allows_opt_in() -> None:
+    from farna.core.environment_profile_pinning import NodeProfileBindingContext, reset_node_profile_binding_context, set_node_profile_binding_context
+
+    org_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    backend_id = uuid.uuid4()
+    node_profile_id = uuid.uuid4()
+    snapshots = _frozen_snapshot(org_id=org_id, agent_id=agent_id, backend_id=backend_id, profile=None)
+    live_profile = _frozen_profile(node_profile_id, org_id, provider_type="local", config_json={"allow_runner_env_bindings": True})
+    session_factory, _session = _make_session([_make_result(scalar=live_profile), _credential_result([(backend_id, b"cipher", "active")])])
+    token = set_node_profile_binding_context(NodeProfileBindingContext(node_id="n", effective_profile_id=str(node_profile_id), scope_source="node", pinned_digest=None, has_pin=False))
+    try:
+        with (
+            patch("farna.db.rls.set_rls_org"),
+            patch("farna.db.rls.set_rls_execution_context"),
+            patch("farna.settings.get_settings") as get_settings,
+            patch("farna.core.secrets_backend.create_secrets_backend"),
+            patch("farna.core.model_backend_hub.ModelBackendHub") as model_hub,
+        ):
+            get_settings.return_value = SimpleNamespace(fernet_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+            hub = AsyncMock()
+            hub.creds_for = MagicMock(return_value={"api_key": "node-secret"})
+            model_hub.return_value.__aenter__.return_value = hub
+            resolved = await resolve_agent_bindings(
+                session_factory=session_factory,
+                org_id=org_id,
+                agent_id=agent_id,
+                environment_profile_id=node_profile_id,
+                frozen_snapshot=snapshots,
+            )
+    finally:
+        reset_node_profile_binding_context(token)
+    assert resolved == {"OPENCODE_API_KEY": "node-secret"}
