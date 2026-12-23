@@ -25,6 +25,7 @@ BAKED_CONTROL_PLANE_POLICY_BUNDLE: Final[bytes] = (
 )
 
 _HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdef")
+_MALFORMED_FIELDS_MESSAGE: Final[str] = "policy bundle pin fields are malformed"
 
 
 class PolicyBundlePinError(ValueError):
@@ -89,13 +90,13 @@ class PolicyBundlePin:
         raw_digest = payload.get("digest")
         raw_artefact = payload.get("artefact", "baked")
         if not _is_non_empty_text(raw_bundle_id):
-            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+            raise PolicyBundlePinFormatError(_MALFORMED_FIELDS_MESSAGE)
         if not _is_non_empty_text(raw_version):
-            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+            raise PolicyBundlePinFormatError(_MALFORMED_FIELDS_MESSAGE)
         if not _is_sha256_hex(raw_digest):
-            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+            raise PolicyBundlePinFormatError(_MALFORMED_FIELDS_MESSAGE)
         if not isinstance(raw_artefact, str):
-            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+            raise PolicyBundlePinFormatError(_MALFORMED_FIELDS_MESSAGE)
         return cls(
             bundle_id=raw_bundle_id,
             version=raw_version,

@@ -1361,6 +1361,34 @@ class _ProvisionRequest:
     policy_bundle_pin: Any = None
 
 
+async def _write_context_files(
+    provider: Any,
+    provider_ref: str,
+    request: _ProvisionRequest,
+    *,
+    session_factory: Callable[..., Any] | None,
+) -> None:
+    """Write the request's context files, refusing protected policy bundle paths."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        is_protected_policy_bundle_path,
+        reject_policy_bundle_modification,
+    )
+
+    for raw_path, raw_content in request.context_files.items():
+        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
+        if is_protected_policy_bundle_path(write_path):
+            await reject_policy_bundle_modification(
+                session_factory=session_factory,
+                org_id=request.org_uuid,
+                run_id=request.run_id,
+                pin=request.policy_bundle_pin,
+                operation="replace",
+                target_path=write_path,
+            )
+        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
+        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
+
+
 async def _provision_workspace(
     session_factory: Callable[..., Any] | None,
     request: _ProvisionRequest,
@@ -1417,11 +1445,7 @@ async def _provision_workspace(
         provider=request.route.provider_type,
     )
 
-    from farna.core.bundled_runner.policy_bundle_guard import (
-        install_read_only_policy_bundle,
-        is_protected_policy_bundle_path,
-        reject_policy_bundle_modification,
-    )
+    from farna.core.bundled_runner.policy_bundle_guard import install_read_only_policy_bundle
 
     await install_read_only_policy_bundle(
         provider,
@@ -1433,19 +1457,7 @@ async def _provision_workspace(
         run_id=request.run_id,
     )
 
-    for raw_path, raw_content in request.context_files.items():
-        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
-        if is_protected_policy_bundle_path(write_path):
-            await reject_policy_bundle_modification(
-                session_factory=session_factory,
-                org_id=request.org_uuid,
-                run_id=request.run_id,
-                pin=request.policy_bundle_pin,
-                operation="replace",
-                target_path=write_path,
-            )
-        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
-        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
+    await _write_context_files(provider, provider_ref, request, session_factory=session_factory)
     if request.sandbox_mode == "script":
         await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
     else:
