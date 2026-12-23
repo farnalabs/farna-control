@@ -788,23 +788,25 @@ class _ScimProjection:
         if not attribute.sub_attributes:
             return value
         if attribute.multi_valued:
-            if not isinstance(value, list):
-                return value
-            entries: list[object] = []
-            for entry in value:
-                if isinstance(entry, Mapping):
-                    filtered = self._project_mapping(attribute, entry, path)
-                    if filtered:
-                        entries.append(filtered)
-                else:
-                    entries.append(entry)
-            if entries:
-                return entries
-            return [] if self._is_directly_selected(path) else _PROJECTION_DROP
+            return self._project_multi_valued(attribute, value, path)
         if not isinstance(value, Mapping):
             return value
-        filtered = self._project_mapping(attribute, value, path)
-        return filtered or _PROJECTION_DROP
+        return self._project_mapping(attribute, value, path) or _PROJECTION_DROP
+
+    def _project_multi_valued(self, attribute: ScimAttribute, value: object, path: _ProjectionPath) -> object:
+        if not isinstance(value, list):
+            return value
+        entries: list[object] = []
+        for entry in value:
+            if not isinstance(entry, Mapping):
+                entries.append(entry)
+                continue
+            filtered = self._project_mapping(attribute, entry, path)
+            if filtered:
+                entries.append(filtered)
+        if entries:
+            return entries
+        return [] if self._is_directly_selected(path) else _PROJECTION_DROP
 
     def _project_mapping(self, attribute: ScimAttribute, mapping: Mapping[str, object], path: _ProjectionPath) -> dict[str, object]:
         projected: dict[str, object] = {}
