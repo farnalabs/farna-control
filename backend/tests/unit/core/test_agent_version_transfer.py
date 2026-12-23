@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -391,14 +392,13 @@ async def test_plan_existing_snippet_kind_and_immutable_conflicts(session: Async
         await plan_agent_version_import(session, ORG_ID, "Agent", bad_kind, created_by=ACCOUNT_ID)
 
 
-async def test_plan_auto_snippet_refs_and_missing_secret_purpose_errors(session: AsyncSession) -> None:
+async def test_plan_auto_snippet_refs_and_secret_validation(session: AsyncSession) -> None:
     await seed_secret(session, "API_KEY")
     ad = _ad(
         agent_version_status="draft",
-        snippet_refs=None,
         files=[],
         mcp_servers=[],
-        secret_refs=[{"env_var": "API_KEY", "mode": "remove"}],
+        secret_refs=[{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
     )
     ad.pop("snippet_refs")
     plan = await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID)
@@ -419,9 +419,8 @@ async def test_plan_mcp_remove_mode_and_unresolved_server(session: AsyncSession)
         snippets=[],
         mcp_servers=[{"mcp_server_id": str(server.id), "mode": "remove"}],
     )
-    plan = await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID)
-    assert plan is not None
-    assert plan.mcp_rows[0]["mode"] == "remove"
+    with pytest.raises(ValueError, match="agent_mcp_remove_target_missing"):
+        await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID)
     with pytest.raises(ValueError, match="MCP server reference is invalid"):
         await plan_agent_version_import(
             session,
@@ -430,6 +429,127 @@ async def test_plan_mcp_remove_mode_and_unresolved_server(session: AsyncSession)
             _ad(agent_version_status="draft", files=[], secret_refs=[], snippet_refs=[], snippets=[], mcp_servers=[{"mcp_server_id": str(uuid.uuid4()), "mode": "include"}]),
             created_by=ACCOUNT_ID,
         )
+
+
+async def test_plan_rejects_unsatisfiable_composition_operations(session: AsyncSession) -> None:
+    await seed_secret(session, "API_KEY")
+    base_snippets = [
+        {"slug": "review-role", "kind": "role", "version": 1, "body": ROLE_BODY, "config_json": {}},
+    ]
+    overrides = [
+        {
+            "snippets": base_snippets,
+            "snippet_refs": [{"slug": "review-role", "version": 1, "mode": "override", "target_key": "review-role"}],
+            "files": [],
+            "mcp_servers": [],
+            "secret_refs": [],
+        },
+        {
+            "snippets": base_snippets,
+            "snippet_refs": [{"slug": "review-role", "version": 1, "mode": "remove", "target_key": "review-role"}],
+            "files": [],
+            "mcp_servers": [],
+            "secret_refs": [],
+        },
+        {
+            "snippets": base_snippets,
+            "snippet_refs": [{"slug": "review-role", "version": 1, "mode": "include", "target_key": "review-role"}],
+            "files": [{"path": "skill/remove/SKILL.md", "mode": "remove"}],
+            "mcp_servers": [],
+            "secret_refs": [],
+        },
+        {
+            "snippets": base_snippets,
+            "snippet_refs": [{"slug": "review-role", "version": 1, "mode": "include", "target_key": "review-role"}],
+            "files": [],
+            "mcp_servers": [],
+            "secret_refs": [{"env_var": "API_KEY", "mode": "override", "secret_key": "secretref://API_KEY"}],
+        },
+        {
+            "snippets": base_snippets,
+            "snippet_refs": [{"slug": "review-role", "version": 1, "mode": "include", "target_key": "review-role"}],
+            "files": [],
+            "mcp_servers": [],
+            "secret_refs": [{"env_var": "API_KEY", "mode": "remove"}],
+        },
+    ]
+    matches = [
+        "agent_snippet_override_target_missing",
+        "agent_snippet_remove_target_missing",
+        "agent_file_remove_target_missing",
+        "agent_secret_ref_override_target_missing",
+        "agent_secret_ref_remove_target_missing",
+    ]
+    for overrides_kwargs, match in zip(overrides, matches, strict=True):
+        with pytest.raises(ValueError, match=match):
+            await plan_agent_version_import(
+                session,
+                ORG_ID,
+                "Agent",
+                _ad(agent_version_status="draft", **overrides_kwargs),
+                created_by=ACCOUNT_ID,
+            )
+
+
+async def test_plan_rejects_unpinned_git_content(session: AsyncSession) -> None:
+    unpinned = "git+https://github.com/org/repo#skills/review/SKILL.md"
+    with pytest.raises(ValueError, match="content pin check failed"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Agent",
+            _ad(agent_version_status="draft", prompt_template=unpinned),
+            created_by=ACCOUNT_ID,
+        )
+    with pytest.raises(ValueError, match="content pin check failed"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Agent",
+            _ad(agent_version_status="draft", agent_commands=[unpinned]),
+            created_by=ACCOUNT_ID,
+        )
+    with pytest.raises(ValueError, match="non-empty strings"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Agent",
+            _ad(agent_version_status="draft", agent_commands=["", unpinned]),
+            created_by=ACCOUNT_ID,
+        )
+
+
+async def test_preflight_agent_definition_issues_reports_pins_and_composition(session: AsyncSession) -> None:
+    from farna.core.library_service import preflight
+
+    legacy_issues = await preflight._agent_definition_issues(
+        session,
+        ORG_ID,
+        {
+            "agents": [
+                {"name": "Legacy Bad Prompt", "prompt_template": "git+https://github.com/org/repo#skill/x/SKILL.md"},
+                {"name": "Legacy Bad Commands", "prompt_template": "pt", "agent_commands": ["git+https://github.com/org/repo#skill/x/SKILL.md"]},
+            ]
+        },
+    )
+    assert len([issue for issue in legacy_issues if issue.code == "agent_definition_invalid" and "content pin check failed" in issue.detail]) == 2
+    composition_issues = await preflight._agent_definition_issues(
+        session,
+        ORG_ID,
+        {
+            "agents": [
+                _ad(
+                    agent_version_status="draft",
+                    snippets=[{"slug": "role-preflight", "kind": "role", "version": 1, "body": "Body\n"}],
+                    snippet_refs=[{"slug": "role-preflight", "version": 1, "mode": "override", "target_key": "role-preflight"}],
+                    files=[],
+                    mcp_servers=[],
+                    secret_refs=[],
+                )
+            ]
+        },
+    )
+    assert any(issue.code == "agent_definition_invalid" and "agent_snippet_override_target_missing" in issue.detail for issue in composition_issues)
 
 
 async def test_kind_mismatch_with_resolved_agent_fields(session: AsyncSession, registry: None) -> None:
@@ -975,3 +1095,115 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
             assert agent.organisation_id == TEST_ORG_ID
     finally:
         await test_engine.dispose()
+
+
+async def test_upgrade_agent_savepoint_rolls_back_child_writes_on_publish_failure(
+    session: AsyncSession,
+    registry: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.library_service.upgrade import CollectionUpgradeError, _reconcile_agent_entity
+
+    agent = await seed_agent(session, name="Upgrade Agent", slug="upgrade-agent", kind="harness")
+    monkeypatch.setattr(avs, "publish_agent_version_service", AsyncMock(side_effect=AgentValidationError("publish rejected")))
+    content = {
+        "prompt_template": "new prompt",
+        "name": "Upgrade Agent",
+        "description": "desc",
+        "agent_version": 1,
+        "agent_version_status": "published",
+        "kind": "harness",
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "snippets": [{"slug": "upgrade-role", "kind": "role", "version": 1, "body": "Role\n"}],
+        "snippet_refs": [{"slug": "upgrade-role", "version": 1, "mode": "include", "target_key": "upgrade-role", "ordinal": 0}],
+    }
+    with pytest.raises(CollectionUpgradeError, match="publish rejected"):
+        await _reconcile_agent_entity(session, ORG_ID, agent.id, content, {}, [], created_by=ACCOUNT_ID)
+    await session.refresh(agent)
+    assert not agent.prompt_template
+    assert agent.description == "Reviews changes and reports what could not be verified."
+    assert not list((await session.execute(select(Snippet))).scalars())
+    assert not list((await session.execute(select(SnippetVersion))).scalars())
+    assert not list((await session.execute(select(AgentVersion))).scalars())
+
+
+async def test_preflight_accepts_seeded_harness_example_built_bundle_entry(session: AsyncSession) -> None:
+    from farna.core.library_service import preflight
+    from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
+    from farna.core.library_service.install import _agent_bundle_entry
+
+    seed = _BUILTIN_BY_SLUG[("agent", "harness-agent-starter")]
+    entry = _agent_bundle_entry(seed, {})
+    assert not entry["input_schema_id"]
+    assert entry["input_schema_version"] is None
+    issues = await preflight._agent_definition_issues(session, ORG_ID, {"agents": [entry]})
+    assert not issues
+
+
+async def test_plan_snippet_ref_existing_snippet_missing_version(session: AsyncSession) -> None:
+    with pytest.raises(ValueError, match="was not found"):
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Agent",
+            _ad(
+                agent_version_status="draft",
+                snippets=[{"slug": "versioned-role", "kind": "role", "version": 1, "body": "Role\n"}],
+                snippet_refs=[{"slug": "versioned-role", "version": 2, "target_key": "versioned-role"}],
+                files=[],
+                mcp_servers=[],
+                secret_refs=[],
+            ),
+            created_by=ACCOUNT_ID,
+        )
+
+
+async def test_composition_validator_private_missing_records(session: AsyncSession) -> None:
+    from farna.core.agent_version_transfer import (
+        _load_mcp_servers_for_validation,
+        _SnippetPlanState,
+        _validate_composition_contract,
+    )
+
+    fake_session = AsyncMock()
+    empty_result = MagicMock()
+    empty_result.scalars.return_value.all.return_value = []
+    fake_session.execute = AsyncMock(return_value=empty_result)
+    with pytest.raises(ValueError, match="does not exist in this organisation"):
+        await _load_mcp_servers_for_validation(fake_session, ORG_ID, "Agent", [{"mcp_server_id": str(uuid.uuid4()), "mode": "include"}])
+    fields = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {},
+        "required_environment_capabilities": [],
+    }
+    missing_version_state = _SnippetPlanState({}, {}, [], [], [])
+    with pytest.raises(ValueError, match="snippet reference cannot be resolved"):
+        await _validate_composition_contract(
+            session,
+            ORG_ID,
+            "Agent",
+            1,
+            fields,
+            missing_version_state,
+            [{"snippet_version_id": uuid.uuid4(), "mode": "include", "target_key": "x", "ordinal": 0}],
+            [],
+            [],
+            [],
+        )
+    version_id = uuid.uuid4()
+    missing_snippet_state = _SnippetPlanState({}, {("x", 1): SimpleNamespace(id=version_id, snippet_id=uuid.uuid4())}, [], [], [])
+    with pytest.raises(ValueError, match="snippet definition cannot be resolved"):
+        await _validate_composition_contract(
+            session,
+            ORG_ID,
+            "Agent",
+            1,
+            fields,
+            missing_snippet_state,
+            [{"snippet_version_id": version_id, "mode": "include", "target_key": "x", "ordinal": 0}],
+            [],
+            [],
+            [],
+        )

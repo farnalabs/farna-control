@@ -41,7 +41,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.agent_version_transfer import materialize_agent_version
+from farna.core.agent_version_transfer import materialize_agent_version, plan_agent_version_import
 from farna.core.check_engine.check_definition_write import _apply_check_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
@@ -848,6 +848,10 @@ async def _reconcile_schema_entity(
     return True
 
 
+class _AgentReconcileSkipError(Exception):
+    """Internal: an agent pin was rejected before writes; roll back the savepoint."""
+
+
 async def _reconcile_agent_version(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -858,9 +862,10 @@ async def _reconcile_agent_version(
 ) -> bool:
     """Materialise a newly-versioned pin definition onto the installed agent.
 
-    Published agent versions are immutable, so an existing version number is
-    never rewritten: a pin change must declare a new version number. Inline
-    versions materialise as drafts (the API has no inline publish path).
+    Planning runs without writes and its validation errors are skipped with a
+    warning. Publication failures are NOT caught: the caller's savepoint rolls
+    back every agent/version write and the upgrade aborts before advancing the
+    install snapshot.
     """
     raw_version = content.get("agent_version")
     if raw_version is None:
@@ -881,6 +886,7 @@ async def _reconcile_agent_version(
         warnings.append(f"Agent entity {agent.id} version {raw_version} already exists and was preserved.")
         return True
     resolved_fields = {
+        "kind": getattr(agent, "kind", None),
         "input_schema_id": getattr(agent, "input_schema_id", None),
         "input_schema_version": getattr(agent, "input_schema_version", None),
         "output_schema_id": getattr(agent, "output_schema_id", None),
@@ -893,18 +899,29 @@ async def _reconcile_agent_version(
         "model_backend_id": getattr(agent, "model_backend_id", None),
     }
     try:
-        await materialize_agent_version(
+        plan = await plan_agent_version_import(
             session,
-            org_id=org_id,
+            org_id,
+            getattr(agent, "name", "Agent"),
+            content,
             created_by=created_by,
-            agent=agent,
-            ad=content,
             resolved_agent_fields=resolved_fields,
-            warnings=warnings,
         )
     except ValueError as exc:
         warnings.append(f"Agent entity {agent.id} version {raw_version} could not be reconciled; skipped: {exc}")
         return False
+    if plan is None:
+        return True
+    await materialize_agent_version(
+        session,
+        org_id=org_id,
+        created_by=created_by,
+        agent=agent,
+        ad=content,
+        resolved_agent_fields=resolved_fields,
+        warnings=warnings,
+        plan=plan,
+    )
     return True
 
 
@@ -940,20 +957,28 @@ async def _reconcile_agent_entity(
         warnings.append(f"Agent entity {entity_id} prompt rejected by git-content check; skipped: {exc}")
         return False
 
-    agent.prompt_template = prompt
-    agent.description = fields["description"]
-    agent.connector_type_refs = fields["connector_type_refs"] or []
-    agent.checks = fields["checks"]
-    agent.retry_policy = fields["retry_policy"] or {}
-    agent.token_budget = fields["token_budget"]
+    try:
+        async with session.begin_nested():
+            agent.prompt_template = prompt
+            agent.description = fields["description"]
+            agent.connector_type_refs = fields["connector_type_refs"] or []
+            agent.checks = fields["checks"]
+            agent.retry_policy = fields["retry_policy"] or {}
+            agent.token_budget = fields["token_budget"]
 
-    input_slug = fields["input_schema_slug"]
-    if isinstance(input_slug, str) and input_slug in schema_slug_map:
-        agent.input_schema_id = schema_slug_map[input_slug]
-    output_slug = fields["output_schema_slug"]
-    if isinstance(output_slug, str) and output_slug in schema_slug_map:
-        agent.output_schema_id = schema_slug_map[output_slug]
-    return await _reconcile_agent_version(session, org_id, agent, content, created_by, warnings)
+            input_slug = fields["input_schema_slug"]
+            if isinstance(input_slug, str) and input_slug in schema_slug_map:
+                agent.input_schema_id = schema_slug_map[input_slug]
+            output_slug = fields["output_schema_slug"]
+            if isinstance(output_slug, str) and output_slug in schema_slug_map:
+                agent.output_schema_id = schema_slug_map[output_slug]
+            if not await _reconcile_agent_version(session, org_id, agent, content, created_by, warnings):
+                raise _AgentReconcileSkipError
+    except _AgentReconcileSkipError:
+        return False
+    except ValueError as exc:
+        raise CollectionUpgradeError(f"Agent entity {entity_id} reconciliation failed: {exc}") from exc
+    return True
 
 
 def _schema_slug_map(pin_entity_ids: dict[str, dict[str, list[str]]]) -> dict[str, uuid.UUID]:

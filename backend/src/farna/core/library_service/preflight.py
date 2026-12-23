@@ -36,7 +36,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.permissions import grants_permit, resolve_required
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
-from farna.core.agent_version_transfer import plan_agent_version_import
+from farna.core.agent_version_transfer import plan_agent_version_import, validate_agent_entry_content_pins
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
@@ -348,11 +348,13 @@ async def _agent_definition_issues(
     for agent in agents:
         if not isinstance(agent, dict):
             continue
+        agent_name = str(agent.get("name") or "Imported Agent")
         try:
+            validate_agent_entry_content_pins(agent_name, agent)
             await plan_agent_version_import(
                 session,
                 org_id,
-                str(agent.get("name") or "Imported Agent"),
+                agent_name,
                 agent,
                 created_by=uuid.uuid4(),
             )
