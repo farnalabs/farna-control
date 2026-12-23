@@ -111,6 +111,11 @@ describe('AgentSnippetsView', () => {
     expect(wrapper.get('[data-testid="snippet-list"]').attributes('aria-label')).toBe(tr('views.AgentSnippetsView.snippets_aria_label'))
     expect(wrapper.get('[data-testid="snippet-list"]').attributes('role')).toBe('group')
     expect(wrapper.get('[data-testid="snippet-item-snippet-1"]').attributes('aria-pressed')).toBe('true')
+    const searchField = wrapper.get('[data-testid="snippet-search"]')
+    expect(searchField.classes()).not.toContain('outline-none')
+    expect(searchField.classes()).toContain('focus-visible:outline-none')
+    expect(searchField.element.closest('label')?.className).toContain('focus-within:ring-2')
+    expect(searchField.element.closest('label')?.className).toContain('focus-within:ring-ring')
   })
 
   it('supports search query state and creates a snippet from the editor', async () => {

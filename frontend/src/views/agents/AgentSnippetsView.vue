@@ -55,13 +55,13 @@
 
       <section class="min-w-0 space-y-4">
         <div class="flex flex-col gap-3 rounded-lg border bg-card p-4 sm:flex-row sm:items-center">
-          <label class="flex min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-3 py-2">
+          <label class="flex min-w-0 flex-1 items-center gap-2 rounded-md border border-input bg-background px-3 py-2 focus-within:ring-2 focus-within:ring-ring">
             <Search :size="16" aria-hidden="true" class="shrink-0 text-muted-foreground" />
             <span class="sr-only">{{ $t('views.AgentSnippetsView.search_label') }}</span>
             <input
               v-model="search"
               type="search"
-              class="min-w-0 flex-1 bg-transparent text-sm outline-none"
+              class="min-w-0 flex-1 bg-transparent text-sm focus-visible:outline-none"
               :placeholder="$t('views.AgentSnippetsView.search_placeholder')"
               data-testid="snippet-search"
               @input="updateQuery"
