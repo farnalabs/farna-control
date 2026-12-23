@@ -1164,6 +1164,11 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3546: workspace allowlist refusals are raised as a typed dispatch
+    # refusal subclass. Preserve their stable code family in run analytics and
+    # the run UI instead of collapsing every removed/unavailable/mis-mapped
+    # folder into harness.unknown.
+    "WorkspaceFolderRefusedError": _CODE_SANDBOX_DISPATCH_UNBOUND,
     "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
     "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
     "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,

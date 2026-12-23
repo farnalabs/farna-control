@@ -799,6 +799,15 @@ def test_air_gap_substrate_refused_exception_class_name_maps_to_dispatch_unbound
     assert AirGapSubstrateRefusedError.__name__ in LEGACY_ALIASES
 
 
+def test_workspace_folder_refused_exception_class_name_maps_to_dispatch_unbound() -> None:
+    raw_name = "WorkspaceFolderRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+
+
 def test_dispatch_unbound_code_is_registered_terminal_and_config_classed():
     """Registry integrity for ``sandbox.dispatch_unbound``: a deterministic
     profile/binding refusal like its sibling ``sandbox.tier_refused`` — config
