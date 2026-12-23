@@ -256,7 +256,26 @@
       "message": "multiple Alembic migration heads detected: 0392_agent_catalogue_source (backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py), 0392_node_environment_profile_pins (backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_retries": {
+    "0::preflight:migration_heads": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "eval_to_check_rename.py\\n0387_scim_user_attributes.py\\n0388_detection_only_outputs.py\\n0389_policy_decisions.py\\n0390_login_lockouts.py\\n0390_org_api_keys_revocation_reason.py\\n0391_scim_deleted_at.py\\n0392_agent_catalogue_source.py\\n0392_node_environment_profile_pins.py\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-sd9hf85t/repo && sed -n '1,60p' backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py && echo ---- && sed -n '1,60p' backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py && echo ---- && ls backend/src/farna/db/migrations/versions/ | tail -20\",\"time\":{\"start\":1798065230681,\"end\":1798065232589}},\"id\":\"prt_2a50a0ee9001mv6QwETxcerTpT\",\"sessionID\":\"ses_d5af60527ffe9jafXTVDHG6vsc\",\"messageID\":\"msg_2a50a0539001R9upJwjmfaMh2Z\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798065233507,\"sessionID\":\"ses_d5af60527ffe9jafXTVDHG6vsc\",\"part\":{\"id\":\"prt_2a50a1ad2001Eix6QRZ9C7lYJu\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a50a0539001R9upJwjmfaMh2Z\",\"sessionID\":\"ses_d5af60527ffe9jafXTVDHG6vsc\",\"type\":\"step-finish\",\"tokens\":{\"total\":28821,\"input\":26878,\"output\":135,\"reasoning\":16,\"cache\":{\"write\":0,\"read\":1792}},\"cost\":0.004127676}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "preflight:migration_heads",
+      "last_failure_at": "2026-12-23T22:33:55Z",
+      "last_reason": "repair_failed_empty_diff",
+      "preflight": true,
+      "run_id": 0,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": null,
-  "updated_at": "2026-12-23T22:30:31Z",
+  "updated_at": "2026-12-23T22:33:55Z",
   "version": 1
 }
