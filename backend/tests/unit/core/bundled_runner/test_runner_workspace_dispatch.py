@@ -446,8 +446,8 @@ async def test_local_route_resolution_carries_raw_selection_to_provider(monkeypa
 
     resolved = await runner_dispatch.resolve_sandbox_dispatch_route(session_factory, str(_ORG), str(profile.id))
 
-    assert resolved is route
-    pending = resolved.provider.pending_workspace_selection
+    assert resolved.provider is route.provider
+    pending = resolved.pending_workspace_selection
     assert pending.profile_config == {"workspace_folder_id": str(_ALLOWED_ID)}
     assert pending.org_id == str(_ORG)
     assert pending.session_factory is session_factory
