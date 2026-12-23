@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 _REPO_ROOT = Path(__file__).resolve().parents[4]
-_SCRIPT = _REPO_ROOT / "deploy" / "kind" / "real_roll_rehearsal.py"
+_SCRIPT = _REPO_ROOT / "scripts" / "real_roll_rehearsal.py"
 _SPEC = importlib.util.spec_from_file_location("real_roll_rehearsal", _SCRIPT)
 if _SPEC is None or _SPEC.loader is None:
     raise RuntimeError("could not load real_roll_rehearsal.py")
