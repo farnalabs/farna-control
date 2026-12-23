@@ -1019,7 +1019,9 @@ pack and its published key were then handed to a separate
 `farna-control evidence verify` process with a scrubbed environment (no
 `DATABASE_URL`, no `REDIS_URL`, no signing-key variable, no Farna service
 running). The integration test that produced it is
-`backend/tests/integration/test_evidence_pack_run_record_e2e.py`.
+`backend/tests/integration/test_evidence_pack_run_record_e2e.py`. The capture
+predates the per-field provenance and NOT PROVEN additions; a current export's
+`run-record.json` additionally carries `field_provenance` and `not_proven`.
 
 ```
 == the signed manifest now covers the run/delivery record ==
