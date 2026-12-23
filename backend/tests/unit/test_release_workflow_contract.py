@@ -4712,7 +4712,6 @@ def test_only_current_commit_jobs_use_the_local_signing_action() -> None:
         ("ci.yml", "backend-affected-tests"),
         ("ci.yml", "transport-policy"),
         ("merge-validate.yml", "backend-unit"),
-        ("merge-validate.yml", "preflight"),
     }
     assert signing_sites == expected_sites, f"the minisign install is missing from a job that runs test_verify_release_checksums.py: expected={sorted(expected_sites)}, found={sorted(signing_sites)}"
 
@@ -4810,3 +4809,49 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     )
     assert mismatch.returncode != 0
     assert "does not match TOOL_VERSION" in mismatch.stderr
+
+
+def test_the_verifier_pypi_job_runs_the_state_helper_from_the_workflow_commit() -> None:
+    """FAR-3548: the publication-state helper is release tooling, so it comes from the workflow commit.
+
+    The wheel is still built and its metadata asserted on the verified release
+    SHA; only the publication-state check reads the helper from a second
+    checkout of github.workflow_sha, because a tag's checked-out scripts cannot
+    contain a post-tag fix.
+    """
+    workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job = workflow["jobs"]["publish-pypi"]
+    steps = job["steps"]
+
+    checkouts = [step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")]
+    assert len(checkouts) == 2, f"expected the release checkout and the workflow-tools checkout, found {len(checkouts)}"
+    release_checkout, tools_checkout = checkouts
+    assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
+    assert release_checkout["with"]["persist-credentials"] is False
+    assert "path" not in release_checkout["with"]
+    assert tools_checkout["with"]["ref"] == "${{ github.workflow_sha }}"
+    assert tools_checkout["with"]["path"] == ".workflow-tools"
+    assert tools_checkout["with"]["persist-credentials"] is False
+
+    names = [step.get("name") for step in steps]
+    build_index = names.index("Build the farna-verifier distributions")
+    metadata_index = names.index("Assert the built wheel name and version match this release")
+    state_index = names.index("Check whether this version is already published on PyPI")
+    tools_index = steps.index(tools_checkout)
+    # The workflow-commit checkout feeds only the state step: the wheel build
+    # and its metadata assertions ran earlier, on the verified release SHA.
+    assert build_index < tools_index < state_index
+    assert metadata_index < tools_index
+
+    build = steps[build_index]
+    assert build["working-directory"] == "packaging/farna-verifier"
+    metadata = steps[metadata_index]
+    assert metadata["working-directory"] == "packaging/farna-verifier"
+
+    state_script = steps[state_index]["run"]
+    assert "../../.workflow-tools/scripts/pypi_publication_state.py" in state_script
+    assert "../../scripts/pypi_publication_state.py" not in state_script
+    # Post-publish verification still reads the helper shipped at the verified
+    # release commit.
+    verify = next(step for step in steps if step.get("name") == "Verify the PyPI publication against this build")
+    assert "../../scripts/pypi_publication_state.py" in verify["run"]

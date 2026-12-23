@@ -503,8 +503,9 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         # FAR-2562: still retryable (a provider hiccup or a stream drop can be
         # genuinely transient), but capped at TWO executions — exactly one
         # retry. A no-output death is usually deterministic: the retrying run
-        # re-hits the same wall, and the measured cost was 5 x 600s idle
-        # timeouts (~137 minutes) before the terminal failure. One retry keeps
+        # re-hits the same wall, and the measured cost was about 136.8 minutes
+        # across 5 attempts (about 27 minutes per attempt including provisioning)
+        # before the terminal failure. One retry keeps
         # the recovery path for a real blip and removes ~4 of those attempts.
         #
         # FAR-2929: TWO is the DETERMINISTIC cap. The retry policy raises it by
@@ -645,7 +646,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="config",
         retryable=False,
         alert_severity="warning",
-        guidance=("An egress broker token was denied for run scope, audience or expiry. Mint a fresh token for the intended run and audience."),
+        guidance=("An egress broker token was denied (run scope, audience or expiry) or a new token could not be minted because the run's key was revoked. Use a valid per-run token, or a live key, for the intended run and audience."),
     ),
     _CODE_EGRESS_BINDING_UNSUPPORTED: ErrorCodeSpec(
         error_class="config",
@@ -1166,6 +1167,11 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
     "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
     "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    # KEYS-04: a new broker token was refused before mint because the run's
+    # key state (revoked key / revoked owner state / revoked grant) denies it.
+    # Shares the token-denied code so analytics buckets the refusal with the
+    # other broker-token denials rather than as harness.unknown.
+    "EgressTokenMintDeniedError": _CODE_EGRESS_TOKEN_DENIED,
     "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound

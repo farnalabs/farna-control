@@ -12,6 +12,10 @@ the org membership (``org_memberships.deactivated_at``) and never touches the
 global account flag — otherwise SCIM could lift an operator ban, or globally
 suspend an account that is live in another organisation.
 
+The rendered SCIM ``active`` value is the conjunction of the operator's global
+``accounts.active`` flag and a live membership (``deactivated_at`` null); the
+global flag is never emitted on its own.
+
 For the single-organisation Beta, ``accounts.email`` and
 ``accounts.display_name`` remain account-global and are still updated by SCIM
 (email is the SCIM ``userName`` identity); that is a deliberate, tracked scope
@@ -24,20 +28,47 @@ resource the SCIM resource actually is: the org membership for Users and the
 team for Groups. It is nullable (absent means NULL) and unique within an
 organisation where present (partial unique indexes in migration 0384). Create
 idempotency is keyed on it: the route resolves a POST carrying an existing
-externalId to the existing live resource (HTTP 200, unchanged) instead of
-creating a duplicate, uniformly for Users and Groups. A tombstoned User
+externalId to the existing visible resource (HTTP 200, unchanged) instead of
+creating a duplicate, uniformly for Users and Groups. A SCIM-deleted User
 membership is revived in place through :func:`scim_revive_user` (the partial
 unique index includes deactivated rows, so a second insert would collide). The
 helpers here expose lookup by externalId, bulk read for response projection,
 update, revival and create persistence.
+
+FAR-3228 / FAR-3549 (lifecycle truth and pagination)
+----------------------------------------------------
+A SCIM User resource is the org membership and is VISIBLE unless it is
+SCIM-deleted — DELETE and the 0391 backfill stamp BOTH ``deactivated_at`` and
+``scim_deleted_at`` together, and a membership is SCIM-deleted iff both markers
+are set. Deactivation (``deactivated_at`` alone) is a separate, readable state:
+
+* a deactivated membership (``active=false``) is returned by GET with
+  ``active=false`` and included by LIST; filters ``active eq false`` /
+  ``active eq true`` evaluate against the same live-or-deactivated set;
+* a SCIM-deleted membership (both markers set by DELETE) is absent from
+  external reads: the default :func:`scim_get_user` returns ``None`` (GET 404
+  ``noTarget``) and :func:`scim_list_users` excludes it, service principals and
+  break-glass accounts in the SAME SQL predicate used by the count and the page
+  query - before ORDER/OFFSET/LIMIT - so ``totalResults`` is exact and a page
+  is never underfilled by post-paging filtering;
+* a non-SCIM reactivation (admin UI, SSO, invitation) clears ``deactivated_at``
+  without clearing ``scim_deleted_at``; the membership is live again, so SCIM
+  treats the resource as visible/live again and a later SCIM DELETE re-runs
+  the guarded deactivation instead of short-circuiting;
+* internal mutation lookups (PUT/PATCH) use the default visible lookup so a
+  deactivated membership can be reactivated by ``active=true``; DELETE passes
+  ``include_deleted=True`` so a repeat DELETE can answer idempotently and is
+  never addressed at a break-glass row or the operator-only global ban.
 """
 
 import logging
 import uuid
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Final
+from typing import Any, Final
 
-from sqlalchemy import ColumnElement, func, select, text
+from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -51,12 +82,269 @@ from farna.db.crud.team_membership import (
     get_membership_by_team_and_account,
     remove_team_member,
 )
-from farna.db.models.account import Account
+from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 
 _log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class ScimUserAttributes:
+    """The membership-scoped SCIM User attributes persisted on OrgMembership.
+
+    ``None`` means "not stored": displayName falls back to the account display
+    name, the name sub-attributes fall back to splitting the account display
+    name, and an absent ``emails`` list derives a primary work address from the
+    account email. ``manager_value`` is the supplied manager value (a UUID
+    string).
+    """
+
+    display_name: str | None = None
+    name_given: str | None = None
+    name_middle: str | None = None
+    name_family: str | None = None
+    name_formatted: str | None = None
+    emails: list[dict[str, object]] | None = None
+    department: str | None = None
+    division: str | None = None
+    organization: str | None = None
+    employee_number: str | None = None
+    manager_value: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ScimGroupRef:
+    """One read-only ``groups`` entry computed from TeamMembership."""
+
+    team_id: uuid.UUID
+    display_name: str
+
+
+#: OrgMembership column <- ScimUserAttributes field pairs.
+_ATTRIBUTE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("scim_display_name", "display_name"),
+    ("scim_name_given", "name_given"),
+    ("scim_name_middle", "name_middle"),
+    ("scim_name_family", "name_family"),
+    ("scim_name_formatted", "name_formatted"),
+    ("scim_emails", "emails"),
+    ("scim_department", "department"),
+    ("scim_division", "division"),
+    ("scim_organization", "organization"),
+    ("scim_employee_number", "employee_number"),
+    ("scim_manager_value", "manager_value"),
+)
+
+
+def _attribute_str(account: Any, column: str) -> str | None:
+    value = getattr(account, column, None)
+    return value if isinstance(value, str) else None
+
+
+def scim_user_attributes_from_account(account: Any) -> ScimUserAttributes:
+    """Project the transient membership SCIM attributes stamped on *account*.
+
+    Non-string / non-list values (for example a test double whose unset
+    attributes are auto-created mocks) are treated as unset.
+    """
+    raw_emails = getattr(account, "scim_emails", None)
+    emails = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else None
+    return ScimUserAttributes(
+        display_name=_attribute_str(account, "scim_display_name"),
+        name_given=_attribute_str(account, "scim_name_given"),
+        name_middle=_attribute_str(account, "scim_name_middle"),
+        name_family=_attribute_str(account, "scim_name_family"),
+        name_formatted=_attribute_str(account, "scim_name_formatted"),
+        emails=[dict(entry) for entry in emails] if emails is not None else None,
+        department=_attribute_str(account, "scim_department"),
+        division=_attribute_str(account, "scim_division"),
+        organization=_attribute_str(account, "scim_organization"),
+        employee_number=_attribute_str(account, "scim_employee_number"),
+        manager_value=_attribute_str(account, "scim_manager_value"),
+    )
+
+
+async def scim_load_user_profile(session: AsyncSession, org_id: uuid.UUID, account: Any) -> None:
+    """Stamp *account* with its membership's SCIM profile attributes (in place)."""
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    if membership is not None:
+        _stamp_membership_profile(account, membership)
+
+
+def _set_transient(account: Any, attribute: str, value: Any) -> None:
+    setattr(account, attribute, value)
+
+
+def _membership_last_modified(membership: Any) -> datetime | None:
+    """The latest real modification timestamp on a membership row.
+
+    A SCIM deactivation runs the SECURITY DEFINER tombstone and a SCIM delete
+    stamps ``scim_deleted_at``, both outside ``updated_at``. Counting
+    ``deactivated_at`` / ``scim_deleted_at`` keeps the timestamp truthful.
+    """
+    latest: datetime | None = None
+    for candidate in (
+        getattr(membership, "updated_at", None),
+        getattr(membership, "deactivated_at", None),
+        getattr(membership, "scim_deleted_at", None),
+    ):
+        if isinstance(candidate, datetime) and (latest is None or candidate > latest):
+            latest = candidate
+    return latest
+
+
+def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
+    """Copy the membership's SCIM columns onto *account* as transient attributes.
+
+    ``scim_membership_deactivated`` and ``scim_membership_scim_deleted`` record
+    the membership's lifecycle markers at load time so DELETE can tell an
+    already-deleted-and-still-deactivated membership (idempotent no-op) from a
+    deleted membership that an external reactivation made live again (re-run
+    the guarded deactivation).
+    """
+    for column, _field in _ATTRIBUTE_COLUMNS:
+        _set_transient(account, column, getattr(membership, column, None))
+    _set_transient(account, "scim_external_id", membership.scim_external_id)
+    _set_transient(account, "scim_created_at", membership.created_at)
+    _set_transient(account, "scim_updated_at", _membership_last_modified(membership))
+    _set_transient(account, "scim_membership_deactivated", membership.deactivated_at is not None)
+    _set_transient(account, "scim_membership_scim_deleted", membership.scim_deleted_at is not None)
+
+
+def scim_stamp_user_timestamps(account: Any, membership: Any) -> None:
+    """Copy membership created/lastModified timestamps onto *account* when real."""
+    created = getattr(membership, "created_at", None)
+    updated = _membership_last_modified(membership)
+    if isinstance(created, datetime):
+        _set_transient(account, "scim_created_at", created)
+    if updated is not None:
+        _set_transient(account, "scim_updated_at", updated)
+
+
+async def scim_refresh_user_timestamps(session: AsyncSession, *, org_id: uuid.UUID, account: Any) -> None:
+    """Re-read the membership timestamps and stamp them on *account*.
+
+    A SCIM PATCH that changes only externalId, active or userName may update
+    the membership outside ``scim_set_user_attributes``, so the transient
+    timestamps stamped on the account at load are stale. The read uses
+    ``populate_existing`` so the identity-mapped membership is repopulated from
+    the database (a Core ``UPDATE`` or raw SQL does not refresh it), keeping
+    the response ``meta.lastModified`` equal to what a following GET reports.
+    A test double without a real UUID id is a no-op.
+    """
+    account_id = getattr(account, "id", None)
+    if not isinstance(account_id, uuid.UUID):
+        return
+    stmt = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .execution_options(populate_existing=True)
+    )
+    membership = (await session.execute(stmt)).scalar_one_or_none()
+    if membership is not None:
+        scim_stamp_user_timestamps(account, membership)
+
+
+async def scim_set_user_attributes(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    attributes: ScimUserAttributes,
+) -> OrgMembership:
+    """Persist the complete SCIM User attribute state on the org membership.
+
+    Every field is written, so a PUT that omits an attribute clears it rather
+    than leaving the previous stored value behind.
+    """
+    membership = await get_membership_by_account_and_org(session, account_id, org_id)
+    if membership is None:
+        raise ValueError(f"SCIM attribute update for account {account_id} has no membership in organisation {org_id}")
+    for column, field in _ATTRIBUTE_COLUMNS:
+        setattr(membership, column, getattr(attributes, field))
+    await session.flush()
+    # Populate the server-generated updated_at (onupdate) while the request
+    # transaction is open so the response meta build never lazy-loads on an
+    # autobegin-disabled AsyncSession.
+    await session.refresh(membership)
+    return membership
+
+
+async def scim_user_groups_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    account_ids: Sequence[uuid.UUID],
+) -> dict[uuid.UUID, list[ScimGroupRef]]:
+    """Bulk resolve read-only SCIM User ``groups`` from TeamMembership in *org_id*.
+
+    One query for the whole page (never one per user). Soft-deleted teams are
+    excluded and only memberships in the caller's organisation are returned.
+    """
+    if not account_ids:
+        return {}
+    stmt = (
+        select(TeamMembership.account_id, Team.id, Team.name)
+        .join(Team, Team.id == TeamMembership.team_id)
+        .where(
+            TeamMembership.organisation_id == org_id,
+            TeamMembership.account_id.in_(list(account_ids)),
+            Team.organisation_id == org_id,
+            Team.deleted_at.is_(None),
+        )
+        .order_by(Team.name, Team.id)
+    )
+    rows = (await session.execute(stmt)).all()
+    groups: dict[uuid.UUID, list[ScimGroupRef]] = {}
+    for account_id, team_id, name in rows:
+        groups.setdefault(account_id, []).append(ScimGroupRef(team_id=team_id, display_name=name))
+    return groups
+
+
+async def scim_user_manager_display_map(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    manager_values: Iterable[str | None],
+) -> dict[str, str]:
+    """Bulk resolve manager displayNames for manager values that are org members.
+
+    Returns ``canonical uuid string -> display name`` (the manager's SCIM
+    displayName when stored, else the account display name). A manager value
+    that is not a UUID or not a member of *org_id* is simply absent, so the
+    serialiser omits displayName.
+    """
+    ids: set[uuid.UUID] = set()
+    for value in manager_values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            ids.add(uuid.UUID(value))
+        except ValueError:
+            continue
+    if not ids:
+        return {}
+    stmt = (
+        select(Account.id, Account.display_name, OrgMembership.scim_display_name)
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
+        .where(
+            OrgMembership.organisation_id == org_id,
+            Account.id.in_(ids),
+        )
+    )
+    rows = (await session.execute(stmt)).all()
+    resolved: dict[str, str] = {}
+    for account_id, display_name, scim_display_name in rows:
+        name = scim_display_name if isinstance(scim_display_name, str) and scim_display_name else display_name
+        if isinstance(name, str):
+            resolved[str(account_id)] = name
+    return resolved
 
 
 class ScimBreakGlassRefusedError(Exception):
@@ -80,6 +368,18 @@ class ScimBreakGlassRefusedError(Exception):
 
 def _is_break_glass(account: Account) -> bool:
     return getattr(account, "is_break_glass", False) is True
+
+
+def scim_membership_is_deleted(membership: Any) -> bool:
+    """Whether *membership* is in the SCIM-deleted state.
+
+    DELETE and the 0391 backfill stamp BOTH ``deactivated_at`` and
+    ``scim_deleted_at``; a non-SCIM reactivation clears ``deactivated_at``
+    alone. A membership is therefore SCIM-deleted iff both markers are set: a
+    reactivated membership is live again and SCIM-visible again, and a later
+    DELETE re-runs the guarded deactivation.
+    """
+    return getattr(membership, "deactivated_at", None) is not None and getattr(membership, "scim_deleted_at", None) is not None
 
 
 def _refuse_if_break_glass(account: Account, operation: str) -> None:
@@ -127,13 +427,10 @@ async def scim_create_user(
                 org_id=org_id,
                 role=org_role,
             )
-        elif membership.deactivated_at is not None:
+        elif membership.deactivated_at is not None or membership.scim_deleted_at is not None:
             # Re-create reversibility: an IdP delete-then-recreate must not 409
-            # forever. The membership is tombstoned (deactivated_at set), so
-            # clear the tombstone and reset the hash (SCIM-managed accounts
-            # authenticate via the IdP/SSO flow — a password login on a
-            # NULL-hash SCIM account is 401 by design).
             membership.deactivated_at = None
+            membership.scim_deleted_at = None
             existing.password_hash = None
         # Never write ``accounts.active``. Per-org deactivation is the
         # membership tombstone; a global ban is operator-only.
@@ -178,15 +475,17 @@ async def scim_revive_user(
     active: bool = True,
     external_id: str | None = None,
 ) -> Account:
-    """Revive a tombstoned SCIM membership addressed by its externalId.
+    """Revive a SCIM-deleted or deactivated membership addressed by its externalId.
 
     The partial unique index on ``(organisation_id, scim_external_id)`` also
-    covers deactivated memberships, so a re-POST carrying an externalId that
-    matches a tombstoned membership must revive THAT membership instead of
-    inserting a second one. Identity fields are updated in place (the IdP may
-    re-push the person under a new userName), the membership's role is
-    preserved, and ``accounts.active`` is never written — that global flag is
-    the operator-only ban.
+    covers tombstoned memberships, so a re-POST carrying an externalId that
+    matches a SCIM-deleted membership must revive THAT membership instead of
+    inserting a second one. Both the deactivation marker and the
+    SCIM-delete marker are cleared; ``active=false`` re-stamps only the
+    deactivation marker so the resource stays visible. Identity fields are
+    updated in place (the IdP may re-push the person under a new userName), the
+    membership's role is preserved, and ``accounts.active`` is never written —
+    that global flag is the operator-only ban.
     """
     _refuse_if_break_glass(account, "create")
     membership = await get_membership_by_account_and_org(session, account.id, org_id)
@@ -195,6 +494,7 @@ async def scim_revive_user(
     apply_updates(account, {"email": email, "display_name": display_name})
     account.password_hash = None
     membership.deactivated_at = None if active else datetime.now(UTC)
+    membership.scim_deleted_at = None
     membership.scim_external_id = external_id
     await session.flush()
     await session.refresh(account)
@@ -202,16 +502,27 @@ async def scim_revive_user(
 
 
 async def scim_get_user_by_external_id(session: AsyncSession, org_id: uuid.UUID, external_id: str) -> Account | None:
-    """Resolve the SCIM User in *org_id* whose membership carries *external_id*."""
+    """Resolve the SCIM User in *org_id* whose membership carries *external_id*.
+
+    Matches SCIM-deleted memberships too so a re-POST can revive them in place;
+    the membership profile is stamped on the returned account (including
+    ``scim_membership_scim_deleted``) so the route knows whether to revive or
+    return the existing visible resource idempotently.
+    """
     stmt = (
-        select(Account)
+        select(Account, OrgMembership)
         .join(OrgMembership, Account.id == OrgMembership.account_id)
         .where(
             OrgMembership.organisation_id == org_id,
             OrgMembership.scim_external_id == external_id,
         )
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        return None
+    account, membership = row
+    _stamp_membership_profile(account, membership)
+    return account
 
 
 async def scim_set_user_external_id(
@@ -233,47 +544,72 @@ async def scim_set_user_external_id(
     await session.flush()
 
 
-async def scim_get_user(session: AsyncSession, org_id: uuid.UUID, user_id: uuid.UUID) -> Account | None:
+async def scim_get_user(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    user_id: uuid.UUID,
+    *,
+    include_deleted: bool = False,
+    live_only: bool = False,
+) -> Account | None:
+    """Resolve a SCIM User in *org_id*; default is the VISIBLE-resource lookup.
+
+    FAR-3549: a membership is a visible SCIM resource unless it is SCIM-deleted
+    (both ``deactivated_at`` and ``scim_deleted_at`` set), whether live or
+    deactivated (``active=false`` is reported on the resource, not hidden). The
+    default lookup therefore returns a deactivated membership and returns
+    ``None`` only for a SCIM-deleted membership (so external GET answers 404
+    ``noTarget``). DELETE passes ``include_deleted=True`` to find an already
+    SCIM-deleted membership for an idempotent repeat; group member resolution
+    passes ``live_only=True`` so a deactivated membership is not a candidate
+    for adding to a group.
+    """
     account = await get_account_by_id(session, user_id)
     if account is None:
         return None
     membership = await get_membership_by_account_and_org(session, user_id, org_id)
     if membership is None:
         return None
-    # Carry the membership-scoped SCIM externalId on the returned resource so
-    # the route serialises it without an extra lookup. Transient, per load.
-    account.scim_external_id = membership.scim_external_id  # type: ignore[attr-defined]
+    if not include_deleted and scim_membership_is_deleted(membership):
+        return None
+    if live_only and membership.deactivated_at is not None:
+        return None
+    # Carry the membership-scoped SCIM attributes (externalId, displayName,
+    # name parts, emails, enterprise extension, timestamps) on the returned
+    # resource so the route serialises them without an extra lookup. Transient,
+    # per load.
+    _stamp_membership_profile(account, membership)
     return account
 
 
 async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id: uuid.UUID) -> bool:
     """The EFFECTIVE SCIM ``active`` value for a user in this organisation.
 
-    FAR-3229: SCIM deactivation is MEMBERSHIP-scoped (``deactivated_at``), not
-    the global ``accounts.active`` operator ban, so a SCIM resource's ``active``
-    must report whether the account is provisioned-and-live IN THIS ORG. A
-    mutation response (create / replace / patch) echoes this rather than the
-    account-global flag, which the SCIM channel never writes. A missing
-    membership is treated as inactive (the account is not provisioned here).
+    FAR-3549: ``active`` is the conjunction of the operator-only global
+    ``accounts.active`` flag and a live membership — the membership must exist
+    in this org and not be deactivated (a SCIM-deleted membership always
+    carries ``deactivated_at`` too). The global flag is never rendered on its
+    own, and SCIM never writes it. A missing membership is inactive.
 
-    The membership is re-read with ``populate_existing`` so the identity-mapped
-    object is repopulated from the database. A deactivation runs the
-    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL, which
-    does not notify the ORM identity map, so the membership object loaded at
-    the start of the request still carries the pre-deactivation
-    ``deactivated_at = None``. Without the repopulating read a PUT/PATCH
-    ``active=false`` echo would report the stale ``active=true``.
+    The effective columns are read straight from the database in one query
+    (not from the identity-mapped membership), so a deactivation that ran the
+    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL and did
+    not notify the ORM identity map can never leave this result stale.
     """
     stmt = (
-        select(OrgMembership)
+        select(Account.active, OrgMembership.deactivated_at)
+        .join(OrgMembership, OrgMembership.account_id == Account.id)
         .where(
             OrgMembership.account_id == account_id,
             OrgMembership.organisation_id == org_id,
         )
         .execution_options(populate_existing=True)
     )
-    membership = (await session.execute(stmt)).scalar_one_or_none()
-    return membership is not None and membership.deactivated_at is None
+    row = (await session.execute(stmt)).first()
+    if row is None:
+        return False
+    account_active, deactivated_at = row
+    return bool(account_active) and deactivated_at is None
 
 
 async def scim_user_active_map(
@@ -283,24 +619,22 @@ async def scim_user_active_map(
 ) -> dict[uuid.UUID, bool]:
     """Bulk form of :func:`scim_user_active` for a page of users.
 
-    FAR-3228: the SCIM list response must project the same membership-scoped
-    ``active`` state as a single GET or a mutation, but a per-row membership
-    lookup would run one query per account. This resolves the whole page in a
-    single query and returns ``account_id -> active``.
-
-    Only accounts with a membership in this org appear in the map; a missing
-    membership (the account is not provisioned here) is absent, and the caller
-    treats an absent id as inactive, matching :func:`scim_user_active`.
-
-    The query projects the columns straight from the database (it does not read
-    identity-mapped entities), and it carries ``populate_existing`` so it stays
-    a current-state read if it is ever widened to load the entity — a raw
-    ``deactivate_break_glass`` UPDATE must never leave this map stale.
+    FAR-3228/FAR-3549: the SCIM list response must project the same effective
+    ``active`` state (global account flag AND live membership) as a single GET
+    or a mutation, in one query for the whole page. Only accounts with a
+    membership in this org appear in the map; a missing membership (the account
+    is not provisioned here) is absent, and the caller treats an absent id as
+    inactive, matching :func:`scim_user_active`.
     """
     if not account_ids:
         return {}
     stmt = (
-        select(OrgMembership.account_id, OrgMembership.deactivated_at)
+        select(
+            OrgMembership.account_id,
+            Account.active,
+            OrgMembership.deactivated_at,
+        )
+        .join(Account, Account.id == OrgMembership.account_id)
         .where(
             OrgMembership.organisation_id == org_id,
             OrgMembership.account_id.in_(account_ids),
@@ -308,7 +642,7 @@ async def scim_user_active_map(
         .execution_options(populate_existing=True)
     )
     rows = (await session.execute(stmt)).all()
-    return {account_id: deactivated_at is None for account_id, deactivated_at in rows}
+    return {account_id: bool(account_active) and deactivated_at is None for account_id, account_active, deactivated_at in rows}
 
 
 async def scim_update_user(
@@ -366,6 +700,7 @@ async def scim_update_user(
             raise ValueError(f"SCIM update for account {account.id} has no membership in organisation {org_id}")
         if membership.deactivated_at is not None:
             await reactivate_membership(session, membership, membership.role)
+        membership.scim_deleted_at = None
     await session.flush()
     # Populate the server-generated columns (``updated_at`` is ``onupdate``)
     # while the transaction is open. Without this a backend that does not
@@ -391,6 +726,11 @@ async def scim_deactivate_user(
     is operator/break-glass only), and applies the destructive tombstone for
     break-glass targets. Atomic single statement; raises M2010/M2020/M2040 via
     custom ERRCODE that the route maps to SCIM status codes.
+
+    Deactivation is not deletion: any stale ``scim_deleted_at`` marker (left by
+    an earlier DELETE whose ``deactivated_at`` an external reactivation later
+    cleared) is cleared here so ``active=false`` always leaves the membership
+    readable rather than hidden as a SCIM-deleted resource.
     """
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
@@ -399,6 +739,14 @@ async def scim_deactivate_user(
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
+    )
+    await session.execute(
+        sa_update(OrgMembership)
+        .where(
+            OrgMembership.account_id == user_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .values(scim_deleted_at=None)
     )
     await session.refresh(account)
     return account
@@ -411,19 +759,29 @@ async def scim_delete_user_by_id(
     *,
     caller_account_id: uuid.UUID,
 ) -> bool:
-    """SCIM DELETE parity — tombstone via deactivate_break_glass, not hard-delete.
+    """SCIM DELETE parity — deactivate AND mark SCIM-deleted, not hard-delete.
 
-    The membership row is soft-deactivated (deactivated_at set) so an IdP
-    delete-then-recreate is reversible (see scim_create_user). Returns False
-    when the user does not exist in the org.
+    The membership row is retained: ``deactivate_break_glass`` revokes access
+    and stamps ``deactivated_at``, and ``scim_deleted_at`` marks the resource as
+    absent from SCIM reads (GET 404, LIST excluded). Both markers are cleared on
+    a re-create (see :func:`scim_revive_user`). Returns False when the user does
+    not exist in the org.
     """
-    account = await scim_get_user(session, org_id, user_id)
+    account = await scim_get_user(session, org_id, user_id, include_deleted=True)
     if account is None:
         return False
     _refuse_if_break_glass(account, "delete")
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
+    )
+    await session.execute(
+        sa_update(OrgMembership)
+        .where(
+            OrgMembership.account_id == user_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .values(scim_deleted_at=func.current_timestamp())
     )
     return True
 
@@ -436,15 +794,26 @@ async def scim_list_users(
     start_index: int = 1,
     count: int = 20,
 ) -> tuple[list[Account], int]:
-    """List the org's SCIM users, optionally narrowed by a parsed filter.
+    """List the org's visible SCIM users, optionally narrowed by a parsed filter.
 
     ``filter_expression`` is a SQLAlchemy predicate produced by the RFC 7644
     filter parser (``farna.api.scim.filter``) against the fixed attribute
-    allowlist — never a raw string or interpolated SQL. It is applied to BOTH
-    the count and the page so ``totalResults`` and the page agree. ``None``
-    means no filter.
+    allowlist — never a raw string or interpolated SQL. FAR-3549: SCIM-deleted
+    memberships (both lifecycle markers set), service principals and
+    break-glass accounts are excluded in the SAME predicate for the count and
+    the page, BEFORE OFFSET/LIMIT, so ``totalResults`` is exact, the page is
+    never underfilled by post-paging filtering, and the filter applies only to
+    the visible resource set. A deactivated (``active=false``) membership is
+    VISIBLE and stays in this set, and a non-SCIM reactivation clearing
+    ``deactivated_at`` makes the membership visible again. ``None`` means no
+    filter.
     """
-    conditions = [OrgMembership.organisation_id == org_id]
+    conditions = [
+        OrgMembership.organisation_id == org_id,
+        or_(OrgMembership.scim_deleted_at.is_(None), OrgMembership.deactivated_at.is_(None)),
+        Account.kind == KIND_HUMAN,
+        Account.is_break_glass.is_(False),
+    ]
     if filter_expression is not None:
         conditions.append(filter_expression)
 
@@ -452,11 +821,11 @@ async def scim_list_users(
         count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Account, OrgMembership.scim_external_id).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset(max(0, start_index - 1)).limit(count)
+        query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at, Account.id).offset(max(0, start_index - 1)).limit(count)
         rows = (await session.execute(query)).all()
         items = []
-        for account, external_id in rows:
-            account.scim_external_id = external_id  # type: ignore[attr-defined]
+        for account, membership in rows:
+            _stamp_membership_profile(account, membership)
             items.append(account)
     except ProgrammingError:
         # FAR-3244: never answer a broken/unmigrated database with an empty
@@ -564,7 +933,7 @@ async def scim_list_groups(
         count_q = select(func.count()).select_from(Team).where(*conditions)
         total = (await session.execute(count_q)).scalar() or 0
 
-        query = select(Team).where(*conditions).order_by(Team.created_at).offset(max(0, start_index - 1)).limit(count)
+        query = select(Team).where(*conditions).order_by(Team.created_at, Team.id).offset(max(0, start_index - 1)).limit(count)
         result = await session.execute(query)
         items = list(result.scalars().all())
     except ProgrammingError:

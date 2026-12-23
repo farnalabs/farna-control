@@ -242,30 +242,107 @@ Supporting evidence recorded by the run:
    column without a default, renames a column the old release reads, or removes
    anything as an expected assertion-A failure and a declared upgrade stop.
 
-## The kind leg (follow-up, not delivered here)
+## The kind leg (Helm chart, FAR-3150)
 
-The ticket asks for a second leg on a `kind` cluster against the Helm chart "if
-time allows". It does not fit this delivery, and it is left as a clearly-marked
-follow-up rather than scaffolded code that does not run:
+`deploy/kind/verify_kind_coexistence.py` is the Kubernetes-shape rehearsal.
+It runs the same seeding and A–D assertions through the shared helper
+`scripts/coexistence_assertions.py` (imported by both the Compose harness and
+this one; no assertion logic is duplicated), and substitutes only the transport:
 
-- A real kind leg needs a two-release install against an **external** Postgres
-  and Redis (the chart ships neither as a production dependency), a second
-  release's Deployment alongside the first pointed at the same services, and a
-  Service/Ingress split so a client can connect to a chosen release. That is a
-  materially different fixture from the Compose leg, not a re-use of it.
-- The Compose leg is the required deliverable and it fully exercises A–D; the
-  kind leg is the GA-shape proof (zero downtime on the Kubernetes shape), which
-  is a follow-on once blocker 1 is fixed — proving the Kubernetes shape while
-  run events cannot cross instances would report the same red for a different
-  reason.
+1. Creates a throwaway single-node `kind` cluster with a unique name and three
+   namespaces (`farna-coexistence-deps`, `...-from`, `...-to`), and installs
+   Postgres 16 and Redis 8 in-cluster. They are reachable as
+   `postgres.farna-coexistence-deps.svc.cluster.local` and
+   `redis.farna-coexistence-deps.svc.cluster.local`.
+2. Installs release N-1 through `deploy/helm/farna-control` (its own
+   pre-install migration Job brings the empty database to N-1's head), then
+   port-forwards its `backend` Service and waits for `/healthz/ready`.
+3. Seeds the same REST state as the Compose leg (organisation, schema, manual
+   pipeline, completed run, in-flight run parked at the gate, API key), takes a
+   pre-migration `pg_dump`, writes the application-independent probe row, and
+   records the FROM image's `alembic heads`.
+4. Installs release N alongside N-1 in the second release namespace, pointed at
+   the same Postgres and Redis. The chart's pre-install migration Job
+   (`coexist-to-farna-control-migrate`, running the real backend image's
+   `bootstrap_role` + `alembic upgrade heads`) moves the database to N's head
+   before N's workloads are created. The harness records the Job's completion
+   timestamp and proves it precedes the first N backend pod, then confirms the
+   database revisions equal the N image's `alembic heads`.
+5. Port-forwards N's `backend` Service and runs the shared assertions A–D
+   through both releases' Services.
 
-Follow-up shape for the kind leg: a new harness directory under `deploy/` that creates the
-cluster, installs Postgres/Redis (or uses host services), installs release N-1
-via the chart, seeds the same state through the same REST calls, migrates to N
-with the same `alembic upgrade heads` runner, installs N alongside, and re-runs
-the same A–D assertions through the two Services. The assertion logic in
-`verify_compose_coexistence.py` is transport-agnostic enough to reuse; the
-cluster/install/port-forward plumbing is the new work.
+The default pair mirrors the Compose leg's weekly shape: previous published
+stable release (`v0.4.10` at time of writing) as N-1, current checkout as N.
+`--from-tag` names the previous release and always pulls its published backend
+and frontend images from GHCR. `--to-tag` defaults to `head`, which builds the
+current checkout's split `backend` and `frontend` images locally from
+`backend/Dockerfile` and `frontend/Dockerfile.prod` and loads them into kind as
+release N. Passing an explicit `--to-tag` (for example `--from-tag v0.4.9
+--to-tag v0.4.10`) instead pulls that release's published backend and frontend
+images, so both sides are pulled and no local build runs.
+
+```sh
+# Default: previous published stable -> current checkout (builds N)
+python3 deploy/kind/verify_kind_coexistence.py \
+  --evidence-dir /tmp/kind-coexistence-evidence
+
+# Two published images only (no build)
+python3 deploy/kind/verify_kind_coexistence.py \
+  --from-tag v0.4.9 --to-tag v0.4.10 \
+  --evidence-dir /tmp/kind-coexistence-evidence
+```
+
+The harness prints the same pass/fail matrix and writes `matrix.json`,
+`report.txt`, `commands.jsonl`, `schema-revisions.json` and the pre-migration
+`pre-migration.dump` into the evidence directory. It records elapsed time and
+per-phase timings in `matrix.json` (`metadata.phases` / `metadata.elapsed_seconds`)
+and prints them in `report.txt`. The release pair uses the same canonical
+resolver (`scripts/resolve_coexistence_release_tags.py`) as the Compose leg:
+explicit tags are checked against `git tag --list`. An explicit `--cluster-name`
+that already exists is refused before any work, and teardown only deletes a
+cluster this run created (recorded as `teardown: not-created` when creation
+failed); `--keep` leaves a created cluster for debugging and prints its name.
+
+Test-only values passed to the chart (production defaults unchanged):
+
+- `migration.hookDeletePolicy: before-hook-creation` keeps the completed Job so
+  the harness can read its `completionTime` and verify it ran before the first N
+  backend pod.
+- `evidenceSigningKey.mint: false` with the same generated Ed25519 key supplied
+  inline as `FARNA_CONTROL_EVIDENCE_SIGNING_KEY` to both releases. Published
+  v0.4.9/v0.4.10 images predate the read-only Secret fix in
+  `farna.launcher.evidence_key` and fail closed when their entrypoint chmods a
+  read-only Secret mount; the inline-key path is the chart's documented
+  `mint:false` alternative.
+- `saqRunner.command` wraps the real worker command in a tiny `/bin/sh -c`
+  parent (`python -m saq farna.core.saq_worker.runs_settings & wait`) so the
+  worker is not PID 1. Linux ignores SIGSTOP from the same PID namespace
+  directed at PID 1; the shared `B-queue-shared` assertion uses SIGSTOP to
+  freeze the FROM runs worker and attribute the shared-queue drain to TO.
+
+Two findings from running against published releases:
+
+- The `v0.4.9`/`v0.4.10` published pair reports C (`events-across-reconnect`) as
+  a real HTTP 500: `v0.4.10` predates the `RunEventStore` transaction fix
+  (FAR-3445), so the FROM events pre-read fails and is recorded as a warning
+  while the candidate's durable replay is still evaluated. Running the current
+  checkout as N (the default) includes the fix and passes C.
+- `B-queue-shared` can take ~2 minutes on kind, matching the known frozen-consumer
+  FIFO hand-off tail documented for the Compose leg.
+
+Observed baseline on `dev-1` (2026-12-19, default `v0.4.10` -> `head-709b28f`,
+`kind v0.33.0`, single-node kind cluster, one replica per workload):
+
+```text
+PASS  A-from-serves            0.2s
+PASS  A-from-readiness         0.1s
+PASS  B-handover               1.9s
+PASS  B-queue-shared         143.1s
+PASS  C-events-across-reconnect 0.1s
+PASS  D-seeded-data            0.7s
+exit  0; elapsed 706.7s (build-head-images 172.5s, image-load 146.0s,
+cluster 35.1s, FROM install 74.5s, TO install 59.1s, teardown 11.5s)
+```
 
 ## CI
 
@@ -292,6 +369,14 @@ Both paths upload `matrix.json`/`report.txt`/the transcript/the `pg_dump` as the
 expectation, including C replaying events across the release gap; read the
 matrix for the per-assertion detail.
 
+The kind leg has its own scheduled workflow, `.github/workflows/kind-coexistence.yml`
+(`cron: 43 4 * * 1` weekly, plus `workflow_dispatch` with optional
+`from_tag`/`to_tag` inputs). It checks out full history/tags, runs the same
+shared release-tag resolver step as the Compose leg, installs pinned
+kind/kubectl/helm, runs `deploy/kind/verify_kind_coexistence.py`, uploads
+`kind-coexistence-evidence`, and writes the matrix to the job summary. It is
+independent of the Compose release-boundary gate and is not a per-PR check.
+
 ## Caveats
 
 - **Not a deployment.** The coexistence stack is a rehearsal artifact: both app
@@ -302,6 +387,10 @@ matrix for the per-assertion detail.
 - **Images.** The default builds HEAD, which needs a working Docker build of
   `deploy/docker/Dockerfile.all-in-one` and a few GB of disk. `--no-build` with
   explicit tags avoids that and is how the recorded baseline was taken.
+- **Kind images.** In the kind leg, `--from-tag` pulls the previous release's
+  published images; the default `--to-tag head` builds the current checkout's
+  `backend` and `frontend` split images locally, while an explicit published
+  `--to-tag` pulls both releases' images instead.
 - **Secrets.** The harness generates its own DB password, `SECRET_KEY`,
   `FERNET_KEY`, SAQ password and admin password into a temp directory outside the
   evidence, and redacts them (and the minted API key / access tokens) from every

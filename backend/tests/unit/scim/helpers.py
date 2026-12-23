@@ -115,6 +115,19 @@ def make_user(**overrides: object) -> MagicMock:
     user.created_at = overrides.get("created_at", NOW)
     user.updated_at = overrides.get("updated_at", NOW)
     user.scim_external_id = overrides.get("external_id")
+    user.scim_display_name = overrides.get("scim_display_name")
+    user.scim_name_given = overrides.get("scim_name_given")
+    user.scim_name_middle = overrides.get("scim_name_middle")
+    user.scim_name_family = overrides.get("scim_name_family")
+    user.scim_name_formatted = overrides.get("scim_name_formatted")
+    user.scim_emails = overrides.get("scim_emails")
+    user.scim_department = overrides.get("scim_department")
+    user.scim_division = overrides.get("scim_division")
+    user.scim_organization = overrides.get("scim_organization")
+    user.scim_employee_number = overrides.get("scim_employee_number")
+    user.scim_manager_value = overrides.get("scim_manager_value")
+    user.scim_created_at = overrides.get("scim_created_at")
+    user.scim_updated_at = overrides.get("scim_updated_at")
     return user
 
 
@@ -150,11 +163,11 @@ def only_org_owns(user_id: uuid.UUID) -> object:
     """Side effect for ``scim_get_user``: only ``user_id`` is visible to the caller.
 
     SCIM looks users up scoped to the caller's organisation, so a foreign-org
-    id resolves to ``None`` and must be skipped rather than added to a group.
+    id resolves to ``None`` and must be rejected rather than added to a group.
     """
     default_user = make_user()
 
-    def _get_user(_session: MagicMock, _org_id: uuid.UUID, uid: uuid.UUID) -> MagicMock | None:
+    def _get_user(_session: MagicMock, _org_id: uuid.UUID, uid: uuid.UUID, **_kwargs: object) -> MagicMock | None:
         return default_user if uid == user_id else None
 
     return _get_user

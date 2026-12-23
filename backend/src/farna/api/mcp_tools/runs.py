@@ -77,6 +77,7 @@ from farna.api.mcp_tools._patch_surface import (
     read_run_blobs,
     validate_current_auth,
 )
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -84,6 +85,7 @@ from farna.core.exceptions import (
     SnapshotLockNotAvailableError,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.run_field_provenance import serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.run import WorkItemRefsRequiredError
@@ -253,6 +255,7 @@ async def _create_manual_run(
         snapshot_id=snapshot.id,
         trigger_type="manual",
         input_payload=payload,
+        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         # FAR-794 slice 2a: MCP caller-supplied refs; provenance is
         # engine-assigned (caller) inside create_run — the wire source is
         # never trusted.
@@ -432,6 +435,9 @@ def _run_status_base(run: Run) -> dict[str, Any]:
         # like the REST detail — composed from the ONE shared serializer
         # (FAR-1565), never a hand-rolled copy.
         **run_provenance_fields(run),
+        # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
+        # surface mirrors the REST detail and signed evidence record.
+        "field_provenance": serialize_run_field_provenance(run),
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
         # decisions are computed from. Present on the BASE response (not only

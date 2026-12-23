@@ -75,7 +75,45 @@ def resolve_previous_release(tags: list[str] | set[str], to_tag: str) -> str:
     return max(earlier)[1]
 
 
-def _list_git_tags(repo: Path) -> set[str]:
+def resolve_release_pair(
+    tags: list[str] | set[str],
+    from_tag: str = "",
+    to_tag: str = "",
+    *,
+    allow_missing_candidate: bool = False,
+) -> tuple[str, str]:
+    """Resolve the ``(from_tag, effective_to_tag)`` pair from *tags*.
+
+    ``to_tag`` blank or ``head`` selects the weekly shape: predecessor is the
+    newest stable tag unless ``from_tag`` names one. An explicit
+    ``vX.Y.Z``/``vX.Y.Z-rcN`` candidate selects the greatest stable tag strictly
+    below its base version unless ``from_tag`` names one, and must exist in
+    *tags* unless *allow_missing_candidate* is set (dry runs only). A
+    non-release explicit candidate (for example a published short-SHA image
+    tag) is accepted only alongside an explicit ``from_tag``, because there is
+    no semver base from which to select a predecessor. Every explicit
+    ``from_tag`` must exist in *tags*.
+    """
+    explicit_from = from_tag.strip()
+    explicit_to = to_tag.strip()
+    if explicit_from and explicit_from not in tags:
+        raise TagResolutionError(f"from_tag {explicit_from!r} does not exist in the checkout")
+    if explicit_to in ("", _HEAD):
+        selected_from = explicit_from or resolve_previous_release(tags, _HEAD)
+        return selected_from, _HEAD
+    try:
+        _version(explicit_to)
+    except TagResolutionError:
+        if not explicit_from:
+            raise
+    else:
+        if not allow_missing_candidate and explicit_to not in tags:
+            raise TagResolutionError(f"candidate tag {explicit_to!r} does not exist in the checkout")
+    selected_from = explicit_from or resolve_previous_release(tags, explicit_to)
+    return selected_from, explicit_to
+
+
+def list_git_tags(repo: Path) -> set[str]:
     resolved_repo = repo.resolve()
     if not resolved_repo.is_dir():
         raise TagResolutionError(f"repository path {repo} is not a directory")
@@ -118,21 +156,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     try:
-        tags = _list_git_tags(args.repo)
+        tags = list_git_tags(args.repo)
         to_tag = args.to_tag.strip()
         if args.require_candidate and (not to_tag or to_tag == _HEAD):
             raise TagResolutionError("a release-boundary caller must supply the immutable candidate tag via --to-tag")
-        if to_tag and to_tag != _HEAD:
-            _version(to_tag)
-            if not args.allow_missing_candidate and to_tag not in tags:
-                raise TagResolutionError(f"candidate tag {to_tag!r} does not exist in {args.repo}")
-        from_tag = args.from_tag.strip()
-        if from_tag:
-            if from_tag not in tags:
-                raise TagResolutionError(f"from_tag {from_tag!r} does not exist in {args.repo}")
-        else:
-            from_tag = resolve_previous_release(tags, to_tag)
-        effective_to = to_tag or _HEAD
+        from_tag, effective_to = resolve_release_pair(
+            tags,
+            args.from_tag,
+            to_tag,
+            allow_missing_candidate=args.allow_missing_candidate,
+        )
     except TagResolutionError as exc:
         print(f"::error::{exc}", file=sys.stderr)
         return 1

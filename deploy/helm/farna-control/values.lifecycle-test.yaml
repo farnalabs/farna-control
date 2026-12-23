@@ -96,6 +96,9 @@ backend:
     users: "admin@example.com:lifecycle-test-password"
 
 frontend:
+  # One replica for the base lifecycle assertions (the FAR-3132 PDB-absent-at-
+  # one-replica check); the chart default is two (FAR-3337), matching backend.
+  replicaCount: 1
   image:
     repository: farna-lifecycle/stub
     tag: "v1"
@@ -108,13 +111,35 @@ saqRunner:
     tag: "v1"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "9000"]
+  # The stub server answers 200 to every GET on its own port; point the
+  # FAR-3492 worker readiness probe at it so the lifecycle test keeps proving
+  # Helm mechanics rather than the real SAQ heartbeat.
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 9000
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 
 saqSystem:
+  # Base lifecycle steps run one system worker so the one-replica PDB-absent
+  # assertion holds; step 7 raises this to 2 for the two-replica roll.
+  replicaCount: 1
   image:
     repository: farna-lifecycle/stub
     tag: "v1"
     pullPolicy: IfNotPresent
   command: ["python", "/stub/serve.py", "8081"]
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: 8081
+    initialDelaySeconds: 1
+    periodSeconds: 2
+    timeoutSeconds: 2
+    failureThreshold: 3
 
 migration:
   enabled: true

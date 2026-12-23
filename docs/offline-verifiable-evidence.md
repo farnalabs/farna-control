@@ -84,8 +84,29 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
-Raw node outputs and telemetry are deliberately excluded: they are large,
-potentially sensitive, and already represented in the run's audit events.
+When the run has a minted binding snapshot, the record also carries
+`binding_snapshot` — the frozen per-slot adapter identity, capabilities and
+deltas, model identity with per-field provenance and frozen binding
+configuration, rendered from the immutable `run_binding_snapshots` rows only
+(SNAP-02). Since SNAP-05 it also carries `snapshot_identity` — the owning
+`run_id` and `minted_at` read from those immutable rows plus a derived
+`snapshot_digest` (`sha256:…` over the schema version, identity values and
+ordered slots) — and
+`snapshot_identity_provenance`, the per-field provenance of those identity facts
+(observed for the row-sourced values, derived with
+`binding_snapshot.canonical_digest` for the digest) alongside each slot's
+`model_identity_provenance`. The digest is sealed over the masked rendered
+snapshot bytes (and resealed over the redacted bytes in a `redact=true` pack),
+so no raw credential-bearing value is hashed or emitted; an offline auditor can
+recompute it from the signed `run-record.json`. Sensitive values in that frozen
+binding configuration are rendered through the same config mask as the source
+surfaces (never raw credentials), and the signed artefact carries the same
+snapshot identity and provenance the run record API and receipt render, so the
+two can be compared offline (a `redact=true` pack reseals the digest over the
+redacted snapshot bytes while keeping the identity fields and provenance
+classes). Raw node outputs and telemetry are deliberately
+excluded: they are large, potentially sensitive, and already represented in the
+run's audit events.
 
 Because the record travels as an entry in the signed file list, the offline
 verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
@@ -1033,7 +1054,7 @@ tampered record fails.
 Run-level packs compose into a **release evidence** manifest: a signed statement
 over an explicit git range (a tag pair or commit range) that aggregates the run
 packs the release covers — each referenced by the SHA-256 of the
-`run-record.json` inside its pack — plus the tickets in the range, the eval
+`run-record.json` inside its pack — plus the tickets in the range, the check
 outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
 and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified

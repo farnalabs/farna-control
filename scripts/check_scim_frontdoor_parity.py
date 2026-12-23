@@ -15,7 +15,9 @@ What it asserts, per shipped front door:
   capture a SCIM path), with:
     - an exact ``location = /scim`` block that redirects the bare path (no
       trailing slash, which a ``^~ /scim/`` prefix does NOT match) into the
-      ``/scim/`` prefix so it cannot fall through to the SPA either,
+      ``/scim/`` prefix so it cannot fall through to the SPA either, with
+      ``absolute_redirect off;`` when it redirects so the Location stays
+      relative and preserves the client's scheme, host and port (FAR-3493),
     - an explicit ``client_max_body_size`` (its own cap, not an inherited one),
     - ``limit_req zone=scim`` backed by a file-level
       ``limit_req_zone ... zone=scim:`` (its own bucket, never ``/api``'s),
@@ -190,6 +192,8 @@ def _check_nginx_bare_redirect(text: str) -> list[str]:
     proxies = re.search(r"proxy_pass\s+http://", bare_block)
     if not redirects and not proxies:
         problems.append(f"`location = {bare}` must redirect to {SCIM_PREFIX} or proxy to the API")
+    elif redirects and not re.search(r"absolute_redirect\s+off\s*;", bare_block):
+        problems.append(f"`location = {bare}` redirects without `absolute_redirect off;`: nginx would emit an absolute Location built from its own listen port, breaking port-mapped front doors (FAR-3493)")
     return problems
 
 

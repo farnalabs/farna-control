@@ -5642,6 +5642,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Detection Only Outputs Endpoint
+         * @description Return the run's recorded hook and projected-rule outputs.
+         *
+         *     The run is resolved through the shared org-scoped run loader (RFC team
+         *     boundary included), so a missing or out-of-scope run answers 404 and never
+         *     an empty list. Every item carries reported provenance naming its author
+         *     and the canonical detection-only label. This surface is not prevention.
+         */
+        get: operations["list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -11003,6 +11028,33 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/onboarding/repository-probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Repository Endpoint
+         * @description Probe a repository for a named supported stack tuple.
+         *
+         *     Returns a pass result with the discovered toolchain, lint and test commands
+         *     recorded with provenance, or a decline result with a named reason the
+         *     wizard shows before stopping. The probe never guesses and never claims
+         *     support for a repository outside the named stack tuple. Requires the
+         *     operator-level ``pipeline.create`` permission because it reads fixed
+         *     configuration file names from an operator-supplied path.
+         */
+        post: operations["probe_repository_endpoint_api_v1_onboarding_repository_probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/onboarding/dismiss": {
         parameters: {
             query?: never;
@@ -13433,6 +13485,99 @@ export interface components {
             /** License Key */
             license_key?: string | null;
         };
+        /**
+         * BindingSnapshotCapabilityDeltaResponse
+         * @description One named capability delta recorded on a snapshot slot.
+         */
+        BindingSnapshotCapabilityDeltaResponse: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /** Required */
+            required: boolean;
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * BindingSnapshotIdentityResponse
+         * @description The snapshot-level identity of the frozen binding snapshot (SNAP-05).
+         */
+        BindingSnapshotIdentityResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Minted At */
+            minted_at?: string | null;
+            /** Snapshot Digest */
+            snapshot_digest: string;
+        };
+        /**
+         * BindingSnapshotResponse
+         * @description The mint-time binding snapshot a historical read resolves against.
+         */
+        BindingSnapshotResponse: {
+            /** Schema Version */
+            schema_version: string;
+            snapshot_identity?: components["schemas"]["BindingSnapshotIdentityResponse"] | null;
+            /** Snapshot Identity Provenance */
+            snapshot_identity_provenance?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["BindingSnapshotSlotResponse"][];
+        };
+        /**
+         * BindingSnapshotSlotResponse
+         * @description One immutable slot row rendered for a historical read (SNAP-02).
+         */
+        BindingSnapshotSlotResponse: {
+            /** Slot */
+            slot: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Adapter Digest */
+            adapter_digest: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Resolved Capabilities */
+            resolved_capabilities: string[];
+            /** Capability Deltas */
+            capability_deltas: components["schemas"]["BindingSnapshotCapabilityDeltaResponse"][];
+            /** Model Requested Classes */
+            model_requested_classes: string[];
+            /** Model Requested Identities */
+            model_requested_identities: string[];
+            /** Model Served Identities */
+            model_served_identities: string[];
+            /** Model Identity Origins */
+            model_identity_origins: string[];
+            /** Model Identity Provenance */
+            model_identity_provenance: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Binding Config */
+            binding_config: {
+                [key: string]: unknown;
+            };
+        };
         /** BindingSpec */
         BindingSpec: {
             /**
@@ -14595,6 +14740,12 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
+        /**
+         * CommandRole
+         * @description The three commands a passing probe discovers.
+         * @enum {string}
+         */
+        CommandRole: "toolchain" | "lint" | "test";
         /** CompareChecksRequest */
         CompareChecksRequest: {
             /**
@@ -15656,6 +15807,12 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * DeclineReason
+         * @description Stable named reasons a repository probe can decline.
+         * @enum {string}
+         */
+        DeclineReason: "unknown_stack" | "stack_not_supported" | "repository_not_found" | "repository_path_not_allowed" | "repository_unrecognised" | "pyproject_invalid" | "toolchain_not_uv" | "test_tooling_not_pytest" | "lint_tooling_not_found";
         /** DeleteOAuthClientResponse */
         DeleteOAuthClientResponse: {
             /** Deleted */
@@ -15742,6 +15899,98 @@ export interface components {
             ports?: components["schemas"]["ParameterPort"][];
         };
         /**
+         * DetectionOnlyOutputItem
+         * @description One recorded hook or projected-rule output, labelled detection-only.
+         */
+        DetectionOnlyOutputItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            source_kind: components["schemas"]["DetectionSourceKind"];
+            /** Source Name */
+            source_name: string;
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: string | null;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
+        /**
+         * DetectionOnlyOutputsResponse
+         * @description The run's detection-only outputs with the reported-provenance label.
+         */
+        DetectionOnlyOutputsResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+            /** Outputs */
+            outputs?: components["schemas"]["DetectionOnlyOutputItem"][];
+        };
+        /**
+         * DetectionSourceKind
+         * @description Closed set of sources whose output is detection-only reported data.
+         * @enum {string}
+         */
+        DetectionSourceKind: "in_harness_hook" | "projected_rule_file";
+        /**
          * DeterminationAttempt
          * @description One read-only determination attempt and its bounded source inventory.
          */
@@ -15785,6 +16034,18 @@ export interface components {
             line_number_a?: number | null;
             /** Line Number B */
             line_number_b?: number | null;
+        };
+        /**
+         * DiscoveredCommand
+         * @description One discovered command with its derived provenance and observed evidence.
+         */
+        DiscoveredCommand: {
+            role: components["schemas"]["CommandRole"];
+            /** Command */
+            command: string;
+            provenance: components["schemas"]["ProvenanceRecord"];
+            /** Evidence */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /** DismissRequest */
         DismissRequest: {
@@ -16511,12 +16772,18 @@ export interface components {
         FeatureFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Active */
             active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
         };
         /**
          * FeatureVisibilityResponse
@@ -18671,6 +18938,8 @@ export interface components {
             updated_at: string;
             /** Validation Level */
             validation_level?: string | null;
+            /** Pipeline Count */
+            pipeline_count?: number | null;
         };
         /** ModelBackendUpdate */
         ModelBackendUpdate: {
@@ -19291,13 +19560,22 @@ export interface components {
          *     "on by default" from "on because someone set it". FAR-3345: ``position``
          *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
          *     ``None`` when the org has no explicit entry (legacy boolean entries read as
-         *     ``on`` / ``off``).
+         *     ``on`` / ``off``). FAR-3488: ``display_name`` / ``category`` /
+         *     ``non_configurable_reason`` carry the same backend-owned feature metadata
+         *     as the plan payload, so the org list never falls back to title-casing the
+         *     identifier.
          */
         OrgFeatureFlagItem: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Enabled */
             enabled: boolean;
             /** Overridden */
@@ -20614,16 +20892,30 @@ export interface components {
          *     default sidebar membership, which the client decides from this field
          *     without a second request. The effective state still comes from the shared
          *     resolver, so an instance kill wins over any organisation position.
+         *
+         *     FAR-3488: ``display_name``, ``category`` and ``non_configurable_reason`` are
+         *     the backend-owned display and grouping metadata for the Admin Features
+         *     page — never inferred from ``name`` by a client. ``display_name`` keeps true
+         *     acronym casing; ``category`` is one of ``optional`` / ``core`` /
+         *     ``not_configurable`` (fail-closed, so a category-less feature is never
+         *     presented as configurable); ``non_configurable_reason`` is the enum key
+         *     explaining a ``not_configurable`` grouping (``None`` for optional/core).
          */
         PlanFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Currently Active */
             currently_active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Depends On */
             depends_on?: string[] | null;
             /** Source */
@@ -20816,6 +21108,12 @@ export interface components {
             /** Tenant Label */
             tenant_label: string;
         };
+        /**
+         * ProbeOutcome
+         * @description Closed set of repository probe outcomes.
+         * @enum {string}
+         */
+        ProbeOutcome: "pass" | "decline";
         /** ProfileCreate */
         ProfileCreate: {
             /** Name */
@@ -21398,6 +21696,29 @@ export interface components {
             /** Uncertainty */
             uncertainty?: string[];
         };
+        /**
+         * ProvenanceClass
+         * @description Closed set of per-field provenance classes.
+         * @enum {string}
+         */
+        ProvenanceClass: "observed" | "derived" | "reported" | "unavailable";
+        /**
+         * ProvenanceRecord
+         * @description Per-field provenance record that never collapses its class.
+         */
+        ProvenanceRecord: {
+            /** Field */
+            field: string;
+            provenance_class: components["schemas"]["ProvenanceClass"];
+            /** Value */
+            value?: unknown;
+            /** Method */
+            method?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
         /** PublishCheckProposalRequest */
         PublishCheckProposalRequest: {
             /** Name */
@@ -21944,6 +22265,37 @@ export interface components {
             /** Created At */
             created_at: string;
         };
+        /** RepositoryProbeRequest */
+        RepositoryProbeRequest: {
+            /** Stack Id */
+            stack_id: string;
+            /** Repository Path */
+            repository_path: string;
+        };
+        /**
+         * RepositoryProbeResult
+         * @description The outcome of probing a repository for a named stack tuple.
+         */
+        RepositoryProbeResult: {
+            outcome: components["schemas"]["ProbeOutcome"];
+            /** Stack Id */
+            stack_id: string;
+            /** Stack Name */
+            stack_name?: string | null;
+            reason_code?: components["schemas"]["DeclineReason"] | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Commands
+             * @default []
+             */
+            commands: components["schemas"]["DiscoveredCommand"][];
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ProvenanceRecord"][];
+        };
         /**
          * RerunAttemptSummary
          * @description One attempt's identity, confidence, uncertainty and provenance.
@@ -22461,6 +22813,10 @@ export interface components {
             snapshot_id?: string | null;
             /** Snapshot Version */
             snapshot_version?: number | null;
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[] | null;
             /** Error Detail */
             error_detail?: string | null;
             /** Error Code */
@@ -22543,6 +22899,9 @@ export interface components {
             execution_origin?: string | null;
             /** Provenance */
             provenance?: string | null;
+            /** Field Provenance */
+            field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */
@@ -22680,6 +23039,11 @@ export interface components {
              * @default true
              */
             engine_configured: boolean;
+            /**
+             * Execution Engine Configured
+             * @default true
+             */
+            execution_engine_configured: boolean;
             /** Probe Interval Seconds */
             probe_interval_seconds: number;
             /** Staleness Threshold Seconds */
@@ -26258,6 +26622,7 @@ export interface operations {
                 page_size?: number;
                 search?: string | null;
                 role?: string | null;
+                include_deactivated?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37881,6 +38246,39 @@ export interface operations {
             };
         };
     };
+    list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     get_runners_status_api_v1_runners_status_get: {
         parameters: {
             query?: {
@@ -49454,6 +49852,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FirstRunReadiness"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    probe_repository_endpoint_api_v1_onboarding_repository_probe_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RepositoryProbeResult"];
                 };
             };
             /** @description Validation Error */

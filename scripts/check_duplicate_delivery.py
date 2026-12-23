@@ -5,7 +5,7 @@ Runs at ``pull_request`` (opened / edited / reopened). The incident this guards
 is recorded in ``docs/operations/far-1883-duplicate-delivery.md``: PR #2017 and
 PR #2029 both carried ``FAR-1883`` in their titles, #2029's branch was cut from
 #2017's head so its diff re-carried the whole feature, and when ``main``
-independently took the shared migration's numeric prefix the merge queue saw
+independently took the shared migration's numeric prefix the merge pipeline saw
 two Alembic heads and aborted an entire batch of ten approved PRs for ~4 hours.
 
 ADVISORY BY DESIGN - a collision never exits non-zero. The cost of that
@@ -142,10 +142,10 @@ def render_comment(subject: PullRequest, counterpart: PullRequest, ticket: str) 
             "  its title. Without that marker a chain and a duplicate look identical.",
             "- **A genuine duplicate.** One PR should be closed and its ticket kept against the survivor.",
             "",
-            "**This is a warning, not a block.** No check is failing because of it and the merge queue is",
+            "**This is a warning, not a block.** No check is failing because of it and the merge pipeline is",
             "not held. Confirm which PR is the intended delivery before merging: when two branches carry",
             "the same Alembic migration, the second one's numeric prefix can be taken by `main` and abort",
-            "a whole merge-queue batch (2026-10-20, FAR-1883).",
+            "a whole merge batch (2026-10-20, FAR-1883).",
             "",
             "_Posted once per colliding PR by the `duplicate-delivery-guard` workflow._",
         ]

@@ -63,6 +63,30 @@ class FeatureFlag:
         """
         return "team" if entitlement_key_for_flag(self.name) is not None else "community"
 
+    @property
+    def display_name(self) -> str:
+        """Authoritative human-facing name for this flag.
+
+        Code-owned, keyed by the flag name — never derived by title-casing the
+        internal identifier in a client, so acronyms (MCP, SSO, SCIM) keep
+        their true casing and a DB catalogue row cannot drop or spoof it.
+        """
+        return feature_display_name(self.name)
+
+    @property
+    def category(self) -> str:
+        """The flag's Admin Features grouping: optional / core / not_configurable.
+
+        Code-owned and fail-closed: an unclassified or unknown flag resolves to
+        ``not_configurable``, never to a safely configurable category.
+        """
+        return feature_category(self.name)
+
+    @property
+    def non_configurable_reason(self) -> str | None:
+        """Why the organisation cannot alter this flag here, or ``None`` when it can."""
+        return feature_non_configurable_reason(self.name)
+
 
 # FAR-3311: where an effective flag state came from. Served per-flag on the
 # ``GET /api/v1/plan`` payload so a client can tell "disabled on this instance"
@@ -570,6 +594,159 @@ def assistant_capability_enabled(plan_ctx: Any, capability: str) -> bool:
 ORG_ADMIN_SETTABLE_FLAGS: frozenset[str] = frozenset(flag.name for flag in _KNOWN_FLAGS if flag.org_admin_settable)
 
 
+# ---------------------------------------------------------------------------
+# FAR-3488: authoritative display and grouping metadata for the customer-facing
+# feature catalogue (the Admin Features page). Code-owned and keyed by flag
+# name, never read from the DB catalogue or inferred from the identifier by a
+# client — so the display text and grouping are the same on every install and a
+# DB row can neither drop nor spoof them.
+# ---------------------------------------------------------------------------
+
+#: The three Admin Features groupings. ``optional`` and ``core`` are the flags
+#: an organisation administrator may configure here; every other visible flag is
+#: ``not_configurable`` with an explicit reason.
+FEATURE_CATEGORY_OPTIONAL = "optional"
+FEATURE_CATEGORY_CORE = "core"
+FEATURE_CATEGORY_NOT_CONFIGURABLE = "not_configurable"
+FEATURE_CATEGORIES: tuple[str, ...] = (
+    FEATURE_CATEGORY_OPTIONAL,
+    FEATURE_CATEGORY_CORE,
+    FEATURE_CATEGORY_NOT_CONFIGURABLE,
+)
+
+#: Why a flag is not configurable on the Admin Features page. An
+#: enum key, not prose, so the UI maps each case to its own explanation.
+FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT = "team_entitlement"
+FEATURE_NOT_CONFIGURABLE_HARD_DISABLED = "hard_disabled"
+FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE = "controlled_elsewhere"
+FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY = "system_admin_only"
+FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE = "non_overridable"
+FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED = "unclassified"
+FEATURE_NOT_CONFIGURABLE_REASONS: tuple[str, ...] = (
+    FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT,
+    FEATURE_NOT_CONFIGURABLE_HARD_DISABLED,
+    FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE,
+    FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY,
+    FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE,
+    FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED,
+)
+
+#: Initial grouping of the organisation-configurable flags. The two
+#: sets together are exactly the ``org_admin_settable`` flags; any flag not in
+#: either is ``not_configurable``, which is what makes an unclassified flag fail
+#: closed rather than defaulting to safely configurable.
+OPTIONAL_FEATURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "api_key_grants",
+        "autonomy_gating",
+        "library_collection",
+        "system_maps",
+    }
+)
+CORE_FEATURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "dashboard_charts",
+        "analytics_page",
+        "user_scoped_mcp_keys",
+        "webhook_notification_log",
+    }
+)
+
+#: Flags whose organisation control lives on a dedicated, better-labelled
+#: surface rather than this page's per-feature org select.
+FEATURE_CONTROLLED_ELSEWHERE_FLAGS: frozenset[str] = frozenset({"mcp_human_linked_hitl_authority"})
+
+#: Authoritative human-facing feature names with true acronym casing. Explicit
+#: for every known flag so a client never derives the label from the identifier.
+FEATURE_DISPLAY_NAMES: dict[str, str] = {
+    "eval_system": "Eval system",
+    "webhook_trigger": "Webhook trigger",
+    "mcp_server": "MCP server",
+    "dashboard_charts": "Dashboard charts",
+    "web_vitals_analytics": "Web Vitals analytics",
+    "assistant": "Assistant",
+    "model_backend_management": "Model backend management",
+    "user_management": "User management",
+    "observability": "Observability",
+    "email_config": "Email configuration",
+    "environment_profiles": "Environment profiles",
+    "schema_version_history": "Schema version history",
+    "sso": "Single sign-on (SSO)",
+    "team_rbac": "Team RBAC",
+    "audit_viewer": "Audit viewer",
+    "admin_spend_limits": "Spend limits",
+    "admin_cost_controls": "Cost controls",
+    "scim": "SCIM provisioning",
+    "admin_cost_breakdown": "Cost breakdown",
+    "admin_run_retention": "Run retention",
+    "error_tracking": "Error tracking",
+    "error_forwarders": "Error forwarders",
+    "rate_limits": "Rate limits",
+    "runtime_config": "Runtime configuration",
+    "plugin_management": "Plugin management",
+    "analytics_page": "Analytics page",
+    "user_scoped_mcp_keys": "User-scoped MCP keys",
+    "api_key_grants": "API key grants",
+    "sso_unrestricted_provisioning": "SSO unrestricted provisioning",
+    "lifecycle_map_journeys": "Lifecycle Map journeys",
+    "system_maps": "System Maps",
+    "system_maps_read": "System Maps read model",
+    "webhook_notification_log": "Webhook notification log",
+    "library_collection": "Library collections",
+    "autonomy_gating": "Autonomy gating",
+    "mcp_human_linked_hitl_authority": "MCP human-linked HITL authority",
+}
+
+
+def feature_display_name(flag_name: str) -> str:
+    """The authoritative display name for ``flag_name``.
+
+    Every known flag has an explicit entry; an unknown (DB-catalogue-only)
+    name falls back to the raw identifier rather than an invented title-cased
+    label, so no acronym is ever mangled.
+    """
+    return FEATURE_DISPLAY_NAMES.get(flag_name, flag_name)
+
+
+def feature_category(flag_name: str) -> str:
+    """The Admin Features grouping for ``flag_name`` (fail-closed).
+
+    Only the explicitly classified optional/core sets are configurable
+    categories. Any other name — including an unknown or unclassified one —
+    returns ``not_configurable`` so a missing classification is never exposed
+    as safely configurable.
+    """
+    if flag_name in OPTIONAL_FEATURE_FLAGS:
+        return FEATURE_CATEGORY_OPTIONAL
+    if flag_name in CORE_FEATURE_FLAGS:
+        return FEATURE_CATEGORY_CORE
+    return FEATURE_CATEGORY_NOT_CONFIGURABLE
+
+
+def feature_non_configurable_reason(flag_name: str) -> str | None:
+    """Why ``flag_name`` is not configurable here, or ``None`` when it is.
+
+    ``None`` for the optional/core categories. For a ``not_configurable`` flag
+    the reason is derived from the established controls, in priority order:
+    hard-disabled, non-overridable, a dedicated control elsewhere, a Team
+    entitlement, otherwise system-administrator-only. An unknown name resolves
+    to ``unclassified`` (fail closed) — never to a configurable event.
+    """
+    if feature_category(flag_name) != FEATURE_CATEGORY_NOT_CONFIGURABLE:
+        return None
+    if flag_name in HARD_DISABLED_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_HARD_DISABLED
+    if flag_name in NON_ORG_OVERRIDABLE_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_NON_OVERRIDABLE
+    if flag_name in FEATURE_CONTROLLED_ELSEWHERE_FLAGS:
+        return FEATURE_NOT_CONFIGURABLE_CONTROLLED_ELSEWHERE
+    if entitlement_for_flag(flag_name) is not None:
+        return FEATURE_NOT_CONFIGURABLE_TEAM_ENTITLEMENT
+    if any(flag.name == flag_name for flag in _KNOWN_FLAGS):
+        return FEATURE_NOT_CONFIGURABLE_SYSTEM_ADMIN_ONLY
+    return FEATURE_NOT_CONFIGURABLE_UNCLASSIFIED
+
+
 class CommunityTier:
     """Default plan — community-tier features active without a license key.
     Backward-compatible class satisfying the PlanContext protocol.
@@ -822,6 +999,45 @@ def license_claims_org(data: LicenseData, org: Any) -> bool:
     if not claimed:
         return True
     return claimed == str(getattr(org, "id", ""))
+
+
+def has_valid_configured_license_key(settings: Any, org: Any | None) -> bool:
+    """Whether any CONFIGURED licence source holds a valid, applicable, active key.
+
+    The readout aggregate behind ``has_license_key``: it answers "is a valid
+    key configured" rather than "did the effective ladder resolve a licence"
+    (the ``is_valid`` field, which is ``resolve_effective_license(...) is not
+    None``). Each configured source is checked with the SAME guards the ladder
+    applies — a key is verified (never trusted on presence), a parked key whose
+    signed ``starts_at`` is still in the future does not count, and an
+    org-level key must claim this org (``license_claims_org``, FAR-2060) — so a
+    foreign-org or not-yet-active key cannot appear valid in one readout while
+    the plan gate rejects it.
+
+    The in-memory licence (``get_license()``) is the active slot only: a parked
+    successor is not returned by ``get_license`` until its start arrives, so it
+    is never counted early.
+    """
+    from farna.core.license import get_license
+
+    if get_license() is not None:
+        return True
+    if (
+        _verified_license_key(
+            getattr(settings, "license_key", "") or "",
+            "Failed to parse env-var license key",
+        )
+        is not None
+    ):
+        return True
+    if org is None:
+        return False
+    org_settings = getattr(org, "settings_json", None)
+    org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
+    if not org_key:
+        return False
+    data = _verified_license_key(str(org_key), "Failed to parse org-level license key")
+    return data is not None and license_claims_org(data, org)
 
 
 def resolve_effective_license(settings: Any, org: Any | None) -> LicenseData | None:

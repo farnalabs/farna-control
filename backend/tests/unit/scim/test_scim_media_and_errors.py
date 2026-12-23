@@ -196,6 +196,7 @@ class TestRouteFailures:
     def test_duplicate_user_is_409_uniqueness(self, scim_client: Callable[..., TestClient]) -> None:
         membership = MagicMock()
         membership.deactivated_at = None
+        membership.scim_deleted_at = None
         with (
             patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=make_user())),
             patch("farna.api.routes.scim.get_membership_by_account_and_org", new=AsyncMock(return_value=membership)),

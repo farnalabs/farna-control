@@ -24,8 +24,8 @@ import logging
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from farna.core.crypto import public_key_pem_from_private as _public_key_pem_from_private
 from farna.core.crypto import sign as _ed25519_sign
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.settings import get_settings
@@ -79,17 +79,10 @@ def resolve_signing_key_pem(private_key_pem: str | None = None) -> str:
 
 def public_key_pem_from_private(private_key_pem: str) -> str:
     """Derive the PEM-encoded public key from a PEM Ed25519 private key."""
-    key = serialization.load_pem_private_key(private_key_pem.encode(), password=None)
-    if not isinstance(key, Ed25519PrivateKey):
-        raise EvidenceSigningError("the evidence signing key is not an Ed25519 private key")
-    return (
-        key.public_key()
-        .public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        .decode()
-    )
+    try:
+        return _public_key_pem_from_private(private_key_pem)
+    except (TypeError, ValueError) as exc:
+        raise EvidenceSigningError("the evidence signing key is not an Ed25519 private key") from exc
 
 
 def key_fingerprint(public_key_pem: str) -> str:

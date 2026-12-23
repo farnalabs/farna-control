@@ -193,6 +193,8 @@
               <Checkbox
                 v-model="form.enabled"
                 :label="$t('views.AdminUpdateCheckView.enable_label')"
+                wrapper-class="flex items-center gap-2 text-sm cursor-pointer"
+                control-class="h-4 w-4 rounded border-input"
                 data-testid="update-check-enabled-toggle"
               />
             </div>

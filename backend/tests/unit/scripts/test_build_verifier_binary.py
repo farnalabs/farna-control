@@ -47,7 +47,7 @@ CHECKSUM_SCRIPT = REPO_ROOT / "scripts" / "verify_release_checksums.sh"
 EXPECTED_TARGETS = [
     ("ubuntu-24.04", "linux", "x86_64"),
     ("ubuntu-24.04-arm", "linux", "arm64"),
-    ("macos-14", "macos", "arm64"),
+    ("macos-15", "macos", "arm64"),
     ("macos-15-intel", "macos", "x64"),
     ("windows-latest", "windows", "x64"),
 ]
@@ -1490,13 +1490,20 @@ def _setup_pypi_workspace(
     helper_stdout: str,
     helper_exit: int,
 ) -> tuple[Path, Path]:
-    """A temp packaging/farna-verifier dist plus ../../scripts/pypi_publication_state.py stub."""
+    """A temp packaging/farna-verifier dist plus the state-helper stubs.
+
+    The pre-publish state step runs the helper from the workflow-commit
+    checkout at ../../.workflow-tools/scripts/pypi_publication_state.py; the
+    post-publish verification still runs the tag's shipped copy at
+    ../../scripts/pypi_publication_state.py. Both stubs print the same result.
+    """
     verifier_dir = tmp_path / "packaging" / "farna-verifier"
     dist = verifier_dir / "dist"
     dist.mkdir(parents=True, exist_ok=True)
     for name, payload in local_files.items():
         (dist / name).write_bytes(payload)
     _write_state_stub(tmp_path / "scripts", stdout=helper_stdout, exit_code=helper_exit)
+    _write_state_stub(tmp_path / ".workflow-tools" / "scripts", stdout=helper_stdout, exit_code=helper_exit)
     return verifier_dir, tmp_path / "github-output.txt"
 
 
@@ -1848,7 +1855,10 @@ def test_the_verifier_pypi_job_matches_the_product_pypi_publish_job() -> None:
 
     verifier_state = _pypi_state_step()
     product_state = next(step for step in product_job["steps"] if step.get("name") == "Check whether this version is already published on PyPI")
-    assert "../../scripts/pypi_publication_state.py" in verifier_state["run"]
+    # FAR-3548: the verifier release runs the helper from the workflow-commit
+    # checkout, never from the verified tag's scripts.
+    assert "../../.workflow-tools/scripts/pypi_publication_state.py" in verifier_state["run"]
+    assert "../../scripts/pypi_publication_state.py" not in verifier_state["run"]
     assert "../scripts/pypi_publication_state.py" in product_state["run"]
     for script in (verifier_state["run"], product_state["run"]):
         assert "--attempts 6" in script

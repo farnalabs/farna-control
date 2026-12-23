@@ -390,7 +390,7 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     """
     from farna.composition_root.selection import select_execution_environment_provider
     from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
+    from farna.settings import effective_local_concurrency, get_settings
 
     settings = get_settings()
     # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
@@ -398,6 +398,7 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
         "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
         int(getattr(settings, "max_local_concurrency", 2) or 2),
     )
+    concurrency = effective_local_concurrency(concurrency)
     try:
         hub = build_hub(max_local_concurrency=concurrency)
     except ProviderNotConfiguredError as exc:
@@ -1398,7 +1399,7 @@ async def _resolve_sandbox_envs_with_script_setup(
     host-side on the egress broker; ``_build_sandbox_envs`` places only the
     per-run broker token and audience in the container environment.
     """
-    from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
+    from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
     from farna.core.pipeline_engine.node_runner import (
         ScriptBudgetKilledError,
         _build_sandbox_envs,
@@ -1447,6 +1448,13 @@ async def _resolve_sandbox_envs_with_script_setup(
     allowed_tools = node_scope.get("allowed_tools")
     if allowed_tools:
         env_vars_extra["FARNA_CONTROL_ALLOWED_TOOLS"] = ",".join(str(t) for t in allowed_tools)
+    # KEYS-04: a revoked run credential (or a revoked owner state / grant
+    # state) denies a new broker token BEFORE any token is issued.
+    await assert_run_broker_token_mintable(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+    )
     sandbox_envs = _build_sandbox_envs(
         run_id=run_id,
         pipeline_id=pipeline_id,
@@ -2066,6 +2074,17 @@ async def run_bundled_runner_node(
         )
         if gate_result is not None:
             return gate_result
+
+        # FLOOR-01: enforce the control-plane policy decision recorded at run
+        # mint against the read-only baked policy bundle BEFORE any workspace
+        # or job starts. Absence or disagreement fails closed.
+        from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
+
+        await enforce_runner_dispatch_policy(
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+        )
 
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})

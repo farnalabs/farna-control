@@ -250,9 +250,9 @@ def test_acl_unrestricted_semantics_survive_the_type_check():
 # ---------------------------------------------------------------------------
 
 #: One call per ``_TracedConnector`` method with the args it needs. Its keys are
-#: the same seven methods as ``ACL_OPERATION_BY_CONNECTOR_METHOD``; the
-#: parametrised test below drives each and asserts the ACL gate used exactly the
-#: table's operation.
+#: the same methods as ``ACL_OPERATION_BY_CONNECTOR_METHOD``; the parametrised
+#: test below drives each and asserts the ACL gate used exactly the table's
+#: operation.
 _TRACED_METHOD_CALLS: dict[str, tuple] = {
     "health_check": (),
     "query": (ConnectorQuery(resource="r"),),
@@ -261,6 +261,13 @@ _TRACED_METHOD_CALLS: dict[str, tuple] = {
     "get_run_status": ("run",),
     "get_run_logs": ("run",),
     "list_runs": (),
+    "resolve": ("issue",),
+    "get_ticket": ("issue",),
+    "list_tickets": (),
+    "update_status": ("issue", "Done"),
+    "comment": ("issue", "body"),
+    "create_branch": ("owner/repo", "feature/test"),
+    "get_repository": ("owner/repo",),
 }
 
 

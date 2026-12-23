@@ -62,6 +62,66 @@
       />
     </div>
 
+    <section class="space-y-2" aria-labelledby="first-run-wizard-repository-heading" data-testid="first-run-wizard-repository-probe">
+      <h3 id="first-run-wizard-repository-heading" class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.repository_heading') }}</h3>
+      <p class="text-xs text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.repository_hint') }}</p>
+      <label for="first-run-wizard-repository-path" class="block text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.repository_path_label') }}</label>
+      <div class="flex flex-wrap items-center gap-2">
+        <Input
+          id="first-run-wizard-repository-path"
+          v-model="repositoryPath"
+          type="text"
+          class="min-w-0 flex-1"
+          :disabled="probeLoading"
+          :placeholder="$t('components.onboarding.FirstRunWizard.repository_path_placeholder')"
+          :aria-label="$t('components.onboarding.FirstRunWizard.repository_path_label')"
+          data-testid="first-run-wizard-repository-path"
+        />
+        <Button
+          type="button"
+          variant="secondary"
+          :disabled="probeLoading || !repositoryPath.trim()"
+          :loading="probeLoading"
+          data-testid="first-run-wizard-repository-check"
+          @click="checkRepository"
+        >
+          {{ probeLoading ? $t('components.onboarding.FirstRunWizard.repository_checking') : $t('components.onboarding.FirstRunWizard.repository_check') }}
+        </Button>
+      </div>
+      <ErrorAlert
+        v-if="probeError"
+        :message="probeError"
+        :on-retry="checkRepository"
+        compact
+        data-testid="first-run-wizard-repository-error"
+      />
+      <Notice
+        v-if="probeResult && probeResult.outcome === 'decline'"
+        variant="warning"
+        :icon="false"
+        live="assertive"
+        class="space-y-1"
+        data-testid="first-run-wizard-repository-decline"
+      >
+        <p class="text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.repository_declined_title') }}</p>
+        <p class="text-sm" data-testid="first-run-wizard-repository-decline-reason">{{ probeResult.reason }}</p>
+        <p class="text-xs">{{ $t('components.onboarding.FirstRunWizard.repository_declined_stop') }}</p>
+      </Notice>
+      <div v-else-if="probeResult && probeResult.outcome === 'pass'" class="space-y-1" data-testid="first-run-wizard-repository-pass">
+        <p class="text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.repository_passed_title', { stack: probeResult.stack_name ?? probeResult.stack_id }) }}</p>
+        <p class="text-xs text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.repository_commands_label') }}</p>
+        <ul class="space-y-1" data-testid="first-run-wizard-repository-commands">
+          <li v-for="item in probeResult.commands" :key="item.role" class="text-sm">
+            <span class="font-medium">{{ commandRoleLabel(item.role) }}</span>:
+            <code class="font-mono text-xs">{{ item.command }}</code>
+            <span class="ml-2 text-xs text-muted-foreground">{{ provenanceLabel(item.provenance.provenance_class) }}</span>
+            <span v-if="item.provenance.method" class="ml-2 text-xs text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.repository_provenance_method', { method: item.provenance.method }) }}</span>
+            <span v-if="item.evidence.length" class="ml-2 text-xs text-muted-foreground">{{ $t('components.onboarding.FirstRunWizard.repository_provenance_evidence', { evidence: evidenceSummary(item.evidence) }) }}</span>
+          </li>
+        </ul>
+      </div>
+    </section>
+
     <p v-if="dismissError" class="text-sm text-destructive" data-testid="first-run-wizard-dismiss-error">{{ dismissError }}</p>
 
     <div class="flex flex-wrap items-center gap-3">
@@ -84,8 +144,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { components } from '@/lib/api/client'
+import { api, type components } from '@/lib/api/client'
+import { formatApiError } from '@/lib/api/formatError'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
+import ErrorAlert from '../shared/ErrorAlert.vue'
+import Notice from '../shared/Notice.vue'
+import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
 import { useModelBackendForm, type ProviderOption } from '../../composables/useModelBackendForm'
@@ -193,13 +257,75 @@ const runnerFact = computed(() => {
   })
 })
 
+const repositoryPath = ref('')
+const probeLoading = ref(false)
+const probeError = ref<string | null>(null)
+const probeResult = ref<components['schemas']['RepositoryProbeResult'] | null>(null)
+const probeDeclined = computed(() => probeResult.value?.outcome === 'decline')
+const REPOSITORY_PROBE_STACK_ID = 'python-uv-pytest'
+
+watch(repositoryPath, () => {
+  probeResult.value = null
+  probeError.value = null
+})
+
 const canRun = computed(() => {
   if (saving.value || props.dismissing) return false
+  if (probeLoading.value || probeDeclined.value) return false
   if (!spec.value.trim()) return false
   return configured.value || canSubmitCreate.value
 })
 
+const COMMAND_ROLE_KEYS: Record<components['schemas']['CommandRole'], string> = {
+  toolchain: 'components.onboarding.FirstRunWizard.repository_command_toolchain',
+  test: 'components.onboarding.FirstRunWizard.repository_command_test',
+  lint: 'components.onboarding.FirstRunWizard.repository_command_lint',
+}
+
+function commandRoleLabel(role: components['schemas']['CommandRole']): string {
+  return t(COMMAND_ROLE_KEYS[role])
+}
+
+function provenanceLabel(value: string): string {
+  return t(`components.onboarding.FirstRunWizard.repository_provenance_${value}`)
+}
+
+function evidenceSummary(evidence: Array<{ value?: unknown }>): string {
+  return evidence.map(record => String(record.value)).join('; ')
+}
+
+async function checkRepository(): Promise<components['schemas']['RepositoryProbeResult'] | null> {
+  const path = repositoryPath.value.trim()
+  probeLoading.value = true
+  probeError.value = null
+  probeResult.value = null
+  try {
+    const res = await api.POST('/api/v1/onboarding/repository-probe', {
+      body: { stack_id: REPOSITORY_PROBE_STACK_ID, repository_path: path },
+    })
+    if (res?.error) {
+      probeError.value = formatApiError(res.error)
+      return null
+    }
+    if (!res?.data) {
+      probeError.value = t('components.onboarding.FirstRunWizard.repository_error')
+      return null
+    }
+    probeResult.value = res.data
+    return res.data
+  } catch (e: unknown) {
+    probeError.value = formatApiError(e)
+    return null
+  } finally {
+    probeLoading.value = false
+  }
+}
+
 async function handleRun(): Promise<void> {
+  if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
+    const result = await checkRepository()
+    if (result?.outcome !== 'pass') return
+  }
   if (configured.value) {
     // An already-configured org may have several backends; the wizard has not
     // observed which one the materialised pipeline will resolve, so do not

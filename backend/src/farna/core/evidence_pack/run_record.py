@@ -32,6 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.run_field_provenance import serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 
 __all__ = [
@@ -99,7 +100,11 @@ def _json_or_none(value: Any) -> Mapping[str, Any] | list[Any] | None:
     return None
 
 
-def build_run_record(run: Any) -> dict[str, Any]:
+def build_run_record(
+    run: Any,
+    *,
+    binding_snapshot: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
     The fields are the run's identity, outcome, timing, cost, error and — the
@@ -110,8 +115,14 @@ def build_run_record(run: Any) -> dict[str, Any]:
     serializer (FAR-1565 / ADR-042), never hand-written. Raw node
     outputs/telemetry are deliberately excluded: they are large, potentially
     sensitive, and already represented in the run's audit events.
+
+    ``binding_snapshot`` is the historical read projection rendered from the
+    immutable ``run_binding_snapshots`` rows (SNAP-02) — never a live adapter,
+    binding or configuration row — including its snapshot-level identity and
+    per-field provenance (SNAP-05). It is included only when the run has a
+    minted snapshot; a legacy run with none keeps the historical record shape.
     """
-    return {
+    record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
         "run_id": _id_or_none(getattr(run, "id", None)),
         "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
@@ -120,6 +131,9 @@ def build_run_record(run: Any) -> dict[str, Any]:
         "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
         "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),
         **run_provenance_fields(run),
+        # FAR-3410 / PROV-04: the same per-field provenance table the API run
+        # detail carries, so the signed record preserves class and qualifier.
+        "field_provenance": serialize_run_field_provenance(run),
         "status": _str_or_none(getattr(run, "status", None)),
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
@@ -132,13 +146,21 @@ def build_run_record(run: Any) -> dict[str, Any]:
         "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
         "run_classification": _json_or_none(getattr(run, "run_classification", None)),
     }
+    rendered_snapshot = _json_or_none(binding_snapshot)
+    if rendered_snapshot is not None:
+        record["binding_snapshot"] = rendered_snapshot
+    return record
 
 
-def encode_run_record(run: Any) -> bytes:
+def encode_run_record(
+    run: Any,
+    *,
+    binding_snapshot: Mapping[str, Any] | None = None,
+) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
     Canonical JSON (sorted keys, compact separators, UTF-8) makes the file
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run))
+    return canonical_json_bytes(build_run_record(run, binding_snapshot=binding_snapshot))

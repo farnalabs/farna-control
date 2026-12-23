@@ -116,6 +116,15 @@ clients.
       `get_current_tenant_user`, `backend/src/farna/api/routes/auth.py`
       `_advance_refresh_sequence`, `backend/src/farna/db/crud/org_membership.py`)
       <!-- behaviour: auth-14 | tests: backend/tests/bdd/features/personas/marcus-ciso.feature, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_inactive_account_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_missing_membership_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_ws_token_removed_member_denied -->
+- [x] Key rotation and revocation take effect immediately without altering
+      historical snapshots: rotating the default org key revokes the previous
+      key in the same transaction that mints its replacement (the old key is
+      rejected at once), and the token-mint gate denies a security-revoked key,
+      a revoked owner state or a revoked grant before any broker token or run
+      credential is issued (while the run-teardown seal's revocation still
+      allows a recovered run to rotate); a rotated or revoked key leaves every
+      historical run binding snapshot untouched
+      <!-- behaviour: auth-16 | tests: backend/tests/unit/auth/test_api_key.py::test_rotate_api_key_revokes_previous_named_key_and_mints_replacement, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_key, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_owner_state, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_when_any_linked_key_is_revoked, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_allows_rotation_after_teardown_revocation, backend/tests/unit/auth/test_api_key.py::test_async_run_token_mint_denial_fails_closed_on_read_error, backend/tests/integration/test_key_lifecycle_snapshot.py::test_key_rotation_revokes_previous_key_immediately, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_teardown_revoked_run_key_allows_recovery_rotation -->
 
 ## Token-claim contract (FAR-3097)
 
@@ -134,6 +143,7 @@ they control and asserts the system admin's email
 (`backend/src/farna/auth/sso.py` `_upsert_sso_identity`).
 
 ## QA History
+- 2026-12-22: **KEYS-04 key lifecycle**: added immediate key rotation (`rotate_api_key`, wired into the default org key regeneration so the previous key is revoked in the same transaction that mints the replacement), the `revocation_reason` column (migration `0390_org_api_keys_revocation_reason`) that separates security revocations from the run-teardown seal, and the key token-mint gate that denies a security-revoked key, a revoked owner state or a revoked grant before any broker token or run credential is issued — without touching any historical run binding snapshot. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs. Added unit and real-Postgres integration proofs, including the denied token-minting negative case and teardown-recovery rotation.
 - 2026-12-10: **FAR-3097 token-mint sweep** - documented the access/refresh
   `is_system_admin` contract; password change and SSO now mint from the live
   account row, and refresh tokens carry no privilege. Added the SSO

@@ -36,8 +36,8 @@
 > - `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (D17; the FAR-1914
 >   `session.get(Run, with_for_update=True)` locked re-read at `7021`, same
 >   reconcile transaction bound).
-> - `core/eval/finding_resolver.py::apply_mute_policy` (D18; the
->   `.with_for_update()` call at `244`, serializing concurrent mute-policy
+> - `core/checks/finding_resolver.py::apply_mute_policy` (D18; the
+>   `.with_for_update()` call at `299`, serializing concurrent mute-policy
 >   evaluations in the caller-owned transaction, FAR-2028).
 >
 > **FAR-1823 (this branch) removed D4's org-row lock** (`export_org_data`): the
@@ -246,7 +246,7 @@ unrelated writer or is held across non-lock work.
 | D15 | `core/cron_helpers.py:5849` | `_fail_node_deadline_run` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (`cron_helpers.py:9305`, FAR-1601) | FAR-1999 node-deadline reaper: locks the run row, re-checks every premise on the locked row, then terminal-fails it. Background reconciliation only (no request path). | no – single-run fence. |
 | D16 | `core/cron_helpers.py:6009` | `_write_terminal_triage_marker` | FOR UPDATE | own savepoint inside the caller's sweep txn, **bounded** by `_TERMINAL_TRIAGE_PERSIST_TIMEOUT` (`asyncio.wait_for`) and the reconcile org transaction's bound (`cron_helpers.py:9305`) | FAR-704-family terminal-triage marker: locked read-merge-write of the run's triage marker so the delete-absent half never drops a concurrent writer's key (same contract as `node_runner._write_raw_output_marker`). Best-effort observability only. | no – single-run marker fence. |
 | D17 | `core/cron_helpers.py:7021` | `_terminalize_aged_nodeless_zombies` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (same bound at `cron_helpers.py:9305`) | FAR-1329/FAR-1914 age-bound nodeless router: locks the run row so the premise re-check (`_locked_row_disproves_nodeless_premise`) and the terminal write share ONE lock; defers (fails closed) when the locked row is unreadable. Background reconciliation only. | no – single-run fence. |
-| D18 | `core/eval/finding_resolver.py:244` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Eval definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is an eval/guardrail background and API service path; the caller owns the transaction. | no. |
+| D18 | `core/checks/finding_resolver.py:299` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Check definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is a check/guardrail background and API service path; the caller owns the transaction. | no. |
 
 > **D9 is retired (FAR-1833).** The org spend-ceiling gate
 > (`core/cost_controller/finalize.py::_apply_spend_ceiling_gate`) no longer takes
@@ -288,7 +288,7 @@ with D7 retired by FAR-1822, C1/C2/C3/D14 removed by FAR-1832, D9 retired by
 FAR-1833, **D4's row lock removed by FAR-1823**, and the four post-cutover sites added by other work (A19
 `_replace_pipeline_graph_txn`, D15 `_fail_node_deadline_run`, D16
 `_write_terminal_triage_marker`, D17 `_terminalize_aged_nodeless_zombies`, and D18
-`core/eval/finding_resolver.py::apply_mute_policy` (FAR-2028).
+`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028).
 FAR-1825 re-ran §1's commands against the branch tip and reads the same **63**
 SQLAlchemy sites (59 `.with_for_update(` + 4 `with_for_update=`), so the inventory
 and the measurement agree when D4's removed lock and D18's new lock are accounted for; see §9 and §10.
@@ -552,7 +552,7 @@ shipped behavior. The corrections:
     §3/§5/§7 carry the post-change shape; removed row IDs are left as gaps so cross-references
     stay stable.
 *Post-cutover re-derivation (FAR-1825):* five more sites landed by other work after
-     that cutover (A19, D15–D17 in `cron_helpers`, and D18 in `core/eval/finding_resolver.py`), so the branch tip now
+     that cutover (A19, D15–D17 in `cron_helpers`, and D18 in `core/checks/finding_resolver.py`), so the branch tip now
      measures **59** `.with_for_update(` sites, **63** SQLAlchemy call sites, **65** total
      row-lock sites – see the re-derivation block in §1 and the FAR-1825 section below.
 
@@ -618,7 +618,7 @@ at `cron_helpers.py:9305`, FAR-1601); **D16**
 `6009`, a best-effort marker write inside the reconcile sweep's bounded transaction);
 and **D17** `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (the FAR-1914
 locked re-read at `7021`, same reconcile transaction bound); and **D18**
-`core/eval/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C remains exactly
+`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C remains exactly
 **20** sites.
 
 **Post-FAR-1823 (D4 excluded):** the `.with_for_update(` count is 58, SQLAlchemy

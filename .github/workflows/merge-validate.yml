@@ -1,7 +1,6 @@
-name: "Merge train: validate"
+name: "Validation: validate composed branch"
 
-# Reusable FULL validation of a combined branch for the merge train
-# (merge-queue.yml's `validate` job).
+# Reusable FULL validation of a combined branch for the batch merge pipeline.
 #
 # Why this is a separate reusable workflow, not a step
 # ----------------------------------------------------
@@ -45,8 +44,8 @@ name: "Merge train: validate"
 #                     train, before anything merges (FAR-1850/FAR-2017/FAR-2461).
 #                     Do not let them go unrun again.
 #   frontend-unit-parity
-#                     the FAR-1947 guard: reruns the merge queue's EXACT
-#                     `pnpm run test:unit` (4 workers) at train time, so the
+#                     the FAR-1947 guard: reruns the EXACT PR-tier
+#                     `pnpm run test:unit` (4 workers) at validation time, so the
 #                     non-train queue path's ordering-sensitive worker count is
 #                     validated on the composed branch too.
 #   runner-ci-harness ci.yml's runner-ci-harness job (FAR-773): boots the
@@ -60,9 +59,16 @@ name: "Merge train: validate"
 #                     (backend coverage.xml) and `frontend` (frontend-coverage
 #                     lcov produced by `frontend-coverage-merge`); a missing
 #                     frontend artifact now fails this job fast and loudly (FAR-2949).
+#                     SonarCloud FREE organisations reject non-main branch
+#                     analysis: a main ref pins branch 'main'; a non-main ref
+#                     with pr_number (a draft validation PR) runs explicit
+#                     pull-request analysis; a non-main ref without pr_number
+#                     keeps plain branch analysis (which may fail on FREE - it
+#                     is never silently skipped and the quality gate still applies).
 #   sonar-new-issues  PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
-#                     count gate for a MANUAL dispatch that passes a PR number;
-#                     the train passes none, so it reports a notice. The PR tier
+#                     count gate for a validation run that passes a PR number
+#                     (a draft validation PR); the train passes none, so it
+#                     reports a notice. The PR tier
 #                     now runs the attributable version of this gate on the PR
 #                     itself (ci.yml `sonarcloud`, FAR-2949) - see the job note.
 #   coverage          ci.yml backend-coverage thresholds + coverage-gate
@@ -92,23 +98,25 @@ on:
     inputs:
       ref:
         description: >-
-          Ref every job checks out. The merge train passes the train branch it
-          built from main plus the batch's admitted PRs.
+          Ref every job checks out. The batch merge pipeline passes the combined
+          branch it built from main plus the batch's admitted PRs.
         required: true
         type: string
       base_ref:
         description: >-
-          The branch the train was built from and the comparison base for the
+          The branch the combined candidate was built from and the comparison base for the
           FAR-2699 ratchet guard and the changed-lines coverage gate.
         required: false
         type: string
         default: main
       pr_number:
         description: >-
-          Optional PR number. When set, the PR-scoped Sonar new-issues gate runs.
-          The train validates a branch (no PR analysis), so it leaves this empty
-          and that gate reports a clear notice instead; the SonarCloud quality
-          gate on the scan still applies.
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs. A composed-branch validation leaves this empty, so the scan
+          uses branch analysis and that gate reports a clear notice instead; the
+          SonarCloud quality gate on the scan still applies.
         required: false
         type: string
         default: ""
@@ -116,18 +124,10 @@ on:
         description: >-
           true (default) runs every gate. false skips the whole-repo suites that
           dominate wall-clock (integration, bdd, sonar, sonar-new-issues) and
-          keeps the fast gates. The train always runs full.
+          keeps the fast gates. A composed-branch validation always runs full.
         required: false
         type: boolean
         default: true
-      test_selection:
-        description: >-
-          Optional newline/comma-separated repo-relative test files. When set,
-          ONLY the bounded targeted preflight job runs for those files and every
-          full-validation job is skipped. Empty (default) runs the full suite.
-        required: false
-        type: string
-        default: ""
     secrets:
       SECRET_KEY:
         required: false
@@ -145,25 +145,6 @@ on:
           succeed (skipped excluded). Empty when validation passed. The caller
           names the failing job(s) on the PR.
         value: ${{ jobs.summary.outputs.failed_jobs }}
-      preflight_outcome:
-        description: >-
-          Targeted preflight outcome (passed, failed or inconclusive) when
-          test_selection was set; empty when the full suite ran.
-        value: ${{ jobs.preflight.outputs.outcome }}
-      preflight_reliable:
-        description: Whether the targeted preflight evidence is complete and trustworthy.
-        value: ${{ jobs.preflight.outputs.reliable }}
-      preflight_fast_fail:
-        description: >-
-          True ONLY when a reliable targeted preflight reproduced failing tests
-          (the caller may skip the full suite). False for passed/inconclusive.
-        value: ${{ jobs.preflight.outputs.fast_fail }}
-      preflight_failing_files:
-        description: Comma-separated repo-relative failing test files from the targeted preflight.
-        value: ${{ jobs.preflight.outputs.failing_files }}
-      preflight_reason:
-        description: Human-readable targeted preflight decision reason.
-        value: ${{ jobs.preflight.outputs.reason }}
   workflow_dispatch:
     inputs:
       ref:
@@ -176,7 +157,11 @@ on:
         type: string
         default: main
       pr_number:
-        description: Optional PR number for the PR-scoped Sonar new-issues gate.
+        description: >-
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs.
         required: false
         type: string
         default: ""
@@ -185,13 +170,6 @@ on:
         required: false
         type: boolean
         default: true
-      test_selection:
-        description: >-
-          Optional newline/comma-separated repo-relative test files. When set,
-          ONLY the bounded targeted preflight job runs for those files.
-        required: false
-        type: string
-        default: ""
 
 env:
   # Fixed, non-production test fallbacks (same shape as ci.yml / bdd.yml): a
@@ -218,7 +196,6 @@ jobs:
     # when history is empty (each suite then records fallback: true and shards use
     # the deterministic round-robin partition).
     name: "Validation: train shard timing plan"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
     permissions:
@@ -251,9 +228,9 @@ jobs:
             if [ "$remaining" -lt "$cap" ]; then echo "$remaining"; else echo "$cap"; fi
           }
           # Bounded, read-only history: at most five recent SUCCESSFUL runs on
-          # main from the workflows that persist train-evidence-* artifacts.
+          # main from this workflow, which persists train-evidence-* artifacts.
           # Only validated JSON is parsed later; nothing from history is executed.
-          for WORKFLOW in merge-queue.yml merge-validate.yml; do
+          for WORKFLOW in merge-validate.yml; do
             if ! LIST_TIMEOUT=$(remaining_timeout 30); then
               echo "::warning::Shard timing history budget exhausted before listing ${WORKFLOW}; continuing with the collected subset."
               : > "${RUNS_FILE}.${WORKFLOW}"
@@ -336,7 +313,6 @@ jobs:
     # --cov-fail-under=0: NO threshold here. The whole-suite + per-module floors
     # fire once, in the `coverage` job, against the report these shards upload.
     name: "Validation: backend unit (shard ${{ matrix.shard }}/6)"
-    if: ${{ inputs.test_selection == '' }}
     needs: train-shard-plan
     runs-on: ubicloud-standard-2
     timeout-minutes: 40
@@ -363,9 +339,9 @@ jobs:
       # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
       # release-checksum verifier and skips with an explicit reason when minisign
       # is absent (so a train using main's workflow copy cannot deadlock). Install
-      # the pinned binary so the merge train proves it too.
+      # the pinned binary so the composed-branch validation proves it too.
       #
-      # A local action is safe HERE because the checkout above is the merge-train
+      # A local action is safe HERE because the checkout above is the candidate
       # branch, i.e. the current commit: only a job that checks out a HISTORICAL
       # tag (a resumable RC, a re-promoted GA, a repaired release) needs the
       # inlined block, since it cannot resolve a local action from that tag's tree.
@@ -504,7 +480,6 @@ jobs:
     # connector contracts, and the two self-contained BDD module sets.
     # fetch-depth: 0 is required by the ratchet guard (it reads a base revision).
     name: "Validation: backend non-unit suites"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
     permissions:
@@ -553,9 +528,9 @@ jobs:
       - name: Run repaired step-rot BDD modules
         shell: bash
         run: |
-          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_eval.py \
-            tests/bdd/steps/test_eval_block_steps.py tests/bdd/steps/test_hitl.py \
-            tests/bdd/steps/test_eval_scorer_gates.py \
+          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_check.py \
+            tests/bdd/steps/test_check_block_steps.py tests/bdd/steps/test_hitl.py \
+            tests/bdd/steps/test_check_scorer_gates.py \
             -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             --junitxml="${RUNNER_TEMP}/junit/nonunit-bdd-modules.xml"
       - name: Collect sanitized non-unit test evidence
@@ -587,7 +562,7 @@ jobs:
     # keep a shard of their own (their container boots are far slower).
     name: "Validation: integration shard ${{ matrix.shard }}/4"
     needs: train-shard-plan
-    if: ${{ inputs.full && inputs.test_selection == '' }}
+    if: ${{ inputs.full }}
     strategy:
       fail-fast: false
       matrix:
@@ -777,7 +752,6 @@ jobs:
     # cleanup is not cosmetic - the runner disk is the binding constraint and a
     # full disk kills the shared Postgres container mid-run.
     name: "Validation: tier1b testcontainers (light)"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
     permissions:
@@ -850,9 +824,8 @@ jobs:
     # deliberately run with `--coverage.thresholds.*=0` because per-test-file
     # thresholds are meaningless on half the suite; only the merge enforces
     # them. Lint/type-check/build stay unconditional (the fast PR tier is
-    # deliberately slimmed; the merge train owns them).
+    # deliberately slimmed; the composed-branch validation owns them).
     name: "Validation: frontend unit (shard ${{ matrix.shard }}/2)"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     strategy:
@@ -927,7 +900,6 @@ jobs:
     # FAR-637 E2E route-coverage gate (which a frontend route change can break
     # and nothing else in CI runs).
     name: "Validation: frontend checks and build"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
     permissions:
@@ -993,7 +965,6 @@ jobs:
     # thresholds all match the unsharded run. The artifact is named
     # `frontend-coverage` exactly as before.
     name: "Validation: frontend coverage merge"
-    if: ${{ inputs.test_selection == '' }}
     needs: [frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 15
@@ -1045,7 +1016,6 @@ jobs:
     # job, like `frontend-unit-parity`, keeps the train's cost the slowest job,
     # not the sum.
     name: "Validation: frontend e2e slices"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     # The slices each boot a fresh Vite dev server and a 2-vCPU runner runs the
     # canvas snapshot comparison slowly; keep headroom above the ~12-15 min they
@@ -1156,27 +1126,23 @@ jobs:
 
   frontend-unit-parity:
     # FAR-1947: the `frontend` job runs the unit suite with `--maxWorkers=2` (a
-    # deliberate 2-vCPU cap), but a merge-queue pass with light validation off
-    # (and the flag-off non-train `queue` path) runs `pnpm run test:unit`, which
-    # is `vitest run src --pool=threads --maxWorkers=4`, against the MERGED
-    # state. Worker count changes file -> worker assignment, so an order-
-    # dependent spec can pass at 2 workers and fail at 4. On 2026-10-17 exactly
-    # that happened (main-bootstrap.spec.ts, since made order-independent by
-    # FAR-1943): the queue's frontend step failed, main CI stayed green, PR CI
-    # reported "Frontend and WCAG" green, and NOTHING merged for ~2.5 h.
+    # deliberate 2-vCPU cap), but the PR tier runs `pnpm run test:unit`, which
+    # is `vitest run src --pool=threads --maxWorkers=4`. Worker count changes
+    # file -> worker assignment, so an order-dependent spec can pass at 2
+    # workers and fail at 4. On 2026-10-17 exactly that happened
+    # (main-bootstrap.spec.ts, since made order-independent by FAR-1943): the
+    # composed-branch frontend step failed, main CI stayed green, PR CI reported
+    # "Frontend and WCAG" green, and NOTHING merged for ~2.5 h.
     #
     # Before the fast-tier split ci.yml ran this parity job per PR. It now runs
-    # HERE, once per train, so the composed branch is validated with the queue's
-    # EXACT invocation before it merges. It is a SEPARATE parallel job (not a
-    # second step in `frontend`) so the train's cost stays the slowest job, not
-    # the sum. On the flag-off non-train path the `queue` job still runs the
-    # exact 4-worker command at merge time, so this guard only moves the signal
-    # earlier - it does not remove the guard from that path.
+    # HERE, once per composed-branch validation, so the composed branch is
+    # validated with the PR tier's EXACT invocation before it merges. It is a
+    # SEPARATE parallel job (not a second step in `frontend`) so the validation's
+    # cost stays the slowest job, not the sum.
     #
     # Do NOT add flags (--coverage, a worker-count override): that would diverge
-    # from what the queue runs and defeat the point of this job.
+    # from what the PR tier runs and defeat the point of this job.
     name: "Validation: frontend unit parity (4 workers)"
-    if: ${{ inputs.test_selection == '' }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     permissions:
@@ -1198,7 +1164,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Run unit tests (exact merge-queue invocation)
+      - name: Run unit tests (exact PR-tier invocation)
         run: |
           mkdir -p "${RUNNER_TEMP}/junit"
           pnpm run test:unit -- --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend-unit-parity.json"
@@ -1230,7 +1196,6 @@ jobs:
     # `base_ref`, so it boots the rig only when the Bundled Runner surface
     # changed (FAR-528: it fails OPEN, loudly, if the filter cannot decide).
     name: "Validation: Bundled Runner harness (compose + socket-proxy + dind)"
-    if: ${{ inputs.test_selection == '' }}
     uses: ./.github/workflows/runner-ci-harness.yml
     with:
       ref: ${{ inputs.ref }}
@@ -1248,7 +1213,7 @@ jobs:
     # an unrelated train pays nothing. It uses the SAME dry-run `buildx` shape as
     # release-unified.yml's release rehearsal (`--push=false`, gha layer cache).
     name: "Validation: container images build (Node frontend stage)"
-    if: ${{ inputs.full && inputs.test_selection == '' }}
+    if: ${{ inputs.full }}
     runs-on: ubicloud-standard-2
     # Budget mirrors release-unified's dry-run: five frontend builds (pnpm
     # install + vite build) cold is well inside this, and the job runs in
@@ -1363,8 +1328,18 @@ jobs:
     # FAILS the job when the artifact is missing (FAR-2949): without the edge the
     # download could run while `frontend` was still producing it and the train
     # would fail with a misleading "frontend job must produce coverage" message.
+    #
+    # SonarCloud FREE organisation farnalabs rejects branch analysis on
+    # non-main branches ("Organization is not allowed to access data from non
+    # main branches") but allows pull-request analysis. The scan therefore has
+    # three modes:
+    #   * main ref -> pin `sonar.branch.name=main` (main-baseline update);
+    #   * non-main ref WITH pr_number -> explicit pull-request mode for the
+    #     draft validation PR (`sonar.pullrequest.*`);
+    #   * non-main ref WITHOUT pr_number -> existing plain branch analysis (may
+    #     fail on FREE; never silently skipped, quality gate still enforced).
     name: "Validation: sonarcloud"
-    if: ${{ inputs.full && inputs.test_selection == '' }}
+    if: ${{ inputs.full }}
     needs: [coverage, frontend]
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
@@ -1449,10 +1424,16 @@ jobs:
           # SONAR_SCANNER_JAVA_OPTS (SONAR_SCANNER_ + camelCase suffix). 4 GB
           # matches the PR tier and leaves room for the rest of the runner.
           SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
+          # Pass the PR/branch/base inputs through env, never interpolated into
+          # the shell script. They drive pull-request mode on non-main refs when
+          # pr_number is supplied (see the mode selection below).
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_BRANCH: ${{ inputs.ref }}
+          BASE_BRANCH: ${{ inputs.base_ref }}
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
-          # automatically (the merge queue dispatches ci.yml on main and calls
-          # this workflow with the TRAIN branch). So the project's main baseline
+          # automatically (the batch merge pipeline dispatches ci.yml on main
+          # and calls this workflow with the candidate branch). So the main baseline
           # and coverage badge update only on a MANUAL dispatch with `ref: main`
           # until a scheduled/dispatch path exists. For that case the scanner is
           # told the branch EXPLICITLY, because its own SCM detection follows the
@@ -1471,13 +1452,49 @@ jobs:
           LOG="$(mktemp)"
           trap 'rm -f "$LOG"' EXIT
           CE_FAILURES=0
-          # Only main is named explicitly; every other ref stays a plain branch
-          # analysis, so a train-branch scan can never overwrite the main
-          # baseline.
+          # Mode selection:
+          #   * main ref -> pin sonar.branch.name=main (existing behaviour).
+          #   * non-main ref + pr_number -> pull-request analysis for the draft
+          #     validation PR. SonarCloud FREE org farnalabs rejects non-main
+          #     branch analysis but allows PR analysis, so we pass the explicit
+          #     GitHub PR properties the scanner CLI needs outside a
+          #     pull_request event. Never pin sonar.branch.name in PR mode.
+          #   * non-main ref without pr_number -> existing plain branch analysis
+          #     (the scanner's default). On FREE this may be rejected; it is
+          #     not silently skipped and the quality gate still applies.
           SCAN_ARGS=(-Dsonar.projectBaseDir=.)
           if [ -n "${MERGE_TIER_SONAR_BRANCH:-}" ]; then
             echo "::notice::SonarCloud analysis is pinned to branch '${MERGE_TIER_SONAR_BRANCH}' (main-baseline update)."
             SCAN_ARGS+=("-Dsonar.branch.name=${MERGE_TIER_SONAR_BRANCH}")
+          elif [ -n "${PR_NUMBER:-}" ]; then
+            # Strip an explicit refs/heads/ prefix so sonar.pullrequest.branch
+            # is the branch name SonarCloud matches to the PR.
+            PR_BRANCH="${PR_BRANCH#refs/heads/}"
+            BASE_BRANCH="${BASE_BRANCH:-main}"
+            BASE_BRANCH="${BASE_BRANCH#refs/heads/}"
+            if [ -z "${PR_BRANCH}" ]; then
+              echo "::error::SonarCloud pull-request analysis requires a PR head branch, but inputs.ref is empty."
+              exit 1
+            fi
+            if [ -z "${BASE_BRANCH}" ]; then
+              BASE_BRANCH="main"
+            fi
+            HEAD_SHA="$(git rev-parse HEAD)"
+            if [ -z "${HEAD_SHA}" ]; then
+              echo "::error::Could not resolve the checked-out commit for sonar.scm.revision; failing closed."
+              exit 1
+            fi
+            echo "::notice::SonarCloud analysis is running in pull-request mode for PR #${PR_NUMBER} (${PR_BRANCH} -> ${BASE_BRANCH})."
+            SCAN_ARGS+=(
+              "-Dsonar.pullrequest.key=${PR_NUMBER}"
+              "-Dsonar.pullrequest.branch=${PR_BRANCH}"
+              "-Dsonar.pullrequest.base=${BASE_BRANCH}"
+              "-Dsonar.pullrequest.provider=github"
+              "-Dsonar.pullrequest.github.repository=farnalabs/farna-control"
+              "-Dsonar.scm.revision=${HEAD_SHA}"
+            )
+          else
+            echo "::notice::SonarCloud analysis is running as a branch analysis for '${PR_BRANCH:-<unknown>}' (no pr_number). SonarCloud FREE organisations reject non-main branch analysis; supply pr_number for a draft validation PR to run pull-request mode."
           fi
           for attempt in 1 2 3; do
             : > "$LOG"
@@ -1532,12 +1549,13 @@ jobs:
     # PR-tier scan imports NO coverage and does NOT wait on the quality gate (a
     # PR tier produces no full coverage report). THIS train job belongs to the
     # full scan above, which imports coverage and enforces the new-code quality
-    # gate; its count gate still serves a MANUAL dispatch that supplies a PR
-    # number. The train itself validates a BRANCH with no PR analysis, so with no
-    # pr_number it reports a clear notice rather than a false pass. Wiring a
-    # branch-scoped issue count is a phase-2 refinement, not a silent gap.
+    # gate; its count gate serves a validation run that supplies a PR number
+    # (the draft validation PR passed to workflow_dispatch). The train itself
+    # validates a BRANCH with no PR analysis, so with no pr_number it reports a
+    # clear notice rather than a false pass. Wiring a branch-scoped issue count
+    # is a phase-2 refinement, not a silent gap.
     name: "Validation: new issues gate (SonarCloud)"
-    if: ${{ always() && inputs.full && inputs.test_selection == '' && needs.sonar.result == 'success' }}
+    if: ${{ always() && inputs.full && needs.sonar.result == 'success' }}
     needs: [sonar]
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1552,7 +1570,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER}" ]; then
-            echo "::notice::Sonar new-issues gate skipped: this validation targets a branch, not a PR, so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
+            echo "::notice::Sonar new-issues gate skipped: this validation run has no PR number (pr_number is empty), so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
             exit 0
           fi
           if [ -z "${SONAR_TOKEN:-}" ]; then
@@ -1604,7 +1622,6 @@ jobs:
     # per-module floors (auth 93, pipeline_engine 91, rls 95) and writes the
     # coverage.xml both Sonar and the changed-lines gate consume.
     name: "Validation: coverage + changed lines"
-    if: ${{ inputs.test_selection == '' }}
     # `frontend` and `frontend-coverage-merge` are hard data dependencies: the
     # latter merges the sharded unit runs into the frontend-coverage artifact
     # this job downloads for the changed-lines JS leg. Without the edges the
@@ -1745,7 +1762,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # if: always() so a FAILING gate still yields its uncovered-locations
-        # artifact: the merge-train triage reads it to hold only the PR that
+        # artifact: the batch-merge triage reads it to hold only the PR that
         # broke changed-lines coverage, not the whole batch (FAR-2949).
         if: always()
         with:
@@ -1756,10 +1773,10 @@ jobs:
   bdd:
     # The full BDD/E2E suite from bdd.yml: real Postgres + Redis + a built
     # frontend + a live backend, then pytest-bdd against the served app. The
-    # changed-path gate is deliberately NOT lifted: a train is about to land on
-    # main and the full suite is the point.
+    # changed-path gate is deliberately NOT lifted: this candidate is about to
+    # land on main and the full suite is the point.
     name: "Validation: bdd (full suite)"
-    if: ${{ inputs.full && inputs.test_selection == '' }}
+    if: ${{ inputs.full }}
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
     permissions:
@@ -1937,205 +1954,13 @@ jobs:
           docker rm -f modulo-bdd-pg 2>/dev/null || true
           docker rm -f modulo-bdd-redis 2>/dev/null || true
 
-  preflight:
-    # FAR-3469: bounded targeted reproduction of the previously failing test
-    # selection on the candidate. Runs ONLY when test_selection is supplied; the
-    # full-validation jobs above are skipped in that mode. The selection is
-    # restricted to the unit suites whose environment this job reproduces
-    # (backend-unit pytest and frontend vitest); failures originating in any
-    # other job (integration, tier1b, bdd, backend-non-unit) fall back to full
-    # validation instead of being preflighted here. A reliable failing preflight
-    # lets the caller skip the full suite and refresh the known-failing
-    # composition record; a passing preflight never replaces the full required
-    # validation, and any missing/unreliable evidence (or cancelled/timed-out
-    # run) leaves fast_fail false so the full validation proceeds.
-    name: "Validation: targeted preflight"
-    if: ${{ inputs.test_selection != '' }}
-    runs-on: ubicloud-standard-2
-    timeout-minutes: 25
-    permissions:
-      contents: read
-    outputs:
-      outcome: ${{ steps.decide.outputs.outcome }}
-      reliable: ${{ steps.decide.outputs.reliable }}
-      fast_fail: ${{ steps.decide.outputs.fast_fail }}
-      failing_files: ${{ steps.decide.outputs.failing_files }}
-      reason: ${{ steps.decide.outputs.reason }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
-        with:
-          python-version: "3.12"
-          enable-cache: true
-      - name: Plan the targeted preflight selection
-        id: plan
-        shell: bash
-        env:
-          TEST_SELECTION: ${{ inputs.test_selection }}
-          PLAN_OUT_FILE: ${{ runner.temp }}/preflight-plan-output.txt
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/preflight" "${RUNNER_TEMP}/evidence" "${RUNNER_TEMP}/junit"
-          if python3 .github/scripts/merge_train_triage.py --mode preflight-plan \
-              --selection "$TEST_SELECTION" \
-              --max-tests 20 \
-              --out "${RUNNER_TEMP}/preflight/plan.json" \
-              --github-output "$PLAN_OUT_FILE"; then
-            cat "$PLAN_OUT_FILE" >> "$GITHUB_OUTPUT"
-            echo "plan_ok=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::Could not plan the targeted preflight selection; no targeted tests will run and the full validation proceeds."
-            {
-              echo "plan_ok=false" >> "$GITHUB_OUTPUT"
-              echo "backend_count=0"
-              echo "frontend_count=0"
-              echo "total_count=0"
-              echo "selection="
-            } >> "$GITHUB_OUTPUT"
-          fi
-      - name: Install the pinned minisign verifier for the targeted preflight
-        if: steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.backend_count != '0'
-        uses: ./.github/actions/sign-release-checksums
-      - name: Install backend deps for the targeted preflight
-        if: steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.backend_count != '0'
-        working-directory: backend
-        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: bounded targeted preflight only
-      - name: Run the targeted backend preflight tests
-        id: backend_tests
-        if: steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.backend_count != '0'
-        working-directory: backend
-        shell: bash
-        env:
-          PREFLIGHT_PLAN: ${{ runner.temp }}/preflight/plan.json
-          DATABASE_URL: "postgresql+asyncpg://unused:${{ secrets.POSTGRES_PASSWORD || 'unused' }}@localhost/unused"
-        run: |
-          mapfile -t SELECTED < <(python3 -c 'import json, os; print("\n".join(json.load(open(os.environ["PREFLIGHT_PLAN"]))["backend"]))')
-          set +e
-          uv run --no-build --no-sync pytest "${SELECTED[@]}" \
-            -q --tb=short --timeout=120 --maxfail=20 \
-            -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
-            --junitxml="${RUNNER_TEMP}/junit/preflight-backend.xml"
-          RC=$?
-          set -e
-          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
-          echo "Targeted backend preflight exit code: ${RC} (diagnostic preflight evidence only; never a validation verdict)."
-      - name: Collect sanitized backend preflight evidence
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.backend_count != '0'
-        shell: bash
-        run: |
-          python3 scripts/train_evidence.py collect --suite python --shard "preflight-backend" --root backend \
-            --report "${RUNNER_TEMP}/junit/preflight-backend.xml" \
-            --out "${RUNNER_TEMP}/evidence/train-evidence-preflight-backend.json"
-      - name: Set up pnpm for the targeted frontend preflight
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.frontend_count != '0'
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
-        with:
-          version: 12.30.1
-      - name: Set up Node for the targeted frontend preflight
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.frontend_count != '0'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "26"
-          cache: pnpm
-          cache-dependency-path: frontend/pnpm-lock.yaml
-      - name: Install frontend deps for the targeted preflight
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.frontend_count != '0'
-        working-directory: frontend
-        shell: bash
-        run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Run the targeted frontend preflight tests
-        id: frontend_tests
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.frontend_count != '0'
-        working-directory: frontend
-        shell: bash
-        env:
-          PREFLIGHT_PLAN: ${{ runner.temp }}/preflight/plan.json
-        run: |
-          mapfile -t SELECTED < <(python3 -c 'import json, os; print("\n".join(json.load(open(os.environ["PREFLIGHT_PLAN"]))["frontend"]))')
-          set +e
-          pnpm exec vitest run "${SELECTED[@]}" --pool=threads --maxWorkers=2 --bail=20 --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/preflight-vitest.json"
-          RC=$?
-          set -e
-          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
-          echo "Targeted frontend preflight exit code: ${RC} (diagnostic preflight evidence only; never a validation verdict)."
-      - name: Collect sanitized frontend preflight evidence
-        if: always() && steps.plan.outputs.plan_ok == 'true' && steps.plan.outputs.frontend_count != '0'
-        shell: bash
-        run: |
-          python3 scripts/train_evidence.py collect --suite vitest --shard "preflight-frontend" --root frontend \
-            --report "${RUNNER_TEMP}/junit/preflight-vitest.json" \
-            --out "${RUNNER_TEMP}/evidence/train-evidence-preflight-frontend.json"
-      - name: Decide the targeted preflight outcome
-        id: decide
-        if: always()
-        shell: bash
-        env:
-          PREFLIGHT_PLAN: ${{ runner.temp }}/preflight/plan.json
-          BACKEND_EXIT_CODE: ${{ steps.backend_tests.outputs.exit_code }}
-          FRONTEND_EXIT_CODE: ${{ steps.frontend_tests.outputs.exit_code }}
-          DECISION_OUT_FILE: ${{ runner.temp }}/preflight-decision-output.txt
-        run: |
-          set -euo pipefail
-          if [ -f "$PREFLIGHT_PLAN" ] && python3 .github/scripts/merge_train_triage.py --mode preflight-decide \
-              --plan "$PREFLIGHT_PLAN" \
-              --evidence-dir "${RUNNER_TEMP}/evidence" \
-              --backend-exit-code "${BACKEND_EXIT_CODE:-}" \
-              --frontend-exit-code "${FRONTEND_EXIT_CODE:-}" \
-              --out "${RUNNER_TEMP}/preflight/decision.json" \
-              --github-output "$DECISION_OUT_FILE"; then
-            cat "$DECISION_OUT_FILE" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::The targeted preflight decision could not be produced; the full validation will run."
-            {
-              echo "outcome=inconclusive"
-              echo "reliable=false"
-              echo "fast_fail=false"
-              echo "failing_files="
-              echo "reason=preflight decision did not complete"
-            } >> "$GITHUB_OUTPUT"
-          fi
-      - name: Upload the targeted preflight decision (always)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: train-preflight-decision
-          path: ${{ runner.temp }}/preflight/decision.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Upload the targeted preflight evidence (always)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: train-evidence-preflight
-          path: ${{ runner.temp }}/evidence/train-evidence-preflight-*.json
-          if-no-files-found: warn
-          retention-days: 14
-      - name: Record the targeted preflight outcome (never a validation verdict)
-        if: always()
-        shell: bash
-        env:
-          PREFLIGHT_OUTCOME: ${{ steps.decide.outputs.outcome }}
-          PREFLIGHT_REASON: ${{ steps.decide.outputs.reason }}
-        run: |
-          {
-            echo "## Merge train targeted preflight"
-            echo ""
-            echo "- Outcome: ${PREFLIGHT_OUTCOME:-inconclusive}"
-            echo "- Reason: ${PREFLIGHT_REASON:-unknown}"
-            echo ""
-            echo "A targeted preflight is diagnostic evidence only: a passing preflight never replaces the full required validation, and missing/unreliable evidence falls back to the full validation."
-          } >> "$GITHUB_STEP_SUMMARY"
-
   summary:
     # Folds the results into ONE verdict and a machine-readable `failed_jobs`
     # value for the caller, which names the failing job(s) on the PR. Runs
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd, preflight]
+    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -2164,7 +1989,6 @@ jobs:
           R_SONAR_NEW_ISSUES: ${{ needs.sonar-new-issues.result }}
           R_COVERAGE: ${{ needs.coverage.result }}
           R_BDD: ${{ needs.bdd.result }}
-          R_PREFLIGHT: ${{ needs.preflight.result }}
         run: |
           FAILED=""
           record() {
@@ -2197,15 +2021,12 @@ jobs:
           # on the advisory repo variable): under advisory a coverage failure is
           # already a *successful* job here, so `record` skips it, and an enforced
           # failure always names `coverage (failure)` in failed_jobs. Never
-          # suppress this record: emptying failed_jobs makes merge-queue.yml fall
-          # back to `FAILING="${FAILED_JOBS:-build}"` and misattribute the failure
-          # to `build`, while the FAR-2949 coverage-culprit step can no longer
-          # match and degrades to a whole-batch hold.
+          # suppress this record: emptying failed_jobs hides the real failing
+          # job from the caller and misattributes the failure.
           record coverage "$R_COVERAGE"
           record bdd "$R_BDD"
-          record preflight "$R_PREFLIGHT"
           echo "failed_jobs=${FAILED}" >> "$GITHUB_OUTPUT"
           if [ -n "$FAILED" ]; then
-            echo "::error::Merge train validation failed: ${FAILED}"
+            echo "::error::Composed-branch validation failed: ${FAILED}"
             exit 1
           fi

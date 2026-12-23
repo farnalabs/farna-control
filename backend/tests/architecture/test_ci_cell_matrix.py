@@ -7,15 +7,21 @@ in ``docs/ci-cell-matrix.md`` must equal a fresh render, a hand edit must fail
 the drift check, and the meta-check must assert one base cell, a single-seam
 swap cell for every closed port, a pairwise covering array for the interacting
 ports, live parity cells for the runtime and gateway seams, every required
-negative-control kind, and no full cross-product job set.
+negative-control kind, and no full cross-product job set. The cell execution
+proof asserts that the base cell and every single-seam-swap cell run the
+identical committed pipeline definition unchanged with an empty governance-
+envelope diff, and that the generated matrix output records both cells.
 """
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import sys
 from itertools import product
 from pathlib import Path
+
+import yaml
 
 from farna.ci_cell_matrix import (
     ALTERNATE_LEVEL,
@@ -28,11 +34,19 @@ from farna.ci_cell_matrix import (
     interacting_pairs,
     pairwise_coverage_gaps,
 )
+from farna.ci_cell_matrix.cell_execution import (
+    cell_execution_problems,
+    execute_cell,
+    execute_matrix_cells,
+    load_pipeline_definition,
+    validate_pipeline_definition_data,
+)
 from farna.core.capability_manifest import Port
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 _DOCS = _REPO_ROOT / "docs" / "ci-cell-matrix.md"
 _GENERATOR_PATH = _REPO_ROOT / "scripts" / "generate_ci_cell_matrix.py"
+_PIPELINE_DEFINITION_PATH = _REPO_ROOT / "backend" / "src" / "farna" / "ci_cell_matrix" / "pipeline_definition.yaml"
 
 
 def _load_generator():
@@ -141,3 +155,84 @@ def test_meta_check_negative_controls_reject_a_missing_swap_a_missing_pairwise_a
         manifest,
     )
     assert any("full cross-product job set" in problem for problem in cross_product_problems)
+
+
+def _execution_row(text: str, cell_id: str) -> str:
+    prefix = f"| {cell_id} |"
+    for line in text.splitlines():
+        if line.startswith(prefix) and "sha256:" in line:
+            return line
+    raise AssertionError(f"generated execution proof has no row for cell {cell_id}")
+
+
+def test_every_port_has_a_swap_cell_that_runs_the_identical_definition_unchanged() -> None:
+    _definition, _manifest, matrix = GENERATOR.load_generated_matrix()
+    pipeline_definition = load_pipeline_definition()
+    records = execute_matrix_cells(matrix, pipeline_definition)
+    docs_text = _DOCS.read_text(encoding="utf-8")
+
+    problems = cell_execution_problems(records, matrix, pipeline_definition)
+    assert not problems, "\n".join(problems)
+
+    base_records = [record for record in records if record.cell_class == "base"]
+    assert len(base_records) == 1
+    base = base_records[0]
+    assert base.cell_id == matrix.of_class("base")[0].id
+    assert base.pipeline_definition_digest == pipeline_definition.digest
+    assert "### Cell execution proof" in docs_text
+    base_row = _execution_row(docs_text, base.cell_id)
+    assert base.pipeline_definition_digest in base_row
+    assert base.governance_envelope_digest in base_row
+
+    for port in Port:
+        swap_cell = next(cell for cell in matrix.of_class("single_seam_swap") if cell.ports == (port.value,))
+        swap_record = next(record for record in records if record.cell_id == swap_cell.id)
+        assert swap_record.pipeline_definition_digest == base.pipeline_definition_digest
+        assert swap_record.governance_envelope_digest == base.governance_envelope_digest
+        swap_row = _execution_row(docs_text, swap_cell.id)
+        assert base.pipeline_definition_digest in swap_row
+        assert base.governance_envelope_digest in swap_row
+        assert f"yes (identical to {base.cell_id})" in swap_row
+        assert f"empty (identical to {base.cell_id})" in swap_row
+        assert "Canonical governance-envelope diff" in docs_text
+        assert f"{port.value}=alternate" in swap_row
+        assert len(dict(swap_record.bindings)) == len(Port)
+
+
+def test_changed_pipeline_definition_fails_the_binding_swap_proof() -> None:
+    _definition, _manifest, matrix = GENERATOR.load_generated_matrix()
+    pipeline_definition = load_pipeline_definition()
+    records = list(execute_matrix_cells(matrix, pipeline_definition))
+    data = yaml.safe_load(_PIPELINE_DEFINITION_PATH.read_text(encoding="utf-8"))
+    mutated_data = copy.deepcopy(data)
+    mutated_data["nodes"][-1]["capability"] = "ticket.write"
+    changed_definition = validate_pipeline_definition_data(mutated_data)
+    assert changed_definition.digest != pipeline_definition.digest
+
+    changed_cell = next(cell for cell in matrix.of_class("single_seam_swap") if cell.ports == ("tracker",))
+    changed_record = execute_cell(changed_cell, changed_definition)
+    mutated_records = [changed_record if record.cell_id == changed_cell.id else record for record in records]
+    problems = cell_execution_problems(mutated_records, matrix, pipeline_definition)
+
+    assert any("ran a changed pipeline definition" in problem for problem in problems)
+    assert any(changed_definition.digest in problem for problem in problems)
+
+
+def test_hand_edited_execution_digest_fails_the_drift_check(tmp_path: Path) -> None:
+    _definition, _manifest, matrix = GENERATOR.load_generated_matrix()
+    docs_text = _DOCS.read_text(encoding="utf-8")
+    lines = docs_text.splitlines()
+    for index, line in enumerate(lines):
+        if line.startswith("| swap-source_host |") and "sha256:" in line:
+            edited = line.replace("sha256:", "sha256:0", 1)
+            assert edited != line, "the swap-source_host execution row no longer contains a digest"
+            lines[index] = edited
+            break
+    else:
+        raise AssertionError("generated execution proof has no swap-source_host row")
+    edited_path = tmp_path / "ci-cell-matrix.md"
+    edited_path.write_text("\n".join(lines) + ("\n" if docs_text.endswith("\n") else ""), encoding="utf-8")
+
+    problems = GENERATOR.generated_block_problems(edited_path.read_text(encoding="utf-8"), matrix)
+
+    assert problems, "a hand-edited execution digest must fail the drift check"

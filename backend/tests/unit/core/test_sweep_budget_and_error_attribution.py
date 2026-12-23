@@ -444,7 +444,13 @@ class TestHealthCheckSurfacesEnrichedError:
         fake_redis.aclose = AsyncMock()
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=MagicMock(redis_url="redis://localhost")),
+            patch(
+                "farna.api.routes.health.get_settings",
+                return_value=_make_settings(
+                    health_redis_timeout_seconds=0,
+                    health_timeout_seconds=5.0,
+                ),
+            ),
             patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake_redis),
         ):
             result = await _check_sweep_stats_advisory(
@@ -473,7 +479,13 @@ class TestHealthCheckSurfacesEnrichedError:
         fake_redis.aclose = AsyncMock()
 
         with (
-            patch("farna.api.routes.health.get_settings", return_value=MagicMock(redis_url="redis://localhost")),
+            patch(
+                "farna.api.routes.health.get_settings",
+                return_value=_make_settings(
+                    health_redis_timeout_seconds=0,
+                    health_timeout_seconds=5.0,
+                ),
+            ),
             patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake_redis),
         ):
             result = await _check_sweep_stats_advisory(

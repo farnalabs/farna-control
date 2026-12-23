@@ -54,6 +54,7 @@ from farna.api.routes.admin_feature_flags import (
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.feature_flags import (
+    FEATURE_CONTROLLED_ELSEWHERE_FLAGS,
     FeatureFlag,
     flag_value_for_position,
     org_flag_positions_from_settings,
@@ -72,7 +73,7 @@ _PERMISSION_MANAGE = "org.feature_flags.manage"
 # Flags with a dedicated, better-labelled org control. They are never listed or
 # written by this surface, even if their classification changes later, so there
 # is exactly one UI per flag.
-_DEDICATED_CONTROL_FLAGS: frozenset[str] = frozenset({"mcp_human_linked_hitl_authority"})
+_DEDICATED_CONTROL_FLAGS: frozenset[str] = FEATURE_CONTROLLED_ELSEWHERE_FLAGS
 
 _CODE_LIST_FAILED = "admin_org_feature_flags.list_failed"
 _CODE_SET_FAILED = "admin_org_feature_flags.set_failed"
@@ -92,11 +93,17 @@ class OrgFeatureFlagItem(BaseModel):
     "on by default" from "on because someone set it". FAR-3345: ``position``
     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
     ``None`` when the org has no explicit entry (legacy boolean entries read as
-    ``on`` / ``off``).
+    ``on`` / ``off``). FAR-3488: ``display_name`` / ``category`` /
+    ``non_configurable_reason`` carry the same backend-owned feature metadata
+    as the plan payload, so the org list never falls back to title-casing the
+    identifier.
     """
 
     name: str
+    display_name: str | None = None
     description: str
+    category: str | None = None
+    non_configurable_reason: str | None = None
     enabled: bool
     overridden: bool
     default: bool
@@ -182,7 +189,10 @@ def _item(flag: FeatureFlag, *, org_position: str | None) -> OrgFeatureFlagItem:
     resolution = resolve_flag_for_flag(flag, flag_value_for_position(org_position))
     return OrgFeatureFlagItem(
         name=flag.name,
+        display_name=flag.display_name,
         description=flag.description,
+        category=flag.category,
+        non_configurable_reason=flag.non_configurable_reason,
         enabled=resolution.active,
         overridden=org_position is not None,
         default=flag.currently_active,

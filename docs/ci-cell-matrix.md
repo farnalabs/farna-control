@@ -11,16 +11,55 @@ The matrix contains:
 - one base end-to-end cell, named in the version manifest;
 - one single-seam-swap cell per closed port, proving a port is swappable without
   a pipeline definition change and with an empty governance-envelope diff;
+- the cell execution proof: the base cell and every single-seam-swap cell
+  execute the identical committed reference pipeline definition at
+  `backend/src/farna/ci_cell_matrix/pipeline_definition.yaml` unchanged. The
+  definition names only closed port capabilities, never a binding, and the
+  generated block records each cell's binding assignment, the unchanged pipeline
+  definition digest, the governance-envelope digest, the canonical
+  governance-envelope diff against the base cell and whether the definition
+  matches the base cell. Each cell selects validated reference or alternate
+  contract-reference bindings from the versioned conformance kit, so the base
+  cell uses the reference binding for every port and a swap cell uses the
+  alternate binding for exactly its one port. The alternate binding is a
+  reference-derived contract-reference fixture: its manifest clones the
+  reference manifest payload with a distinct adapter identity, digest and
+  conformance-kit proof reference, and its adapter carries a distinct
+  captured-wire fixture while reusing the reference capability set, governance
+  events, provenance table, fault battery and edge battery. Each pipeline node
+  is resolved through its selected binding's capability probe and binding
+  decision, and the cell's canonical governance envelope preserves every used
+  port's canonical envelope exactly, keyed by port in closed-port order without
+  sorting, deduplicating or merging any field (the cell composition wrapper
+  schema is `farna.cell-governance-envelope/1.0`; each port envelope keeps the
+  canonical `farna.governance-envelope/1.0` schema). The canonical diff between the
+  base cell and each swap cell is asserted empty and is recorded in the
+  generated block. The only envelope normalization is supplied event-name order
+  at envelope build time (canonical sorted event names, deterministic
+  `<port>:event:<ordinal>` identifiers and a causal chain in that order); the
+  diff compares every field exactly, so any real difference is reported as a
+  path-qualified diagnostic. The cells use contract-reference fixtures and do
+  not invoke a live adapter; the proof does not claim an independently
+  implemented alternate adapter;
 - a generated pairwise covering array for the ports that share a run path,
   covering every interacting port pair without enumerating the full cross-product;
 - live parity checks for the runtime and gateway seams; low-risk ports use
-  captured-wire fixtures and never claim live parity;
+  (synthetic) reference wire fixtures and never claim live parity;
 - negative-control checks for mutation runs, the import contract and redaction.
 
-The matrix defines the cells. The cells' own execution proofs ship with their own
-tickets. A meta-check rejects a matrix with a missing base cell, a missing swap
-cell for a port, an incomplete pairwise covering array, a live parity claim for a
-low-risk port, a missing negative-control kind, or a full cross-product job set.
+A meta-check rejects a matrix with a missing base cell, a missing swap cell for a
+port, an incomplete pairwise covering array, a live parity claim for a low-risk
+port, a missing negative-control kind, or a full cross-product job set. The cell
+execution proof additionally rejects a swap cell whose pipeline definition
+digest, canonical governance-envelope diff or governance-envelope digest differs
+from the base cell, whose binding swap moves no binding or moves a non-swapped
+port, or whose cell is missing from the execution records.
+
+The base and single-seam-swap cell executions are proved against the reference
+and reference-derived alternate contract-reference fixtures. The pairwise
+covering array cells, the live parity checks (the real second runtime and
+gateway bindings) and the negative-control execution cells remain separate
+deliveries; this page does not claim them.
 
 ## Regenerate and check
 
@@ -30,18 +69,19 @@ Run the drift check from the repository root:
 uv run --project backend python scripts/generate_ci_cell_matrix.py
 ```
 
-The check exits 0 only when the generated matrix passes the meta-check and the
-committed generated block equals a fresh render of the definition. A hand-edited
-cell, a missing marker, a malformed definition or manifest, or a meta-check
-failure fails with exit 1. Regenerate the committed cells with:
+The check exits 0 only when the generated matrix passes the meta-check, the cell
+execution proof passes, and the committed generated block equals a fresh render
+of the definition. A hand-edited cell, a missing marker, a malformed definition
+or manifest, a meta-check failure or a cell execution proof failure fails with
+exit 1. Regenerate the committed cells with:
 
 ```bash
 uv run --project backend python scripts/generate_ci_cell_matrix.py --write
 ```
 
-The same drift check and meta-check run in CI through the backend architecture
-suite in `backend/tests/architecture/test_ci_cell_matrix.py` when backend files
-change.
+The same drift check, meta-check and cell execution proof run in CI through the
+backend architecture suite in `backend/tests/architecture/test_ci_cell_matrix.py`
+when backend files change.
 
 ## Generated cells
 
@@ -65,6 +105,20 @@ change.
 | swap-policy_enforcement | policy_enforcement | Single-seam swap for the policy_enforcement port: only this port moves to its alternate binding; the pipeline definition stays unchanged and the governance-envelope diff must be empty. |
 | swap-tracker | tracker | Single-seam swap for the tracker port: only this port moves to its alternate binding; the pipeline definition stays unchanged and the governance-envelope diff must be empty. |
 | swap-source_host | source_host | Single-seam swap for the source_host port: only this port moves to its alternate binding; the pipeline definition stays unchanged and the governance-envelope diff must be empty. |
+
+### Cell execution proof
+
+| Cell ID | Cell class | Binding assignment | Pipeline definition digest | Governance-envelope digest | Canonical governance-envelope diff | Definition unchanged |
+| --- | --- | --- | --- | --- | --- | --- |
+| beta-reference-stack-base | base | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | baseline | baseline |
+| swap-agent_runtime | single_seam_swap | agent_runtime=alternate; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-model_endpoint | single_seam_swap | agent_runtime=reference; model_endpoint=alternate; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-execution_environment | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=alternate; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-rules_projection | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=alternate; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-policy_decision | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=alternate; policy_enforcement=reference; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-policy_enforcement | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=alternate; tracker=reference; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-tracker | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=alternate; source_host=reference | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
+| swap-source_host | single_seam_swap | agent_runtime=reference; model_endpoint=reference; execution_environment=reference; rules_projection=reference; policy_decision=reference; policy_enforcement=reference; tracker=reference; source_host=alternate | sha256:8880c63272f31eaaea0a04f4e23f2f49b292b0653d7a859466b2290a0222c60a | sha256:915c29952349ac19ad13c0835a3f0ca47d4cc2006c24dacc9f2a9f179c177d80 | empty (identical to beta-reference-stack-base) | yes (identical to beta-reference-stack-base) |
 
 ### Pairwise covering array
 

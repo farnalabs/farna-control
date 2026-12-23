@@ -262,10 +262,12 @@ evidence.
   pause). That is deliberate: it needs no model backend and is a real persisted
   run row. The assertion checks the row is readable and its `pipeline_id`, not a
   particular status.
-- **Warm-up is real.** `dispatcher_reconcile` can read `unavailable` or
-  `degraded` for the first one to two 60s system-cron ticks. The harness waits
-  up to the larger of 420s and `--timeout` for the healthy body; do not shorten
-  that floor.
+- **Warm-up is real.** A never-run `dispatcher_reconcile` key inside the 120s
+  boot grace reads `ok` (first-boot warm-up); it can read `unavailable` or
+  `degraded` once past the grace for the first one to two 60s system-cron ticks,
+  and a stale >5 min key reads `unavailable` even inside the grace. The harness
+  waits up to the larger of 420s and `--timeout` for the healthy body; do not
+  shorten that floor.
 - **Shared hosts.** Always use a unique `--project-name` and a non-default
   `--port`; the harness binds `127.0.0.1:<port>` and owns its compose volumes for
   the duration.
