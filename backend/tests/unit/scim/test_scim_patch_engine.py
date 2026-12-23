@@ -81,6 +81,7 @@ def _apply_user_error(
 class _Account:
     email: str
     display_name: str
+    scim_display_name: str | None = None
 
 
 class _FakeGroup:
@@ -383,9 +384,9 @@ def test_user_name_paths_rebuild_display_name(
 
 def test_user_remove_writable_optional_display_name_is_allowed() -> None:
     account = _Account(email="user@example.com", display_name="User Name")
-    account.scim_display_name = "Stored Name"  # type: ignore[attr-defined]
+    account.scim_display_name = "Stored Name"
     apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
-    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.scim_display_name is None
 
 
 def test_recorded_okta_name_patch_applies_exactly() -> None:

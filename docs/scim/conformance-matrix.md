@@ -25,7 +25,7 @@ checks that the matrix, its cited tests and this companion agree.
 - `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
 - `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
-- `search` (`rfc7644-search`): No POST /.search endpoint.
+- `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
 - `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
