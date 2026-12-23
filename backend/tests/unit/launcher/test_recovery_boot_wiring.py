@@ -35,6 +35,8 @@ import pytest
 
 from farna.cli import backup as backup_module
 from farna.db import alignment
+from farna.launcher import entry as entry_module
+from farna.launcher import restore as restore_protocol
 from farna.launcher import supervisor as supervisor_module
 from farna.launcher import upgrade
 from tests.architecture import install_recovery_model as m
@@ -98,6 +100,14 @@ def test_vocabulary_and_constants_are_imported_from_production() -> None:
         "posture_rerun",
         "data_dir_adoption",
     )
+    assert restore_protocol.POST_COMMIT_STEPS == m.POST_COMMIT_STEPS
+    assert m.RESTORE_MARKER_FILENAME == restore_protocol.RESTORE_MARKER_FILENAME
+    assert restore_protocol.RESTORE_MARKER_FILENAME == "restore.json"
+    assert m.RESTORE_MARKER_SCHEMA_VERSION == restore_protocol.RESTORE_MARKER_SCHEMA_VERSION
+    assert restore_protocol.RESTORE_MARKER_SCHEMA_VERSION == 1
+    assert frozenset({"replaying", "post_commit", "completed"}) == m.RESTORE_MARKER_PHASES
+    assert m.RESTORE_COMMIT_SENTINEL_TABLE == restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE
+    assert restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE == "_farna_restore_commit"
 
 
 # ---------------------------------------------------------------------------
@@ -331,19 +341,95 @@ def test_restore_rejects_a_missing_or_corrupt_dump_before_it_wipes() -> None:
 # ---------------------------------------------------------------------------
 def test_d4_restore_post_commit_steps_are_ordered_after_the_replay_commit() -> None:
     run_restore = inspect.getsource(backup_module._run_restore)
-    replay = run_restore.index("_restore_cluster(opts, manifest, raw_url, keys)")
+    replay = run_restore.index("_restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)")
     posture = run_restore.index("_ensure_restore_posture(admin_url, app_url)")
     adopt = run_restore.index("_restore_data_dir(opts, manifest)")
     assert replay < posture < adopt
     restore_cluster = inspect.getsource(backup_module._restore_cluster)
-    assert restore_cluster.index("_run_psql(raw_url, db_sql)") < restore_cluster.index("_restore_checkpoint_blobs_sync")
-    assert restore_cluster.index("_restore_checkpoint_blobs_sync") < restore_cluster.index("_restore_checkpoints_sync")
-    assert restore_cluster.index("_restore_checkpoints_sync") < restore_cluster.index("_restore_checkpoint_writes_sync")
-    assert restore_cluster.index("_restore_checkpoint_writes_sync") < restore_cluster.index("_re_encrypt_credentials_if_needed")
+    replay_commit = restore_cluster.index("_run_psql(raw_url, db_sql, commit_marker_id=marker_id)")
+    checkpoints = restore_cluster.index("_restore_checkpoint_json_exports(backup_dir, raw_url)")
+    credential_step = restore_cluster.index("_re_encrypt_credentials_if_needed")
+    assert replay_commit < checkpoints < credential_step
+    exports = inspect.getsource(backup_module._restore_checkpoint_json_exports)
+    assert exports.index("_restore_checkpoint_blobs_sync") < exports.index("_restore_checkpoints_sync")
+    assert exports.index("_restore_checkpoints_sync") < exports.index("_restore_checkpoint_writes_sync")
     credential = inspect.getsource(backup_module._re_encrypt_credentials_if_needed)
     assert "fernet_key_hash" in credential
     assert "previous_fernet_key" in credential
     assert len(m.POST_COMMIT_STEPS) == 4
+
+
+def test_d4_restore_marker_is_written_before_the_replay_commit_and_updated_after() -> None:
+    """D4: ``replaying`` BEFORE the replay commit, ``post_commit`` right after it."""
+    run_restore = inspect.getsource(backup_module._run_restore)
+    begin = run_restore.index("_begin_restore_protocol(")
+    replay = run_restore.index("_restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)")
+    posture_mark = run_restore.index('_mark_restore_step(data_dir, "posture_rerun")')
+    adopt_mark = run_restore.index('_mark_restore_step(data_dir, "data_dir_adoption")')
+    assert begin < replay < posture_mark < adopt_mark
+    restore_cluster = inspect.getsource(backup_module._restore_cluster)
+    replay_commit = restore_cluster.index("_run_psql(raw_url, db_sql, commit_marker_id=marker_id)")
+    committed = restore_cluster.index("_mark_restore_committed(opts.data_dir)")
+    checkpoint_step = restore_cluster.index('_mark_restore_step(opts.data_dir, "checkpoint_reinsertion")')
+    credential_step = restore_cluster.index('_mark_restore_step(opts.data_dir, "credential_reencryption")')
+    assert replay_commit < committed < checkpoint_step < credential_step
+    begin_source = inspect.getsource(backup_module._begin_restore_protocol)
+    assert "restore_protocol.begin_restore(" in begin_source
+    assert "RESTORE_PHASE_REPLAYING" in inspect.getsource(restore_protocol.begin_restore)
+    assert "RESTORE_PHASE_POST_COMMIT" in inspect.getsource(restore_protocol.mark_replay_committed)
+
+
+def test_d4_the_launcher_start_completes_a_pending_restore_before_loading_state() -> None:
+    """D4: the next ``start`` finishes the remaining steps instead of refusing."""
+    foreground = inspect.getsource(entry_module._run_foreground)
+    complete = foreground.index("_complete_pending_restore_before_boot(data_dir, effective_bin_dir)")
+    secrets = foreground.index("secrets_file.load_or_create(data_dir / SECRETS_FILENAME)")
+    state = foreground.index("_load_or_init_state(data_dir, secrets, state_module)")
+    assert complete < secrets < state
+    hook = inspect.getsource(entry_module._complete_pending_restore_before_boot)
+    assert "restore_is_pending(data_dir)" in hook
+    assert "complete_pending_restore(data_dir, bin_dir=bin_dir)" in hook
+    resume = inspect.getsource(backup_module.complete_pending_restore)
+    assert "restore_protocol.load_restore_marker(data_dir)" in resume
+    assert "RESTORE_PHASE_REPLAYING" in resume
+    assert '_restore_commit_recorded(raw_url, marker["marker_id"])' in resume
+    assert "restore_protocol.pending_steps(marker)" in resume
+    assert "restore_protocol.discard_restore_marker(data_dir)" in resume
+    step_runner = inspect.getsource(backup_module._run_restore_protocol_step)
+    for step_name in m.POST_COMMIT_STEPS:
+        assert f'"{step_name}"' in step_runner, f"the resume step runner does not handle {step_name}"
+    assert "_restore_checkpoint_json_exports" in step_runner
+    assert "_resume_credential_reencryption" in step_runner
+    assert "_ensure_restore_posture" in step_runner
+    assert "_adopt_launcher_files" in step_runner
+
+
+def test_d4_the_replay_transaction_carries_the_commit_sentinel_when_resumable() -> None:
+    """Only a data-dir restore arms the marker, and its replay writes the sentinel."""
+    source = inspect.getsource(backup_module._run_psql)
+    assert "restore_commit_sentinel_sql(commit_marker_id)" in source
+    sentinel_sql = restore_protocol.restore_commit_sentinel_sql("a" * 32)
+    assert restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE in sentinel_sql
+    assert f"INSERT INTO public.{restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE}" in sentinel_sql
+    assert "'" + "a" * 32 + "'" in sentinel_sql
+    with pytest.raises(restore_protocol.RestoreProtocolError, match="invalid restore marker id"):
+        restore_protocol.restore_commit_sentinel_sql("not-a-marker-id")
+    begin_source = inspect.getsource(backup_module._begin_restore_protocol)
+    assert "if opts.data_dir is None:" in begin_source
+    assert "return None" in begin_source
+
+
+def test_d4_status_surfaces_the_recorded_restore_state() -> None:
+    """A pending restore (and a mixed-key state) is visible in ``farna-control status``."""
+    status_source = inspect.getsource(supervisor_module.collect_status)
+    assert "_apply_restore_protocol_status(data_dir, status)" in status_source
+    apply_source = inspect.getsource(supervisor_module._apply_restore_protocol_status)
+    assert "restore_status(data_dir)" in apply_source
+    assert 'status["restore"]' in apply_source
+    restore_status_source = inspect.getsource(restore_protocol.restore_status)
+    assert "mixed_key_pending" in restore_status_source
+    for secret_field in ("previous_fernet_key", "db_url", "app_url"):
+        assert f'"{secret_field}":' not in restore_status_source
 
 
 # ---------------------------------------------------------------------------

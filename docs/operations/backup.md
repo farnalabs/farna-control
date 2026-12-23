@@ -499,6 +499,43 @@ dir copied to another machine:
 Either way the process to stop is named for you:
 `kill -INT <pid>` is the same fast shutdown the restore performs itself.
 
+### A restore is resumable: the next `farna-control start` completes it
+
+With `--data-dir`, `farna-control restore` records its progress in
+`<data-dir>/restore.json` (0600) so a crash between two post-commit steps does
+not leave a half-restored database:
+
+- the marker is written **before** the replay commit (`phase: replaying`),
+  updated to `post_commit` immediately after the replay commit, and updated
+  after each post-commit step: checkpoint JSON re-insertion, credential
+  re-encryption, role posture re-run and launcher-data-dir adoption;
+- the replay transaction itself writes a commit sentinel inside the same
+  `psql -1` transaction as the dump, so a crash in the window between the
+  commit and the marker update is decided by that sentinel (committed or rolled
+  back) instead of guessed. The posture step drops the sentinel, so a completed
+  restore leaves no bookkeeping table behind;
+- **the next `farna-control start --data-dir <data-dir>` reads the marker and
+  completes the remaining steps** before it loads any launcher state: it brings
+  up only the bundled PostgreSQL for the database steps when the target is
+  that data dir's own cluster, runs the pending steps in order and then boots
+  normally. A restore whose replay transaction never committed is discarded and
+  `start` proceeds against the unchanged database;
+- every post-commit step is idempotent and re-runnable: checkpoint re-insertion
+  truncates and re-inserts the same archive rows; credential re-encryption
+  inspects each row's current ciphertext and skips a row already encrypted
+  under the current key; the role posture bootstrap is create-or-update /
+  re-grant / re-assert; launcher adoption copies the same archive bytes.
+
+`farna-control status` shows the recorded restore state (completed, or
+incomplete with the pending steps) and the backup directory. An incomplete
+restore whose credential re-encryption step has not completed is flagged as a
+**mixed-key** state: the restored credential rows are still encrypted under the
+previous `FERNET_KEY` and cannot be decrypted by the current key until that
+step completes. The marker carries the previous `FERNET_KEY` and the resolved
+connection URLs only while they are needed: the key is cleared when the
+re-encryption step completes, and every credential field is cleared when the
+restore completes. The completed record stays visible in status without them.
+
 Note the two different versions in play. The manifest's `schema_versions` field
 records the **migration head of the code that wrote the backup** (`alembic`
 script heads), not the database's `alembic_version` row. The two differ whenever

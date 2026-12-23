@@ -845,6 +845,11 @@ def _run_foreground(
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
+            # A restore whose CLI process died after the replay commit is
+            # finished here, BEFORE any launcher state is loaded or created, so
+            # the boot runs on the completed restore (a mixed-key database
+            # never serves).
+            _complete_pending_restore_before_boot(data_dir, effective_bin_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
             # FAR-3070: establish the Docker endpoint BEFORE the API serves and
@@ -924,6 +929,34 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
     if isinstance(exc, FileNotFoundError):
         return f"{text} (bundled binaries not found at {bin_dir} - install the bundled runtime or pass --bin-dir)"
     return text
+
+
+def _complete_pending_restore_before_boot(data_dir: Path, bin_dir: Path) -> bool:
+    """Complete a data-dir restore the CLI committed but did not finish.
+
+    The producer is ``farna-control restore``: it writes a restore marker
+    before the replay commit and updates it after every post-commit step. A
+    crash between two steps leaves the marker pending; the next ``start``
+    finishes the remaining steps in protocol order (checkpoint re-insertion,
+    credential re-encryption, posture re-run, data-directory adoption) instead
+    of refusing, and a replay that never committed is discarded (the database
+    is unchanged). Called BEFORE any launcher state is loaded or created so the
+    whole boot sees the adopted data dir.
+
+    The marker read is the light ``farna.launcher.restore`` import; the heavy
+    restore implementation (psycopg, click) loads only when a marker says work
+    is pending, so a normal boot imports neither.
+    """
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(data_dir):
+        return False
+    from farna.cli.backup import complete_pending_restore
+
+    completed = complete_pending_restore(data_dir, bin_dir=bin_dir)
+    if completed:
+        _log.info("launcher.pending_restore_completed path=%s", data_dir)
+    return completed
 
 
 def _verify_bundled_binaries(bin_dir: Path) -> None:

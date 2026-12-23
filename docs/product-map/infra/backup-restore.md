@@ -6,7 +6,10 @@ code:
   - backend/src/farna/cli/backup.py
   - backend/src/farna/cli/main.py
   - backend/src/farna/db/plain_dump.py
+  - backend/src/farna/launcher/restore.py
   - backend/src/farna/launcher/upgrade.py
+  - backend/src/farna/launcher/entry.py
+  - backend/src/farna/launcher/supervisor.py
   - deploy/supervisor/entrypoint.sh
   - scripts/backup.py
   - scripts/restore.py
@@ -21,6 +24,9 @@ unit-tests:
   - backend/tests/unit/cli/test_backup_paths.py
   - backend/tests/unit/cli/test_backup_refactor_branches.py
   - backend/tests/unit/cli/test_backup_restore_semantics.py
+  - backend/tests/unit/cli/test_restore_protocol_cli.py
+  - backend/tests/unit/launcher/test_restore_protocol.py
+  - backend/tests/integration/test_restore_resume_protocol.py
   - backend/tests/unit/launcher/test_upgrade.py
   - backend/tests/unit/launcher/test_upgrade_snapshot.py
   - backend/tests/unit/launcher/test_cross_machine_restore.py
@@ -396,6 +402,26 @@ operator-facing contract lives in `docs/operations/backup.md`.
       starting anything (`scripts/compose-restore.sh`,
       `scripts/package_compose_release.py`).
       <!-- behaviour: backup-restore-28 | tests: none -->
+- [x] A `--data-dir` restore is a resumable protocol the next `start` completes:
+      it writes `<data-dir>/restore.json` before the replay commit, updates it
+      to `post_commit` after the replay commit and after each post-commit step
+      (checkpoint re-insertion, credential re-encryption, posture re-run,
+      data-directory adoption), and the replay transaction carries a commit
+      sentinel inside the same `psql -1` transaction so a crash between the
+      commit and the marker update is decided by the database rather than
+      guessed. The next `farna-control start --data-dir <dir>` completes the
+      remaining steps in order before loading any launcher state (or discards a
+      replay that never committed and boots the unchanged database), every
+      post-commit step is idempotent and re-runnable, and `farna-control status`
+      records the restore state including a pending mixed-key credential
+      re-encryption (`backend/src/farna/launcher/restore.py`,
+      `backend/src/farna/cli/backup.py`, `backend/src/farna/launcher/entry.py`,
+      `backend/src/farna/launcher/supervisor.py`;
+      `test_restore_resume_protocol.py::test_a_committed_replay_whose_marker_update_never_happened_is_recovered`,
+      `::test_each_post_commit_step_rerun_twice_is_idempotent`,
+      `test_restore_protocol.py::test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data`,
+      `test_restore_protocol_cli.py::test_complete_pending_restore_runs_only_the_pending_steps_in_order`).
+      <!-- behaviour: backup-restore-29 | tests: backend/tests/integration/test_restore_resume_protocol.py::test_a_committed_replay_whose_marker_update_never_happened_is_recovered, backend/tests/integration/test_restore_resume_protocol.py::test_each_post_commit_step_rerun_twice_is_idempotent, backend/tests/unit/launcher/test_restore_protocol.py::test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data, backend/tests/unit/cli/test_restore_protocol_cli.py::test_complete_pending_restore_runs_only_the_pending_steps_in_order -->
 
 ## Consistency guarantee (FAR-2949)
 
