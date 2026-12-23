@@ -645,7 +645,12 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     )
     assert ".farna-rules/plural-flow-identifiers.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(flow_identifiers_source)).files]
     prose_source = _rule_source_with_body(
-        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\npasswords: <placeholder>\ntokens: $GITHUB_TOKEN\ntokens: \\$GITHUB_TOKEN\npasswords: \\<placeholder\\>\n",
+        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\n"
+        "passwords: <placeholder>\ntokens: $GITHUB_TOKEN\ntokens: \\$GITHUB_TOKEN\n"
+        "passwords: \\<placeholder\\>\nUse token auth: see the docs.\n"
+        "The password policy: rotate every 90 days.\n"
+        "The secret rotation procedure: follow the runbook.\n"
+        "The key management guide: check the vault.\n",
         rule_id="plural-prose",
     )
     assert ".farna-rules/plural-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(prose_source)).files]
