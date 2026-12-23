@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f26b728a7f67d5cb826a1cd2948208e6e756f135",
-  "batch_head_sha": "1c6c39ce677d5e98079d11ae890c6a3ceb795e55",
+  "batch_head_sha": "dd36aa6aea7d7b0cad56cb0c8f302a102488a92f",
   "batch_id": "1798055967-c6a51862",
   "branch": "batch/1798055967-c6a51862",
   "checkpointed_at": "2026-12-23T19:59:39Z",
@@ -278,7 +278,39 @@
       "message": "multiple Alembic migration heads detected: 0389_node_environment_profile_pins (backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py), 0391_scim_deleted_at (backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:migration_heads",
+      "group_total": 1,
+      "partial": false,
+      "sha": "dd36aa6aea7d7b0cad56cb0c8f302a102488a92f"
+    }
+  ],
+  "repair_commit": "dd36aa6aea7d7b0cad56cb0c8f302a102488a92f",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0389_node_environment_profile_pins.py",
+          "backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:migration_heads"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-23T20:37:29Z",
+  "updated_at": "2026-12-23T20:42:45Z",
   "version": 1
 }
