@@ -62,6 +62,8 @@ from farna.db.models.snapshot_agent_pin import (
     agent_version_required_capabilities,
     build_agent_pins_summary,
     capability_mismatch_error_code,
+    effective_harness_for_version,
+    effective_model_class_for_version,
     missing_profile_capabilities,
     required_capabilities_for_version,
     validate_agent_version_shape_definition,
@@ -620,8 +622,10 @@ def _apply_agent_version_fields(node: dict[str, Any], version: AgentVersion) -> 
         }
     if node.get("agent_id") is None:
         node["agent_id"] = str(version.agent_id)
-    if version.kind == "harness" and version.model_class is not None:
-        node["model_class"] = version.model_class
+    if version.kind == "harness":
+        effective_model_class = effective_model_class_for_version(version)
+        if effective_model_class is not None:
+            node["model_class"] = effective_model_class
     node[RESOLVED_AGENT_VERSION_FIELD] = str(version.id)
     return version.parameter_schema_id if version.parameter_schema_id is not None else None
 
@@ -697,9 +701,10 @@ def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion
     if raw_agent_id is not None and str(raw_agent_id) != str(version.agent_id):
         raise _agent_version_mint_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match pinned version agent '{version.agent_id}'")
     if version.kind == "harness":
+        effective_model_class = effective_model_class_for_version(version)
         declared_model_class = node.get("model_class")
-        if declared_model_class is not None and str(declared_model_class) != str(version.model_class):
-            raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{version.model_class}'")
+        if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
+            raise _agent_version_mint_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'")
         try:
             validate_agent_version_shape_definition(
                 kind="harness",
@@ -1568,8 +1573,8 @@ def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any
             "bundle_digest": str(version.bundle_digest),
             "parent_version_id": str(version.parent_version_id) if version.parent_version_id is not None else None,
             "kind": str(version.kind),
-            "harness": version.harness,
-            "model_class": version.model_class,
+            "harness": effective_harness_for_version(version),
+            "model_class": effective_model_class_for_version(version),
             "model_id": _version_model_id(source, node, version),
             "bootstrap_version_requirement": AGENT_BOOTSTRAPPER_VERSION_REQUIREMENT if version.kind == "harness" else None,
             "capabilities": _version_capabilities(version),

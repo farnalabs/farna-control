@@ -84,6 +84,7 @@ from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_PIN_MISSING,
     NODE_AGENT_VERSION_INVALID,
     agent_pin_for_node,
+    effective_model_class_for_version,
     parse_agent_pins,
 )
 from farna.db.soft_delete import include_soft_deleted
@@ -3530,11 +3531,12 @@ class GraphValidator:
                     node_id,
                 )
             if version.kind == "harness":
+                effective_model_class = effective_model_class_for_version(version)
                 declared_model_class = node.get("model_class")
-                if declared_model_class is not None and str(declared_model_class) != str(version.model_class):
+                if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
                     result.error(
                         AGENT_VERSION_MODEL_CLASS_MISMATCH,
-                        f"Node '{node_id}' model_class '{declared_model_class}' conflicts with pinned version model class '{version.model_class}'",
+                        f"Node '{node_id}' model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'",
                         node_id,
                     )
                 try:

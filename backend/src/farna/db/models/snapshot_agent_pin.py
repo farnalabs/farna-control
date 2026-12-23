@@ -185,10 +185,44 @@ def effective_declared_capabilities_definition(
     return list(required_environment_capabilities)
 
 
+def effective_harness_value(harness: Any, resolved_json: Any) -> Any:
+    """Fallback harness value from resolved_json when the version column is NULL."""
+    if harness is not None:
+        return harness
+    if isinstance(resolved_json, Mapping):
+        resolved_harness = resolved_json.get("harness")
+        if isinstance(resolved_harness, str) and resolved_harness.strip():
+            return resolved_harness.strip()
+    return None
+
+
+def effective_model_class_value(model_class: Any, resolved_json: Any) -> Any:
+    """Fallback model class from resolved_json when the version column is NULL."""
+    if model_class is not None:
+        return model_class
+    if isinstance(resolved_json, Mapping):
+        resolved_model = resolved_json.get("model")
+        if isinstance(resolved_model, Mapping):
+            resolved_model_class = resolved_model.get("modelClass")
+            if isinstance(resolved_model_class, str) and resolved_model_class.strip():
+                return resolved_model_class.strip()
+    return None
+
+
+def effective_harness_for_version(version: Any) -> Any:
+    """Effective harness target for a version row/input, including resolved_json fallback."""
+    return effective_harness_value(getattr(version, "harness", None), getattr(version, "resolved_json", None))
+
+
+def effective_model_class_for_version(version: Any) -> Any:
+    """Effective model class for a version row/input, including resolved_json fallback."""
+    return effective_model_class_value(getattr(version, "model_class", None), getattr(version, "resolved_json", None))
+
+
 def required_capabilities_for_version(version: Any, *, include_harness: bool = True) -> list[str]:
     """Return a version's effective capabilities including its derived harness token."""
     required = list(agent_version_required_capabilities(version))
-    harness = getattr(version, "harness", None)
+    harness = effective_harness_for_version(version)
     if include_harness and getattr(version, "kind", None) == "harness" and isinstance(harness, str) and harness:
         token = harness_capability_token(harness)
         if token not in required:
@@ -256,20 +290,34 @@ def validate_agent_version_shape_definition(
         resolved_json=resolved_json,
     )
     capabilities = validate_capability_tokens_definition(declared, subject=subject)
+    resolved_harness_value = effective_harness_value(None, resolved_json)
+    resolved_model_class_value = effective_model_class_value(None, resolved_json)
+    if harness is not None and resolved_harness_value is not None and str(harness).strip() != str(resolved_harness_value):
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"{subject} harness target {harness!r} conflicts with resolved harness {resolved_harness_value!r}",
+        )
+    if model_class is not None and resolved_model_class_value is not None and str(model_class).strip() != str(resolved_model_class_value):
+        raise AgentVersionDefinitionError(
+            AGENT_VERSION_MODEL_CLASS_MISMATCH,
+            f"{subject} model_class {model_class!r} conflicts with resolved model class {resolved_model_class_value!r}",
+        )
+    resolved_harness = effective_harness_value(harness, resolved_json)
+    resolved_model_class = effective_model_class_value(model_class, resolved_json)
     if kind == "inline_llm":
-        if harness is not None:
+        if resolved_harness is not None:
             raise AgentVersionDefinitionError(
                 AGENT_VERSION_KIND_MISMATCH,
                 f"{subject} has kind 'inline_llm' and cannot declare a harness target",
             )
-        if model_class is not None:
+        if resolved_model_class is not None:
             raise AgentVersionDefinitionError(
                 AGENT_VERSION_KIND_MISMATCH,
                 f"{subject} has kind 'inline_llm' and cannot declare a model_class",
             )
         return None, None, capabilities
-    validated_harness = validate_harness_target_definition(harness, subject=subject)
-    cleaned_model_class = validate_model_class_shape_definition(model_class, subject=subject)
+    validated_harness = validate_harness_target_definition(resolved_harness, subject=subject)
+    cleaned_model_class = validate_model_class_shape_definition(resolved_model_class, subject=subject)
     return validated_harness, cleaned_model_class, capabilities
 
 

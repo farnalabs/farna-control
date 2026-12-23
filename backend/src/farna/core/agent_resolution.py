@@ -37,6 +37,7 @@ from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
     NODE_AGENT_VERSION_INVALID,
+    effective_model_class_for_version,
 )
 
 __all__ = [
@@ -198,9 +199,10 @@ def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersio
         if parsed_agent_id is None or parsed_agent_id != getattr(version, "agent_id", None):
             raise _binding_error(node_id, AGENT_VERSION_AGENT_MISMATCH, f"agent_id '{raw_agent_id}' does not match the agent of pinned version '{version_id}'")
     if getattr(version, "kind", None) == "harness":
+        effective_model_class = effective_model_class_for_version(version)
         declared_model_class = _node_field(node, "model_class")
-        if declared_model_class is not None and str(declared_model_class) != str(getattr(version, "model_class", None)):
-            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{getattr(version, 'model_class', None)}'")
+        if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
+            raise _binding_error(node_id, AGENT_VERSION_MODEL_CLASS_MISMATCH, f"model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'")
         try:
             validate_agent_version_for_publish(version, subject=f"harness version '{version_id}'")
         except AgentVersionValidationError as exc:

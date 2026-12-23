@@ -29,7 +29,9 @@ from farna.core.graph_validator import GraphValidator, ValidationResult
 from farna.core.model_class_registry import ModelClassResolutionError
 from farna.db.bundled_runner_template import build_bundled_runner_profile_values
 from farna.db.crud.pipeline_snapshot import (
+    _build_agent_pin_entries,
     _build_environment_profile_pins,
+    _materialize_agent_fields,
     _resolve_model_classes_for_snapshot,
     _SnapshotSource,
     _validate_agent_version_for_node,
@@ -91,6 +93,18 @@ def _version(**overrides: Any) -> SimpleNamespace:
         "model_class": "builder",
         "required_environment_capabilities": ["harness:opencodev1"],
         "resolved_json": {"requiredEnvironmentCapabilities": ["harness:opencodev1"]},
+        "token_budget": None,
+        "prompt_template": None,
+        "model_backend_id": None,
+        "agent_commands": None,
+        "parameter_schema_id": None,
+        "schema_profile": None,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "resolved_digest": "a" * 64,
+        "bundle_digest": "b" * 64,
     }
     base.update(overrides)
     return SimpleNamespace(**base)
@@ -204,7 +218,7 @@ def test_publish_helper_uses_resolved_harness_and_model_class_for_inherited_chil
     assert harness_conflict_exc.value.code == AGENT_VERSION_HARNESS_UNSUPPORTED
 
 
-def test_publish_helper_can_validate_shape_without_resolving_model(tmp_path: Any) -> None:
+def test_publish_helper_can_validate_shape_without_resolving_model() -> None:
     version = _version()
     result = validate_agent_version_for_publish(version, registry_path="", resolve_model_class=False)
     assert result.resolved_model_id is None
@@ -286,7 +300,7 @@ def test_publish_helper_fails_closed_without_registry(tmp_path: Any) -> None:
     assert missing_model_exc.value.code == AGENT_VERSION_MODEL_CLASS_MISSING
 
 
-def test_validate_harness_target_and_capability_tokens(tmp_path: Any) -> None:
+def test_validate_harness_target_and_capability_tokens() -> None:
     assert validate_harness_target("opencodev1") == "opencodev1"
     with pytest.raises(AgentVersionValidationError) as blank_exc:
         validate_harness_target("   ")
@@ -636,7 +650,7 @@ async def test_validate_for_run_blocks_harness_profile_capability_mismatch() -> 
     assert any(issue.node_id == NODE_A for issue in result.issues)
 
 
-async def test_snapshot_mint_model_class_resolution_uses_adr037_for_versioned_node(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_snapshot_mint_model_class_resolution_uses_adr037_for_versioned_node(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     registry_path = _registry(tmp_path, {"classes": {"builder": {"model": "gpt-4o-mini"}}})
     monkeypatch.setattr("farna.db.crud.pipeline_snapshot.get_settings", lambda: SimpleNamespace(model_class_registry_path=registry_path))
     version = _version(model_class="builder")
@@ -758,3 +772,117 @@ def test_resolution_entry_stops_ancestor_walk_on_missing_parent(tmp_path: Any, m
     with pytest.raises(CompositionError) as exc_info:
         resolve_agent_version(orphan, {}, snippets={}, identity=_identity(), resolved_model_id="gpt-4o-mini")
     assert exc_info.value.code == "agent_version_missing"
+
+
+async def test_inherited_child_resolved_json_passes_graph_save_and_mint(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.agent_resolution import validate_node_agent_version_bindings
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry(tmp_path))
+    version = _version(
+        harness=None,
+        model_class=None,
+        resolved_json={
+            "harness": "opencodev1",
+            "model": {"modelClass": "builder", "modelId": "gpt-4o-mini"},
+            "requiredEnvironmentCapabilities": ["harness:opencodev1"],
+        },
+    )
+    await validate_node_agent_version_bindings(_VersionSession([version]), [_node()], ORG)
+    result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node()], "edges": []},
+        _VersionSession([version]),
+        result,
+    )
+    assert result.is_valid
+    assert _validate_agent_version_for_node(_node(), version) is None
+
+    materialised = _node()
+    _agents, _by_id, _schemas, _versions, by_node = await _materialize_agent_fields(
+        _VersionSession([version]),
+        [materialised],
+        organisation_id=ORG,
+    )
+    assert by_node[NODE_A] is version
+    assert materialised["model_class"] == "builder"
+
+    profile_id = uuid.uuid4()
+    profile = _profile(profile_id, capabilities=["harness:opencodev1"])
+    pipeline = _pipeline(environment_profile_id=profile_id)
+    mint_node = _node(_resolved_environment_profile_id=str(profile_id))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot.resolve_node_environment_profile_binding_for_mint", AsyncMock(return_value=True))
+    monkeypatch.setattr("farna.db.crud.pipeline_snapshot._load_profiles_for_pins", AsyncMock(return_value={str(profile_id): profile}))
+    monkeypatch.setattr(
+        "farna.db.crud.pipeline_snapshot.get_settings",
+        lambda: SimpleNamespace(saq_run_timeout=3300, model_class_registry_path=_registry(tmp_path)),
+    )
+    pins = await _build_environment_profile_pins(_VersionSession([]), pipeline, [mint_node], agent_version_by_node={NODE_A: version})
+    assert pins is not None
+    assert pins["leaves"][NODE_A]["effective_profile_id"] == str(profile_id)
+
+    source = _SnapshotSource(
+        pipeline=_pipeline(),
+        nodes=[materialised],
+        edge_dicts=[],
+        composite_bindings=[],
+        agents=[],
+        parameter_bindings={},
+        connectors_by_id={},
+        schema_models_by_id={},
+        backends_by_id={},
+        agent_versions=[version],
+        agent_version_by_node={NODE_A: version},
+    )
+    _resolve_model_classes_for_snapshot(source, version_kind="run")
+    entries = _build_agent_pin_entries(source)
+    assert entries[NODE_A]["harness"] == "opencodev1"
+    assert entries[NODE_A]["model_class"] == "builder"
+    assert entries[NODE_A]["model_id"] == "gpt-4o-mini"
+
+
+def test_shape_definition_falls_back_to_resolved_json_and_rejects_conflicts() -> None:
+    from farna.db.models.snapshot_agent_pin import AgentVersionDefinitionError, validate_agent_version_shape_definition
+
+    resolved = {
+        "harness": "opencodev1",
+        "model": {"modelClass": "builder", "modelId": "gpt-4o-mini"},
+        "requiredEnvironmentCapabilities": ["harness:opencodev1"],
+    }
+    harness, model_class, capabilities = validate_agent_version_shape_definition(
+        kind="harness",
+        harness=None,
+        model_class=None,
+        resolved_json=resolved,
+    )
+    assert harness == "opencodev1"
+    assert model_class == "builder"
+    assert capabilities == ("harness:opencodev1",)
+    with pytest.raises(AgentVersionDefinitionError) as harness_exc:
+        validate_agent_version_shape_definition(
+            kind="harness",
+            harness="opencode",
+            model_class=None,
+            resolved_json=resolved,
+        )
+    assert harness_exc.value.code == AGENT_VERSION_HARNESS_UNSUPPORTED
+    with pytest.raises(AgentVersionDefinitionError) as model_exc:
+        validate_agent_version_shape_definition(
+            kind="harness",
+            harness=None,
+            model_class="reviewer",
+            resolved_json=resolved,
+        )
+    assert model_exc.value.code == AGENT_VERSION_MODEL_CLASS_MISMATCH
+
+
+def test_resolved_json_fallback_handles_blank_model_class_and_harness_without_model_class() -> None:
+    from farna.db.crud.pipeline_snapshot import _apply_agent_version_fields
+    from farna.db.models.snapshot_agent_pin import effective_model_class_value
+
+    assert effective_model_class_value(None, {"model": {"modelClass": ""}}) is None
+    assert effective_model_class_value(None, {"model": {"modelClass": 5}}) is None
+    node = _node()
+    version = _version(model_class=None, resolved_json={})
+    _apply_agent_version_fields(node, version)
+    assert "model_class" not in node
