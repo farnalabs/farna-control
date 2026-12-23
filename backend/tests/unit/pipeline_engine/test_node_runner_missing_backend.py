@@ -171,11 +171,9 @@ async def test_executor_terminalizes_run_failed_with_canonical_missing_backend_c
     Driving ``_stream_graph`` (the executor boundary, not ``make_node_fn`` in
     isolation) with a graph whose node raises ``NodeMissingModelBackendError``
     must terminalize the run as ``failed`` — never ``complete`` — and publish a
-    ``run_failed`` event. The raw class-name code the executor stores
-    (``type(exc).__name__``) must canonicalize through ``map_legacy_code`` to
-    ``config.missing_model_backend`` with the config class and non-retryable
-    default, so the run list / analytics / MCP read surfaces show the actionable
-    code rather than an unmapped ``harness.unknown`` fallback.
+    ``run_failed`` event. The stored code is the canonical
+    ``config.missing_model_backend`` (the raw exception class name stays in the
+    detail) with the config class and non-retryable default.
     """
     exc = NodeMissingModelBackendError(node_id="n-agent", agent_id=str(uuid.uuid4()))
 
@@ -196,13 +194,13 @@ async def test_executor_terminalizes_run_failed_with_canonical_missing_backend_c
     )
 
     assert status == "failed"
-    assert error_code == NodeMissingModelBackendError.__name__
+    assert error_code == "config.missing_model_backend"
 
-    # Read-surface canonicalization of the raw executor-written code.
+    # The stored code is already canonical dotted; the read helper agrees.
     assert map_legacy_code(error_code) == "config.missing_model_backend"
     assert class_for(error_code) == "config"
     assert is_retryable(error_code) is False
 
     published = [c.args for c in broker.publish.call_args_list if c.args and c.args[0] == "run_failed"]
     assert published
-    assert published[0][1]["error"] == NodeMissingModelBackendError.__name__
+    assert published[0][1]["error"] == "config.missing_model_backend"

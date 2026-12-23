@@ -325,6 +325,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_run_status_api_v1_runs__run_id__get",
         "seed": "run",
     },
+    {
+        # FAR-3057 canonicalises the attempt's stored error_code at the read
+        # boundary. Seed a real run with one attempt carrying a legacy raw
+        # spelling so the live response proves the canonicalisation.
+        "path": "/api/v1/runs/{run_id}/attempts",
+        "method": "get",
+        "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
+        "seed": "run_attempt",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -2109,6 +2118,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
+    },
+    "/api/v1/runs/{run_id}/attempts": {
+        "items": [
+            {
+                "attempt_index": 0,
+                "started_at": "2026-01-02T03:04:05Z",
+                "ended_at": "2026-01-02T03:05:05Z",
+                "terminal_reason": "stall",
+                "model_used": "contract-model",
+                "error_code": "agent.stall",
+            }
+        ],
+        "total": 1,
     },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
@@ -4665,7 +4687,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run"}:
+    if seed in {"run", "detection_only_run", "run_attempt"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -4680,6 +4702,20 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "run_attempt":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.run_attempts import close_attempt, start_attempt
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                await start_attempt(session, uuid.UUID(run_id), model_used="contract-model")
+                await close_attempt(
+                    session,
+                    uuid.UUID(run_id),
+                    terminal_reason="stall",
+                    error_code="executor_stalled",
                 )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
@@ -4911,6 +4947,15 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/attempts":
+        # FAR-3057 SEMANTIC round-trip: the seeded legacy raw spelling
+        # (``executor_stalled``) is presented as its canonical dotted code.
+        assert body["total"] == 1
+        assert len(body["items"]) == 1
+        assert body["items"][0]["attempt_index"] == 0
+        assert body["items"][0]["terminal_reason"] == "stall"
+        assert body["items"][0]["error_code"] == "agent.stall"
 
     if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
         # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only

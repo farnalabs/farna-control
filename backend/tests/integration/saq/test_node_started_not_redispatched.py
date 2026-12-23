@@ -139,7 +139,7 @@ async def test_node_started_stale_run_is_not_redispatched(saq_settings_env: str,
     assert not await _job_exists(saq_settings_env, run_id)
     status, claim_token, error_code = await _run_row_state(db_engine, run_id)
     assert status == "failed"
-    assert error_code == "node_deadline_exceeded"
+    assert error_code == "node.deadline_exceeded"
     assert claim_token == "token-a"
 
 
