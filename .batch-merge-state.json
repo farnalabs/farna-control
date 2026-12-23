@@ -231,8 +231,8 @@
       "title": "feat(FAR-543): re-enable Browser Monitoring"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T23:03:40Z",
+  "updated_at": "2026-12-23T23:03:44Z",
   "version": 1
 }
