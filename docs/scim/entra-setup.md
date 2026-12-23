@@ -138,7 +138,7 @@ Supported core User attributes:
 - `name.givenName`, `name.familyName`, `name.formatted`, `name.middleName`.
 - `displayName`.
 - `emails` (`value`, `type`, `primary`).
-- `active` (membership-scoped).
+- `active` (effective active: global account flag AND live membership).
 - `externalId` (the Entra object identifier; persisted per organisation).
 
 Supported enterprise user extension attributes
@@ -157,7 +157,7 @@ Mapping notes:
 
 - **`externalId` idempotency.** Map a stable Entra identifier to `externalId`.
   A repeated create carrying the same `externalId` returns `200` with the
-  existing live resource; a re-create after a delete revives the tombstoned
+  existing live resource; a re-create after a delete revives the SCIM-deleted
   membership with `201` rather than a permanent conflict.
 - **Unique identifier.** `userName` and `externalId` are both filterable
   (`userName eq`, `externalId eq`, `id eq`). **Verify in the FAR-3239 run:**

@@ -197,8 +197,10 @@ def _stamp_membership_profile(account: Any, membership: OrgMembership) -> None:
     """Copy the membership's SCIM columns onto *account* as transient attributes.
 
     ``scim_membership_deactivated`` and ``scim_membership_scim_deleted`` record
-    the membership's lifecycle markers at load time so the route can answer a
-    repeat DELETE idempotently without a second lookup.
+    the membership's lifecycle markers at load time so DELETE can tell an
+    already-deleted-and-still-deactivated membership (idempotent no-op) from a
+    deleted membership that an external reactivation made live again (re-run
+    the guarded deactivation).
     """
     for column, _field in _ATTRIBUTE_COLUMNS:
         _set_transient(account, column, getattr(membership, column, None))
@@ -575,10 +577,10 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     never rendered on its own, and SCIM never writes it. A missing membership
     is inactive.
 
-    The membership is re-read with ``populate_existing`` so the identity-mapped
-    object is repopulated from the database; a deactivation runs the
-    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL, which
-    does not notify the ORM identity map.
+    The effective columns are read straight from the database in one query
+    (not from the identity-mapped membership), so a deactivation that ran the
+    ``deactivate_break_glass`` SECURITY DEFINER as raw ``text()`` SQL and did
+    not notify the ORM identity map can never leave this result stale.
     """
     stmt = (
         select(Account.active, OrgMembership.deactivated_at, OrgMembership.scim_deleted_at)

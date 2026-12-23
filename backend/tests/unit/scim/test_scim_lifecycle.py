@@ -384,6 +384,35 @@ def test_repeat_delete_is_an_idempotent_204_without_a_second_mutation(
     assert_scim_error(client.get(f"/scim/v2/Users/{_LIVE_2_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
 
 
+def test_delete_after_external_reactivation_re_runs_the_guarded_delete(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """A deleted membership later made live again must be deactivated by DELETE.
+
+    An external (non-SCIM) reactivation clears ``deactivated_at`` but leaves
+    ``scim_deleted_at`` set. DELETE must not short-circuit as an idempotent
+    no-op: it has to run the guarded deactivation and re-revoke access.
+    """
+    client, engine = real_client
+
+    async def _reactivate_externally() -> None:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE org_memberships SET deactivated_at = NULL WHERE account_id = :aid AND organisation_id = :oid"),
+                {"aid": _TOMBSTONED_ID.hex, "oid": ORG_ID.hex},
+            )
+
+    asyncio.run(_reactivate_externally())
+    assert _read_membership_markers(engine, _TOMBSTONED_ID) == (False, True)
+
+    delete_mock = AsyncMock(side_effect=_fake_delete)
+    with patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_mock):
+        response = client.delete(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
+    assert response.status_code == 204, response.text
+    assert delete_mock.await_count == 1
+    assert _read_membership_markers(engine, _TOMBSTONED_ID) == (True, True)
+
+
 def test_delete_of_unknown_id_is_404(real_client: tuple[TestClient, AsyncEngine]) -> None:
     client, _engine = real_client
     response = client.delete(f"/scim/v2/Users/{uuid.uuid4()}", headers=AUTH_HEADERS)

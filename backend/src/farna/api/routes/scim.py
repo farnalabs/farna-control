@@ -1888,9 +1888,16 @@ async def delete_user(
             # human SCIM resource here.
             account = await scim_get_user(session, principal.organisation_id, user_id, include_deleted=True)
             account = _require_human_scim_user(account, user_id, request)
-            if getattr(account, "scim_membership_scim_deleted", False) is True:
-                # Already SCIM-deleted: idempotent DELETE, no mutation and no
-                # success audit event (no state changed).
+            already_scim_deleted = getattr(account, "scim_membership_scim_deleted", False) is True
+            still_deactivated = getattr(account, "scim_membership_deactivated", False) is True
+            if already_scim_deleted and still_deactivated:
+                # Already SCIM-deleted AND access still revoked: idempotent
+                # DELETE, no mutation and no success audit event (no state
+                # changed). If an external (non-SCIM) reactivation cleared
+                # ``deactivated_at`` while leaving ``scim_deleted_at`` set, the
+                # membership is live again, so fall through to the guarded
+                # last-admin check and deactivation rather than returning a
+                # false idempotent 204.
                 deleted = True
             else:
                 await assert_not_last_admin(

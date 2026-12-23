@@ -225,19 +225,20 @@ The filter parser implements the comparison and logical subset of RFC 7644:
 - A malformed filter, an unknown attribute or an unsupported operator returns
   `400` with `scimType: invalidFilter`. A filter is never silently ignored.
 
-`active` in a filter is the membership-scoped active state, not the global
-account flag. `emails.value` matches the primary account email only; see Known
-gaps.
+`active` in a filter is the effective active state: the global `accounts.active`
+flag AND a live membership (not deactivated, not SCIM-deleted). `emails.value`
+matches the primary account email only; see Known gaps.
 
 ### Pagination
 
 - `startIndex` is 1-based, default `1`.
 - `count` is bounded `1` to `100`, default `20`, never larger than
   `filter.maxResults`.
-- `totalResults` is the exact unpaged count of matching live resources;
+- `totalResults` is the exact unpaged count of matching visible resources;
   `itemsPerPage` is the number of resources actually returned in the page.
-- Tombstoned memberships, service principals and break-glass accounts are
-  excluded before paging.
+- SCIM-deleted memberships, service principals and break-glass accounts are
+  excluded before paging; a deactivated (`active=false`) membership stays
+  listed.
 
 ### PATCH grammar
 
@@ -260,7 +261,7 @@ Core User attributes that are stored and echoed:
 - `userName` (required, server-unique; maps to the account email).
 - `name`: `formatted`, `givenName`, `middleName`, `familyName`.
 - `displayName` (falls back to the account display name when unset).
-- `active` (membership-scoped).
+- `active` (effective active: global account flag AND live membership).
 - `emails` (multi-valued: `value`, `type`, `primary`; a primary work email is
   derived from `userName` when none is stored).
 - `groups` (read-only, computed from team memberships).
@@ -295,28 +296,37 @@ through POST, PUT and PATCH, and filterable on both resources.
 - A POST carrying an `externalId` that matches a live resource returns `200`
   with the existing resource, makes no change, and writes no success audit
   event.
-- A POST whose `externalId` matches a tombstoned user membership revives that
+- A POST whose `externalId` matches a SCIM-deleted user membership revives that
   membership in place (keeping its role) and returns `201`.
+- A POST whose `externalId` matches a visible deactivated (`active=false`)
+  membership returns `200` with the existing resource unchanged.
 - A POST with a new `externalId` creates a distinct resource and returns `201`.
-- A duplicate live `userName` or `displayName` returns `409` with
+- A duplicate visible `userName` or `displayName` returns `409` with
   `scimType: uniqueness`.
 
 ### Lifecycle
 
-A SCIM User resource exists for the organisation only while its org membership
-is live (`deactivated_at` is null).
+A SCIM User resource is the org membership. Deactivation and SCIM deletion are
+distinct states:
 
-- `DELETE /scim/v2/Users/{id}` tombstones the membership and returns `204`. A
-  repeated DELETE on the already-tombstoned membership is an idempotent `204`
-  with no mutation and no second success event.
-- `PATCH active=false` and `PUT` with `active=false` deprovision by tombstoning
-  the membership.
-- A tombstoned user returns `404` with `scimType: noTarget` on `GET` and is
-  excluded from list and filter results.
-- `PATCH` or `PUT` with `active=true` revives a tombstoned membership.
+- `PATCH active=false` and `PUT` with `active=false` deactivate the membership
+  (`deactivated_at` set) and echo `active: false`; the resource stays readable:
+  `GET` returns `200` with `active: false`, LIST includes it, and an
+  `active eq false` filter matches it while `active eq true` excludes it.
+- `PATCH` or `PUT` with `active=true` reactivates a deactivated membership
+  (`deactivated_at` cleared).
+- `DELETE /scim/v2/Users/{id}` stamps both `deactivated_at` and
+  `scim_deleted_at` and returns `204`. The resource is then absent: `GET`
+  returns `404` with `scimType: noTarget`, LIST and filters exclude it, and
+  `PUT`/`PATCH` by id are `404`. A repeated DELETE on the still-deactivated
+  membership is an idempotent `204` with no mutation and no second success
+  event; if an external non-SCIM reactivation made the membership live again,
+  DELETE re-runs the guarded deactivation instead of short-circuiting.
+- A POST with the same `externalId` or `userName` after a delete revives the
+  membership and clears both markers.
 - Deactivation and delete are membership-scoped. They never write the
-  account-global `accounts.active` flag, and a revive never lifts an operator
-  ban.
+  account-global `accounts.active` flag; the rendered `active` is that global
+  flag AND a live membership, so a revive never lifts an operator ban.
 - `DELETE /scim/v2/Groups/{id}` removes the group (team) and returns `204`.
 
 ### Group member resolution
@@ -338,12 +348,17 @@ are validated before any mutation:
 
 In plain terms:
 
-- **Deactivate or delete** is a change to the person's membership in this
-  organisation (the SCIM target organisation). The account record and the
-  membership row are kept; the membership is tombstoned. The person disappears
-  from SCIM reads and lists and cannot use the organisation.
-- **Reactivate** restores that membership. Because the tombstone is kept rather
-  than hard-deleted, an IdP delete-then-recreate is reversible.
+- **Deactivate** (`active=false`) revokes the person's organisation membership
+  access without SCIM-deleting the resource: the account record and membership
+  row are kept (`deactivated_at` set), the person cannot use the organisation,
+  and SCIM still reads the resource with `active=false` and lists it.
+- **Delete** removes the SCIM resource: the membership row is kept and both
+  `deactivated_at` and `scim_deleted_at` are set, so the person loses access
+  and disappears from SCIM reads and lists (`GET` returns `404`).
+- **Reactivate** (`active=true`) restores a deactivated membership. Because the
+  membership row is kept rather than hard-deleted, an IdP delete-then-recreate
+  is reversible: a POST with the same `externalId` or `userName` revives the
+  membership and clears both markers.
 - **Sign-in.** SCIM-created accounts are created with `auth_provider="scim"` and
   no local password (`password_hash` is null), so a password login on a
   SCIM-created account is refused. A reactivated user follows the normal

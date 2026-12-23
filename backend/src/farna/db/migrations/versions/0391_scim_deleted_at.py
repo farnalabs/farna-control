@@ -26,15 +26,18 @@ Shape
 A single nullable ``timestamptz`` column with no server default: the
 ``ADD COLUMN`` is metadata-only on Postgres. Tenancy is unchanged (the table
 already has RLS and grants). The backfill touches only rows with a non-null
-``deactivated_at`` and is idempotent across a downgrade/upgrade cycle.
+``deactivated_at`` and is idempotent within an upgrade (``WHERE
+scim_deleted_at IS NULL``). A downgrade drops the column and loses the
+distinction, so a later re-upgrade stamps every deactivated row as
+SCIM-deleted - matching the downgraded pre-0390 conflated semantics.
 
 Downgrade
 ---------
-Drops the column, restoring the pre-0390 shape. The deactivation markers
+Drops the column, restoring the pre-0391 shape. The deactivation markers
 remain, so downgraded behaviour matches the old conflated tombstone policy.
 
-Revision ID: 0390_scim_deleted_at
-Revises: 0389_policy_decisions
+Revision ID: 0391_scim_deleted_at
+Revises: 0390_org_api_keys_revocation_reason
 Create Date: 2026-12-22
 """
 
@@ -43,8 +46,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0390_scim_deleted_at"
-down_revision: str | None = "0389_policy_decisions"
+revision: str = "0391_scim_deleted_at"
+down_revision: str | None = "0390_org_api_keys_revocation_reason"
 branch_labels = None
 depends_on = None
 

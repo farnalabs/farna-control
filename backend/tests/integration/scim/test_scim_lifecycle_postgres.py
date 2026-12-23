@@ -306,7 +306,7 @@ async def test_recreate_with_external_id_clears_both_markers(
 async def test_scim_deleted_at_migration_column_exists(
     db_engine: AsyncEngine,
 ) -> None:
-    """FAR-3549 migration 0390 added the nullable scim_deleted_at column."""
+    """FAR-3549 migration 0391 added the nullable scim_deleted_at column."""
     async with db_engine.connect() as conn:
         row = (
             await conn.execute(

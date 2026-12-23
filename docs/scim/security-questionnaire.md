@@ -100,7 +100,9 @@ Evidence: `backend/src/farna/api/routes/scim.py` (`_is_break_glass`,
 **Q: Does a SCIM deactivation disable the account globally?**
 
 A: No. SCIM deactivation, deletion and reactivation are membership-scoped: they
-set or clear `org_memberships.deactivated_at` for the configured organisation
+set or clear `org_memberships.deactivated_at` (and set/clear
+`org_memberships.scim_deleted_at` for a SCIM delete or re-create) for the
+configured organisation
 through the caller-bound `deactivate_break_glass` SECURITY DEFINER or the
 membership revive path. They never write the account-global `accounts.active`
 flag, which is the operator-only global ban. A SCIM reactivation never lifts an

@@ -120,7 +120,7 @@ Supported core User attributes:
 - `name.givenName`, `name.familyName`, `name.formatted`, `name.middleName`.
 - `displayName`.
 - `emails` (`value`, `type`, `primary`).
-- `active` (membership-scoped).
+- `active` (effective active: global account flag AND live membership).
 - `externalId` (the IdP identifier; persisted per organisation).
 
 Supported enterprise user extension attributes
@@ -140,7 +140,7 @@ Mapping notes:
 - **`externalId` is the create idempotency key.** Map a stable Okta identifier
   (for example the Okta user id) to `externalId`. A repeated create with the
   same `externalId` returns the existing live resource (`200`) instead of
-  duplicating it; a re-create after a delete revives the tombstoned membership
+  duplicating it; a re-create after a delete revives the SCIM-deleted membership
   (`201`) instead of a permanent conflict.
 - **Unique identifier field.** Use `userName` or `externalId` as Okta's unique
   identifier, since both are filterable (`userName eq ...`,

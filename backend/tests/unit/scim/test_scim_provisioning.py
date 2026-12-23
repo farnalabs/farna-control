@@ -1262,12 +1262,11 @@ class TestListUsers:
         assert resp.json()["Resources"][0]["externalId"] == "idp-list-1"
 
     def test_reports_membership_scoped_active(self, client: TestClient) -> None:
-        """FAR-3228/FAR-3229: the list reports membership-scoped active, not the global ban.
+        """FAR-3228/FAR-3229/FAR-3549: the list projects the effective active map.
 
-        The account row is globally banned (``accounts.active=False``) but its
-        org membership is live, so the list row must report ``active=true``.
-        The active projection in the route reads the membership map instead of
-        the account-global flag.
+        The active projection in the route reads the effective-active map
+        (global account flag AND live membership) instead of the raw
+        account-global flag.
         """
         with (
             patch(
@@ -1590,7 +1589,7 @@ class TestGetUser:
         assert_scim_error(resp, 404, scim_type="noTarget")
 
     def test_live_get_reports_membership_scoped_active(self, client: TestClient) -> None:
-        """FAR-3228/FAR-3229: a live membership reports active=true, not the global ban."""
+        """FAR-3228/FAR-3229/FAR-3549: GET projects the effective active resolver, not the raw account row."""
         with (
             patch("farna.api.routes.scim.scim_get_user", return_value=make_user(active=False)),
             patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
