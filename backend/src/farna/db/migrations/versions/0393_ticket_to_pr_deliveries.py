@@ -28,8 +28,8 @@ Downgrade
 Drops ``ticket_to_pr_deliveries``. **DATA LOSS** for every delivery record
 written after this migration.
 
-Revision ID: 0392_ticket_to_pr_deliveries
-Revises: 0391_scim_deleted_at
+Revision ID: 0393_ticket_to_pr_deliveries
+Revises: 0392_node_environment_profile_pins
 Create Date: 2026-12-23
 """
 
@@ -39,8 +39,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0392_ticket_to_pr_deliveries"
-down_revision: str | None = "0391_scim_deleted_at"
+revision: str = "0393_ticket_to_pr_deliveries"
+down_revision: str | None = "0392_node_environment_profile_pins"
 branch_labels = None
 depends_on = None
 

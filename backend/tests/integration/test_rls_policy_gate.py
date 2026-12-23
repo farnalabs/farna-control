@@ -155,7 +155,7 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # updated as a reviewed act rather than silently drifting. Currently 113 public
 # tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
 # last two application-owned tables in; 0382 adds ``onboarding_dismissal``;
-# 0389 adds ``policy_decisions``; 0392 adds ``ticket_to_pr_deliveries``;
+# 0389 adds ``policy_decisions``; 0393 adds ``ticket_to_pr_deliveries``;
 # migration 0386's R1 expand-only Eval->Check
 # migration adds six org-scoped Check tables alongside the retained legacy
 # tables; the three runtime-managed LangGraph checkpoint tables still carry
@@ -915,7 +915,7 @@ async def test_policy_decisions_enables_and_forces_row_level_security(db_engine:
 
 
 async def test_ticket_to_pr_deliveries_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
-    """Migration 0392 must ENABLE and FORCE RLS on ticket_to_pr_deliveries."""
+    """Migration 0393 must ENABLE and FORCE RLS on ticket_to_pr_deliveries."""
     async with db_engine.connect() as conn:
         row = (await conn.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass('public.ticket_to_pr_deliveries')"))).one()
         assert row.relrowsecurity, "ENABLE ROW LEVEL SECURITY missing"

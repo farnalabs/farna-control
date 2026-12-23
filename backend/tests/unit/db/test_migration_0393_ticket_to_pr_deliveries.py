@@ -1,4 +1,4 @@
-"""Focused unit coverage for migration 0392 and the ticket-to-PR delivery model."""
+"""Focused unit coverage for migration 0393 and the ticket-to-PR delivery model."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ from types import ModuleType
 
 from farna.db.models.ticket_to_pr import TicketToPrDelivery
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0392_ticket_to_pr_deliveries.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0393_ticket_to_pr_deliveries.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0392_ticket_to_pr_deliveries", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0393_ticket_to_pr_deliveries", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -23,8 +23,8 @@ def _load_migration() -> ModuleType:
 
 def test_migration_revision_and_down_revision_continue_the_single_head() -> None:
     module = _load_migration()
-    assert module.revision == "0392_ticket_to_pr_deliveries"
-    assert module.down_revision == "0391_scim_deleted_at"
+    assert module.revision == "0393_ticket_to_pr_deliveries"
+    assert module.down_revision == "0392_node_environment_profile_pins"
 
 
 def test_model_columns_match_the_migration_table_columns() -> None:

@@ -27,7 +27,7 @@ code:
   - backend/src/farna/core/trigger_engine/__init__.py
   - backend/src/farna/core/check_engine/evidence_layer.py
   - backend/src/farna/db/models/ticket_to_pr.py
-  - backend/src/farna/db/migrations/versions/0392_ticket_to_pr_deliveries.py
+  - backend/src/farna/db/migrations/versions/0393_ticket_to_pr_deliveries.py
   - backend/src/farna/api/services/run_binding_resolution.py
   - backend/src/farna/api/routes/runs.py
   - backend/src/farna/version_manifest/manifest.yaml
@@ -208,7 +208,7 @@ provider parity is claimed.
   gate for branch, pull-request and ticket-linkage writes that refuses before
   external execution without an allowing decision; per-field provenance
   evidence for ticket linkage and pull-request facts; the
-  `ticket_to_pr_deliveries` unique-delivery record (migration 0392, RLS enabled
+  `ticket_to_pr_deliveries` unique-delivery record (migration 0393, RLS enabled
   and forced, pending claim committed before external writes) and run evidence
   keys; and unit, real-Postgres integration and end-to-end proof-run tests
   covering evidence recording, policy refusal and repeated-trigger idempotency.

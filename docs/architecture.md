@@ -1466,7 +1466,7 @@ records ticket
 linkage and pull-request evidence as per-field provenance records (observed
 provider fields, a derived branch name with a named method, unavailable fields
 with a reason) in the append-only evidence store under the run producer's
-`ticket_to_pr_` keys and in one `ticket_to_pr_deliveries` row (migration 0392,
+`ticket_to_pr_` keys and in one `ticket_to_pr_deliveries` row (migration 0393,
 RLS enabled and forced, with the composite `(organisation_id, created_at)`
 index). The delivery's unique
 `(organisation, ticket_ref, repository)` key makes the loop idempotent: a
