@@ -418,6 +418,14 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as escaped_path_info:
         adapter.compile_rules(escaped_source)
     assert "hunter2" not in str(escaped_path_info.value)
+    quoted_path = '.farna/resources/rules/{\\"api_key\\": \\"hunter2\\"}.md'
+    quoted_source = clean_reference_source()
+    quoted_source[quoted_path] = "missing frontmatter\n"
+    with pytest.raises(RulesProjectionCredentialError) as quoted_path_info:
+        adapter.compile_rules(quoted_source)
+    assert "hunter2" not in str(quoted_path_info.value)
+    invalid_escape_source = _rule_source_with_body("literal \\U00110000 stays text", rule_id="invalid-escape")
+    assert "invalid-escape" in {document.document_id for document in adapter.compile_rules(invalid_escape_source).documents}
     block_path = ".farna/resources/rules/'api_key': |\n  hunter2.md"
     block_source = clean_reference_source()
     block_source[block_path] = "---\nkind: rule\nid: block-path\ndisplayName: Block path\n---\n\nSafe body.\n"
@@ -709,6 +717,7 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         '{"\\u0070assword": "hunter2"}',
         '{"\\x70assword": "hunter2"}',
         '{"\\U00000070assword": "hunter2"}',
+        '{\\"api_key\\": \\"hunter2\\"}',
         "Use apiKey: hunter2 in the client.",
         "Set accessToken: hunter2 in config.",
         "export apiKey=letmein",
