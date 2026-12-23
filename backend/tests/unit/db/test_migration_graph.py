@@ -155,6 +155,29 @@ def test_two_heads_fails(tmp_path: Path) -> None:
     assert "'b'" in message
 
 
+def test_two_migrations_sharing_a_parent_is_two_heads(tmp_path: Path) -> None:
+    """Two migrations branching off the same parent without a merge are two heads.
+
+    This is the composed-batch failure mode: two independently written PRs each
+    added a migration with the same ``down_revision``. The helper must name both
+    competing heads rather than silently accepting either one.
+    """
+    migrations_dir, versions_dir = _build_tree(
+        tmp_path,
+        {
+            "0389_base.py": _migration("0389_base"),
+            "0390_alpha.py": _migration("0390_alpha", "0389_base"),
+            "0391_beta.py": _migration("0391_beta", "0389_base"),
+        },
+    )
+    with pytest.raises(AssertionError, match="expected exactly one migration head") as excinfo:
+        assert_single_linear_head(_script(migrations_dir), versions_dir=versions_dir)
+    message = str(excinfo.value)
+    assert "expected exactly one migration head" in message
+    assert "'0390_alpha'" in message
+    assert "'0391_beta'" in message
+
+
 def test_diamond_branch_point_and_merge_point_fails(tmp_path: Path) -> None:
     """A diamond yields one head but is NOT linear, so the helper must reject it.
 
