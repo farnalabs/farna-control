@@ -104,6 +104,23 @@ def test_duplicate_revision_id_fails(tmp_path: Path) -> None:
     assert "b.py" in message
 
 
+def test_duplicate_revision_prefix_fails(tmp_path: Path) -> None:
+    """Two distinct revision ids sharing a four-digit prefix is an error naming both files."""
+    migrations_dir, versions_dir = _build_tree(
+        tmp_path,
+        {
+            "0390_alpha.py": _migration("0390_alpha"),
+            "0390_beta.py": _migration("0390_beta", "0390_alpha"),
+        },
+    )
+    with pytest.raises(AssertionError, match="duplicate revision prefix") as excinfo:
+        assert_single_linear_head(_script(migrations_dir), versions_dir=versions_dir)
+    message = str(excinfo.value)
+    assert "duplicate revision prefix '0390'" in message
+    assert "0390_alpha.py" in message
+    assert "0390_beta.py" in message
+
+
 def test_dangling_down_revision_fails(tmp_path: Path) -> None:
     """A down_revision pointing at a revision no file declares is an error."""
     migrations_dir, versions_dir = _build_tree(

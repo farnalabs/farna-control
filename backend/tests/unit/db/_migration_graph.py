@@ -11,6 +11,7 @@ instead -- the properties a head pin was standing in for:
   point (a revision reconciled by two parents / tuple ``down_revision``);
 * no dangling ``down_revision`` -- every parent a migration names exists;
 * no duplicate ``revision`` id across files;
+* no duplicate four-digit revision prefix across distinct migrations;
 * no orphan or ghost -- every ``versions`` file the scan reads is represented in
   the graph Alembic walks, and every graph revision has a backing file.
 
@@ -117,8 +118,9 @@ def assert_single_linear_head(script: ScriptDirectory, *, versions_dir: Path | N
 
     Returns the (only) head revision id. Raises ``AssertionError`` naming the
     offending value when the graph has branched (two heads, or a branch/merge
-    point), when a revision id is declared twice, when a file is not wired into
-    the graph, or when a ``down_revision`` points at a revision no file declares.
+    point), when a revision id is declared twice, when two distinct revisions
+    share a four-digit prefix, when a file is not wired into the graph, or when
+    a ``down_revision`` points at a revision no file declares.
 
     ``versions_dir`` overrides the directory the static scan reads; it defaults
     to the repo's real ``versions`` directory so every production call site is
@@ -133,6 +135,15 @@ def assert_single_linear_head(script: ScriptDirectory, *, versions_dir: Path | N
         if revision in declared:
             raise AssertionError(f"duplicate revision id {revision!r} declared by both {declared[revision][0].name} and {path.name}")
         declared[revision] = (path, down_revision)
+
+    prefixes: dict[str, Path] = {}
+    for revision, (path, _down_revision) in declared.items():
+        prefix = revision[:4]
+        if not prefix.isdigit():
+            continue
+        if prefix in prefixes:
+            raise AssertionError(f"duplicate revision prefix {prefix!r} declared by both {prefixes[prefix].name} and {path.name}")
+        prefixes[prefix] = path
 
     for revision, (path, down_revision) in declared.items():
         for parent in _parents(down_revision):
