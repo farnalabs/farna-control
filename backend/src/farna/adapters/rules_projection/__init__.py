@@ -545,6 +545,8 @@ def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: boo
         return True
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
+    if re.match(r"(?i)^(?:in|for)\s+(?:the\s+)?(?:config|configuration|prod|production|client|auth)\b", remainder):
+        return True
     return not remainder or remainder.startswith("#")
 
 

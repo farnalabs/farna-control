@@ -624,6 +624,32 @@ def test_plural_sensitive_assignments_with_plain_letter_secrets_are_refused(assi
     assert secret not in str(front_info.value)
 
 
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
+        ("tokens: mysecretword in config.", "mysecretword"),
+        ("passwords: mysecretword in config.", "mysecretword"),
+        ("secrets: hunter in prod.", "hunter"),
+        ("keys: mysecretword in config.", "mysecretword"),
+    ],
+    ids=["tokens-prose-tail", "passwords-prose-tail", "secrets-prose-tail", "keys-prose-tail"],
+)
+def test_plural_sensitive_plain_letter_assignments_with_prose_are_refused(assignment: str, secret: str) -> None:
+    adapter = _adapter()
+    with pytest.raises(RulesProjectionCredentialError) as info:
+        adapter.compile_rules(_rule_source_with_body(assignment, rule_id="plural-prose-secret"))
+    assert secret not in str(info.value)
+
+
+def test_legitimate_guidance_prose_with_plural_sensitive_word_remains_projectable() -> None:
+    adapter = _adapter()
+    source = _rule_source_with_body(
+        "Permission names: name a key carefully. Keep secret material out of config prose.",
+        rule_id="plural-guidance-prose",
+    )
+    assert ".farna-rules/plural-guidance-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(source)).files]
+
+
 def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     adapter = _adapter()
     benign_source = _rule_source_with_body(
