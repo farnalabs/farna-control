@@ -283,13 +283,13 @@ async def test_policy_gate_rejects_invalid_run_id() -> None:
     assert exc_info.value.reason == "invalid_run_id"
 
 
-def test_policy_pin_helper_allows_absent_decision_slot() -> None:
+def test_policy_pin_helper_requires_decision_slot() -> None:
     from farna.core.bundled_runner.policy_gate import _policy_bundle_pin_from_snapshot
 
-    enforcement_only = tuple(snapshot for snapshot in build_slot_snapshots() if snapshot.slot in {"policy_enforcement", "policy_decision"})
-    enforcement_only = tuple(snapshot for snapshot in enforcement_only if snapshot.slot == "policy_enforcement")
-    pin = _policy_bundle_pin_from_snapshot(enforcement_only, action=CONTROL_PLANE_DISPATCH_ACTION)
-    assert pin.bundle_id == CONTROL_PLANE_POLICY_BUNDLE_ID
+    enforcement_only = tuple(snapshot for snapshot in build_slot_snapshots() if snapshot.slot == "policy_enforcement")
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        _policy_bundle_pin_from_snapshot(enforcement_only, action=CONTROL_PLANE_DISPATCH_ACTION)
+    assert exc_info.value.reason == "snapshot_policy_bundle_missing"
 
 
 async def test_policy_gate_rejects_pin_identity_disagreeing_with_baked_bundle() -> None:

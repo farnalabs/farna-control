@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, TypeGuard
 
 POLICY_BUNDLE_PIN_SCHEMA: Final[str] = "farna.policy_bundle_pin.v1"
 POLICY_BUNDLE_READ_ONLY_ARTEFACTS: Final[tuple[str, ...]] = ("baked", "read_only")
@@ -85,7 +85,13 @@ class PolicyBundlePin:
         raw_version = payload.get("version")
         raw_digest = payload.get("digest")
         raw_artefact = payload.get("artefact", "baked")
-        if not (_is_non_empty_text(raw_bundle_id) and _is_non_empty_text(raw_version) and _is_sha256_hex(raw_digest) and isinstance(raw_artefact, str)):
+        if not _is_non_empty_text(raw_bundle_id):
+            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+        if not _is_non_empty_text(raw_version):
+            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+        if not _is_sha256_hex(raw_digest):
+            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
+        if not isinstance(raw_artefact, str):
             raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
         return cls(
             bundle_id=raw_bundle_id,
@@ -96,11 +102,11 @@ class PolicyBundlePin:
         )
 
 
-def _is_non_empty_text(value: object) -> bool:
+def _is_non_empty_text(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _is_sha256_hex(value: object) -> bool:
+def _is_sha256_hex(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX_DIGITS
 
 

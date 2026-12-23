@@ -58,15 +58,16 @@ def _policy_bundle_pin_from_snapshot(snapshots: Any, *, action: str) -> PolicyBu
     if enforcement_slot.adapter_identifier != pin.bundle_id or enforcement_slot.adapter_version != pin.version or enforcement_slot.adapter_digest != pin.adapter_digest:
         raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid")
     decision_slot = slots.get("policy_decision")
-    if decision_slot is not None:
-        decision_config = decision_slot.binding_config if isinstance(decision_slot.binding_config, Mapping) else {}
-        raw_decision_pin = decision_config.get("policy_bundle")
-        try:
-            decision_pin = PolicyBundlePin.from_dict(raw_decision_pin if isinstance(raw_decision_pin, Mapping) else {})
-        except (PolicyBundleError, PolicyBundlePinError) as exc:
-            raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid") from exc
-        if decision_pin.to_dict() != pin.to_dict() or decision_config.get("read_only") is not True or decision_slot.adapter_digest != pin.adapter_digest:
-            raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid")
+    if decision_slot is None:
+        raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_missing")
+    decision_config = decision_slot.binding_config if isinstance(decision_slot.binding_config, Mapping) else {}
+    raw_decision_pin = decision_config.get("policy_bundle")
+    try:
+        decision_pin = PolicyBundlePin.from_dict(raw_decision_pin if isinstance(raw_decision_pin, Mapping) else {})
+    except (PolicyBundleError, PolicyBundlePinError) as exc:
+        raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid") from exc
+    if decision_pin.to_dict() != pin.to_dict() or decision_config.get("read_only") is not True or decision_slot.adapter_identifier != pin.bundle_id or decision_slot.adapter_version != pin.version or decision_slot.adapter_digest != pin.adapter_digest:
+        raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid")
     return pin
 
 

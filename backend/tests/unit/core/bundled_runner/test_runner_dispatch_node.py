@@ -1901,3 +1901,61 @@ async def test_write_file_via_exec_refuses_protected_policy_bundle_path(patch_no
         await _write_file_via_exec(provider, "ws", POLICY_BUNDLE_CONTAINER_PATH, "tampered")
     assert exc_info.value.reason.startswith("protected_policy_bundle_path")
     assert not provider.exec_calls
+
+
+class _PolicyVerifyFailingProvider(_FakeProvider):
+    def __init__(self, *, fail_verify_at: int, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._fail_verify_at = fail_verify_at
+        self.verify_calls = 0
+
+    async def exec_command(self, ref, cmd, *, cmd_timeout=None):
+        if cmd and "policy-bundle-ok" in cmd[-1]:
+            self.verify_calls += 1
+            self.exec_calls.append(list(cmd))
+            if self.verify_calls == self._fail_verify_at:
+                return _ExecResult(exit_code=45, stdout="", stderr="policy_bundle_digest_mismatch")
+            return _ExecResult(exit_code=0, stdout="policy-bundle-ok", stderr="")
+        return await super().exec_command(ref, cmd, cmd_timeout=cmd_timeout)
+
+
+async def test_run_bundled_runner_node_installs_and_verifies_read_only_policy_bundle(patch_node_runner) -> None:
+    provider = _FakeProvider()
+    out = await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert out["envelope"] is True
+    scripts = [cmd[-1] for cmd in provider.exec_calls]
+    assert any("policy-bundle-installed" in script for script in scripts)
+    assert sum("policy-bundle-ok" in script for script in scripts) == 3
+
+
+async def test_run_bundled_runner_node_refuses_dispatch_on_pre_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=2)
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.verify_calls == 2
+    assert not provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "pre_exec"
+
+
+async def test_run_bundled_runner_node_fails_closed_on_post_exec_policy_bundle_tamper(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core.bundled_runner import policy_bundle_guard
+    from farna.core.bundled_runner.policy_bundle_guard import PolicyBundleTamperedError
+
+    recorder = AsyncMock(return_value=True)
+    monkeypatch.setattr(policy_bundle_guard, "record_policy_violation_event", recorder)
+    provider = _PolicyVerifyFailingProvider(fail_verify_at=3, stream_chunks=[("stdout", '{"summary":"ok"}')])
+    with pytest.raises(PolicyBundleTamperedError):
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert provider.stream_environments
+    assert recorder.await_args.kwargs["phase"] == "post_exec"

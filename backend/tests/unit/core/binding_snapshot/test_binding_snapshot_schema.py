@@ -182,9 +182,10 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.adapter_version
         assert snapshot.adapter_digest.startswith("sha256:")
         assert snapshot.manifest_digest.startswith("sha256:")
-        if snapshot.slot in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
+        if snapshot.slot in {"model_endpoint", "execution_environment"}:
             assert snapshot.resolved_capabilities
         elif snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.resolved_capabilities
             assert snapshot.adapter_identifier == "farna-control-floor"
             assert snapshot.binding_config["policy_bundle"]["read_only"] is True
             assert len(snapshot.binding_config["policy_bundle"]["digest"]) == 64

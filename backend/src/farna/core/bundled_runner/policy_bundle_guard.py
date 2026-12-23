@@ -92,10 +92,21 @@ def policy_bundle_path(workspace_root: str = POLICY_BUNDLE_WORKSPACE_ROOT) -> st
     return posixpath.join(policy_bundle_dir(workspace_root), POLICY_BUNDLE_FILENAME)
 
 
+def _normalise_workspace_path(path: str, workspace_root: str) -> str:
+    """Normalise a workspace path, collapsing duplicate leading slashes and relative paths."""
+    normalised = posixpath.normpath(path)
+    if not normalised.startswith("/"):
+        root = workspace_root.rstrip("/") or "/"
+        normalised = posixpath.normpath(posixpath.join(root, normalised))
+    if normalised.startswith("//"):
+        normalised = "/" + normalised.lstrip("/")
+    return normalised
+
+
 def is_protected_policy_bundle_path(path: str, workspace_root: str = POLICY_BUNDLE_WORKSPACE_ROOT) -> bool:
     """Return True when *path* addresses the protected bundle file or its directory."""
-    candidate = posixpath.normpath(path)
-    protected_dir = posixpath.normpath(policy_bundle_dir(workspace_root))
+    candidate = _normalise_workspace_path(path, workspace_root)
+    protected_dir = _normalise_workspace_path(policy_bundle_dir(workspace_root), workspace_root)
     return candidate == protected_dir or candidate.startswith(protected_dir + "/")
 
 
@@ -233,6 +244,9 @@ async def install_read_only_policy_bundle(
     pin: PolicyBundlePin,
     bundle_bytes: bytes,
     workspace_root: str = POLICY_BUNDLE_WORKSPACE_ROOT,
+    session_factory: Any = None,
+    org_id: uuid.UUID | str | None = None,
+    run_id: uuid.UUID | str | None = None,
 ) -> None:
     """Write the baked policy bundle into a workspace as a read-only artefact."""
     _require_read_only_pin(pin, operation="install")
@@ -247,7 +261,17 @@ async def install_read_only_policy_bundle(
     if result.exit_code != 0:
         detail = (getattr(result, "stderr", "") or "").strip()[:200]
         raise PolicyBundleImmutabilityError(operation="install", reason=f"install_failed:{result.exit_code}:{detail}")
-    await verify_read_only_policy_bundle(provider, provider_ref, pin=pin, bundle_bytes=bundle_bytes, workspace_root=workspace_root)
+    await verify_read_only_policy_bundle(
+        provider,
+        provider_ref,
+        pin=pin,
+        bundle_bytes=bundle_bytes,
+        workspace_root=workspace_root,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        phase="install",
+    )
 
 
 async def verify_read_only_policy_bundle(
@@ -279,17 +303,16 @@ async def verify_read_only_policy_bundle(
     if result.exit_code == 0:
         return
     reason = _classify_verification_failure(result)
-    if session_factory is not None and org_id is not None and run_id is not None:
-        await record_policy_violation_event(
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=run_id,
-            pin=pin,
-            operation="modify_or_replace",
-            reason=reason,
-            target_path=policy_bundle_path(workspace_root),
-            phase=phase,
-        )
+    await record_policy_violation_event(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        pin=pin,
+        operation="modify_or_replace",
+        reason=reason,
+        target_path=policy_bundle_path(workspace_root),
+        phase=phase,
+    )
     raise PolicyBundleTamperedError(reason=reason, exit_code=getattr(result, "exit_code", None))
 
 

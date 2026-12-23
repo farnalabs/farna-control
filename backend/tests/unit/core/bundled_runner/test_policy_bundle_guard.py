@@ -53,6 +53,8 @@ def test_policy_bundle_paths_protect_the_whole_bundle_directory() -> None:
     assert is_protected_policy_bundle_path(policy_bundle_path(root), root)
     assert is_protected_policy_bundle_path(policy_bundle_dir(root), root)
     assert is_protected_policy_bundle_path(f"{root}/.farna/policy/../policy/other", root)
+    assert is_protected_policy_bundle_path(f"//{policy_bundle_path(root).lstrip('/')}", root)
+    assert is_protected_policy_bundle_path(".farna/policy/policy-bundle.json", root)
     assert not is_protected_policy_bundle_path(f"{root}/.farna/other", root)
     assert POLICY_BUNDLE_CONTAINER_DIR == "/home/user/.farna/policy"
     assert POLICY_BUNDLE_CONTAINER_PATH == "/home/user/.farna/policy/policy-bundle.json"

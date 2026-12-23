@@ -1428,6 +1428,9 @@ async def _provision_workspace(
         provider_ref,
         pin=request.policy_bundle_pin,
         bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+        session_factory=session_factory,
+        org_id=request.org_uuid,
+        run_id=request.run_id,
     )
 
     for raw_path, raw_content in request.context_files.items():
