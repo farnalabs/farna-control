@@ -36,7 +36,7 @@ change**, so `pnpm run generate:api` is not required.
 | 1 | Models | Model Backends | `GET /api/v1/model-backends` | `/admin/model-backends` |
 | 2 | Tools | Connectors | `GET /api/v1/connectors` | `/admin/connectors` |
 | 3 | MCP | MCP access surface: OAuth clients + API keys | `GET /api/v1/mcp/oauth/clients`, `GET /api/v1/api-keys` | `/settings/mcp` |
-| 4 | Agents | Agents (prompt templates, runner bindings) | `GET /api/v1/agents` | `/library` (no dedicated page) |
+| 4 | Agent definitions | Agent definitions (prompt templates, runner configuration) | `GET /api/v1/agents` | `/library` (no dedicated page) |
 | 5 | Commands | Composite templates + library primitives | `GET /api/v1/composite-templates`, `GET /api/v1/libraries` | `/library` |
 | 6 | Autonomy | Earned-autonomy ladder per pipeline | `GET /api/v1/pipelines` | `/pipelines` |
 | 7 | Telemetry | Observability: OTel export + error dashboard + notification endpoints | `GET /api/v1/settings/observability`, `GET /api/v1/errors`, `GET /api/v1/notifications` | `/settings/observability`, `/admin/errors`, `/admin/notification-delivery` |
@@ -64,7 +64,7 @@ change**, so `pnpm run generate:api` is not required.
 - [x] Levels deep-link to their existing management surfaces (the table above).
       <!-- behaviour: governance-stack-04 | tests: none -->
 - [x] Level 3 (MCP) today is what Farna Control *serves* to agents (OAuth clients,
-      API keys); Level 4 (Agents) is agents Farna Control dispatches; Level 5
+      API keys); Level 4 (Agent definitions) is what Farna Control dispatches; Level 5
       (Commands) is a rename over composite templates + library primitives.
       <!-- behaviour: governance-stack-05 | tests: none -->
 - [x] Level 6 (Autonomy) summarizes the pipeline list as total pipelines plus
@@ -104,7 +104,7 @@ change**, so `pnpm run generate:api` is not required.
   yet governed (planned for Beta); the MCP card states the boundary and draws
   no fabricated data.
 - An org-wide inventory of agents Farna Control did not dispatch is not yet governed
-  (planned for Beta); the Agents card states the boundary.
+  (planned for Beta); the Agent definitions card states the boundary.
 - The interactive earned-autonomy panel and promote/demote controls are out of
   scope here (a separate slice); this surface is a readout only.
 - The telemetry level's single count sums error groups and notification

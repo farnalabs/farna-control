@@ -208,7 +208,9 @@ class TestDeleteSchema:
 
             with pytest.raises(SchemaDeletionProtectedError) as exc_info:
                 await delete_schema(mock_session, _SCHEMA_ID)
-        assert "Agents" in str(exc_info.value)
+        detail = str(exc_info.value)
+        assert "Agent definitions" in detail
+        assert "Agents" not in detail
         assert exc_info.value.schema_id == _SCHEMA_ID
         mock_session.delete.assert_not_awaited()
 
@@ -258,7 +260,8 @@ class TestDeleteSchema:
             with pytest.raises(SchemaDeletionProtectedError) as exc_info:
                 await delete_schema(mock_session, _SCHEMA_ID)
         detail = str(exc_info.value)
-        assert "Agents" in detail
+        assert "Agent definitions" in detail
+        assert "Agents" not in detail
         assert "snapshot_schema_pins" in detail
         assert "LibraryPrimitives" in detail
 

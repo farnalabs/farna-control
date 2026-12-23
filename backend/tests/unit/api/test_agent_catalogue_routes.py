@@ -1,0 +1,215 @@
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncGenerator, Generator
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.main import app
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.exceptions import SnapshotLockNotAvailableError
+from farna.core.pipeline_engine.git_content import GitContentRefError
+from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
+
+_VALID_32 = "a" * 32
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
+_PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
+
+_PREFIX = "farna.api.routes.agent_catalogue."
+
+
+def _make_settings() -> Settings:
+    return Settings(
+        database_url="postgresql+asyncpg://localhost/test",
+        secret_key=_VALID_32,
+        fernet_key=_VALID_32,
+        admin_password="testpass",
+    )
+
+
+def _make_session() -> AsyncMock:
+    return configure_mock_session(AsyncMock(), allow_empty_execute=True)
+
+
+@pytest.fixture
+def client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    session = _make_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    mock_plan = MagicMock()
+    mock_plan.feature_enabled.return_value = True
+    app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    yield TestClient(app), session
+    app.dependency_overrides.clear()
+
+
+def _locked_pipeline() -> SimpleNamespace:
+    return SimpleNamespace(
+        owner_team_id=None,
+        environment_profile_id=None,
+        run_context_defaults={},
+    )
+
+
+def test_list_catalogue_returns_bundles(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.get("/api/v1/agents/catalogue")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["total"] == len(body["items"])
+    assert body["total"] >= 2
+    identifiers = {item["identifier"] for item in body["items"]}
+    assert "runtime-repository" in identifiers
+    assert "persona-pull-request-reviewer" in identifiers
+
+
+def test_copy_unknown_bundle_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post("/api/v1/agents/catalogue/not-a-bundle/copy")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle not found"
+
+
+def test_add_unknown_bundle_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/not-a-bundle")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Catalogue bundle not found"
+
+
+def _agent_row() -> SimpleNamespace:
+    return SimpleNamespace(
+        id=_AGENT_ID,
+        organisation_id=_ORG_ID,
+        name="Specification Implementer",
+        description="desc",
+        is_executable=True,
+        input_schema_id=None,
+        input_schema_version=None,
+        output_schema_id=None,
+        output_schema_version=None,
+        prompt_template="prompt",
+        prompt_version_history=[],
+        model_backend_id=None,
+        connector_type_refs=[],
+        checks=None,
+        retry_policy={},
+        token_budget=None,
+        max_input_length=None,
+        library_id=None,
+        prompt_always_visible=False,
+        required_environment_capabilities=[],
+        template_id=None,
+        agent_commands=None,
+        schema_profile=None,
+        parameter_schema_id=None,
+        catalogue_source={
+            "identifier": "persona-specification-implementer",
+            "version": "1.0.0",
+            "digest": "sha256:" + "a" * 64,
+            "provenance_class": "observed",
+        },
+        account_id=_USER_ID,
+        created_at="2026-01-01T00:00:00Z",
+        updated_at="2026-01-01T00:00:00Z",
+    )
+
+
+def test_add_to_pipeline_maps_snapshot_lock_busy_to_503(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(
+            f"{_PREFIX}_reapply_team_gate_inside_mutation_txn",
+            new_callable=AsyncMock,
+            side_effect=SnapshotLockNotAvailableError(),
+        ),
+        patch(f"{_PREFIX}_raise_snapshot_lock_busy", side_effect=HTTPException(status_code=503, detail="busy")),
+    ):
+        response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
+    assert response.status_code == 503
+
+
+def test_add_to_pipeline_maps_graph_write_error_through_finalizer(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_reapply_team_gate_inside_mutation_txn", new_callable=AsyncMock, return_value=_locked_pipeline()),
+        patch(f"{_PREFIX}_load_locked_pipeline_graph", new_callable=AsyncMock, return_value=([], [])),
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()),
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_save_locked_graph", new_callable=AsyncMock, side_effect=GitContentRefError("bad content")),
+        patch(
+            f"{_PREFIX}_finalize_locked_graph_save",
+            new_callable=AsyncMock,
+            side_effect=HTTPException(status_code=422, detail="bad content"),
+        ) as finalizer,
+    ):
+        response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
+    assert response.status_code == 422
+    finalizer.assert_awaited_once()
+
+
+def test_add_to_pipeline_saved_none_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_reapply_team_gate_inside_mutation_txn", new_callable=AsyncMock, return_value=_locked_pipeline()),
+        patch(f"{_PREFIX}_load_locked_pipeline_graph", new_callable=AsyncMock, return_value=([], [])),
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()),
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_save_locked_graph", new_callable=AsyncMock, return_value=None),
+    ):
+        response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Pipeline not found"
+
+
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", "post"),
+        (f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer", "post"),
+    ],
+)
+def test_catalogue_mutations_require_operator_role(
+    client: tuple[TestClient, AsyncMock],
+    path: str,
+    method: str,
+) -> None:
+    http, _session = client
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="viewer@test",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="viewer",
+    )
+    response = getattr(http, method)(path)
+    assert response.status_code == 403, response.text
+    assert "requires 'operator' role" in response.json()["detail"]

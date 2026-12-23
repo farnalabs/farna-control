@@ -813,6 +813,7 @@ OWNED_PAGES = {
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents": "frontend/src/views/AgentCatalogueView.vue",
     # FAR-2901: one form view serves the agent create and edit routes.
     "/agents/new": "frontend/src/views/AgentEditorView.vue",
     "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",
