@@ -135,7 +135,7 @@ Password login has two independent failed-login dimensions. The per-IP
 dimension (`AuthRateLimitMiddleware`, Redis) applies exponential backoff to
 auth POST/PUT/PATCH requests. The per-account dimension
 (`backend/src/farna/auth/login_lockout.py`, table `login_lockouts`, migration
-`0390_login_lockouts`) is durable in PostgreSQL: each attempt is counted
+`0391_login_lockouts`) is durable in PostgreSQL: each attempt is counted
 atomically under a row lock before password verification, and after
 `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` failed attempts (default 5) inside
 `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s), further attempts
