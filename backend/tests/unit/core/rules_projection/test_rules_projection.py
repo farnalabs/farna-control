@@ -707,6 +707,8 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "credentials:\n  password: hunter2",
         "credentials:\n  value: correcthorsebatterystaple",
         '{"\\u0070assword": "hunter2"}',
+        '{"\\x70assword": "hunter2"}',
+        '{"\\U00000070assword": "hunter2"}',
         "Use apiKey: hunter2 in the client.",
         "Set accessToken: hunter2 in config.",
         "export apiKey=letmein",
