@@ -2588,9 +2588,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
-    # FAR-3371 changed ``list_agents_endpoint`` to accept ``catalogue_only``;
-    # a fresh org lists an empty page. Keyed by method so the GET list shape and
-    # the POST create shape below can both sample ``/api/v1/agents``.
     "get /api/v1/agents": {
         "items": [],
         "total": 0,
