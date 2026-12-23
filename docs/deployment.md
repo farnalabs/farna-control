@@ -400,8 +400,9 @@ worker roles are the same whether they run under one container's `supervisord`
 
 Helm's `saqRunner.replicaCount` default and Fly's single machine stay at **1**.
 A Helm install can run two runner replicas explicitly against one shared Docker
-endpoint; that two-pod topology is live-proven in kind (see *What is proved
-today*), while runners on separate machines remain unproven. The native launcher defaults every SAQ worker's Postgres pool
+endpoint; that two-pod topology is live-proven in kind across two distinct
+nodes behind a filtered socket proxy (see *What is proved today*), while
+runners on separate machines remain unproven. The native launcher defaults every SAQ worker's Postgres pool
 to 20 (both runs workers plus the system worker), and the root, local, prod and
 coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
 is sized for Fly's larger Postgres). In both the native and the
@@ -547,43 +548,56 @@ least 1, so a total below the worker count yields one per worker — lower
   Deployment and defines no HorizontalPodAutoscaler for `saq-runner` (the HPA
   template targets only the backend and frontend), so a fixed runner replica
   count is the supported Helm shape.
-- **Two Helm `saq-runner` replicas on one queue and one Docker endpoint**
-  (FAR-3545; `scripts/helm-runner-replicas-test.sh`, wired into
-  `.github/workflows/helm-runner-replicas.yml`). A throwaway kind cluster
-  installs the chart at `saqRunner.replicaCount: 2` with real backend/frontend
-  images, real Postgres and Redis, and a test-only privileged Docker-in-Docker
-  engine plus the dedicated workspace bridge. Four runs are queued behind an org
-  cap of 2. Observed on dev-1 2026-12-22: two runner pods Running and Ready;
-  two distinct worker identities in Redis `saq:runs:stats` and on job payloads;
-  peak live dispatch markers 2 and peak concurrent workspace containers 2 (never
-  above the cap); one attempt durably recorded as `capacity.org` reset with
-  parked rows reclaimed; every run had exactly one workspace-container create
-  and one completed attempt and reached `complete`; every workspace attached only
-  to the dedicated workspace bridge and every container create carried the
-  expected `FARNA_CONTROL_RUNNER_MACHINE_ID` label value `helm-replica-proof`;
-  zero dispatch markers and zero workspace containers remained after completion.
-  The chart default remains `saqRunner.replicaCount: 1`; an operator opting into
-  two replicas must give `backend`, `saqRunner` and `saqSystem` one shared
-  Docker endpoint, one shared `FARNA_CONTROL_RUNNER_MACHINE_ID`, and a
-  pre-created workspace bridge (see the chart README "Running multiple
-  `saq-runner` replicas"). The test fixture's cleartext DinD endpoint sets
-  `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1` only inside that throwaway
-  cluster; production endpoints still require TLS or the private filtered socket
-  proxy. Run the proof locally with
-  `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`.
+- **Two Helm `saq-runner` replicas across nodes behind one filtered Docker
+  socket proxy** (`scripts/helm-runner-replicas-test.sh`, wired into
+  `.github/workflows/helm-runner-replicas.yml`). A throwaway three-node kind
+  cluster (control-plane plus two workers) installs the chart at
+  `saqRunner.replicaCount: 2` with a required pod anti-affinity on
+  `kubernetes.io/hostname`, real backend/frontend images, real Postgres and
+  Redis, and a test-only privileged Docker-in-Docker engine paired with the
+  digest-pinned filtered `docker-socket-proxy` in the same pod. The engine
+  listens only on a Unix socket; the proxy runs the compose allowlist
+  (containers, exec, images, ping/version/info) plus `EVENTS=1` for the proof's
+  container-create observer with no other widening, under the supported
+  `docker-socket-proxy:2375` name, with no insecure-endpoint allowance on the
+  chart workloads. Four runs are queued behind an org cap of 2. Observed on
+  dev-1 2026-12-22: cluster has three nodes, the two runner pods are Running and
+  Ready on distinct `nodeName` values; two distinct worker identities in Redis
+  `saq:runs:stats` and on job payloads; peak live dispatch markers 2 and peak
+  concurrent workspace containers 2 (never above the cap); one attempt durably
+  recorded as `capacity.org` reset with parked rows reclaimed; every run had
+  exactly one workspace-container create and one completed attempt and reached
+  `complete`; every workspace attached only to the dedicated workspace bridge
+  and every container create carried the expected
+  `FARNA_CONTROL_RUNNER_MACHINE_ID` label value `helm-replica-proof`; zero
+  dispatch markers and zero workspace containers remained after completion.
+  A denied `GET /networks` through the proof proxy returned HTTP 403 (recorded
+  as `socket_proxy_denied_status` in the evidence), proving the proxy filter is
+  active rather than an open passthrough.
+  An old orphan container carrying that shared machine-id label and a foreign
+  machine-id container were then injected from a runner pod: the deployed
+  `saq-system` reconciler destroyed the shared-machine-id orphan (the Redis
+  reconciler stats record the sweep), the foreign-machine-id container survived,
+  and zero injected containers remained after cleanup. The chart default remains
+  `saqRunner.replicaCount: 1`; an operator opting into two replicas must give
+  `backend`, `saqRunner` and `saqSystem` one shared Docker endpoint, one shared
+  `FARNA_CONTROL_RUNNER_MACHINE_ID`, and a pre-created workspace bridge (see the
+  chart README "Running multiple `saq-runner` replicas"). Run the proof locally
+  with `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`
+  (allow for the five-minute reconciler tick).
 
 **What is not yet proved (deferred).**
 
-- Runner workers on **separate machines or separate kind nodes**. The proofs
-  above are two worker processes (and two Helm runner pods on one kind node)
-  sharing one Docker endpoint, which is the supported model. One queue consumed
-  across hosts is not exercised.
-- A real TLS remote Docker endpoint or the filtered socket proxy inside the Helm
-  two-replica kind topology; the proof uses a test-only cleartext DinD endpoint.
-- The `saq-system` orphan reconciler reclaiming an abandoned workspace created
-  by a different Helm runner pod. The proof observes normal workspace cleanup
-  and the expected machine-id label on every container create, but injects no
-  leaked workspace.
+- Runner workers on **separate machines**. The proofs above are two worker
+  processes, and two Helm runner pods on two distinct nodes of one kind host,
+  sharing one Docker endpoint; one queue consumed across hosts is not
+  exercised.
+- A real TLS remote Docker endpoint inside the Helm two-replica kind topology.
+  This proof covers the filtered socket-proxy topology instead; the remote
+  endpoint TLS gate is covered by the product unit tests.
+- Reclamation of a workspace a runner pod abandons by crashing mid-run. The
+  reconciler reclamation path is proved with an injected orphan container, not
+  a crash-induced leak.
 
 Two runner processes against one Docker endpoint are therefore *observed correct
 end to end*, not merely correct by construction. A replica count spanning
