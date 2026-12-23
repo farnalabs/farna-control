@@ -417,10 +417,6 @@ async def test_matrix_a_two_local_mxc_profiles_under_org_cap(
     pipeline_b = await _create_bound_pipeline(api, name=f"native-matrix-pipe-b-{suffix}", profile_id=profile_b, node_id=node_id)
     tokens = [f"mat-{index}-{uuid.uuid4().hex[:10]}" for index in range(4)]
     plan = [(pipeline_a, tokens[0]), (pipeline_b, tokens[1]), (pipeline_a, tokens[2]), (pipeline_b, tokens[3])]
-    # Staged trigger schedule: an admission batch of exactly `cap` runs first
-    # (cannot all-park: each snapshot excludes its own row and counts at most
-    # cap-1 others < cap); once its live markers are observed holding the cap,
-    # the remaining runs are triggered into the held cap and parked.
     admission_plan = plan[:cap]
     overflow_plan = plan[cap:]
 

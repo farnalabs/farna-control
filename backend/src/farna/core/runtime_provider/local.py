@@ -790,9 +790,6 @@ class LocalRuntimeProvider(RuntimeProvider):
             extra_env=config.extra_env,
         )
         container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
-        # The command timeout starts once the slot is acquired; queue time is
-        # not counted. The wait is abort-aware so kill() of a queued command
-        # returns promptly, runs nothing and consumes no slot.
         semaphore = _process_concurrency_semaphore(self._max_concurrency)
         if not await _acquire_semaphore_or_abort(semaphore, abort_event):
             return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)

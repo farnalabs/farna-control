@@ -82,7 +82,10 @@ ns_with_timeout() {
     # This wrapper keeps the GNU semantics the callers rely on: the child runs
     # in its own process group, expiry sends SIGTERM then SIGKILL after 10s
     # (`--kill-after=10`), and expiry returns 124. It never runs unbounded.
-    python3 - "${seconds}" "$@" <<'PY' || rc=$?
+    # The script is passed with -c (not stdin) so the child keeps the caller's
+    # stdin untouched.
+    local wrapper=""
+    IFS= read -r -d '' wrapper <<'PY' || true
 import os
 import signal
 import subprocess
@@ -118,6 +121,7 @@ if status < 0:
     sys.exit(128 - status)
 sys.exit(status)
 PY
+    python3 -c "${wrapper}" "${seconds}" "$@" || rc=$?
     return "${rc}"
   fi
   printf '[%s] ERROR: no timeout mechanism is available (need timeout, gtimeout or python3 on PATH) for bounded commands\n' "${NS_LOG_TAG}" >&2
@@ -420,8 +424,15 @@ launcher = payload.get("launcher") or {}
 if isinstance(launcher, dict) and isinstance(launcher.get("pid"), int):
     pids.append(str(launcher["pid"]))
 for component in (payload.get("components") or {}).values():
-    if isinstance(component, dict) and isinstance(component.get("pid"), int):
+    if not isinstance(component, dict):
+        continue
+    if isinstance(component.get("pid"), int):
         pids.append(str(component["pid"]))
+    component_pids = component.get("pids")
+    if isinstance(component_pids, dict):
+        for child_pid in component_pids.values():
+            if isinstance(child_pid, int):
+                pids.append(str(child_pid))
 print("\n".join(pids))
 ')" || parse_rc=$?
     if [[ "${parse_rc}" -ne 0 ]]; then

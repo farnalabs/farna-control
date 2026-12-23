@@ -109,6 +109,22 @@ def test_with_timeout_python_fallback_times_out_and_kills_the_child(tmp_path: Pa
     assert pid_file.read_text(encoding="utf-8").strip().isdigit()
 
 
+@pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the fallback wrapper")
+def test_with_timeout_python_fallback_preserves_the_callers_stdin(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    python = shutil.which("python3")
+    assert python is not None
+    (bin_dir / "python3").symlink_to(python)
+    result = _run(
+        tmp_path,
+        "printf \"hello-through-stdin\\n\" | ns_with_timeout 10 python3 -c 'import sys; sys.stdout.write(sys.stdin.read())'\n",
+        env={"PATH": str(bin_dir)},
+    )
+    assert result.returncode == 0, result.stderr
+    assert "hello-through-stdin" in result.stdout, result.stdout
+
+
 def test_with_timeout_fails_closed_when_no_mechanism_exists(tmp_path: Path) -> None:
     empty = tmp_path / "empty-bin"
     empty.mkdir()

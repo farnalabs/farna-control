@@ -1,30 +1,3 @@
-"""Plumbing for the native-install runner matrix proof (FAR-3494).
-
-This module is NOT a test module (pytest does not collect it). It holds the
-pieces ``test_native_runner_matrix.py`` needs to drive a REAL native install
-(installed from the signed bundle, booted by the launcher) without reaching
-inside the product:
-
-* :class:`NativeMatrixConfig` - the install facts handed over by
-  ``scripts/linux/native-runner-matrix.sh`` (API base URL, data dir, install
-  root, admin credentials) plus the composed ``DATABASE_ADMIN_URL`` read from
-  the install's own ``config.env``;
-* :class:`NativeMatrixApi` - the installed app's public REST surface (login,
-  org sandbox concurrency, environment profiles, pipelines, graph, manual
-  runs, node output, runners status);
-* read-back helpers against the installed Postgres (the dispatch-marker
-  population using the SHIPPED marker predicates; run/attempt helpers reused
-  from the shared two-worker harness);
-* :class:`MxcProcessObserver` - real executor process evidence from ``/proc``:
-  the bundled ``<install_root>/mxc/lxc-exec`` processes actually running, the
-  workspace each was granted, and how many overlapped;
-* :class:`DockerEngineObserver` - real engine evidence from the Docker event
-  stream and container list: workspace containers created/started/exec'd and
-  torn down per run id, and how many overlapped.
-
-Every wait is bounded by an explicit deadline and polls an observable fact.
-"""
-
 from __future__ import annotations
 
 import asyncio

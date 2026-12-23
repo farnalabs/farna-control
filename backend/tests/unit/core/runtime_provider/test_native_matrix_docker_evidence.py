@@ -75,6 +75,14 @@ class _FakeEngineDocker:
         self.events = _FakeEvents()
 
 
+def test_mxc_probe_prefix_matches_the_ci_probe_helper() -> None:
+    from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
+
+    source = (Path(__file__).resolve().parents[5] / "scripts" / "mxc_request.py").read_text(encoding="utf-8")
+    assert f'prefix="{MXC_PROBE_CONTAINER_PREFIX}"' in source
+    assert f'container_id=f"{MXC_PROBE_CONTAINER_PREFIX}{{uuid.uuid4().hex[:8]}}"' in source
+
+
 def test_read_composed_env_parses_dotenv_and_normalises_the_admin_url(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     data_dir.mkdir()
