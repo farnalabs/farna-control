@@ -20,7 +20,7 @@ import hashlib
 import html
 import json
 import re
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any, Final
@@ -526,28 +526,63 @@ def _flow_list_is_secret(text: str, match: re.Match[str]) -> bool:
     return any(_flow_list_element_is_secret(element) for element in inner.split(","))
 
 
+def _is_obvious_secret(value: str) -> bool:
+    return _looks_like_assignment_secret(value)
+
+
+def _is_non_strict_or_object(raw: str, strict: bool) -> bool:
+    return not strict or raw.startswith("{")
+
+
+def _is_quoted_string(raw: str) -> bool:
+    return len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
+
+
+def _strip_quotes_and_punct(raw: str) -> str:
+    return raw.strip("\"'").strip(".,;:!?").strip("\"'")
+
+
+def _is_empty_or_plural_scalar(stripped: str) -> bool:
+    return not stripped or " " in stripped or stripped.lower() in _NON_SECRET_PLURAL_SCALARS
+
+
+def _prose_context_indicates_secret(remainder: str) -> bool:
+    return re.match(r"(?i)^(?:in|for)\s+(?:the\s+)?(?:config|configuration|prod|production|client|auth)\b", remainder) is not None
+
+
+def _remainder_is_empty_or_comment(remainder: str) -> bool:
+    return not remainder or remainder.startswith("#")
+
+
 def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: bool, allow_prose: bool) -> bool:
     value = match.group("value")
     raw = value.strip()
-    if raw.startswith("["):
+
+    start = match.start("value")
+    if start < len(text) and text[start] == "[":
         return _flow_list_is_secret(text, match)
-    if _looks_like_assignment_secret(value):
+
+    if _is_obvious_secret(value):
         return True
-    if not strict or raw.startswith("{"):
+    if _is_non_strict_or_object(raw, strict):
         return False
-    quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
-    stripped = raw.strip("\"'").strip(".,;:!?").strip("\"'")
-    if not stripped or " " in stripped or stripped.lower() in _NON_SECRET_PLURAL_SCALARS:
+
+    quoted = _is_quoted_string(raw)
+    stripped = _strip_quotes_and_punct(raw)
+
+    if _is_empty_or_plural_scalar(stripped):
         return False
     if quoted:
         return True
     if not allow_prose:
         return True
+
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
-    if re.match(r"(?i)^(?:in|for)\s+(?:the\s+)?(?:config|configuration|prod|production|client|auth)\b", remainder):
+
+    if _prose_context_indicates_secret(remainder):
         return True
-    return not remainder or remainder.startswith("#")
+    return _remainder_is_empty_or_comment(remainder)
 
 
 def _key_has_assignment_tail(key: str) -> bool:
@@ -555,25 +590,74 @@ def _key_has_assignment_tail(key: str) -> bool:
     return bool(words) and words[-1].lower() in _ASSIGNMENT_TAIL_WORDS
 
 
-def _is_prose_key_phrase(key: str, text: str, match: re.Match[str]) -> bool:
-    words = key.split()
-    if len(words) < 2 or any(not word.isalpha() for word in words):
+def _has_minimum_prose_words(words: list[str]) -> bool:
+    if len(words) < 2:
         return False
-    if words[-1].lower() in _NON_PROSE_KEY_TAIL_WORDS:
+    if not words:
         return False
-    if set(_key_words(words[-1])) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
+    return all(word.isalpha() for word in words)
+
+
+def _last_word_is_prose_tail(words: list[str]) -> bool:
+    return words[-1].lower() not in _NON_PROSE_KEY_TAIL_WORDS
+
+
+def _last_word_has_no_sensitive_tokens(words: list[str]) -> bool:
+    return not (set(_key_words(words[-1])) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
+
+
+def _raw_value_is_valid_prose(raw: str) -> bool:
+    return bool(raw) and len(raw) <= _PROSE_KEY_VALUE_LIMIT
+
+
+def _raw_value_has_mixed_alnum(raw: str) -> bool:
+    has_digit = any(character.isdigit() for character in raw)
+    if not has_digit:
         return False
-    value = match.group("value")
-    raw = value.strip().strip("\"'`")
-    if not raw or len(raw) > _PROSE_KEY_VALUE_LIMIT:
+    return any(not character.isalnum() for character in raw)
+
+
+def _raw_value_is_alnum_with_digits(raw: str) -> bool:
+    has_digit = any(character.isdigit() for character in raw)
+    if not has_digit:
         return False
-    if any(character.isdigit() for character in raw):
-        return any(not character.isalnum() for character in raw)
-    if mask_secret_values_in_text(raw) != raw:
+    if not raw:
         return False
+    return all(character.isalnum() for character in raw)
+
+
+def _raw_value_not_secret(raw: str) -> bool:
+    return mask_secret_values_in_text(raw) == raw
+
+
+def _remainder_is_prose_context(text: str, match: re.Match[str]) -> bool:
     line_end = text.find("\n", match.end())
     remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
     return bool(remainder) and not remainder.startswith("#")
+
+
+def _is_prose_key_phrase(key: str, text: str, match: re.Match[str]) -> bool:
+    words = key.split()
+    if not _has_minimum_prose_words(words):
+        return False
+    if not _last_word_is_prose_tail(words):
+        return False
+    if not _last_word_has_no_sensitive_tokens(words):
+        return False
+
+    value = match.group("value")
+    raw = value.strip().strip("\"'`")
+
+    if not _raw_value_is_valid_prose(raw):
+        return False
+    if _raw_value_is_alnum_with_digits(raw):
+        return False
+    if _raw_value_has_mixed_alnum(raw):
+        return True
+    if not _raw_value_not_secret(raw):
+        return False
+
+    return _remainder_is_prose_context(text, match)
 
 
 def _has_sensitive_assignment(text: str) -> bool:
@@ -810,20 +894,39 @@ def _agents_document(specs: list[_DocumentSpec]) -> CompiledRuleDocument:
     )
 
 
-def _render_documents(specs: tuple[_DocumentSpec, ...]) -> tuple[CompiledRuleDocument, ...]:
+def _find_duplicate(items: list[str]) -> str | None:
+    seen: set[str] = set()
+    for item in items:
+        if item in seen:
+            return item
+        seen.add(item)
+    return None
+
+
+def _build_standalone_documents(specs: tuple[_DocumentSpec, ...]) -> list[CompiledRuleDocument]:
+    return [_standalone_document(spec) for spec in specs if not (spec.kind == "guidance" and spec.load == "always")]
+
+
+def _build_always_guidance_document(specs: tuple[_DocumentSpec, ...]) -> CompiledRuleDocument | None:
     always_guidance = [spec for spec in specs if spec.kind == "guidance" and spec.load == "always"]
-    standalone = [_standalone_document(spec) for spec in specs if not (spec.kind == "guidance" and spec.load == "always")]
-    targets = [document.target_path for document in standalone]
-    if len(targets) != len(set(targets)):
-        duplicate = next(target for target in targets if targets.count(target) > 1)
-        raise RulesProjectionInputError(f"rule source declares duplicate target path {_masked_text(duplicate)!r}")
+    if not always_guidance:
+        return None
+    guidance_ids = [spec.document_id for spec in always_guidance]
+    duplicate_id = _find_duplicate(guidance_ids)
+    if duplicate_id is not None:
+        raise RulesProjectionInputError(f"rule source declares duplicate always-guidance id {_masked_text(duplicate_id)!r}")
+    return _agents_document(always_guidance)
+
+
+def _render_documents(specs: tuple[_DocumentSpec, ...]) -> tuple[CompiledRuleDocument, ...]:
+    standalone = _build_standalone_documents(specs)
+    duplicate_target = _find_duplicate([doc.target_path for doc in standalone])
+    if duplicate_target is not None:
+        raise RulesProjectionInputError(f"rule source declares duplicate target path {_masked_text(duplicate_target)!r}")
     documents = list(standalone)
-    if always_guidance:
-        guidance_ids = [spec.document_id for spec in always_guidance]
-        if len(guidance_ids) != len(set(guidance_ids)):
-            duplicate_id = next(guidance_id for guidance_id in guidance_ids if guidance_ids.count(guidance_id) > 1)
-            raise RulesProjectionInputError(f"rule source declares duplicate always-guidance id {_masked_text(duplicate_id)!r}")
-        documents.append(_agents_document(always_guidance))
+    agents_doc = _build_always_guidance_document(specs)
+    if agents_doc is not None:
+        documents.append(agents_doc)
     documents.sort(key=lambda document: document.target_path)
     return tuple(documents)
 
@@ -1095,6 +1198,92 @@ class RulesProjectionAdapter:
             source_digest=resolved.source_digest,
         )
 
+    def _resolve_and_validate_compiled(self, compiled: CompiledRuleArtefact | Mapping[str, Any] | None) -> CompiledRuleArtefact | None:
+        if compiled is None:
+            return None
+        resolved = _coerce_artefact(compiled)
+        credential_paths = _credential_paths_from_artefact(resolved)
+        if credential_paths:
+            raise RulesProjectionCredentialError(paths=credential_paths)
+        return resolved
+
+    def _check_stack_tuple_match(self, resolved_compiled: CompiledRuleArtefact, resolved_stack: str) -> None:
+        if resolved_compiled.stack_tuple != resolved_stack:
+            raise RulesProjectionUnsupportedStackError(
+                f"compiled rule artefact targets stack tuple {_masked_text(resolved_compiled.stack_tuple)!r}; this drift check supports {_masked_text(resolved_stack)!r}",
+            )
+
+    def _source_missing_report(self, resolved_compiled: CompiledRuleArtefact | None) -> DriftReport:
+        return DriftReport(
+            state=DriftState.SOURCE_MISSING,
+            source_digest=None,
+            compiled_digest=resolved_compiled.digest if resolved_compiled is not None else None,
+            detail="no rule source is present",
+        )
+
+    def _compile_fresh(self, source: RuleSource | Mapping[str, str]) -> CompiledRuleArtefact:
+        normalized = _coerce_rule_source(source)
+        if not normalized.files:
+            raise RulesProjectionInputError("rule source is empty")
+        return self.compile_rules(normalized)
+
+    def _no_compiled_artefact_report(self, fresh: CompiledRuleArtefact) -> DriftReport:
+        return DriftReport(
+            state=DriftState.COMPILED_STALE,
+            source_digest=fresh.source_digest,
+            compiled_digest=None,
+            detail="no compiled rule artefact is present",
+        )
+
+    def _integrity_problem_report(self, fresh: CompiledRuleArtefact, resolved: CompiledRuleArtefact) -> DriftReport | None:
+        integrity_problem = _artefact_integrity_problem(resolved)
+        if integrity_problem is None:
+            return None
+        return DriftReport(
+            state=DriftState.COMPILED_STALE,
+            source_digest=fresh.source_digest,
+            compiled_digest=resolved.digest,
+            detail=integrity_problem,
+        )
+
+    def _source_changed_report(self, fresh: CompiledRuleArtefact, resolved: CompiledRuleArtefact) -> DriftReport | None:
+        if resolved.source_digest == fresh.source_digest:
+            return None
+        return DriftReport(
+            state=DriftState.SOURCE_CHANGED,
+            source_digest=fresh.source_digest,
+            compiled_digest=resolved.digest,
+            detail="repository rule source changed since the compiled rule artefact was produced",
+        )
+
+    def _pinned_digest_mismatch_report(self, fresh: CompiledRuleArtefact, resolved: CompiledRuleArtefact, pinned_digest: str | None) -> DriftReport | None:
+        if pinned_digest is None or pinned_digest == resolved.digest:
+            return None
+        return DriftReport(
+            state=DriftState.COMPILED_STALE,
+            source_digest=fresh.source_digest,
+            compiled_digest=resolved.digest,
+            detail="compiled rule artefact does not match its pinned digest",
+        )
+
+    def _stale_artefact_report(self, fresh: CompiledRuleArtefact, resolved: CompiledRuleArtefact) -> DriftReport | None:
+        if resolved.digest == fresh.digest:
+            return None
+        return DriftReport(
+            state=DriftState.COMPILED_STALE,
+            source_digest=fresh.source_digest,
+            compiled_digest=resolved.digest,
+            detail="compiled rule artefact is stale relative to its source",
+        )
+
+    def _in_sync_report(self, fresh: CompiledRuleArtefact, resolved: CompiledRuleArtefact) -> DriftReport:
+        return DriftReport(
+            state=DriftState.IN_SYNC,
+            source_digest=fresh.source_digest,
+            compiled_digest=resolved.digest,
+            detail="repository rule source and compiled rule artefact are in sync",
+        )
+
     def detect_drift(
         self,
         source: RuleSource | Mapping[str, str] | None,
@@ -1103,75 +1292,37 @@ class RulesProjectionAdapter:
         pinned_digest: str | None = None,
     ) -> DriftReport:
         """Report the named drift state between repository source and compiled artefact."""
-        resolved_compiled: CompiledRuleArtefact | None = _coerce_artefact(compiled) if compiled is not None else None
-        if resolved_compiled is not None:
-            credential_paths = _credential_paths_from_artefact(resolved_compiled)
-            if credential_paths:
-                raise RulesProjectionCredentialError(paths=credential_paths)
+        resolved_compiled = self._resolve_and_validate_compiled(compiled)
         resolved_stack = self._resolve_stack_tuple(None)
-        if resolved_compiled is not None and resolved_compiled.stack_tuple != resolved_stack:
-            raise RulesProjectionUnsupportedStackError(
-                f"compiled rule artefact targets stack tuple {_masked_text(resolved_compiled.stack_tuple)!r}; this drift check supports {_masked_text(resolved_stack)!r}",
-            )
+        if resolved_compiled is not None:
+            self._check_stack_tuple_match(resolved_compiled, resolved_stack)
+
         if source is None:
-            return DriftReport(
-                state=DriftState.SOURCE_MISSING,
-                source_digest=None,
-                compiled_digest=resolved_compiled.digest if resolved_compiled is not None else None,
-                detail="no rule source is present",
-            )
+            return self._source_missing_report(resolved_compiled)
+
         normalized = _coerce_rule_source(source)
         if not normalized.files:
-            return DriftReport(
-                state=DriftState.SOURCE_MISSING,
-                source_digest=None,
-                compiled_digest=resolved_compiled.digest if resolved_compiled is not None else None,
-                detail="no rule source is present",
-            )
-        fresh = self.compile_rules(normalized)
+            return self._source_missing_report(resolved_compiled)
+
+        fresh = self._compile_fresh(source)
+
         if resolved_compiled is None:
-            return DriftReport(
-                state=DriftState.COMPILED_STALE,
-                source_digest=fresh.source_digest,
-                compiled_digest=None,
-                detail="no compiled rule artefact is present",
-            )
+            return self._no_compiled_artefact_report(fresh)
+
         resolved = resolved_compiled
-        integrity_problem = _artefact_integrity_problem(resolved)
-        if integrity_problem is not None:
-            return DriftReport(
-                state=DriftState.COMPILED_STALE,
-                source_digest=fresh.source_digest,
-                compiled_digest=resolved.digest,
-                detail=integrity_problem,
-            )
-        if resolved.source_digest != fresh.source_digest:
-            return DriftReport(
-                state=DriftState.SOURCE_CHANGED,
-                source_digest=fresh.source_digest,
-                compiled_digest=resolved.digest,
-                detail="repository rule source changed since the compiled rule artefact was produced",
-            )
-        if pinned_digest is not None and pinned_digest != resolved.digest:
-            return DriftReport(
-                state=DriftState.COMPILED_STALE,
-                source_digest=fresh.source_digest,
-                compiled_digest=resolved.digest,
-                detail="compiled rule artefact does not match its pinned digest",
-            )
-        if resolved.digest != fresh.digest:
-            return DriftReport(
-                state=DriftState.COMPILED_STALE,
-                source_digest=fresh.source_digest,
-                compiled_digest=resolved.digest,
-                detail="compiled rule artefact is stale relative to its source",
-            )
-        return DriftReport(
-            state=DriftState.IN_SYNC,
-            source_digest=fresh.source_digest,
-            compiled_digest=resolved.digest,
-            detail="repository rule source and compiled rule artefact are in sync",
+
+        checks: tuple[Callable[[], DriftReport | None], ...] = (
+            lambda: self._integrity_problem_report(fresh, resolved),
+            lambda: self._source_changed_report(fresh, resolved),
+            lambda: self._pinned_digest_mismatch_report(fresh, resolved, pinned_digest),
+            lambda: self._stale_artefact_report(fresh, resolved),
         )
+        for check in checks:
+            report = check()
+            if report is not None:
+                return report
+
+        return self._in_sync_report(fresh, resolved)
 
     def project_rules(
         self,
