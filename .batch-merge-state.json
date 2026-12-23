@@ -7,110 +7,6 @@
   "checkpointed_at": "2026-12-22T23:46:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797983189-5130951e::4641": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797983189-5130951e",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "pe\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797987799774,\"sessionID\":\"ses_d5f9418b6ffeqMxElclzrHuecC\",\"part\":{\"id\":\"prt_2a06c90030013E2jyY7ARqfrrt\",\"messageID\":\"msg_2a06c85c2001OH97BnQLxXWb5A\",\"sessionID\":\"ses_d5f9418b6ffeqMxElclzrHuecC\",\"type\":\"text\",\"text\":\"Resolved `backend/tests/unit/pipeline_engine/test_error_codes.py` by keeping both appended test blocks (KEYS-04 egress token test and PR 4641 canonicalisation tests). No conflict markers remain.\\n\\nChecks on the changed file:\\n- `git diff --check` \u2014 passed\\n- `python3.12 -m py_compile` \u2014 passed (repo requires Python >=3.12; sandbox `python3` is 3.11, which is why `runs.py`'s PEP 695 syntax failed the previous gate, not a code error)\\n- `uvx ruff@0.15.18 check` \u2014 passed\\n\\nNo git state changed.\",\"time\":{\"start\":1797987799043,\"end\":1797987799727}}}\n{\"type\":\"step_finish\",\"timestamp\":1797987799774,\"sessionID\":\"ses_d5f9418b6ffeqMxElclzrHuecC\",\"part\":{\"id\":\"prt_2a06c92b30013afwticCrCkrS2\",\"reason\":\"stop\",\"messageID\":\"msg_2a06c85c2001OH97BnQLxXWb5A\",\"sessionID\":\"ses_d5f9418b6ffeqMxElclzrHuecC\",\"type\":\"step-finish\",\"tokens\":{\"total\":31249,\"input\":331,\"output\":145,\"reasoning\":53,\"cache\":{\"write\":0,\"read\":30720}},\"cost\":0.00026061}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T01:03:20Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4641,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/.importlinter",
-          "backend/src/farna/api/mcp_tools/analytics.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/core/analytics/builder.py",
-          "backend/src/farna/core/cron_helpers.py",
-          "backend/src/farna/core/error_tracking/saq_hooks.py",
-          "backend/src/farna/core/hitl_manager/review_expiry.py",
-          "backend/src/farna/core/notifier/__init__.py",
-          "backend/src/farna/core/notifier/event_mapper.py",
-          "backend/src/farna/core/pipeline_engine/classify.py",
-          "backend/src/farna/core/pipeline_engine/error_codes.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/admission.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/outcomes.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
-          "backend/src/farna/core/pipeline_engine/executor_parts/streaming.py",
-          "backend/src/farna/core/pipeline_engine/node_connector_seam.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/dispatch.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_agent/provisioning.py",
-          "backend/src/farna/core/pipeline_engine/sandbox_errors.py",
-          "backend/src/farna/core/pipeline_execution.py",
-          "backend/src/farna/core/run_admission.py",
-          "backend/src/farna/core/runner_capacity.py",
-          "backend/src/farna/db/crud/run.py",
-          "backend/tests/bdd/features/checks/check_block.feature",
-          "backend/tests/bdd/features/checks/guardrails.feature",
-          "backend/tests/bdd/steps/test_check_block_steps.py",
-          "backend/tests/bdd/steps/test_guardrails_steps.py",
-          "backend/tests/integration/saq/test_node_started_not_redispatched.py",
-          "backend/tests/integration/saq/test_saq_hooks_facts.py",
-          "backend/tests/integration/test_analytics_endpoint.py",
-          "backend/tests/integration/test_contract_roundtrip.py",
-          "backend/tests/integration/test_far1623_never_dispatched_reset.py",
-          "backend/tests/integration/test_far1715_saq_zero_progress_no_double_terminalise.py",
-          "backend/tests/integration/test_guardrail_compensation.py",
-          "backend/tests/integration/test_hitl_review_window_terminalize.py",
-          "backend/tests/integration/test_org_sandbox_capacity.py",
-          "backend/tests/integration/test_pipeline_execution.py",
-          "backend/tests/integration/test_run_seam_coverage.py",
-          "backend/tests/integration/test_runner_capacity_gate.py",
-          "backend/tests/unit/api/test_run_attempts_endpoint.py",
-          "backend/tests/unit/core/test_far1601_row_lock_bounds.py",
-          "backend/tests/unit/core/test_far1831_capacity_deferred_resume.py",
-          "backend/tests/unit/core/test_far2078_attempt_instrumentation.py",
-          "backend/tests/unit/core/test_far3052_transport_retry_terminalisation.py",
-          "backend/tests/unit/core/test_pipeline_execution_coverage.py",
-          "backend/tests/unit/core/test_pipeline_execution_watchdog_retry.py",
-          "backend/tests/unit/core/test_policy_gate_pin.py",
-          "backend/tests/unit/core/test_run_outputs_dualwrite.py",
-          "backend/tests/unit/core/test_saq_zero_progress_sweep_branch.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/pipeline_engine/test_error_codes.py\n1 file would be reformatted, 88 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format",
-            "status": "failed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/pipeline_engine/test_error_codes.py\n1 file would be reformatted, 88 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "ba0d656a-1575-4743-a3d5-ed0927924b9d",
   "created_at": "2026-12-22T23:46:29Z",
   "dispatched_at": null,
@@ -304,6 +200,100 @@
       },
       "reason": "merge conflict unresolved",
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "7691ffernJJy2eRYQjFNV\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797988108190,\"sessionID\":\"ses_d5f8f7691ffernJJy2eRYQjFNV\",\"part\":{\"id\":\"prt_2a07142b0001Zf3i7aTIxRvyas\",\"messageID\":\"msg_2a07130ac001h8hp0znFnIS0wa\",\"sessionID\":\"ses_d5f8f7691ffernJJy2eRYQjFNV\",\"type\":\"text\",\"text\":\"Resolved `backend/tests/unit/pipeline_engine/test_error_codes.py` by keeping both appended test blocks (KEYS-04 egress token test and PR 4641 canonicalisation tests) with proper spacing. No conflict markers remain.\\n\\nChecks on the changed file:\\n- `git diff --check` \u2014 passed\\n- `python3 -m py_compile` and `python3.12 -m py_compile` \u2014 passed\\n- `uvx ruff@0.15.18 check` \u2014 passed\\n- `uvx ruff@0.15.18 format --check` \u2014 1 file already formatted\\n\\nNo git state changed.\",\"time\":{\"start\":1797988106928,\"end\":1797988108149}}}\n{\"type\":\"step_finish\",\"timestamp\":1797988108190,\"sessionID\":\"ses_d5f8f7691ffernJJy2eRYQjFNV\",\"part\":{\"id\":\"prt_2a0714778001K7ZYwKuh16v8uu\",\"reason\":\"stop\",\"messageID\":\"msg_2a07130ac001h8hp0znFnIS0wa\",\"sessionID\":\"ses_d5f8f7691ffernJJy2eRYQjFNV\",\"type\":\"step-finish\",\"tokens\":{\"total\":31997,\"input\":1152,\"output\":137,\"reasoning\":101,\"cache\":{\"write\":0,\"read\":30607}},\"cost\":0.000407421}}\n",
+      "conflict_failure_reason": "conflict_failed_quick_gate",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "f790d8766fe07acb2f046fee377f94945c027663",
+      "number": 4641,
+      "quick_gate": {
+        "changed_paths": [
+          "backend/.importlinter",
+          "backend/src/farna/api/mcp_tools/analytics.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/core/analytics/builder.py",
+          "backend/src/farna/core/cron_helpers.py",
+          "backend/src/farna/core/error_tracking/saq_hooks.py",
+          "backend/src/farna/core/hitl_manager/review_expiry.py",
+          "backend/src/farna/core/notifier/__init__.py",
+          "backend/src/farna/core/notifier/event_mapper.py",
+          "backend/src/farna/core/pipeline_engine/classify.py",
+          "backend/src/farna/core/pipeline_engine/error_codes.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/admission.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/outcomes.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/run_execute.py",
+          "backend/src/farna/core/pipeline_engine/executor_parts/streaming.py",
+          "backend/src/farna/core/pipeline_engine/node_connector_seam.py",
+          "backend/src/farna/core/pipeline_engine/sandbox_agent/dispatch.py",
+          "backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py",
+          "backend/src/farna/core/pipeline_engine/sandbox_agent/provisioning.py",
+          "backend/src/farna/core/pipeline_engine/sandbox_errors.py",
+          "backend/src/farna/core/pipeline_execution.py",
+          "backend/src/farna/core/run_admission.py",
+          "backend/src/farna/core/runner_capacity.py",
+          "backend/src/farna/db/crud/run.py",
+          "backend/tests/bdd/features/checks/check_block.feature",
+          "backend/tests/bdd/features/checks/guardrails.feature",
+          "backend/tests/bdd/steps/test_check_block_steps.py",
+          "backend/tests/bdd/steps/test_guardrails_steps.py",
+          "backend/tests/integration/saq/test_node_started_not_redispatched.py",
+          "backend/tests/integration/saq/test_saq_hooks_facts.py",
+          "backend/tests/integration/test_analytics_endpoint.py",
+          "backend/tests/integration/test_contract_roundtrip.py",
+          "backend/tests/integration/test_far1623_never_dispatched_reset.py",
+          "backend/tests/integration/test_far1715_saq_zero_progress_no_double_terminalise.py",
+          "backend/tests/integration/test_guardrail_compensation.py",
+          "backend/tests/integration/test_hitl_review_window_terminalize.py",
+          "backend/tests/integration/test_org_sandbox_capacity.py",
+          "backend/tests/integration/test_pipeline_execution.py",
+          "backend/tests/integration/test_run_seam_coverage.py",
+          "backend/tests/integration/test_runner_capacity_gate.py",
+          "backend/tests/unit/api/test_run_attempts_endpoint.py",
+          "backend/tests/unit/core/test_far1601_row_lock_bounds.py",
+          "backend/tests/unit/core/test_far1831_capacity_deferred_resume.py",
+          "backend/tests/unit/core/test_far2078_attempt_instrumentation.py",
+          "backend/tests/unit/core/test_far3052_transport_retry_terminalisation.py",
+          "backend/tests/unit/core/test_pipeline_execution_coverage.py",
+          "backend/tests/unit/core/test_pipeline_execution_watchdog_retry.py",
+          "backend/tests/unit/core/test_policy_gate_pin.py",
+          "backend/tests/unit/core/test_run_outputs_dualwrite.py",
+          "backend/tests/unit/core/test_saq_zero_progress_sweep_branch.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "File \"backend/src/farna/api/routes/runs.py\", line 247\n    async def _run_with_retry[R](\n                             ^\nSyntaxError: expected '('",
+            "name": "python_syntax"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "reason": "merge conflict unresolved",
+      "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
   "included": [
@@ -371,24 +361,9 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "pending_prs": [
-    {
-      "head_ref": "deliver/far-3057-error-taxonomy",
-      "head_sha": "f790d8766fe07acb2f046fee377f94945c027663",
-      "labels": [
-        "agent-generated",
-        "needs-review",
-        "changelog: fix",
-        "risk: high",
-        "area: backend",
-        "area: docs"
-      ],
-      "number": 4641,
-      "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T01:04:18Z",
+  "updated_at": "2026-12-23T01:08:29Z",
   "version": 1
 }
