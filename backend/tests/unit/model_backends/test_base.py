@@ -195,6 +195,66 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is True
 
+    async def test_non_object_models_response_still_accepts_reachability(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json=[{"id": "gpt-4o"}])
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
+    async def test_object_without_model_list_still_accepts_reachability(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": "not-a-list"})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
+    async def test_models_key_is_used_when_data_is_not_a_list(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": "not-a-list", "models": [{"name": "models/m"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key=None,
+                model_id="m",
+            )
+        assert result.ok is True
+
+    async def test_model_list_ignores_non_object_items(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "other"}, "not-a-dict"]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is False
+
+    async def test_empty_model_id_field_falls_through_to_name_field(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "", "name": "gpt-4o"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
     async def test_trailing_slash_is_stripped_from_url(self):
         requested_urls = []
 
