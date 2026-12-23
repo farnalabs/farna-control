@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
   "batch_head_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
   "batch_id": "1798062332-0038b167",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-23T21:45:44Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "7d4d3e95-b241-4f5a-a480-9413bf08d4b7",
   "created_at": "2026-12-23T21:45:33Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-23T22:38:31Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -244,18 +243,8 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "pending_prs": [],
-  "phase": "preflight_failed",
-  "preflight_failures": [
-    {
-      "files": [
-        "backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py",
-        "backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py"
-      ],
-      "job": "migration_heads",
-      "message": "multiple Alembic migration heads detected: 0392_agent_catalogue_source (backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py), 0392_node_environment_profile_pins (backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py); reconcile down_revision so exactly one head remains"
-    }
-  ],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -269,26 +258,8 @@
     }
   ],
   "repair_commit": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "migration_heads"
-        ],
-        "key": "preflight:migration_heads",
-        "kind": "preflight",
-        "paths": [
-          "backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py",
-          "backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "preflight:migration_heads"
-    ],
-    "run_id": 0
-  },
-  "run_id": null,
-  "updated_at": "2026-12-23T22:38:25Z",
+  "run_id": 51455169684,
+  "updated_at": "2026-12-23T22:39:02Z",
+  "validation_pr_number": 4684,
   "version": 1
 }
