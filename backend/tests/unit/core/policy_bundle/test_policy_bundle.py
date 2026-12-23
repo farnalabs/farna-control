@@ -203,6 +203,7 @@ def test_policy_bundle_pin_round_trips_and_rejects_mutable_or_malformed_pins() -
     assert pin.artefact == "baked"
     assert pin.adapter_digest == f"sha256:{pin.digest}"
     assert PolicyBundlePin.from_dict(pin.to_dict()) == pin
+    payload = pin.to_dict()
     with pytest.raises(PolicyBundleNotReadOnlyError):
         PolicyBundlePin(bundle_id="b", version="1", digest="0" * 64, read_only=False)
     with pytest.raises(PolicyBundleNotReadOnlyError):
@@ -214,10 +215,16 @@ def test_policy_bundle_pin_round_trips_and_rejects_mutable_or_malformed_pins() -
     with pytest.raises(PolicyBundlePinFormatError):
         PolicyBundlePin(bundle_id="b", version=" ", digest="0" * 64)
     with pytest.raises(PolicyBundlePinFormatError):
-        PolicyBundlePin.from_dict({"version": "1", "digest": "0" * 64})
+        PolicyBundlePin.from_dict({key: value for key, value in payload.items() if key != "schema"})
     with pytest.raises(PolicyBundlePinFormatError):
-        PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1"})
+        PolicyBundlePin.from_dict({**payload, "schema": "wrong"})
     with pytest.raises(PolicyBundlePinFormatError):
-        PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1", "digest": "0" * 64, "artefact": 3})
+        PolicyBundlePin.from_dict({**payload, "bundle_id": ""})
+    with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin.from_dict({**payload, "version": " "})
+    with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin.from_dict({**payload, "digest": "0" * 63})
+    with pytest.raises(PolicyBundlePinFormatError):
+        PolicyBundlePin.from_dict({**payload, "artefact": 3})
     with pytest.raises(PolicyBundleNotReadOnlyError):
-        PolicyBundlePin.from_dict({"bundle_id": "b", "version": "1", "digest": "0" * 64, "read_only": False})
+        PolicyBundlePin.from_dict({**payload, "read_only": False})

@@ -139,21 +139,19 @@ def build_policy_bundle_install_script(bundle_bytes: bytes, *, workspace_root: s
 
 
 def build_policy_bundle_verification_script(
-    pin: PolicyBundlePin,
     *,
+    expected_artefact_sha256: str,
     workspace_root: str = POLICY_BUNDLE_WORKSPACE_ROOT,
-    expected_artefact_sha256: str | None = None,
 ) -> str:
     """Build the script verifying read-only mode and the exact baked artefact bytes.
 
     The snapshot pin carries the canonical JSON digest recorded with policy
-    decisions; the script compares the exact baked artefact's raw SHA-256 (a
-    byte-level integrity check) alongside the read-only mode bits.
+    decisions; the caller passes the exact baked bytes' raw SHA-256 so the
+    script checks byte-level integrity alongside the read-only mode bits.
     """
     bundle_dir = shlex.quote(policy_bundle_dir(workspace_root))
     bundle_path = shlex.quote(policy_bundle_path(workspace_root))
-    artefact_sha256 = expected_artefact_sha256 or hashlib.sha256(BAKED_CONTROL_PLANE_POLICY_BUNDLE).hexdigest()
-    expected_digest = shlex.quote(artefact_sha256)
+    expected_digest = shlex.quote(expected_artefact_sha256)
     return (
         "set -eu\n"
         f"dir={bundle_dir}\n"
@@ -295,7 +293,6 @@ async def verify_read_only_policy_bundle(
     if baked.bundle_id != pin.bundle_id or baked.version != pin.version:
         raise PolicyBundleImmutabilityError(operation="verify", reason="baked_bundle_does_not_match_pin")
     script = build_policy_bundle_verification_script(
-        pin,
         workspace_root=workspace_root,
         expected_artefact_sha256=hashlib.sha256(bundle_bytes).hexdigest(),
     )

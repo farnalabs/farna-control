@@ -21,7 +21,6 @@ from farna.binding_snapshot.schema import BindingSnapshotError
 from farna.core.policy_bundle import (
     BAKED_CONTROL_PLANE_POLICY_BUNDLE,
     CONTROL_PLANE_DISPATCH_ACTION,
-    POLICY_BUNDLE_READ_ONLY_ARTEFACTS,
     PolicyBundleError,
     PolicyBundlePin,
     PolicyBundlePinError,
@@ -37,6 +36,7 @@ from farna.core.policy_enforcement import (
 )
 from farna.db.background import background_session
 from farna.db.models.policy_decision import PolicyDecisionRecord
+from farna.policy_bundle_pin import PolicyBundleNotReadOnlyError
 
 
 def _policy_bundle_pin_from_snapshot(snapshots: Any, *, action: str) -> PolicyBundlePin:
@@ -51,9 +51,11 @@ def _policy_bundle_pin_from_snapshot(snapshots: Any, *, action: str) -> PolicyBu
     raw_pin = binding_config.get("policy_bundle")
     try:
         pin = PolicyBundlePin.from_dict(raw_pin if isinstance(raw_pin, Mapping) else {})
+    except PolicyBundleNotReadOnlyError as exc:
+        raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_not_read_only") from exc
     except (PolicyBundleError, PolicyBundlePinError) as exc:
         raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid") from exc
-    if binding_config.get("read_only") is not True or pin.read_only is not True or pin.artefact not in POLICY_BUNDLE_READ_ONLY_ARTEFACTS:
+    if binding_config.get("read_only") is not True:
         raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_not_read_only")
     if enforcement_slot.adapter_identifier != pin.bundle_id or enforcement_slot.adapter_version != pin.version or enforcement_slot.adapter_digest != pin.adapter_digest:
         raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid")
@@ -64,6 +66,8 @@ def _policy_bundle_pin_from_snapshot(snapshots: Any, *, action: str) -> PolicyBu
     raw_decision_pin = decision_config.get("policy_bundle")
     try:
         decision_pin = PolicyBundlePin.from_dict(raw_decision_pin if isinstance(raw_decision_pin, Mapping) else {})
+    except PolicyBundleNotReadOnlyError as exc:
+        raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_not_read_only") from exc
     except (PolicyBundleError, PolicyBundlePinError) as exc:
         raise PolicyEnforcementError(action=action, reason="snapshot_policy_bundle_invalid") from exc
     if decision_pin.to_dict() != pin.to_dict() or decision_config.get("read_only") is not True or decision_slot.adapter_identifier != pin.bundle_id or decision_slot.adapter_version != pin.version or decision_slot.adapter_digest != pin.adapter_digest:

@@ -69,6 +69,7 @@ class PolicyBundlePin:
     def to_dict(self) -> dict[str, Any]:
         """Return the canonical JSON-ready pin recorded in the run snapshot."""
         return {
+            "schema": POLICY_BUNDLE_PIN_SCHEMA,
             "bundle_id": self.bundle_id,
             "version": self.version,
             "digest": self.digest,
@@ -81,6 +82,8 @@ class PolicyBundlePin:
         """Parse a recorded snapshot pin, failing closed on a mutable or malformed pin."""
         if not isinstance(payload, Mapping):
             raise PolicyBundlePinFormatError("policy bundle pin must be a mapping")
+        if payload.get("schema") != POLICY_BUNDLE_PIN_SCHEMA:
+            raise PolicyBundlePinFormatError("policy bundle pin schema is missing or unsupported")
         raw_bundle_id = payload.get("bundle_id")
         raw_version = payload.get("version")
         raw_digest = payload.get("digest")

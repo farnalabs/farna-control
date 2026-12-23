@@ -61,19 +61,16 @@ def test_policy_bundle_paths_protect_the_whole_bundle_directory() -> None:
 
 
 def test_install_and_verify_scripts_encode_read_only_and_digest_checks() -> None:
-    pin = control_plane_policy_bundle_pin()
     install = build_policy_bundle_install_script(BAKED_CONTROL_PLANE_POLICY_BUNDLE)
     assert "chmod 0444" in install
     assert "chmod 0555" in install
     assert "exit 46" in install
-    verify = build_policy_bundle_verification_script(pin, expected_artefact_sha256="b" * 64)
+    verify = build_policy_bundle_verification_script(expected_artefact_sha256="b" * 64)
     assert "'444'" in verify
     assert "'555'" in verify
     assert "b" * 64 in verify
     assert "exit 45" in verify
-    # The default expected artefact hash is the exact baked bytes hash.
-    default_verify = build_policy_bundle_verification_script(pin)
-    assert hashlib.sha256(BAKED_CONTROL_PLANE_POLICY_BUNDLE).hexdigest() in default_verify
+    assert hashlib.sha256(BAKED_CONTROL_PLANE_POLICY_BUNDLE).hexdigest() in build_policy_bundle_verification_script(expected_artefact_sha256=hashlib.sha256(BAKED_CONTROL_PLANE_POLICY_BUNDLE).hexdigest())
 
 
 async def test_install_writes_and_verifies_read_only_bundle() -> None:

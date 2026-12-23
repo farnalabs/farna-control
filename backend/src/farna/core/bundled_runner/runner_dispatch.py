@@ -2181,10 +2181,6 @@ async def run_bundled_runner_node(
         if gate_result is not None:
             return gate_result
 
-        # FLOOR-01 / FLOOR-05: enforce the control-plane policy decision
-        # recorded at run mint against the run snapshot's pinned read-only baked
-        # policy bundle BEFORE any workspace or job starts. Absence, a mutable
-        # pin or disagreement fails closed.
         from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
 
         await enforce_runner_dispatch_policy(
