@@ -1548,9 +1548,11 @@ capability proof. Known credential value formats and sensitive-key assignments i
 (path, content or parsed frontmatter) or in a compiled artefact (content or
 metadata) fail closed with a named error naming only the offending path, so
 they are never projected. Encoded credential forms (escaped slashes, markdown
-punctuation escapes and repeated unicode or backslash escapes) are normalised
-before matching, and plain-letter values under plural sensitive keys are
-refused unless they are placeholders, collections, null markers or prose. Compiled rule targets are confined to
+punctuation escapes, repeated unicode or backslash escapes, percent-encoding
+and HTML entities) are normalised before matching, and plain-letter values
+under plural sensitive keys (including comment-separated block values and
+flow-collection entries) are refused unless they are placeholders, benign
+collections/identifiers, null/boolean markers or prose. Compiled rule targets are confined to
 `AGENTS.md`, `.farna-rules/` and `.farna-guidance/`. Projected rule files are reported, detection-only data
 recorded with reported provenance and the canonical detection-only label; they
 are never prevention and projection leaves the out-of-process sandbox floor
