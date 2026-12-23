@@ -1997,6 +1997,32 @@ class TestNoScimRouteSetsOrgRole:
 
 
 class TestListGroups:
+    def test_list_groups_projection_honours_attributes_and_excluded_attributes(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_list_groups", return_value=_MOCK_TEAM_LIST),
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=_MOCK_MEMBERSHIPS),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            included = client.get(
+                "/scim/v2/Groups",
+                params={"attributes": "displayName,members.value"},
+                headers=AUTH_HEADERS,
+            )
+            excluded = client.get(
+                "/scim/v2/Groups",
+                params={"excludedAttributes": "displayName,members"},
+                headers=AUTH_HEADERS,
+            )
+        assert included.status_code == 200, included.text
+        included_resource = included.json()["Resources"][0]
+        assert set(included_resource) == {"schemas", "id", "meta", "displayName", "members"}
+        assert included_resource["members"] == [{"value": str(USER_ID)}]
+        assert excluded.status_code == 200, excluded.text
+        excluded_body = excluded.json()
+        assert excluded_body["totalResults"] == 1
+        assert excluded_body["itemsPerPage"] == 1
+        assert set(excluded_body["Resources"][0]) == {"schemas", "id", "meta"}
+
     def test_list_groups_returns_scim_list_response(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_list_groups", return_value=_MOCK_TEAM_LIST),
@@ -2155,6 +2181,45 @@ class TestCreateGroup:
 
 
 class TestGetGroup:
+    def test_projection_honours_attributes_and_excluded_attributes(self, client: TestClient) -> None:
+        team = make_team(scim_external_id="idp-group-projection")
+        with (
+            patch("farna.api.routes.scim.scim_get_group", return_value=team),
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=_MOCK_MEMBERSHIPS),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            included = client.get(
+                f"/scim/v2/Groups/{TEAM_ID}",
+                params={"attributes": "displayName,members.value"},
+                headers=AUTH_HEADERS,
+            )
+            excluded = client.get(
+                f"/scim/v2/Groups/{TEAM_ID}",
+                params={"excludedAttributes": "displayName,members,externalId"},
+                headers=AUTH_HEADERS,
+            )
+        assert included.status_code == 200, included.text
+        included_body = included.json()
+        assert set(included_body) == {"schemas", "id", "meta", "displayName", "members"}
+        assert included_body["displayName"] == "Engineering"
+        assert included_body["members"] == [{"value": str(USER_ID)}]
+        assert "externalId" not in included_body
+        assert excluded.status_code == 200, excluded.text
+        excluded_body = excluded.json()
+        assert set(excluded_body) == {"schemas", "id", "meta"}
+        assert excluded_body["meta"]["resourceType"] == "Group"
+
+    @pytest.mark.parametrize("endpoint", ["/scim/v2/Groups", f"/scim/v2/Groups/{TEAM_ID}"])
+    @pytest.mark.parametrize("parameter", ["attributes", "excludedAttributes"])
+    def test_group_read_endpoints_reject_unknown_projection_path_with_invalid_path(
+        self,
+        client: TestClient,
+        endpoint: str,
+        parameter: str,
+    ) -> None:
+        resp = client.get(endpoint, params={parameter: "userName"}, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidPath")
+
     def test_returns_200(self, client: TestClient) -> None:
         with (
             patch("farna.api.routes.scim.scim_get_group", return_value=_MOCK_TEAM),
