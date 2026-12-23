@@ -531,6 +531,8 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "tracker_actions",
         "tracker_states",
         "tracker_mapping",
+        # Governed ticket-to-PR loop (TRK-02/TRK-03)
+        "ticket_to_pr",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -1257,6 +1259,12 @@ class TriggerEngine:
             )
             raise
         return configured_provider
+
+    @staticmethod
+    def ticket_to_pr_config(trigger: Any) -> Any:
+        """Return the trigger's governed ticket-to-PR opt-in block, or ``None``."""
+        cfg = getattr(trigger, "config_json", None) or {}
+        return cfg.get("ticket_to_pr")
 
     async def handle_tracker_event(
         self,

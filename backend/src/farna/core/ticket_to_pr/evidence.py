@@ -160,9 +160,12 @@ def build_dedupe_outcome_evidence(
     """Build the per-trigger dedupe outcome record and its field provenance."""
     records = (
         _derived_record("outcome", outcome, method=METHOD_DEDUPE_LOOKUP),
+        _derived_record("ticket_ref", ticket_ref, method=METHOD_DEDUPE_LOOKUP),
+        _derived_record("repository", repository, method=METHOD_DEDUPE_LOOKUP),
         _derived_record("branch_name", branch_name, method=METHOD_BRANCH_NAME),
         _observed_text_record("delivery_id", delivery_id, missing_reason="delivery record carries no id"),
         _observed_text_record("first_run_id", first_run_id, missing_reason=_REASON_FIRST_RUN),
+        _observed_text_record("pull_request_url", pull_request_url, missing_reason="delivery record carries no pull request URL"),
     )
     return {
         "outcome": outcome,

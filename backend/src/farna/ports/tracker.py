@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 CAPABILITY_TICKET_LINK = "ticket.link"
@@ -24,8 +23,13 @@ TRACKER_OPTIONAL_CAPABILITIES: frozenset[str] = frozenset({CAPABILITY_WORK_ITEM_
 class TrackerPort(Protocol):
     """The tracker operations the governed ticket-to-PR loop consumes."""
 
-    read_ticket: Callable[[str], Awaitable[dict[str, Any]]]
-    link_ticket: Callable[[str, str], Awaitable[dict[str, Any]]]
+    async def read_ticket(self, issue_ref: str) -> dict[str, Any]:
+        """Read one work item by canonical reference."""
+        ...
+
+    async def link_ticket(self, issue_ref: str, pull_request_url: str) -> dict[str, Any]:
+        """Record pull-request linkage on the work item."""
+        ...
 
 
 __all__ = [

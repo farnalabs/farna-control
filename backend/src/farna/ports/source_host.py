@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 CAPABILITY_BRANCH_CREATE = "branch.create"
@@ -28,8 +27,22 @@ SOURCE_HOST_OPTIONAL_CAPABILITIES: frozenset[str] = frozenset({CAPABILITY_REPO_W
 class SourceHostPort(Protocol):
     """The source-host write operations the governed ticket-to-PR loop consumes."""
 
-    create_branch: Callable[..., Awaitable[dict[str, Any]]]
-    create_pull_request: Callable[..., Awaitable[dict[str, Any]]]
+    async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Create a branch from *from_ref*."""
+        ...
+
+    async def create_pull_request(
+        self,
+        repo: str,
+        title: str,
+        *,
+        head: str,
+        base: str,
+        body: str | None = None,
+        draft: bool | None = None,
+    ) -> dict[str, Any]:
+        """Open a pull request from *head* into *base*."""
+        ...
 
 
 __all__ = [

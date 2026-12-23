@@ -49,6 +49,7 @@ from farna.api.routes._trigger_events import (
     write_paused_trigger_event,
 )
 from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.services.ticket_to_pr_delivery import execute_ticket_to_pr_trigger_delivery
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.api.trigger_busy import (
     BUSY_ACK_DETAIL,
@@ -1977,9 +1978,35 @@ async def _run_tracker_intake(
         )
 
 
+async def _dispatch_ticket_to_pr_delivery(
+    run_id: str,
+    org_id: str,
+    engine: AsyncEngine,
+    raw_config: dict[str, Any],
+) -> None:
+    """Run the governed ticket-to-PR loop for an accepted tracker run (background).
+
+    Runs only when the trigger opts in through ``config_json.ticket_to_pr``.
+    Errors are logged and never surface onto the accepted tracker delivery.
+    """
+    try:
+        await execute_ticket_to_pr_trigger_delivery(
+            engine=engine,
+            organisation_id=uuid.UUID(str(org_id)),
+            run_id=uuid.UUID(str(run_id)),
+            raw_config=raw_config,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("webhooks.ticket_to_pr_delivery_failed run=%s", run_id)
+
+
 def _finish_tracker_intake(
     state: _TrackerState,
     background_tasks: BackgroundTasks,
+    *,
+    engine: AsyncEngine | None = None,
 ) -> TrackerIntakeResponse:
     """Answer a committed tracker delivery: paused, refusal, duplicate or run.
 
@@ -2013,6 +2040,16 @@ def _finish_tracker_intake(
             detail=_GUARDRAIL_BLOCKED_DETAIL,
         )
     background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
+    ticket_to_pr_cfg = _trigger_engine.ticket_to_pr_config(state.trigger) if state.trigger is not None else None
+    if isinstance(ticket_to_pr_cfg, dict):
+        engine = engine if engine is not None else get_or_create_engine(get_settings())
+        background_tasks.add_task(
+            _dispatch_ticket_to_pr_delivery,
+            str(state.run.id),
+            str(state.org_id),
+            engine,
+            ticket_to_pr_cfg,
+        )
     return TrackerIntakeResponse(run_id=state.run.id, status="accepted")
 
 
@@ -2092,7 +2129,7 @@ async def receive_tracker_event(
     if state.authenticated or state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
         bind_audit_actor_source(request, "signature_verified")
 
-    return _finish_tracker_intake(state, background_tasks)
+    return _finish_tracker_intake(state, background_tasks, engine=_engine)
 
 
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): same gap as

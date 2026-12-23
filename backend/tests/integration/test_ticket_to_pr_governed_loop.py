@@ -36,14 +36,11 @@ from unittest.mock import patch
 import httpx
 import pytest
 import respx
+from cryptography.fernet import Fernet
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from farna.composition_root.source_host import build_source_host_adapter
-from farna.composition_root.tracker import build_tracker_adapter
-from farna.connectors.github import GitHubConnector
-from farna.connectors.linear import LinearConnector
 from farna.core.policy_decision import DEFAULT_DENY_REASON, author_policy_bundle
 from farna.core.ticket_to_pr import (
     DEDUPE_OUTCOME_EVIDENCE_KEY,
@@ -60,6 +57,7 @@ from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.ticket_to_pr import DELIVERY_STATUS_COMPLETED, TicketToPrDelivery
 from farna.db.rls import set_rls_org
+from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration
 
@@ -271,11 +269,16 @@ async def _seed_pipeline_and_trigger(
     db_engine: AsyncEngine,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
+    *,
+    trigger_config: dict[str, Any] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     from tests.helpers.run_binding import insert_local_profile
 
     pipeline_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
+    config: dict[str, Any] = {"tracker_provider": _PROVIDER, "hmac_secret": _SECRET}
+    if trigger_config is not None:
+        config.update(trigger_config)
     async with db_engine.connect() as conn, conn.begin():
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
@@ -303,11 +306,38 @@ async def _seed_pipeline_and_trigger(
                 "id": str(trigger_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
-                "config": json.dumps({"tracker_provider": _PROVIDER, "hmac_secret": _SECRET}),
+                "config": json.dumps(config),
                 "uid": str(account_id),
             },
         )
     return pipeline_id, trigger_id
+
+
+async def _seed_connector(
+    db_engine: AsyncEngine,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    connector_type_id: str,
+    token: str,
+) -> uuid.UUID:
+    connector_id = uuid.uuid4()
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps({"token": token}).encode())
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active')",
+            ),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "name": f"TicketPr-{connector_type_id}-{connector_id.hex[:8]}",
+                "ctype": connector_type_id,
+                "aid": str(account_id),
+                "cred": ciphertext,
+            },
+        )
+    return connector_id
 
 
 async def _cleanup_orgs(db_engine: AsyncEngine, *org_ids: uuid.UUID) -> None:
@@ -337,53 +367,61 @@ async def test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance(
     integration_client: AsyncClient,
 ) -> None:
     org_id = await _seed_org(db_engine)
-    _pipeline_id, trigger_id = await _seed_pipeline_and_trigger(db_engine, org_id, test_user)
-    tracker = build_tracker_adapter(LinearConnector(token=_LINEAR_TOKEN))
-    source_host = build_source_host_adapter(GitHubConnector(token=_GITHUB_TOKEN))
+    linear_connector_id = await _seed_connector(
+        db_engine,
+        org_id,
+        test_user,
+        connector_type_id="linear",
+        token=_LINEAR_TOKEN,
+    )
+    github_connector_id = await _seed_connector(
+        db_engine,
+        org_id,
+        test_user,
+        connector_type_id="github",
+        token=_GITHUB_TOKEN,
+    )
+    _pipeline_id, trigger_id = await _seed_pipeline_and_trigger(
+        db_engine,
+        org_id,
+        test_user,
+        trigger_config={
+            "ticket_to_pr": {
+                "repository": _REPO,
+                "base_branch": "main",
+                "tracker_connector_instance_id": str(linear_connector_id),
+                "source_host_connector_instance_id": str(github_connector_id),
+            },
+        },
+    )
     try:
         body = _linear_issue_body()
-        response = await _post_linear(integration_client, trigger_id, body, delivery_id=str(uuid.uuid4()))
+        with _provider_wire() as wire:
+            response = await _post_linear(integration_client, trigger_id, body, delivery_id=str(uuid.uuid4()))
         assert response.status_code == 202, response.text
         payload = response.json()
         assert payload["status"] == "accepted"
         run_id = uuid.UUID(str(payload["run_id"]))
-        factory = async_sessionmaker(db_engine, expire_on_commit=False)
-        with _provider_wire() as wire:
-            async with factory() as session, session.begin():
-                await set_rls_org(session, org_id)
-                run = await _load_run(session, run_id)
-                assert run.work_item_refs is not None
-                assert run.work_item_refs[0]["ref"] == _TICKET_REF
-                outcome = await execute_governed_ticket_to_pr(
-                    session,
-                    run=run,
-                    tracker=tracker,
-                    source_host=source_host,
-                    repository=_REPO,
-                )
-            assert outcome.deduplicated is False
-            assert outcome.ticket_ref == _TICKET_REF
-            assert outcome.repository == _REPO
-            assert outcome.branch_name == _BRANCH
-            assert outcome.pull_request_url == _PR_URL
-            assert outcome.pull_request_number == 17
-            assert outcome.dedupe_outcome == "created"
-            assert len(outcome.policy_decision_ids) == len(TICKET_TO_PR_WRITE_ACTIONS)
         assert wire.branch_ref_creates == 1
         assert wire.pull_request_creates == 1
         assert wire.comment_mutations == 1
         assert wire.issue_queries == 2
 
+        factory = async_sessionmaker(db_engine, expire_on_commit=False)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
+            run = await _load_run(session, run_id)
+            assert run.work_item_refs is not None
+            assert run.work_item_refs[0]["ref"] == _TICKET_REF
             delivery = (await session.execute(select(TicketToPrDelivery))).scalar_one()
             assert delivery.status == DELIVERY_STATUS_COMPLETED
             assert delivery.ticket_ref == _TICKET_REF
             assert delivery.repository == _REPO
             assert delivery.branch_name == _BRANCH
             assert delivery.pull_request_url == _PR_URL
+            assert delivery.pull_request_number == 17
             assert delivery.first_run_id == run_id
-            assert delivery.policy_decision_ids == list(outcome.policy_decision_ids)
+            assert len(delivery.policy_decision_ids) == len(TICKET_TO_PR_WRITE_ACTIONS)
             linkage_records = {record["field"]: record for record in delivery.ticket_linkage_evidence["provenance"]}
             assert linkage_records["ticket_title"]["provenance_class"] == "observed"
             assert linkage_records["ticket_title"]["value"] == "Governed ticket-to-PR integration proof"
@@ -453,24 +491,22 @@ async def test_repeated_trigger_for_same_ticket_produces_one_branch_and_one_pull
         assert first_run_id != second_run_id
 
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
-        async with factory() as session, session.begin():
-            await set_rls_org(session, org_id)
-            first_run = await _load_run(session, first_run_id)
-            second_run = await _load_run(session, second_run_id)
-            first = await execute_governed_ticket_to_pr(
-                session,
-                run=first_run,
-                tracker=tracker,
-                source_host=source_host,
-                repository=_REPO,
-            )
-            second = await execute_governed_ticket_to_pr(
-                session,
-                run=second_run,
-                tracker=tracker,
-                source_host=source_host,
-                repository=_REPO,
-            )
+        first = await execute_governed_ticket_to_pr(
+            factory,
+            organisation_id=org_id,
+            run_id=first_run_id,
+            tracker=tracker,
+            source_host=source_host,
+            repository=_REPO,
+        )
+        second = await execute_governed_ticket_to_pr(
+            factory,
+            organisation_id=org_id,
+            run_id=second_run_id,
+            tracker=tracker,
+            source_host=source_host,
+            repository=_REPO,
+        )
 
         assert first.deduplicated is False
         assert second.deduplicated is True
@@ -531,20 +567,20 @@ async def test_write_without_an_allowing_policy_decision_is_refused_before_any_w
         assert response.status_code == 202, response.text
         run_id = uuid.UUID(str(response.json()["run_id"]))
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
+        with pytest.raises(PolicyWriteRefusedError) as excinfo:
+            await execute_governed_ticket_to_pr(
+                factory,
+                organisation_id=org_id,
+                run_id=run_id,
+                tracker=tracker,
+                source_host=source_host,
+                repository=_REPO,
+                policy_gate=deny_all_gate,
+            )
+        assert excinfo.value.action == TICKET_TO_PR_BRANCH_CREATE_ACTION
+        assert excinfo.value.reason == DEFAULT_DENY_REASON
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            run = await _load_run(session, run_id)
-            with pytest.raises(PolicyWriteRefusedError) as excinfo:
-                await execute_governed_ticket_to_pr(
-                    session,
-                    run=run,
-                    tracker=tracker,
-                    source_host=source_host,
-                    repository=_REPO,
-                    policy_gate=deny_all_gate,
-                )
-            assert excinfo.value.action == TICKET_TO_PR_BRANCH_CREATE_ACTION
-            assert excinfo.value.reason == DEFAULT_DENY_REASON
             delivery_count = (
                 await session.execute(
                     select(func.count()).select_from(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id),

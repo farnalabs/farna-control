@@ -211,6 +211,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "system_map_loop_reservations",
         "team_memberships",
         "teams",
+        "ticket_to_pr_deliveries",
         "tier_catalog",
         "token_families",
         "trigger_event_findings",
