@@ -233,7 +233,7 @@ async def test_profile_less_snapshot_pins_default_provider_and_keeps_legacy_rout
     assert set(execution_slot.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     run_id = uuid.uuid4()
     set_run_binding_snapshot(snapshots, run_id=run_id)
-    node_runner.set_conformance_ctx(None, _ORG, _PROFILE_ID, uuid.uuid4(), [], False, run_id)
+    node_runner.set_conformance_ctx(None, _ORG, None, uuid.uuid4(), [], False, run_id)
     try:
         route = await node_runner._resolve_sandbox_dispatch_route_for_run({"_org_id": str(_ORG)}, None)
     finally:
