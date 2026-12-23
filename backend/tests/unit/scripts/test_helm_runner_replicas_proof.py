@@ -1442,7 +1442,6 @@ def test_render_chart_values_tls_mode_uses_tls_endpoint_without_insecure_escape_
         fernet_key="f" * 44,
         saq_password="saq-password",
         admin_users="admin@proof.test:proof-password",
-        docker_host=DOCKER_TLS_ENDPOINT,
         docker_tls=True,
     )
     values = yaml.safe_load(rendered)

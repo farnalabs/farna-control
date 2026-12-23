@@ -624,9 +624,9 @@ def render_chart_values(
     admin_users: str,
     postgres_port: int = 5432,
     redis_port: int = 6379,
-    docker_host: str = DOCKER_HOST_ENDPOINT,
     docker_tls: bool = False,
 ) -> str:
+    docker_host = DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT
     lines = [
         "namespace:",
         "  create: false",
@@ -1475,7 +1475,6 @@ def _run_proof_phases(
             fernet_key=fernet_key,
             saq_password=saq_password,
             admin_users=f"admin@proof.test:{admin_password}",
-            docker_host=DOCKER_TLS_ENDPOINT if tls_mode else DOCKER_HOST_ENDPOINT,
             docker_tls=tls_mode,
         ),
         encoding="utf-8",

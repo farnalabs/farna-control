@@ -778,7 +778,7 @@ async def _tls_request_status(url: str, *, ssl_context: ssl.SSLContext | None, p
         ):
             await response.read()
             return int(response.status), "response"
-    except (aiohttp.ClientError, ssl.SSLError, OSError, TimeoutError) as exc:
+    except (aiohttp.ClientError, OSError) as exc:
         return None, f"{type(exc).__name__}: {str(exc)[:300]}"
 
 
