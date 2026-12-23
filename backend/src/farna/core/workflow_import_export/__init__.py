@@ -1999,7 +1999,7 @@ async def _materialize_schemas(
 
         definition = sd.get("definition_json")
         if not definition:
-            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agents referencing this schema may fail.")
+            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agent definitions referencing this schema may fail.")
             continue
 
         sname: str = sd.get("name", "Imported Schema")

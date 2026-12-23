@@ -22,9 +22,14 @@ test.describe('Settings Browser Monitoring', { tag: "@regression" }, () => {
 
 test.describe('Settings Rate Limits', { tag: "@regression" }, () => {
   test('renders the Rate Limits page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
-    await loginForSystemRoute(page, env)
+    const systemAdmin = await loginForSystemRoute(page, env)
     await page.goto('/settings/rate-limits')
+    if (!systemAdmin) {
+      await expect(page).toHaveURL(/\/locked\?.*reason=system_admin/)
+      await expect(page.getByTestId('locked-route')).toBeVisible()
+      await expect(page.locator('h1')).toContainText('restricted to instance administrators')
+      return
+    }
     await expect(page.locator('h1')).toContainText('Rate Limits')
     if (env.name === 'local') {
       await expect(page.getByTestId('rate-limits-title')).toBeVisible()

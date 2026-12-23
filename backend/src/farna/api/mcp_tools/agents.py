@@ -207,7 +207,7 @@ def _agent_item(a: Any) -> dict[str, Any]:
 
 @mcp.tool(
     name="list_agents",
-    description=("List agents in the organisation with cursor-based pagination. Returns agent summaries (no prompt templates — use get_agent for the full definition)."),
+    description=("List Agent definitions in the organisation with cursor-based pagination. Returns Agent definition summaries (no prompt templates — use get_agent for the full definition)."),
 )
 @_RETRY_DB
 async def list_agents(

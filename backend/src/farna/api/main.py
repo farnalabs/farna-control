@@ -79,6 +79,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_catalogue import router as agent_catalogue_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -1595,6 +1596,7 @@ app.include_router(setup_router)
 app.include_router(teams_router)
 app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
+app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)

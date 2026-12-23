@@ -422,7 +422,7 @@ describe('ParameterSchemasView branches — references', () => {
     await switchTab(wrapper, 'References')
     // When references is null, the tab shows the placeholder text (not agent/set lists)
     // The actual text depends on the i18n locale; verify no agent/set data is shown
-    expect(wrapper.text()).not.toContain('Agents Using')
+    expect(wrapper.text()).not.toContain('Agent definitions using')
     expect(wrapper.text()).not.toContain('Sets Using')
     wrapper.unmount()
   })
