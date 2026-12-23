@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
@@ -112,7 +112,7 @@ async def list_agent_catalogue_bundles_endpoint(
 @handle_db_errors(_CODE_AGENT_CATALOGUE_COPY)
 async def copy_agent_catalogue_bundle_endpoint(
     identifier: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: TenantPrincipal = require_permission("agent.create"),
 ) -> AgentResponse:
     """Create an editable Agent copy that keeps its source bundle provenance."""
@@ -164,7 +164,7 @@ async def copy_agent_catalogue_bundle_endpoint(
 async def add_catalogue_agent_to_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     identifier: str,
-    session: AsyncSession = Depends(get_db_session),
+    session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: TenantPrincipal = require_permission("pipeline.graph.update"),
     _agent_permission: TenantPrincipal = require_permission("agent.create"),
     _team_gate: TenantPrincipal = require_team_membership_or_admin(resolve_pipeline_team_scope),

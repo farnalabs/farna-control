@@ -230,6 +230,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
     },
     {
+        "path": "/api/v1/agents",
+        "method": "get",
+        "operation_id": "list_agents_endpoint_api_v1_agents_get",
+    },
+    {
         "path": "/api/v1/agents/catalogue/{identifier}/copy",
         "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
         "method": "post",
@@ -2581,6 +2586,15 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["sso"],
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # FAR-3371 changed ``list_agents_endpoint`` to accept ``catalogue_only``;
+    # a fresh org lists an empty page. Keyed by method so the GET list shape and
+    # the POST create shape below can both sample ``/api/v1/agents``.
+    "get /api/v1/agents": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
