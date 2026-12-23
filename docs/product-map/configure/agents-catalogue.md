@@ -54,7 +54,7 @@ existing-agent node to the pipeline graph through the shared graph write path.
 - [x] AGT-01: the Agents catalogue lists prebuilt runtime and persona bundles
       with no ratings, purchasing, listing or commerce affordance, and the
       Agents label is used only for the catalogue (navigation and copy).
-      <!-- behaviour: agents-catalogue-01 | tests: backend/tests/unit/core/test_agent_catalogue.py::test_catalogue_lists_a_small_prebuilt_set_with_runtime_and_persona_bundles, frontend/src/__tests__/AgentCatalogueView.spec.ts::renders the Agents catalogue bundles with no marketplace chrome, backend/tests/architecture/test_agents_catalogue_copy.py::test_catalogue_has_no_marketplace_chrome, backend/tests/architecture/test_agents_catalogue_copy.py::test_agents_label_is_used_only_for_the_catalogue -->
+      <!-- behaviour: agents-catalogue-01 | tests: backend/tests/unit/core/test_agent_catalogue.py::test_catalogue_lists_a_small_prebuilt_set_with_runtime_and_persona_bundles, frontend/src/__tests__/AgentCatalogueView.spec.ts::loads and renders the Agents catalogue bundles with no marketplace chrome, backend/tests/architecture/test_agents_catalogue_copy.py::test_catalogue_has_no_marketplace_chrome, backend/tests/architecture/test_agents_catalogue_copy.py::test_agents_label_is_used_only_for_the_catalogue -->
 - [x] AGT-02: copy-to-edit creates an editable copy that records the based-on
       source bundle identifier, version and digest, starts matching its source,
       diverges on the first edit, and keeps the exact source provenance after
