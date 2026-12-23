@@ -342,7 +342,7 @@ def test_restore_rejects_a_missing_or_corrupt_dump_before_it_wipes() -> None:
 def test_d4_restore_post_commit_steps_are_ordered_after_the_replay_commit() -> None:
     run_restore = inspect.getsource(backup_module._run_restore)
     replay = run_restore.index("_restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)")
-    posture = run_restore.index("_ensure_restore_posture(admin_url, app_url)")
+    posture = run_restore.index("_ensure_restore_posture(admin_url, app_url, restore_url=raw_url)")
     adopt = run_restore.index("_restore_data_dir(opts, manifest)")
     assert replay < posture < adopt
     restore_cluster = inspect.getsource(backup_module._restore_cluster)

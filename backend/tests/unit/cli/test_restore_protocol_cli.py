@@ -1,4 +1,4 @@
-"""Resumable restore protocol (D4) at the CLI/resume seam â€” DB mocked.
+"""Resumable restore protocol (D4) at the CLI/resume seam — DB mocked.
 
 The marker state machine is covered in ``tests/unit/launcher/test_restore_protocol.py``;
 the crash-between-every-step matrix against a REAL PostgreSQL lives in
@@ -391,6 +391,47 @@ def test_ensure_restore_posture_drops_the_sentinel_before_bootstrapping(monkeypa
 
     assert drops == ["postgresql://owner@localhost/db"]
     bootstrap.assert_awaited_once()
+
+
+def test_ensure_restore_posture_drops_sentinel_from_the_raw_restore_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    drops: list[str] = []
+    monkeypatch.setattr(backup_mod, "_drop_restore_commit_sentinel", lambda url: drops.append(url))
+    import farna.db.bootstrap_role as bootstrap_role
+
+    bootstrap = AsyncMock()
+    monkeypatch.setattr(bootstrap_role, "bootstrap_roles", bootstrap)
+
+    backup_mod._ensure_restore_posture(
+        "postgresql://owner@localhost/db",
+        "postgresql://app@localhost/db",
+        restore_url="postgresql://restore@localhost/db",
+    )
+
+    assert drops == ["postgresql://restore@localhost/db"]
+    bootstrap.assert_awaited_once_with("postgresql://owner@localhost/db", "postgresql://app@localhost/db")
+
+
+def test_ensure_restore_posture_maps_sentinel_drop_failure_to_restore_posture_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock
+
+    import farna.db.bootstrap_role as bootstrap_role
+
+    bootstrap = AsyncMock()
+    monkeypatch.setattr(bootstrap_role, "bootstrap_roles", bootstrap)
+    monkeypatch.setattr(
+        backup_mod,
+        "_drop_restore_commit_sentinel",
+        lambda _url: (_ for _ in ()).throw(RuntimeError("drop failed")),
+    )
+
+    with pytest.raises(backup_mod.RestorePostureError, match="RuntimeError: drop failed"):
+        backup_mod._ensure_restore_posture("postgresql://owner@localhost/db", "postgresql://app@localhost/db")
+
+    bootstrap.assert_not_awaited()
 
 
 def test_protocol_marker_write_failures_surface_as_click_exceptions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

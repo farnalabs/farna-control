@@ -2561,7 +2561,7 @@ def _drop_restore_commit_sentinel(raw_url: str) -> None:
         cur.execute(f"DROP TABLE IF EXISTS public.{table}")
 
 
-def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
+def _ensure_restore_posture(admin_url: str, app_url: str, *, restore_url: str | None = None) -> None:
     """Re-run the promoted first-boot bootstrap/bootstrap_role ceremony.
 
     Reuses the promoted path (``farna.db.bootstrap_role.bootstrap_roles`` —
@@ -2574,7 +2574,9 @@ def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
     IDEMPOTENT and re-runnable (restore protocol step): the promoted bootstrap
     DDL is create-or-update / re-grant / re-assert. It also drops the replay
     commit sentinel (the restore's internal bookkeeping table) — re-running
-    with no sentinel is a no-op.
+    with no sentinel is a no-op. The sentinel lives in the RESTORED database,
+    so ``restore_url`` (the raw restore URL the replay wrote to) is used for
+    the drop when it differs from the admin URL; it defaults to ``admin_url``.
 
     NOT best-effort: a failure raises :class:`RestorePostureError` so
     ``farna-control restore`` exits non-zero and names the failing check. A restored
@@ -2585,10 +2587,11 @@ def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
 
     from farna.db.bootstrap_role import bootstrap_roles
 
-    _drop_restore_commit_sentinel(admin_url)
+    sentinel_url = restore_url or admin_url
     app_role = _url_role(app_url) or "<unknown>"
     click.echo(f"Re-applying role/grant posture for application role {app_role!r}...")
     try:
+        _drop_restore_commit_sentinel(sentinel_url)
         asyncio.run(bootstrap_roles(admin_url, app_url))
     except Exception as exc:
         _log.exception("restore_posture_verification_failed")
@@ -2876,7 +2879,7 @@ def _run_restore(opts: _RestoreOptions) -> None:
             _restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)
 
             admin_url = os.environ.get("DATABASE_ADMIN_URL") or raw_url
-            _ensure_restore_posture(admin_url, app_url)
+            _ensure_restore_posture(admin_url, app_url, restore_url=raw_url)
             _mark_restore_step(data_dir, "posture_rerun")
 
         _restore_data_dir(opts, manifest)
