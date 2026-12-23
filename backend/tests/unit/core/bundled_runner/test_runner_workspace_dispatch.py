@@ -953,6 +953,75 @@ async def test_default_docker_selection_with_equal_host_path_keeps_unmapped(
     assert selected.docker_host_mapped is False
 
 
+async def test_compose_mapping_translates_custom_subfolder_to_host_root(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c4")
+    container_dir = tmp_path / "container-workspace"
+    container_dir.mkdir()
+    subfolder = container_dir / "projects"
+    subfolder.mkdir()
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(container_dir))
+    monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, "/host/farna/workspace")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="Compose Subfolder Org", slug="runner-workspace-compose-sub", settings_json={}))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, org)
+        added = await add_runner_workspace_folder(session, org, path=str(subfolder), name="Projects")
+    profile = _profile({"workspace_folder_id": str(added.id)})
+
+    selected = await resolve_selected_workspace(
+        profile_config=profile.config_json,
+        org_id=str(org),
+        session_factory=maker,
+        provider_type="runner_docker",
+    )
+
+    assert selected is not None
+    assert selected.path == str(subfolder.resolve())
+    assert selected.docker_bind_path() == ("/host/farna/workspace/projects", True)
+    assert selected.docker_host_mapped is True
+
+
+async def test_compose_mapping_refuses_custom_folder_outside_default_root(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c5")
+    container_dir = tmp_path / "container-workspace"
+    container_dir.mkdir()
+    outside = tmp_path / "outside-workspace"
+    outside.mkdir()
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(container_dir))
+    monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, "/host/farna/workspace")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="Compose Outside Org", slug="runner-workspace-compose-outside", settings_json={}))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, org)
+        added = await add_runner_workspace_folder(session, org, path=str(outside), name="Outside")
+    profile = _profile({"workspace_folder_id": str(added.id)})
+    audit = _RecordingAudit()
+    monkeypatch.setattr(runner_dispatch, "_emit_workspace_mount_audit", audit)
+
+    with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
+        await _resolve_workspace_folder_for_dispatch(
+            profile,
+            org_id=str(org),
+            session_factory=maker,
+            run_id="run-outside",
+            node_id="node-outside",
+            provider_type="runner_docker",
+        )
+
+    assert excinfo.value.code == "workspace_host_mapping_unavailable"
+    assert audit.events[0]["event_type"] == "runner_workspace_mount_refused"
+    assert audit.events[0]["payload"]["code"] == "workspace_host_mapping_unavailable"
+    assert str(outside.resolve()) not in str(audit.events[0]["payload"])
+
+
 async def test_default_docker_mapping_refuses_unavailable_configured_default(
     maker: async_sessionmaker[AsyncSession],
     tmp_path: Path,

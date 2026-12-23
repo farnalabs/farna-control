@@ -20,11 +20,14 @@ Resolution rules:
 Container-to-host default mapping (Compose): when the app runs in a container
 whose default workspace folder is mounted from a host path, the operator sets
 ``FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`` to the Docker-daemon-visible host
-path of that same folder. The translation applies ONLY to the seeded default
-allowlist entry (matched by its deterministic id and canonical path) for the
-Docker runner, and the mapped value comes exclusively from that server-side
-configuration — never from profile input, the database or the API. Local
-routing keeps the in-container path.
+path of that same folder. The translation applies to the seeded default
+allowlist entry (matched by its deterministic id and canonical path) AND to any
+custom allowlisted folder that lives under the app-visible default workspace
+root (its relative path is appended to the host root). A custom folder outside
+that mapped root is refused (``workspace_host_mapping_unavailable``) rather
+than silently binding a container path on the Docker host. The mapped value
+comes exclusively from that server-side configuration — never from profile
+input, the database or the API. Local routing keeps the in-container path.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ from farna.core.workspace_paths import (
     WorkspacePathValidationError,
     default_workspace_host_path,
     default_workspace_path,
+    validate_docker_host_workspace_path,
     validate_host_workspace_path,
 )
 
@@ -219,11 +223,18 @@ async def _docker_host_path_for_selected(
     selected: SelectedWorkspaceFolder,
     org_uuid: uuid.UUID,
 ) -> SelectedWorkspaceFolder:
-    """Apply the explicit container-to-host mapping to the default folder only."""
+    """Translate a container-visible workspace path to the Docker host path.
+
+    With ``FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`` set (a containerised
+    deployment), the Docker daemon resolves bind sources on the HOST while the
+    allowlist stores app-visible paths. The seeded default entry translates to
+    the configured host root, and a custom entry under the app-visible default
+    root translates by appending its relative path to that host root. A custom
+    entry outside that root is refused rather than silently binding a container
+    path the daemon would resolve to an unrelated/empty host directory.
+    """
     from farna.core.workspace_allowlist import default_workspace_folder_id
 
-    if not selected.is_default or selected.id != default_workspace_folder_id(org_uuid, selected.path):
-        return selected
     try:
         host_path = await asyncio.to_thread(default_workspace_host_path)
     except WorkspacePathValidationError:
@@ -242,15 +253,44 @@ async def _docker_host_path_for_selected(
             "The configured default workspace folder is unavailable, so its host mapping cannot be applied.",
             folder_id=selected.id,
         ) from None
-    if str(configured_default) != selected.path:
+    is_default_entry = selected.is_default and selected.id == default_workspace_folder_id(org_uuid, selected.path)
+    if str(configured_default) == selected.path:
+        if not is_default_entry:
+            raise WorkspaceSelectionRefusedError(
+                "workspace_host_mapping_mismatch",
+                "The configured default workspace host path does not correspond to the selected allowlist folder.",
+                folder_id=selected.id,
+            )
+        if host_path == selected.path:
+            return selected
+        return replace(selected, docker_host_path=host_path, docker_host_mapped=True)
+    if is_default_entry:
         raise WorkspaceSelectionRefusedError(
             "workspace_host_mapping_mismatch",
             "The configured default workspace host path does not correspond to the selected default allowlist folder.",
             folder_id=selected.id,
         )
-    if host_path == selected.path:
+    try:
+        relative = Path(selected.path).relative_to(configured_default)
+    except ValueError:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_host_mapping_unavailable",
+            "This containerised deployment maps only the default workspace folder to the Docker host. Add the custom folder inside the default workspace folder (subfolders are translated automatically), or use a native install where the app and Docker daemon share the filesystem.",
+            folder_id=selected.id,
+        ) from None
+    host_root = host_path.replace("\\", "/").rstrip("/")
+    mapped_raw = f"{host_root}/{relative.as_posix()}"
+    try:
+        mapped = validate_docker_host_workspace_path(mapped_raw)
+    except WorkspacePathValidationError:
+        raise WorkspaceSelectionRefusedError(
+            "workspace_host_mapping_invalid",
+            "The mapped Docker host workspace path is invalid; correct FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR.",
+            folder_id=selected.id,
+        ) from None
+    if mapped == selected.path:
         return selected
-    return replace(selected, docker_host_path=host_path, docker_host_mapped=True)
+    return replace(selected, docker_host_path=mapped, docker_host_mapped=True)
 
 
 async def resolve_selected_workspace(

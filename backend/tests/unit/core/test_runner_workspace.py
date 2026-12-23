@@ -386,11 +386,18 @@ class TestDockerRunnerFolderAccess:
 
 
 class TestLauncherWorkspaceEnvExport:
-    def test_export_local_workspace_env_sets_and_clears_os_environ(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_export_local_workspace_env_sets_only_non_empty_values(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.launcher.config_source import export_local_workspace_env
 
-        monkeypatch.delenv(LOCAL_WORKSPACE_DIR_ENV, raising=False)
-        monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV, raising=False)
+        # Isolate the process environment at the writer: export mutates
+        # os.environ directly, so point os.environ at a disposable copy.
+        isolated = dict(os.environ)
+        isolated.pop(LOCAL_WORKSPACE_DIR_ENV, None)
+        isolated.pop(LOCAL_WORKSPACE_HOST_DIR_ENV, None)
+        monkeypatch.setattr(os, "environ", isolated)
+        export_local_workspace_env({LOCAL_WORKSPACE_DIR_ENV: "", LOCAL_WORKSPACE_HOST_DIR_ENV: ""})
+        assert LOCAL_WORKSPACE_DIR_ENV not in os.environ
+        assert LOCAL_WORKSPACE_HOST_DIR_ENV not in os.environ
         export_local_workspace_env(
             {
                 LOCAL_WORKSPACE_DIR_ENV: "/srv/custom-workspace",
@@ -399,11 +406,6 @@ class TestLauncherWorkspaceEnvExport:
         )
         assert os.environ[LOCAL_WORKSPACE_DIR_ENV] == "/srv/custom-workspace"
         assert os.environ[LOCAL_WORKSPACE_HOST_DIR_ENV] == "/host/custom-workspace"
-        monkeypatch.delenv(LOCAL_WORKSPACE_DIR_ENV)
-        monkeypatch.delenv(LOCAL_WORKSPACE_HOST_DIR_ENV)
-        export_local_workspace_env({LOCAL_WORKSPACE_DIR_ENV: "", LOCAL_WORKSPACE_HOST_DIR_ENV: ""})
-        assert LOCAL_WORKSPACE_DIR_ENV not in os.environ
-        assert LOCAL_WORKSPACE_HOST_DIR_ENV not in os.environ
 
     def test_workspace_env_names_are_persisted_runtime_keys(self) -> None:
         from farna.launcher.config_source import _RUNTIME_KEY_NAMES

@@ -45,13 +45,17 @@ Each Compose stack therefore passes BOTH paths for the default folder:
   the variable explicitly if Compose is invoked from a directory other than the
   stack root, or on a platform without `PWD`.
 
-The Docker provider translates the default folder's bind source to
-`FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR` only when the selected entry is the
-seeded default (matched by its deterministic id and canonical path) and the
-mapped value comes exclusively from that server-side setting — a profile, the
-API or the allowlist store can never supply a host path. `workspace_path` in a
-profile is refused. Native installs leave the host-dir variable empty, so the
-default folder path is identical for both runners.
+The Docker provider translates container-visible bind sources to the host root
+`FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`: the seeded default entry (matched by
+its deterministic id and canonical path) maps to the host root itself, and any
+custom allowlisted folder that lives under the app-visible default workspace
+root maps by appending its relative path to the host root. A custom folder
+outside that mapped root is refused with `workspace_host_mapping_unavailable`
+(fail closed) rather than silently binding a container path on the Docker host.
+The mapped value comes exclusively from that server-side setting — a profile,
+the API or the allowlist store can never supply a host path. `workspace_path`
+in a profile is refused. Native installs leave the host-dir variable empty, so
+the default folder path is identical for both runners.
 
 `workspace-init` (a one-shot root service in each Compose file, reusing the
 `postgres:16-alpine` image already in the stack) prepares the dedicated default
@@ -100,7 +104,9 @@ config_json:
   de-selected folder fails closed with a typed `SandboxDispatchUnboundError`
   subclass (`WorkspaceFolderRefusedError`, codes
   `workspace_folder_not_allowlisted`, `workspace_folder_unavailable`,
-  `workspace_folder_id_invalid`).
+  `workspace_folder_id_invalid`, and for a containerised `runner_docker`
+  deployment `workspace_host_mapping_unavailable` / `_mismatch` / `_invalid`
+  when the folder cannot be mapped to the Docker host root).
 - A raw `config_json.workspace_path` is refused (`workspace_path_not_allowed`):
   a profile may never name an arbitrary host path.
 - Host workspace selection is supported only on `local` and `runner_docker`
@@ -146,10 +152,10 @@ config_json:
 - **Linux native installs**: the native default is created owner-only (`0700`)
   for the local OS-sandboxed runner. If the Docker runner is enabled on the same
   host, grant uid/gid `1001:1001` the required access to the selected folder
-  (for example `chgrp 1001 <folder>` and `chmod 0770 <folder>`, or select a
-  folder already accessible to that uid); dispatch refuses a visible folder
-  whose mode does not grant the Docker runner user the required bits with
-  `workspace_folder_not_accessible_to_runner`. Native installs do not set
+  (for example `chgrp 1001 <folder>`, `chmod 2770 <folder>` and umask `002`
+  for group-writable files, or select a folder already accessible to that uid);
+  dispatch refuses a visible folder whose mode does not grant the Docker runner
+  user the required bits with `workspace_folder_not_accessible_to_runner`. Native installs do not set
   `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`; the Docker runner uses the same
   canonical path because the app and daemon share the host filesystem.
 - **Docker Desktop (macOS/Windows)**: the selected folder must be inside the
@@ -157,11 +163,13 @@ config_json:
   forward-slash form for the bind spec. In Compose, the host path is mounted
   into the app at `/var/lib/farna/workspace` and passed as
   `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`; the management API validates paths
-  inside the app container, so a custom folder must be mounted into the app (or
-  use the seeded default, which is translated automatically). A host-only
-  unmounted path is refused by the app path validator.
+  inside the app container. Use the seeded default folder or a subfolder inside
+  it (both are translated automatically to the host root); a custom folder
+  outside the mapped default root is refused with
+  `workspace_host_mapping_unavailable` rather than binding a wrong host path. A
+  host-only unmounted path is refused by the app path validator.
 - **WSL2 engine**: use the Linux-visible path (`/mnt/c/...`) for a custom
-  mounted folder, which is the path the Docker daemon sees.
+  folder under the default root, which is the path the Docker daemon sees.
 - **SELinux hosts**: bind mounts use plain `rw`/`ro`; on an enforcing SELinux
   host the folder may need an appropriate context/relabel outside Farna Control.
 
