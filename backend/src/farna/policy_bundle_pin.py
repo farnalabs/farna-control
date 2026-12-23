@@ -24,7 +24,7 @@ BAKED_CONTROL_PLANE_POLICY_BUNDLE: Final[bytes] = (
     b'"schema":"farna.policy_bundle.v1","version":"2026.12.1"}'
 )
 
-_HEX_DIGITS: Final[str] = "0123456789abcdef"
+_HEX_DIGITS: Final[frozenset[str]] = frozenset("0123456789abcdef")
 
 
 class PolicyBundlePinError(ValueError):
@@ -50,11 +50,11 @@ class PolicyBundlePin:
     read_only: bool = True
 
     def __post_init__(self) -> None:
-        if not isinstance(self.bundle_id, str) or not self.bundle_id.strip():
+        if not _is_non_empty_text(self.bundle_id):
             raise PolicyBundlePinFormatError("policy bundle pin bundle_id must be a non-empty string")
-        if not isinstance(self.version, str) or not self.version.strip():
+        if not _is_non_empty_text(self.version):
             raise PolicyBundlePinFormatError("policy bundle pin version must be a non-empty string")
-        if not isinstance(self.digest, str) or len(self.digest) != 64 or any(char not in _HEX_DIGITS for char in self.digest):
+        if not _is_sha256_hex(self.digest):
             raise PolicyBundlePinFormatError("policy bundle pin digest must be a lowercase SHA-256 hex digest")
         if self.artefact not in POLICY_BUNDLE_READ_ONLY_ARTEFACTS:
             raise PolicyBundleNotReadOnlyError(f"policy bundle artefact {self.artefact!r} is not a read-only or baked artefact")
@@ -85,8 +85,8 @@ class PolicyBundlePin:
         raw_version = payload.get("version")
         raw_digest = payload.get("digest")
         raw_artefact = payload.get("artefact", "baked")
-        if not isinstance(raw_bundle_id, str) or not isinstance(raw_version, str) or not isinstance(raw_digest, str) or not isinstance(raw_artefact, str):
-            raise PolicyBundlePinFormatError("policy bundle pin fields must be strings")
+        if not (_is_non_empty_text(raw_bundle_id) and _is_non_empty_text(raw_version) and _is_sha256_hex(raw_digest) and isinstance(raw_artefact, str)):
+            raise PolicyBundlePinFormatError("policy bundle pin fields are malformed")
         return cls(
             bundle_id=raw_bundle_id,
             version=raw_version,
@@ -94,6 +94,14 @@ class PolicyBundlePin:
             artefact=raw_artefact,
             read_only=payload.get("read_only") is True,
         )
+
+
+def _is_non_empty_text(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _is_sha256_hex(value: object) -> bool:
+    return isinstance(value, str) and len(value) == 64 and set(value) <= _HEX_DIGITS
 
 
 def control_plane_policy_bundle_pin() -> PolicyBundlePin:

@@ -111,6 +111,20 @@ async def test_install_and_verify_refuse_non_read_only_pins(pin: object, reason:
     assert not provider.commands
 
 
+async def test_verify_rejects_invalid_or_mismatched_baked_bundle() -> None:
+    pin = control_plane_policy_bundle_pin()
+    provider = _Provider()
+    with pytest.raises(PolicyBundleImmutabilityError) as invalid_exc:
+        await verify_read_only_policy_bundle(provider, "ws", pin=pin, bundle_bytes=b"not-json")
+    assert invalid_exc.value.reason == "baked_bundle_invalid"
+    authored = author_policy_bundle(bundle_id="other", version="1", rules=())
+    mismatched_pin = PolicyBundlePin(bundle_id="other", version="9", digest=authored.digest)
+    with pytest.raises(PolicyBundleImmutabilityError) as mismatch_exc:
+        await verify_read_only_policy_bundle(provider, "ws", pin=mismatched_pin, bundle_bytes=authored.to_baked_bytes())
+    assert mismatch_exc.value.reason == "baked_bundle_does_not_match_pin"
+    assert not provider.commands
+
+
 async def test_install_rejects_invalid_or_mismatched_baked_bundle() -> None:
     pin = control_plane_policy_bundle_pin()
     provider = _Provider()
