@@ -216,8 +216,12 @@ watch(presets, (list) => {
   applyFirstPreset()
 }, { immediate: true })
 
+let healthRequestToken = 0
+
 watch(collapsed, (value) => {
   if (!value && mode.value === null) {
+    healthRequestToken += 1
+    checkedBackend.value = null
     selectedBackendId.value = null
     clearHealth()
     openAddForm()
@@ -253,6 +257,7 @@ function messageForHealthReason(reasonCode: string | null | undefined): string {
 }
 
 async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
+  const requestToken = ++healthRequestToken
   checkedBackend.value = backend
   healthState.value = 'checking'
   healthMessage.value = null
@@ -261,6 +266,7 @@ async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
     const { data, error } = await api.POST('/api/v1/model-backends/{backend_id}/health-check', {
       params: { path: { backend_id: backend.id } },
     })
+    if (requestToken !== healthRequestToken) return false
     if (error || !data) {
       healthState.value = 'error'
       healthMessage.value = t('components.onboarding.OnboardingModelStep.health_error')
@@ -275,6 +281,7 @@ async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
     healthMessage.value = messageForHealthReason(data.reason_code)
     return false
   } catch {
+    if (requestToken !== healthRequestToken) return false
     healthState.value = 'error'
     healthMessage.value = t('components.onboarding.OnboardingModelStep.health_error')
     return false
@@ -282,6 +289,7 @@ async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
 }
 
 async function loadBackends(): Promise<void> {
+  healthRequestToken += 1
   loadingBackends.value = true
   listError.value = null
   try {
@@ -337,6 +345,7 @@ async function retryHealth(): Promise<void> {
 }
 
 function chooseAnother(): void {
+  healthRequestToken += 1
   checkedBackend.value = null
   selectedBackendId.value = null
   collapsed.value = false
@@ -348,6 +357,7 @@ function chooseAnother(): void {
 void loadBackends()
 
 onBeforeUnmount(() => {
+  healthRequestToken += 1
   patchForm({ api_key: '' })
   closeForm()
 })

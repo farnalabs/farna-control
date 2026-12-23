@@ -107,6 +107,16 @@ function mountStep() {
   return mount(OnboardingModelStep)
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 beforeEach(() => {
   getMock.mockReset()
   postMock.mockReset()
@@ -558,5 +568,44 @@ describe('OnboardingModelStep', () => {
 
     expect(wrapper.text()).toContain('My OpenAI — OpenAI · gpt-4o')
     expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([true])
+  })
+
+  it('ignores a late healthy response after the user opens Change', async () => {
+    const pending = deferred<{ data: unknown; error: undefined }>()
+    mockApi({ backends: [backend()] })
+    postMock.mockImplementation(() => pending.promise)
+    const wrapper = mountStep()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-checking"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="first-run-wizard-model-change"]').trigger('click')
+    await settle()
+    pending.resolve({ data: healthy, error: undefined })
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-pass"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
+  it('ignores a late failed response after the user opens Change', async () => {
+    const pending = deferred<{ data: unknown; error: undefined }>()
+    mockApi({ backends: [backend()] })
+    postMock.mockImplementation(() => pending.promise)
+    const wrapper = mountStep()
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="first-run-wizard-model-change"]').trigger('click')
+    await settle()
+    pending.reject(new Error('late failure'))
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-error"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
   })
 })
