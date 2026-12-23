@@ -36,12 +36,13 @@ from farna.auth.api_key import (
 )
 from farna.auth.dependencies import get_current_tenant_user, resolve_role_from_membership
 from farna.auth.jwt import TenantPrincipal
-from farna.auth.permissions import PERMISSIONS, SECRET_USE_PERMISSION, is_delegable
+from farna.auth.permissions import PERMISSIONS, is_delegable
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.feature_flags import get_registry, resolve_plan_context
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.models.account import Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -640,7 +641,7 @@ async def create_api_key_endpoint(
             "key_scope": key.scope if isinstance(key.scope, str) else requested_scope,
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
-            **({"secret_use_granted": True} if org_role_level(req.role) >= org_role_level("operator") and (req.grants is None or SECRET_USE_PERMISSION in req.grants) else {}),
+            **({"secret_use_granted": True} if key_grant_has_secret_use(req.role, req.grants) else {}),
         },
         log_key="api_keys.create_audit_failed",
     )

@@ -1019,8 +1019,13 @@ async def test_audit_secret_resolution_failure_branches_and_provisioning_edges(
         async def get_secret(self, _key: str) -> str:
             raise RuntimeError("backend down")
 
+    missing_audit = AsyncMock(return_value=None)
+    monkeypatch.setattr(provisioning, "audit_secret_resolution", missing_audit)
     monkeypatch.setattr("farna.core.secrets_backend.create_secrets_backend", lambda **_kwargs: _ExplodingBackend())
     assert await provisioning._read_org_vault_secret(factory, _ORG_ID, "BROKEN") is None
+    assert missing_audit.await_count == 1
+    assert missing_audit.await_args.kwargs["outcome"] == "missing"
+    assert missing_audit.await_args.kwargs["secret_key"] == "BROKEN"
 
     class _MissingBackend:
         async def get_secret(self, _key: str) -> str:
@@ -1714,3 +1719,190 @@ async def test_agent_row_enforcement_handles_malformed_and_unmatched_composite_t
             updates={"agent_commands": ["echo changed"]},
         )
     assert outcome is None
+
+
+@pytest.mark.asyncio
+async def test_dependent_graph_secret_keys_resolves_agent_id_current_version_on_pipeline_and_template(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
+    from farna.db.models.composite_template import CompositeTemplate
+    from farna.db.models.pipeline import Pipeline
+
+    profile_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    version_id = uuid.uuid4()
+    async with factory() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Version Bound Agent",
+                description="Version bound description",
+                prompt_template="prompt",
+                kind="harness",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+                prompt_version_history=[],
+            )
+        )
+        await session.flush()
+        session.add(
+            AgentVersion(
+                id=version_id,
+                organisation_id=_ORG_ID,
+                agent_id=agent_id,
+                version_no=1,
+                status="draft",
+                kind="harness",
+            )
+        )
+        await session.flush()
+        agent_row = await session.get(Agent, agent_id)
+        assert agent_row is not None
+        agent_row.current_version_id = version_id
+        session.add(
+            AgentVersionSecretRef(
+                organisation_id=_ORG_ID,
+                agent_version_id=version_id,
+                env_var="OPENAI_API_KEY",
+                secret_key="secretref://AGENT_KEY",
+            )
+        )
+        session.add(
+            Pipeline(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="agent-bound-pipeline",
+                graph_nodes_json=[
+                    {
+                        "id": "pipeline-node",
+                        "agent_id": str(agent_id),
+                        "environment_profile_id": str(profile_id),
+                        "env_vars": {},
+                    },
+                    {
+                        "id": "other-profile-node",
+                        "agent_id": str(agent_id),
+                        "environment_profile_id": str(uuid.uuid4()),
+                        "env_vars": {},
+                    },
+                ],
+                environment_profile_id=profile_id,
+                visibility="org",
+            )
+        )
+        session.add(
+            CompositeTemplate(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="agent-bound-template",
+                sub_pipeline_graph_json={
+                    "nodes": [
+                        {
+                            "id": "template-node",
+                            "agent_id": str(agent_id),
+                            "environment_profile_id": str(profile_id),
+                            "env_vars": {},
+                        }
+                    ]
+                },
+                parameter_ports_json=[],
+                version="1.0.0",
+            )
+        )
+    async with factory() as session:
+        keys = await secret_use._dependent_graph_secret_keys(session, org_id=_ORG_ID, profile_id=profile_id)
+    assert keys == {"AGENT_KEY"}
+
+
+@pytest.mark.asyncio
+async def test_collection_upgrade_reconcile_denies_agent_change_for_restricted_actor(
+    factory: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.core.library_service.upgrade import _reconcile_agent_entity
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline
+
+    agent_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    node = {
+        "id": "node-1",
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with factory() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Upgrade Agent",
+                description="Upgrade agent description",
+                prompt_template="old prompt",
+                prompt_version_history=[],
+                agent_commands=["echo old"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+            )
+        )
+        session.add(
+            Pipeline(
+                id=pipeline_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="upgrade-bound-pipeline",
+                graph_nodes_json=[node],
+                visibility="org",
+            )
+        )
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline_id,
+                target="node-1:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+    restricted = _actor(grants=frozenset({"library.manage"}))
+    warnings: list[str] = []
+    with pytest.raises(SecretUseDenied):
+        async with factory() as session, session.begin():
+            await _reconcile_agent_entity(
+                session,
+                _ORG_ID,
+                agent_id,
+                {"prompt_template": "new prompt"},
+                {},
+                warnings,
+                secret_use_actor=restricted,
+            )
+    async with factory() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.prompt_template == "old prompt"
+    holder = _actor(role="operator", grants=None)
+    async with factory() as session, session.begin():
+        ok = await _reconcile_agent_entity(
+            session,
+            _ORG_ID,
+            agent_id,
+            {"prompt_template": "new prompt"},
+            {},
+            warnings,
+            secret_use_actor=holder,
+        )
+    assert ok is True
+    async with factory() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.prompt_template == "new prompt"

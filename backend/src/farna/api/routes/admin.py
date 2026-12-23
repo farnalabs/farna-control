@@ -48,7 +48,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
-from farna.core.audit_logger import append_audit_event
+from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.check_engine.okr import track_okr_progress
 from farna.core.check_engine.regression import VALID_TRENDS, detect_regressions
 from farna.core.feature_flags import PlanContext, resolve_plan_context
@@ -61,6 +61,7 @@ from farna.core.runtime_config import (
     set_org_flag,
 )
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
@@ -1257,7 +1258,7 @@ async def admin_regenerate_api_key(
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
 
-            _, raw_key = await create_api_key(
+            key, raw_key = await create_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1281,7 +1282,26 @@ async def admin_regenerate_api_key(
         )
         _raise_db_unavailable("Database error while regenerating API key.")
 
-    return {"api_key": raw_key, "lookup_prefix": raw_key[3:11]}
+    lookup_prefix = raw_key[3:11]
+    key_scope = key.scope if isinstance(getattr(key, "scope", None), str) else "org"
+    await append_audit_event_isolated(
+        session,
+        current_user,
+        resource_type="api_key",
+        resource_id=getattr(key, "id", None),
+        event_type="api_key_created",
+        payload={
+            "name": "Default Org API Key",
+            "role": "operator",
+            "team_id": None,
+            "auth_type": "jwt",
+            "key_scope": key_scope,
+            "lookup_prefix": f"mk_{lookup_prefix}****",
+            "secret_use_granted": key_grant_has_secret_use("operator", None),
+        },
+        log_key="admin.regenerate_api_key_audit_failed",
+    )
+    return {"api_key": raw_key, "lookup_prefix": lookup_prefix}
 
 
 # ── User Management ──────────────────────────────────────────

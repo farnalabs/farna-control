@@ -73,6 +73,7 @@ from farna.auth.api_key import (
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY, org_role_level
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.secret_use import key_grant_has_secret_use
 
 
 @mcp.tool(description="Create or update a secret in the organisation vault. Secrets are encrypted at rest and scoped to the organisation. Returns the created secret details.")
@@ -556,7 +557,7 @@ def _api_key_created_audit_payload(
         "key_scope": "org",
         "lookup_prefix": f"mk_{key.lookup_prefix}****",
         **({"grants": sorted(grants)} if grants is not None else {}),
-        **({"secret_use_granted": True} if org_role_level(role) >= org_role_level("operator") and (grants is None or "secret.use" in grants) else {}),
+        **({"secret_use_granted": True} if key_grant_has_secret_use(role, grants) else {}),
     }
 
 

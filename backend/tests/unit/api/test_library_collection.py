@@ -2490,11 +2490,12 @@ class TestUpgradeCollectionEndpoint:
             "farna.api.routes.library.upgrade_collection",
             new_callable=AsyncMock,
             return_value=report,
-        ):
+        ) as upgrade_mock:
             resp = client.post(
                 f"/api/v1/libraries/collections/{uuid.uuid4()}/installs/{uuid.uuid4()}/upgrade",
             )
         assert resp.status_code == 200, resp.text
+        assert upgrade_mock.await_args.kwargs["secret_use_actor"] is not None
         data = resp.json()
         assert data["from_version"] == "1.0"
         assert data["to_version"] == "1.1"

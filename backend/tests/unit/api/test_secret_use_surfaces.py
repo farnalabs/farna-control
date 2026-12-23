@@ -1166,3 +1166,149 @@ async def test_restore_missing_environment_profile_returns_404(client: AsyncClie
     _use_admin()
     missing = await client.post(f"/api/v1/environment-profiles/{uuid.uuid4()}/restore")
     assert missing.status_code == 404, missing.text
+
+
+@pytest.mark.asyncio
+async def test_agent_prompt_apply_and_rollback_require_secret_use_for_bound_delivery(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline as PipelineRow
+
+    agent_id = uuid.uuid4()
+    node = {
+        "id": _NODE_ID,
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Prompt Agent",
+                description="Prompt agent description",
+                prompt_template="current prompt",
+                prompt_version_history=[
+                    {
+                        "version": "v1",
+                        "template": "historical prompt",
+                        "created_at": "2026-01-01T00:00:00+00:00",
+                        "notes": "",
+                        "optimized_from": None,
+                        "check_result_ids": [],
+                    }
+                ],
+                agent_commands=["echo agent"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+            )
+        )
+        row = await session.get(PipelineRow, pipeline)
+        assert row is not None
+        row.graph_nodes_json = [node]
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline,
+                target=f"{_NODE_ID}:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+
+    _use_restricted()
+    apply_denied = await client.post(
+        f"/api/v1/agents/{agent_id}/prompts/v1/apply",
+        json={"suggested_prompt": "optimized prompt"},
+    )
+    assert apply_denied.status_code == 403, apply_denied.text
+    assert "secret_use_required" in apply_denied.text
+    rollback_denied = await client.put(f"/api/v1/agents/{agent_id}/prompts/rollback/v1")
+    assert rollback_denied.status_code == 403, rollback_denied.text
+    assert "secret_use_required" in rollback_denied.text
+    async with maker() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.prompt_template == "current prompt"
+
+
+@pytest.mark.asyncio
+async def test_rollback_reserved_current_label_cannot_bypass_secret_use_gate(
+    client: AsyncClient,
+    pipeline: uuid.UUID,
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    from farna.db.models.agent import Agent
+    from farna.db.models.pipeline import Pipeline as PipelineRow
+
+    agent_id = uuid.uuid4()
+    node = {
+        "id": _NODE_ID,
+        "node_type": "sandbox_agent",
+        "agent_id": str(agent_id),
+        "env_vars": {"API_KEY": "{{ secrets.API_KEY }}"},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Agent(
+                id=agent_id,
+                organisation_id=_ORG_ID,
+                account_id=_ACCOUNT_ID,
+                name="Reserved Label Agent",
+                description="Reserved label agent description",
+                prompt_template="safe prompt",
+                prompt_version_history=[
+                    {
+                        "version": "current",
+                        "template": "target prompt",
+                        "created_at": "2026-01-01T00:00:00+00:00",
+                        "notes": "",
+                        "optimized_from": None,
+                        "check_result_ids": [],
+                    }
+                ],
+                agent_commands=["echo agent"],
+                kind="inline_llm",
+                required_environment_capabilities=[],
+                connector_type_refs=[],
+                retry_policy={},
+            )
+        )
+        row = await session.get(PipelineRow, pipeline)
+        assert row is not None
+        row.graph_nodes_json = [node]
+        session.add(
+            SecretRefGrandfather(
+                organisation_id=_ORG_ID,
+                surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                resource_id=pipeline,
+                target=f"{_NODE_ID}:API_KEY",
+                secret_key="API_KEY",
+            )
+        )
+
+    _use_restricted()
+    denied = await client.put(f"/api/v1/agents/{agent_id}/prompts/rollback/current")
+    assert denied.status_code == 403, denied.text
+    assert "secret_use_required" in denied.text
+    apply_denied = await client.post(
+        f"/api/v1/agents/{agent_id}/prompts/current/apply",
+        json={"suggested_prompt": "optimized prompt"},
+    )
+    assert apply_denied.status_code == 422, apply_denied.text
+
+    _use_admin()
+    reserved = await client.put(f"/api/v1/agents/{agent_id}/prompts/rollback/current")
+    assert reserved.status_code == 403, reserved.text
+    assert "reserved" in reserved.text
+    async with maker() as session:
+        stored = await session.get(Agent, agent_id)
+        assert stored is not None
+        assert stored.prompt_template == "safe prompt"

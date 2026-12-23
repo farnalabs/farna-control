@@ -3,7 +3,7 @@
 import json
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime
 from typing import Any, ClassVar, cast
 
@@ -995,6 +995,11 @@ async def apply_optimized_prompt(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AGENT_UPDATE),
 ) -> AgentResponse:
+    if version == "current":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Version label 'current' is reserved",
+        )
     # The optimized prompt becomes the agent's prompt_template AND a stored
     # prompt version, so the same save-time git-content pin gate applies.
     _validate_agent_git_content(prompt_template=req.suggested_prompt)
@@ -1004,6 +1009,13 @@ async def apply_optimized_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
+            await enforce_agent_row_secret_use(
+                session,
+                actor=actor_from_principal(principal),
+                org_id=principal.organisation_id,
+                agent_id=agent_id,
+                updates={"prompt_template": req.suggested_prompt},
+            )
             agent = await add_prompt_version(
                 session,
                 agent_id,
@@ -1163,6 +1175,23 @@ async def rollback_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
+            target_template = next(
+                (entry.get("template") for entry in (existing_agent.prompt_version_history or []) if isinstance(entry, Mapping) and entry.get("version") == version),
+                None,
+            )
+            if target_template:
+                await enforce_agent_row_secret_use(
+                    session,
+                    actor=actor_from_principal(principal),
+                    org_id=principal.organisation_id,
+                    agent_id=agent_id,
+                    updates={"prompt_template": target_template},
+                )
+            if version == "current":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Version label 'current' is reserved",
+                )
             agent = await rollback_prompt_version(session, agent_id, version)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_ROLLBACK_PROMPT)

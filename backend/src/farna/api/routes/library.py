@@ -4799,6 +4799,7 @@ async def upgrade_collection_endpoint(
                 created_by=principal.account_id,
                 install_id=install_id,
                 collection_id=primitive_id,
+                secret_use_actor=actor_from_principal(principal),
             )
     except UpgradeInstallNotFoundError as exc:
         raise HTTPException(

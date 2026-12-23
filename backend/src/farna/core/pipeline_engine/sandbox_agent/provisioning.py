@@ -315,6 +315,26 @@ async def _read_org_vault_secret(
     from farna.db.rls import set_rls_execution_context, set_rls_org
     from farna.settings import get_settings
 
+    async def _audit_missing() -> None:
+        try:
+            async with session_factory() as session, session.begin():
+                await set_rls_org(session, org_uuid)
+                await set_rls_execution_context(session)
+                await audit_secret_resolution(
+                    session,
+                    org_id=org_uuid,
+                    run_id=run_id,
+                    node_id=node_id,
+                    secret_key=secret_key,
+                    outcome="missing",
+                )
+        except Exception:
+            _log.warning(
+                "env_var.secret_resolve_missing_audit_failed",
+                extra={"secret_key": secret_key, "run_id": run_id, "node_id": node_id},
+                exc_info=True,
+            )
+
     try:
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_uuid)
@@ -331,23 +351,11 @@ async def _read_org_vault_secret(
             )
             return value
     except KeyError:
-        try:
-            async with session_factory() as session, session.begin():
-                await set_rls_org(session, org_uuid)
-                await set_rls_execution_context(session)
-                await audit_secret_resolution(
-                    session,
-                    org_id=org_uuid,
-                    run_id=run_id,
-                    node_id=node_id,
-                    secret_key=secret_key,
-                    outcome="missing",
-                )
-        except Exception:
-            _log.warning("env_var.secret_resolve_missing_audit_failed", extra={"secret_key": secret_key, "run_id": run_id, "node_id": node_id}, exc_info=True)
+        await _audit_missing()
         return None  # not in vault -> return None
     except Exception:
         _log.exception("env_var.secret_resolve_error", extra={"secret_key": secret_key, "run_id": run_id, "node_id": node_id})
+        await _audit_missing()
         return None
 
 

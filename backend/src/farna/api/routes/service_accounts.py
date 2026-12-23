@@ -71,6 +71,7 @@ from farna.auth.team_rbac import VALID_ORG_ROLES, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.principals import KIND_SERVICE, clamp_service_role, is_service_account
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import create_service_account, get_account_by_id
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
 from farna.db.models.account import Account
@@ -698,7 +699,7 @@ async def create_service_account_key_endpoint(
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             "owner_account_id": str(account.id),
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
-            **({"secret_use_granted": True} if org_role_level(req.role) >= org_role_level("operator") and (req.grants is None or "secret.use" in req.grants) else {}),
+            **({"secret_use_granted": True} if key_grant_has_secret_use(req.role, req.grants) else {}),
         },
         log_key=_MSG_AUDIT_KEY_FAILED,
     )

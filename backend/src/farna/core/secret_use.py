@@ -17,7 +17,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -45,6 +45,16 @@ SURFACE_SNIPPET_VERSION_BODY = "snippet_version_body"
 SURFACE_LIBRARY_PRIMITIVE_CONTENT = "library_primitive_content"
 
 SECRET_USE_DENIED_EVENT = "secret_use_denied"
+
+
+def key_grant_has_secret_use(role: str, grants: Iterable[str] | None) -> bool:
+    """Return whether a minted key holds ``secret.use`` through role bundle or explicit grants."""
+    from farna.auth.permissions import SECRET_USE_PERMISSION
+    from farna.auth.team_rbac import org_role_level
+
+    return org_role_level(role) >= org_role_level("operator") and (grants is None or SECRET_USE_PERMISSION in grants)
+
+
 SECRET_RESOLVED_EVENT = "secret_resolved"
 
 _SECRET_TEMPLATE_RE = re.compile(r"^\{\{\s*secrets\.([A-Za-z0-9_.:-]+)\s*\}\}$")
@@ -803,11 +813,14 @@ async def _dependent_graph_secret_keys(
     profile_id: uuid.UUID,
 ) -> set[str]:
     """Collect secret keys on graphs that inherit *profile_id*."""
+    from farna.db.models.agent import Agent
     from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.pipeline import Pipeline
 
     keys: set[str] = set()
+    version_ids: set[uuid.UUID] = set()
     templates = {row.id: row.sub_pipeline_graph_json for row in (await session.execute(select(CompositeTemplate).where(CompositeTemplate.organisation_id == org_id))).scalars().all()}
+    agent_versions = {str(row[0]): row[1] for row in (await session.execute(select(Agent.id, Agent.current_version_id).where(Agent.organisation_id == org_id))).all()}
 
     def _collect_from_nodes(nodes: Any, *, inherited_profile: uuid.UUID | None) -> None:
         if not isinstance(nodes, list):
@@ -817,17 +830,29 @@ async def _dependent_graph_secret_keys(
                 continue
             explicit = _normalise_profile_id(node.get("environment_profile_id"))
             effective = explicit if explicit is not None else inherited_profile
+            if effective != profile_id:
+                continue
             env = node.get("env_vars")
-            if effective == profile_id and isinstance(env, Mapping):
+            if isinstance(env, Mapping):
                 for value in env.values():
                     key = extract_secret_reference_key(value)
                     if key is not None:
                         keys.add(key)
-            if effective == profile_id:
-                template_ref = node.get("composite_ref") or node.get("composite_template_id")
-                template_id = _normalise_profile_id(template_ref)
-                if template_id is not None and template_id in templates:
-                    _collect_from_nodes(templates[template_id].get("nodes") if isinstance(templates[template_id], Mapping) else None, inherited_profile=profile_id)
+            raw_version = node.get("agent_version_id")
+            version_id = _normalise_profile_id(raw_version)
+            if version_id is None:
+                raw_agent_id = node.get("agent_id")
+                if raw_agent_id is not None:
+                    version_id = _normalise_profile_id(agent_versions.get(str(raw_agent_id)))
+            if version_id is not None:
+                version_ids.add(version_id)
+            template_ref = node.get("composite_ref") or node.get("composite_template_id")
+            template_id = _normalise_profile_id(template_ref)
+            if template_id is not None and template_id in templates:
+                _collect_from_nodes(
+                    templates[template_id].get("nodes") if isinstance(templates[template_id], Mapping) else None,
+                    inherited_profile=profile_id,
+                )
 
     rows = (
         await session.execute(
@@ -838,26 +863,14 @@ async def _dependent_graph_secret_keys(
         )
     ).all()
     for nodes, default_profile_id in rows:
-        default_profile = _normalise_profile_id(default_profile_id)
-        _collect_from_nodes(nodes, inherited_profile=default_profile)
-        if not isinstance(nodes, list):
-            continue
-        for node in nodes:
-            if not isinstance(node, Mapping):
-                continue
-            explicit = _normalise_profile_id(node.get("environment_profile_id"))
-            effective = explicit if explicit is not None else default_profile
-            if effective != profile_id:
-                continue
-            raw_version = node.get("agent_version_id")
-            version_id = _normalise_profile_id(raw_version)
-            if version_id is not None:
-                keys.update(await _agent_version_secret_keys(session, org_id=org_id, version_id=version_id))
+        _collect_from_nodes(nodes, inherited_profile=_normalise_profile_id(default_profile_id))
 
     for graph in templates.values():
         if not isinstance(graph, Mapping):
             continue
         _collect_from_nodes(graph.get("nodes"), inherited_profile=None)
+    for version_id in version_ids:
+        keys.update(await _agent_version_secret_keys(session, org_id=org_id, version_id=version_id))
     return keys
 
 
