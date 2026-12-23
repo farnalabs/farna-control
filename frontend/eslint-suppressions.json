@@ -14,11 +14,6 @@
       "count": 1
     }
   },
-  "src/__tests__/AdminCostBreakdownView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 21
-    }
-  },
   "src/__tests__/AdminCostControlsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 10
