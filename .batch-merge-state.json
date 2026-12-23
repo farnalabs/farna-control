@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-23T12:54:37Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798030465-bbacaf56::4532": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798030465-bbacaf56",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 13:16:19 GMT\",\"fly-request-id\":\"01MAHGQ98DDZP9CNDWMVFVE5F8-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"e4d03865-9e59-4395-9913-69f6913fb58d\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/37132ac3-fce3-426b-a64d-772c16848514/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T13:16:20Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4532,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "e06a2938-7371-473b-a3b6-f6a44eab2536",
   "created_at": "2026-12-23T12:54:25Z",
   "dispatched_at": null,
@@ -159,6 +142,16 @@
       "number": 4554,
       "reason": "merge conflict unresolved",
       "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
+    },
+    {
+      "agent_returncode": -9,
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
     }
   ],
   "included": [
@@ -184,21 +177,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
-      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: fix",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4532,
-      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
     {
       "head_ref": "real-roll-3339",
       "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
@@ -277,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T13:17:23Z",
+  "updated_at": "2026-12-23T13:29:39Z",
   "version": 1
 }
