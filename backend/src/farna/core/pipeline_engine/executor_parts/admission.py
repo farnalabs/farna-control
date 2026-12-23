@@ -764,7 +764,7 @@ class AdmissionMixin(_ExecutorHost):
         paths: the run-creation seam blocks a mismatched snapshot before
         dispatch, but the snapshot's pin columns could be corrupted AFTER
         creation (direct DB write, partial restore, migration accident).
-        A mismatch terminalizes the run ``check_failed`` / ``check_blocked``
+        A mismatch terminalizes the run ``check_failed`` / ``check.blocked``
         BEFORE any evaluation happens, and the caller returns the row early
         — no compensation and no finalize run, because nothing has executed
         (spend-ceiling-gate early-return precedent).
@@ -777,7 +777,7 @@ class AdmissionMixin(_ExecutorHost):
         pass a session that already holds the run's row lock).
 
         A halted row is returned ONLY when the fenced write actually landed
-        AND the reloaded row is the ``check_failed`` / ``check_blocked`` pair.
+        AND the reloaded row is the ``check_failed`` / ``check.blocked`` pair.
         When the fence rejects the write (stale claim token, or a cancellation
         pending for a non-cancel write) this raises
         :class:`RetryBudgetGateRefusedError` — the existing non-terminal
@@ -806,13 +806,13 @@ class AdmissionMixin(_ExecutorHost):
         # hand the row back: both call sites publish a hard-stop verdict for
         # whatever ``pin_run`` they receive, so a stale/pending row would
         # publish a failure for a run that is not blocked. Only the landed
-        # write + the reloaded ``check_failed`` / ``check_blocked`` pair is a
+        # write + the reloaded ``check_failed`` / ``check.blocked`` pair is a
         # pin-halt.
         halted_run: Run | None = await _ref("update_run_status")(
             session,
             run_id,
             "check_failed",
-            error_code="check_blocked",
+            error_code="check.blocked",
             error_detail=block_message,
             claim_token=claim_token,
         )
@@ -838,7 +838,7 @@ class AdmissionMixin(_ExecutorHost):
             # attempt's terminal outcome, so it must not publish.
             raise RetryBudgetGateRefusedError(
                 run_id,
-                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the check_blocked terminal pair",
+                reason=f"pin-halt write resolved to {halted_run.status!r}/{halted_run.error_code!r}, not the check.blocked terminal pair",
             )
         _log.error(
             "policy_gates.pin_fingerprint_mismatch_terminalized",

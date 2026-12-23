@@ -977,6 +977,38 @@ async def test_dispatch_event_creates_in_app_notification_with_zero_webhook_endp
     assert mapper_instance.create_from_event.call_args.kwargs["event_type"] == "hitl_overdue"
 
 
+async def test_dispatch_event_canonicalizes_error_code_in_webhook_body(notifier: Notifier) -> None:
+    """The webhook JSON body carries the same canonical code the in-app copy renders."""
+    ep = _fake_endpoint(events=["run_failed"])
+    mapper_instance = MagicMock()
+    mapper_instance.create_from_event = AsyncMock(return_value=None)
+    _, factory = _make_db_session(add=MagicMock())
+
+    with (
+        patch.object(notifier, "_session_factory", factory),
+        patch.object(notifier, "_get_subscribed_endpoints", AsyncMock(return_value=[ep])),
+        patch.object(notifier, "_record_delivery", AsyncMock()),
+        patch.object(notifier, "_increment_dead_letter", AsyncMock()),
+        patch(
+            "farna.core.notifier.event_mapper.NotificationEventMapper",
+            return_value=mapper_instance,
+        ),
+    ):
+        async with respx.mock:
+            route = respx.post(ep.url).mock(Response(200))
+            results = await notifier.dispatch_event(
+                _ORG,
+                "run_failed",
+                {"run_id": str(_RUN), "error_code": "DockerError", "error_detail": "container failed"},
+            )
+
+    assert len(results) == 1
+    assert results[0].status == "delivered"
+    rendered = json.loads(route.calls.last.request.content)
+    assert rendered["payload"]["error_code"] == "sandbox.spawn"
+    assert rendered["payload"]["error_code"] != "DockerError"
+
+
 async def test_dispatch_event_with_subscriber_sends_notification(notifier: Notifier) -> None:
     ep = _fake_endpoint()
 

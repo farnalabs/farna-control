@@ -277,7 +277,7 @@ async def test_transition_run_fenced_and_superseded(
         ).fetchone()
     assert row is not None
     assert row[0] == "failed"
-    assert row[1] == "executor_stalled"
+    assert row[1] == "agent.stall"
 
 
 async def test_update_run_status_fenced_rewrites_cancel_wins(

@@ -1053,7 +1053,7 @@ async def test_pin_gate_publishes_exactly_once_for_a_landed_mismatch() -> None:
             halted = await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-owner")
 
         assert halted.status == "check_failed"
-        assert halted.error_code == "check_blocked"
+        assert halted.error_code == "check.blocked"
         executor._publish_terminal_verdict.assert_awaited_once()  # type: ignore[attr-defined]
         published = executor._publish_terminal_verdict.await_args.kwargs["final_run"]  # type: ignore[attr-defined]
         assert published is halted
