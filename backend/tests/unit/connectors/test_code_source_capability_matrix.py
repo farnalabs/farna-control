@@ -107,6 +107,13 @@ def test_code_source_accepts_gitlab_namespace_without_owner() -> None:
     assert source.ref == "main"
 
 
+def test_code_source_location_branches() -> None:
+    local = CodeSource(provider=CodeSourceProvider.LOCAL, workspace="/srv/repo")
+    assert local.location == "/srv/repo"
+    owned = CodeSource(provider=CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    assert owned.location == "owner/repo"
+
+
 def test_code_source_rejects_undeclared_capability_in_declaration() -> None:
     with pytest.raises(UnsupportedCodeSourceCapabilityError) as exc_info:
         CodeSource(
@@ -201,3 +208,29 @@ async def test_bitbucket_repository_listing_requires_workspace() -> None:
     with pytest.raises(CodeSourceError, match="requires a workspace"):
         await adapter.list_repositories()
     assert connector.query_calls == 0
+
+
+async def test_adapter_location_requires_repository_and_owner() -> None:
+    connector = _RecordingConnector(ConnectorType.GITHUB)
+    no_repo = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner")
+    with pytest.raises(CodeSourceError, match="requires a repository"):
+        await no_repo.list_branches()
+    no_owner = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, repository="repo")
+    with pytest.raises(CodeSourceError, match="requires an owner"):
+        await no_owner.list_branches()
+    assert connector.query_calls == 0
+
+
+async def test_local_adapter_refuses_non_local_operations() -> None:
+    connector = _RecordingConnector(ConnectorType.FILESYSTEM)
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.LOCAL, workspace="/srv/repo")
+    with pytest.raises(UnsupportedCodeSourceCapabilityError):
+        await adapter.get_repository()
+    with pytest.raises(UnsupportedCodeSourceCapabilityError):
+        await adapter.push_branch("feature", "a.py", "x")
+
+
+def test_normalise_item_keeps_unknown_kind_shape() -> None:
+    from farna.connectors.code_source import _normalise_item
+
+    assert _normalise_item(CodeSourceProvider.GITHUB, "other", {"a": 1}) == {"a": 1}

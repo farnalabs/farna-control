@@ -7,7 +7,15 @@ from typing import Any
 import httpx
 import pytest
 
-from farna.connectors.base import ConnectorBase, ConnectorPayload, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
+from farna.connectors.base import (
+    ConnectorBase,
+    ConnectorPayload,
+    ConnectorPermissionError,
+    ConnectorQuery,
+    ConnectorResult,
+    ConnectorType,
+    HealthResult,
+)
 from farna.connectors.code_source import (
     CodeSourceAccessDeniedError,
     CodeSourceAdapter,
@@ -45,6 +53,8 @@ def _status_error(status_code: int, body: str = "") -> httpx.HTTPStatusError:
         (ValueError("GitLab write resource 'mr' requires scope 'api'"), CodeSourceMissingScopeError),
         (ValueError("missing required permission"), CodeSourceMissingScopeError),
         (ValueError("rate limit exceeded"), CodeSourceRateLimitError),
+        (ValueError("resource not found"), CodeSourceNotFoundError),
+        (ValueError("permission denied"), CodeSourceAccessDeniedError),
     ],
     ids=[
         "github-not-found",
@@ -61,11 +71,26 @@ def _status_error(status_code: int, body: str = "") -> httpx.HTTPStatusError:
         "gitlab-missing-scope",
         "missing-required-permission",
         "rate-limit-text",
+        "text-not-found",
+        "text-permission-denied",
     ],
 )
 def test_map_provider_error_returns_typed_error(exc: Exception, expected_type: type[Exception]) -> None:
     mapped = map_provider_error(CodeSourceProvider.GITHUB, exc)
     assert isinstance(mapped, expected_type)
+
+
+def test_map_provider_error_returns_existing_code_source_error_unchanged() -> None:
+    original = CodeSourceNotFoundError("already typed")
+    assert map_provider_error(CodeSourceProvider.GITHUB, original) is original
+
+
+def test_map_provider_error_uses_status_code_attribute() -> None:
+    class _StatusError(Exception):
+        status_code = 404
+
+    mapped = map_provider_error(CodeSourceProvider.GITHUB, _StatusError("missing"))
+    assert isinstance(mapped, CodeSourceNotFoundError)
 
 
 def test_map_provider_error_does_not_echo_arbitrary_exception_message() -> None:
@@ -110,3 +135,36 @@ async def test_adapter_maps_provider_rate_limit() -> None:
     adapter = CodeSourceAdapter(_FailingConnector(GitHubRateLimitError("slow", status_code=429)), CodeSourceProvider.GITHUB, owner="owner", repository="repo")
     with pytest.raises(CodeSourceRateLimitError):
         await adapter.list_open_pull_requests()
+
+
+async def test_adapter_propagates_write_acl_denial() -> None:
+    adapter = CodeSourceAdapter(_FailingConnector(ConnectorPermissionError("write denied")), CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    with pytest.raises(ConnectorPermissionError):
+        await adapter.create_pull_request("Title", "feature")
+
+
+class _FailingBranchConnector(_FailingConnector):
+    async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        raise self._exc
+
+
+async def test_adapter_create_branch_propagates_acl_denial() -> None:
+    adapter = CodeSourceAdapter(
+        _FailingBranchConnector(ConnectorPermissionError("branch denied")),
+        CodeSourceProvider.GITHUB,
+        owner="owner",
+        repository="repo",
+    )
+    with pytest.raises(ConnectorPermissionError):
+        await adapter.create_branch("feature")
+
+
+async def test_adapter_create_branch_maps_provider_error() -> None:
+    adapter = CodeSourceAdapter(
+        _FailingBranchConnector(GitHubNotFoundError("missing repo")),
+        CodeSourceProvider.GITHUB,
+        owner="owner",
+        repository="repo",
+    )
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.create_branch("feature")

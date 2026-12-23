@@ -10,8 +10,9 @@ import pytest
 import respx
 
 from farna.connectors.azure_repos import AzureReposConnector
+from farna.connectors.base import ConnectorQuery
 from farna.connectors.bitbucket import BitbucketConnector
-from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceProvider
+from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceNotFoundError, CodeSourceProvider
 from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
@@ -67,9 +68,12 @@ async def test_github_operations_and_bounded_listing() -> None:
 
     respx.get(f"{_GH}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "tree-sha"}))
     respx.get(f"{_GH}/repos/owner/repo/git/trees/tree-sha").mock(
-        return_value=httpx.Response(200, json={"tree": [{"path": "src/a.py", "type": "blob"}]}),
+        return_value=httpx.Response(200, json={"tree": [{"path": "src/a.py", "type": "blob"}, {"path": "other.py", "type": "blob"}]}),
     )
     files = await adapter.list_files(ref="main")
+    assert files.items[0]["path"] == "src/a.py"
+
+    files = await adapter.list_files(ref="main", subfolder="src")
     assert files.items[0]["path"] == "src/a.py"
 
     respx.get(f"{_GH}/repos/owner/repo/pulls/12").mock(
@@ -203,6 +207,12 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     branches = await adapter.list_branches(limit=2, cursor="2")
     assert branches.items[0]["commit_sha"] == "gt-sha"
 
+    respx.get(f"{_GT}/repos/owner/repo/branches", params={"limit": 2}).mock(
+        return_value=httpx.Response(200, json=[{"name": "main", "commit": {"id": "gt-sha"}, "protected": False}]),
+    )
+    first_page = await adapter.list_branches(limit=2)
+    assert first_page.items[0]["name"] == "main"
+
     respx.get(f"{_GT}/repos/owner/repo/branches/main").mock(
         return_value=httpx.Response(200, json={"name": "main", "commit": {"id": "gt-sha"}}),
     )
@@ -222,10 +232,24 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     assert read["content"] == "Hello"
 
     respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main"}).mock(
-        return_value=httpx.Response(200, json={"tree": [{"path": "docs/a.md"}]}),
+        return_value=httpx.Response(200, json={"tree": [{"path": "docs/a.md"}, {"path": "src/b.py"}]}),
     )
     files = await adapter.list_files(ref="main")
     assert files.items[0]["path"] == "docs/a.md"
+    docs_files = await adapter.list_files(ref="main", subfolder="docs")
+    assert len(docs_files.items) == 1
+    assert docs_files.items[0]["path"] == "docs/a.md"
+
+    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main", "recursive": "true"}).mock(
+        return_value=httpx.Response(200, json={"tree": [{"path": "docs/a.md"}]}),
+    )
+    recursive = await connector.query(
+        ConnectorQuery(
+            resource="tree",
+            filters={"repo": "owner/repo", "ref": "main", "recursive": True},
+        ),
+    )
+    assert recursive.records[0]["path"] == "docs/a.md"
 
     respx.get(f"{_GT}/repos/owner/repo/pulls/5").mock(
         return_value=httpx.Response(200, json={"number": 5, "title": "PR", "state": "open", "head": {"ref": "feature"}, "base": {"ref": "main"}}),
@@ -325,11 +349,29 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     review = await adapter.post_pull_request_review("10", "approve")
     assert review["approved"] is True
 
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/11/comments").mock(return_value=httpx.Response(201, json={"id": 1}))
+    comment_review = await adapter.post_pull_request_review("11", "comment", body="Please fix")
+    assert comment_review["id"] == 1
+
     respx.get(f"{_BB}/repositories/team/repo/issues", params={"pagelen": 2, "state": "open"}).mock(
         return_value=httpx.Response(200, json={"values": [{"id": 4, "title": "Bug"}], "size": 1}),
     )
     issues = await adapter.tracker_read(limit=2)
     assert issues.items[0]["id"] == 4
+
+
+@respx.mock
+async def test_bitbucket_tree_falls_back_to_file_content() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+
+    respx.get(f"{_BB}/repositories/team/repo/src/plain/").mock(return_value=httpx.Response(200, text="plain file"))
+    out = await adapter.list_files(ref="plain")
+    assert out.items[0]["content"] == "plain file"
+
+    respx.get(f"{_BB}/repositories/team/repo/src/obj/").mock(return_value=httpx.Response(200, json={"type": "file"}))
+    out_obj = await adapter.list_files(ref="obj")
+    assert "type" in out_obj.items[0]["content"]
 
 
 @respx.mock
@@ -372,6 +414,13 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
 
     respx.get(
         f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"recursionLevel": "full", "versionDescriptor.version": "main", "api-version": "7.0", "scopePath": "src"},
+    ).mock(return_value=httpx.Response(200, json={"value": [{"path": "/src/a.py"}]}))
+    sub = await adapter.list_files(ref="main", subfolder="src")
+    assert sub.items[0]["path"] == "/src/a.py"
+
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
         params={"recursionLevel": "full", "versionDescriptor.version": "main", "api-version": "7.0"},
     ).mock(return_value=httpx.Response(200, json={"value": [{"path": "/src/app.py"}]}))
     files = await adapter.list_files(ref="main")
@@ -408,6 +457,27 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     )
     created = await adapter.create_pull_request("Feature", "feature")
     assert created["pullRequestId"] == 4
+
+
+@respx.mock
+async def test_azure_repos_branch_edge_cases() -> None:
+    connector = AzureReposConnector(token="az_test", organization="myorg")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/missing", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": []}),
+    )
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.create_branch("feature", from_ref="missing")
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"objectId": "base-object"}]}),
+    )
+    respx.post(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(201, json=[{"name": "refs/heads/feature"}]),
+    )
+    result = await adapter.create_branch("feature", from_ref="main")
+    assert result["value"][0]["name"] == "refs/heads/feature"
 
 
 async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None:

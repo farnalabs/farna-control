@@ -30,7 +30,7 @@ from farna.api.main import app
 from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
-from farna.connectors.base import ConnectorACL, HealthResult
+from farna.connectors.base import ConnectorACL, ConnectorPermissionError, HealthResult
 from farna.connectors.ci_runner import GitHubActionsCIRunner
 from farna.connectors.code_source import (
     CodeSourceCapability,
@@ -38,10 +38,12 @@ from farna.connectors.code_source import (
     CodeSourceMissingScopeError,
     CodeSourceNotFoundError,
     CodeSourceProvider,
+    CodeSourceProviderError,
     CodeSourceRateLimitError,
     UnsupportedCodeSourceCapabilityError,
 )
 from farna.connectors.github import GitHubNetworkError
+from farna.core.connector_hub import ConnectorDecryptError
 from farna.db.crud.connector_instance import get_connector_instance as _real_get_connector_instance
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -2822,6 +2824,12 @@ def test_code_source_route_maps_typical_errors(client: TestClient) -> None:
         (CodeSourceNotFoundError("missing"), 404),
         (CodeSourceMissingScopeError("missing scope"), 403),
         (CodeSourceRateLimitError("slow down"), 429),
+        (CodeSourceProviderError("upstream failed"), 502),
+        (ConnectorDecryptError(_CONNECTOR_ID), 502),
+        (ConnectorPermissionError("denied"), 403),
+        (ValueError("bad input"), 422),
+        (RuntimeError("unexpected"), 502),
+        (HTTPException(status_code=409, detail="conflict"), 409),
     ]
     for error, expected in cases:
         secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(error)

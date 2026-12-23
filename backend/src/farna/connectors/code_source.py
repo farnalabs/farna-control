@@ -252,10 +252,7 @@ def list_query_resource(provider: CodeSourceProvider, kind: str) -> str:
     if capability is None:
         raise ValueError(f"unsupported code-source listing kind: {kind!r}")
     require_capability(provider, capability)
-    resources = _LIST_RESOURCES[kind]
-    if provider not in resources:
-        raise UnsupportedCodeSourceCapabilityError(provider, capability)
-    return resources[provider]
+    return _LIST_RESOURCES[kind][provider]
 
 
 def native_terminology(provider: CodeSourceProvider) -> dict[str, str]:
@@ -540,7 +537,6 @@ class CodeSourceAdapter:
                 return await self._write("create_pull_request", "pull", {**filters, "title": title, "source_branch": source_branch, "target_branch": target_branch, "description": description})
 
     async def post_pull_request_review(self, number: str, decision: str, *, body: str = "", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
-        self._require("post_pull_request_review")
         filters = self._repository_filters(repository, owner)
         if self.provider is CodeSourceProvider.GITHUB:
             event = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}.get(decision, decision)
