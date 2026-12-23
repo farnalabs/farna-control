@@ -53,7 +53,7 @@ def _parse_slot_policy_pin(slot: Any, *, action: str) -> tuple[Mapping[str, Any]
 
 
 def _slot_matches_pin(slot: Any, pin: PolicyBundlePin) -> bool:
-    return slot.adapter_identifier == pin.bundle_id and slot.adapter_version == pin.version and slot.adapter_digest == pin.adapter_digest
+    return bool(slot.adapter_identifier == pin.bundle_id and slot.adapter_version == pin.version and slot.adapter_digest == pin.adapter_digest)
 
 
 def _policy_bundle_pin_from_snapshot(snapshots: Any, *, action: str) -> PolicyBundlePin:
