@@ -26,12 +26,16 @@ _HOST_PATH_EXPR = "${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/wor
 _DEFAULT_HOST_PATH_EXPR = "${PWD:-.}/local/workspace"
 _COMPOSE_MOUNT = f"{_HOST_PATH_EXPR}:{_COMPOSE_WORKSPACE_PATH}"
 _INIT_MOUNT = f"{_HOST_PATH_EXPR}:/workspace"
+_LOCAL_HOME_EXPR = "${HOME:?HOME is required for the local compose workspace path - set HOME or use docker-compose.yml}"
+_LOCAL_HOME_WS = f"{_LOCAL_HOME_EXPR}/.farna-control/workspace"
+_LOCAL_SAME_PATH_MOUNT = f"{_LOCAL_HOME_WS}:{_LOCAL_HOME_WS}"
 
-#: (compose file, app services, expected workspace owner uid) per stack.
+#: (compose file, app services, expected workspace owner uid, expected workspace env,
+#: expected mount, init volumes) per stack.
 _STACKS = [
-    (_COMPOSE, ("backend", "saq-runner", "saq-system"), 10001),
-    (_COMPOSE_LOCAL, ("saq-runner", "saq-system"), 10001),
-    (_COMPOSE_PROD, ("farna-control",), 33),
+    (_COMPOSE, ("backend", "saq-runner", "saq-system"), 10001, _COMPOSE_WORKSPACE_PATH, _COMPOSE_MOUNT, [_INIT_MOUNT]),
+    (_COMPOSE_LOCAL, ("saq-runner", "saq-system"), 10001, _LOCAL_HOME_WS, _LOCAL_SAME_PATH_MOUNT, [f"{_LOCAL_HOME_EXPR}:/host-home"]),
+    (_COMPOSE_PROD, ("farna-control",), 33, _COMPOSE_WORKSPACE_PATH, _COMPOSE_MOUNT, [_INIT_MOUNT]),
 ]
 
 
@@ -51,7 +55,7 @@ def _init_command(compose: dict) -> str:
 
 def test_compose_workspace_init_provisions_writable_host_folder() -> None:
     """Every stack ships the best-effort one-shot init that prepares the shared folder."""
-    for path, app_services, owner_uid in _STACKS:
+    for path, app_services, owner_uid, _env, _mount, init_volumes in _STACKS:
         compose = _compose(path)
         services = compose["services"]
         init = services.get("workspace-init")
@@ -61,17 +65,21 @@ def test_compose_workspace_init_provisions_writable_host_folder() -> None:
         assert init["restart"] == "no", f"{path.name}: one-shot init must not restart"
         assert init["entrypoint"] == ["/bin/sh", "-c"]
         command = _init_command(compose)
-        assert 'chown "${app_uid}:1001" /workspace' in command, f"{path.name}: expected owner {owner_uid}:1001"
-        assert "chmod 2770 /workspace" in command, f"{path.name}: setgid group-writable directory mode"
-        assert "mkdir -p /workspace" in command
+        assert 'chown "${app_uid}:1001" "$target"' in command, f"{path.name}: expected owner {owner_uid}:1001"
+        assert 'chmod 2770 "$target"' in command, f"{path.name}: setgid group-writable directory mode"
+        assert 'mkdir -p "$target"' in command
         assert "leaving folder ownership and mode untouched" in command, f"{path.name}: custom folder must not be rewritten"
-        assert "WARNING could not prepare /workspace" in command, f"{path.name}: best-effort failure must be visible"
+        assert "WARNING could not prepare" in command, f"{path.name}: best-effort failure must be visible"
         assert "exit 0" in command
         environment = init.get("environment") or {}
         assert environment.get("WORKSPACE_APP_UID") == str(owner_uid), f"{path.name}: init must chown the stack's app uid"
-        assert environment.get("WORKSPACE_HOST_PATH") == _HOST_PATH_EXPR
-        assert environment.get("WORKSPACE_DEFAULT_PATH") == _DEFAULT_HOST_PATH_EXPR
-        assert init["volumes"] == [_INIT_MOUNT], f"{path.name}: init must mount the same host path expression"
+        if path == _COMPOSE_LOCAL:
+            assert environment.get("WORKSPACE_TARGET") == "/host-home/.farna-control/workspace"
+            assert environment.get("WORKSPACE_OWNER_FROM_DIR") == "/host-home"
+        else:
+            assert environment.get("WORKSPACE_HOST_PATH") == _HOST_PATH_EXPR
+            assert environment.get("WORKSPACE_DEFAULT_PATH") == _DEFAULT_HOST_PATH_EXPR
+        assert init["volumes"] == init_volumes, f"{path.name}: init must mount the shared host folder"
         for name in app_services:
             service = services[name]
             depends = service.get("depends_on") or {}
@@ -81,16 +89,35 @@ def test_compose_workspace_init_provisions_writable_host_folder() -> None:
             assert any("umask 0002" in str(part) for part in entrypoint), f"{path.name}:{name} must run with umask 0002 for group-writable files"
 
 
-@pytest.mark.parametrize(("path", "services"), [(p, s) for p, s, _owner in _STACKS])
-def test_compose_mounts_and_exposes_the_default_workspace(path: Path, services: tuple[str, ...]) -> None:
+@pytest.mark.parametrize(("path", "services", "expected_env", "expected_mount"), [(p, s, e, m) for p, s, _owner, e, m, _init in _STACKS])
+def test_compose_mounts_and_exposes_the_default_workspace(
+    path: Path,
+    services: tuple[str, ...],
+    expected_env: str,
+    expected_mount: str,
+) -> None:
     compose = _compose(path)
     for name in services:
         service = compose["services"][name]
         environment = service.get("environment", {})
-        assert environment.get(_WORKSPACE_ENV) == _COMPOSE_WORKSPACE_PATH, f"{path.name}:{name} must expose {_WORKSPACE_ENV}"
-        assert environment.get(_WORKSPACE_HOST_ENV) == _HOST_PATH_EXPR, f"{path.name}:{name} must expose the daemon-visible host path"
+        assert environment.get(_WORKSPACE_ENV) == expected_env, f"{path.name}:{name} must expose {_WORKSPACE_ENV}"
+        if path == _COMPOSE_LOCAL:
+            assert _WORKSPACE_HOST_ENV not in environment, f"{path.name}:{name} uses a same-path mount, not a host mapping"
+        else:
+            assert environment.get(_WORKSPACE_HOST_ENV) == _HOST_PATH_EXPR, f"{path.name}:{name} must expose the daemon-visible host path"
         volumes = service.get("volumes", [])
-        assert _COMPOSE_MOUNT in volumes, f"{path.name}:{name} must mount the shared host folder at {_COMPOSE_WORKSPACE_PATH}"
+        assert expected_mount in volumes, f"{path.name}:{name} must mount the shared host folder"
+
+
+def test_local_compose_shares_the_host_api_default_workspace_path() -> None:
+    """The host-run API's default ~/.farna-control/workspace must resolve identically in workers."""
+    compose = _compose(_COMPOSE_LOCAL)
+    init = compose["services"]["workspace-init"]
+    assert init["volumes"] == [f"{_LOCAL_HOME_EXPR}:/host-home"]
+    for name in ("saq-runner", "saq-system"):
+        service = compose["services"][name]
+        assert service["environment"][_WORKSPACE_ENV] == _LOCAL_HOME_WS
+        assert _LOCAL_SAME_PATH_MOUNT in service["volumes"]
 
 
 @pytest.mark.posix_only

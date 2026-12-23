@@ -15,7 +15,8 @@ something the runner can use before any manual configuration:
 | Linux native installer | `~/.farna-control/workspace` |
 | macOS native installer | `~/.farna-control/workspace` |
 | Windows native installer | `%USERPROFILE%\.farna-control\workspace` |
-| Docker Compose (dev stack) | `${PWD}/local/workspace` on the host, mounted at `/var/lib/farna/workspace` |
+| Docker Compose (dev stack, `docker-compose.yml`) | `${PWD}/local/workspace` on the host, mounted at `/var/lib/farna/workspace` |
+| Docker Compose (local dev, `docker-compose.local.yml`) | `${HOME}/.farna-control/workspace` on the host, mounted at the same path (the host API shares it) |
 | Docker Compose (all-in-one bundle) | `${PWD}/local/workspace` on the host, mounted at `/var/lib/farna/workspace` |
 
 Override the folder with `FARNA_CONTROL_LOCAL_WORKSPACE_DIR` (an absolute path;
@@ -65,8 +66,18 @@ uid/gid), and mode `2770` (setgid, no world access).
 | Stack | Owner uid | Group | Mode | Why |
 |---|---|---|---|---|
 | Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` workspaces run as `1001:1001` |
-| Local dev compose (`docker-compose.local.yml`) | `10001` | `1001` | `2770` | same users as the dev stack workers |
+| Local dev compose (`docker-compose.local.yml`) | host user (preserved) | `1001` | `2770` | the API runs on the host and the workers in containers; both use the same `~/.farna-control/workspace` path |
 | All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` workspaces run as `1001:1001` |
+
+`docker-compose.local.yml` is the exception where the API runs on the host: its
+workers mount the host's `${HOME}/.farna-control/workspace` at the SAME
+absolute path and use the same `FARNA_CONTROL_LOCAL_WORKSPACE_DIR`, so the
+shared Postgres allowlist resolves identically in the host API and the worker
+containers. `workspace-init` reads the host uid from the mounted `${HOME}` and
+keeps it as the folder owner (the container app user joins group `1001`), so
+the host user, the app user and `runner_docker` can all write. This requires a
+POSIX `HOME`; on Windows use the full `docker-compose.yml` stack or run the API
+under WSL2.
 
 File-level read/write works both ways: the setgid directory makes every new file
 inherit group `1001`, each app service joins group `1001` (`group_add: ["1001"]`)

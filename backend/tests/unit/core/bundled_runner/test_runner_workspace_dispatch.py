@@ -953,6 +953,42 @@ async def test_default_docker_selection_with_equal_host_path_keeps_unmapped(
     assert selected.docker_host_mapped is False
 
 
+async def test_compose_mapping_translates_readded_default_folder_entry(
+    maker: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Removing the seeded default and re-adding the same path (to switch
+    read-only) creates a custom entry; it must still map to the host root."""
+    org = uuid.UUID("00000000-0000-0000-0000-0000000000c6")
+    container_dir = tmp_path / "container-workspace"
+    container_dir.mkdir()
+    monkeypatch.setenv(LOCAL_WORKSPACE_DIR_ENV, str(container_dir))
+    monkeypatch.setenv(LOCAL_WORKSPACE_HOST_DIR_ENV, "/host/farna/workspace")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=org, name="Compose Readd Org", slug="runner-workspace-compose-readd", settings_json={}))
+    async with maker() as session, session.begin():
+        await set_rls_org(session, org)
+        seeded = await list_runner_workspace_folders(session, org)
+        removed = await remove_runner_workspace_folder(session, org, seeded[0].id)
+        assert removed is not None
+        readded = await add_runner_workspace_folder(session, org, path=str(container_dir), name="Default workspace", read_only=True)
+    assert readded.is_default is False
+    profile = _profile({"workspace_folder_id": str(readded.id)})
+
+    selected = await resolve_selected_workspace(
+        profile_config=profile.config_json,
+        org_id=str(org),
+        session_factory=maker,
+        provider_type="runner_docker",
+    )
+
+    assert selected is not None
+    assert selected.read_only is True
+    assert selected.docker_bind_path() == ("/host/farna/workspace", True)
+    assert selected.docker_host_mapped is True
+
+
 async def test_compose_mapping_translates_custom_subfolder_to_host_root(
     maker: async_sessionmaker[AsyncSession],
     tmp_path: Path,

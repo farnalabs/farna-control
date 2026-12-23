@@ -255,12 +255,9 @@ async def _docker_host_path_for_selected(
         ) from None
     is_default_entry = selected.is_default and selected.id == default_workspace_folder_id(org_uuid, selected.path)
     if str(configured_default) == selected.path:
-        if not is_default_entry:
-            raise WorkspaceSelectionRefusedError(
-                "workspace_host_mapping_mismatch",
-                "The configured default workspace host path does not correspond to the selected allowlist folder.",
-                folder_id=selected.id,
-            )
+        # The seeded default entry, or a default folder path removed and
+        # re-added as a custom entry (read-only switch): both map to the host
+        # root. The canonical path is unique, so there is at most one entry.
         if host_path == selected.path:
             return selected
         return replace(selected, docker_host_path=host_path, docker_host_mapped=True)
