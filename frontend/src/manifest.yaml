@@ -8026,8 +8026,116 @@ elements:
       - testid: agents-tab-snippets
         type: button
         dynamic_testid: false
-      - testid: agent-snippets-placeholder
+      - testid: snippet-library
         type: element
+        dynamic_testid: false
+      - testid: snippet-new-button
+        type: button
+        dynamic_testid: false
+      - testid: snippet-new-folder-button
+        type: button
+        dynamic_testid: false
+      - testid: snippet-folder-all
+        type: button
+        dynamic_testid: false
+      - testid: snippet-folder-list
+        type: element
+        dynamic_testid: false
+      - testid: snippet-folders-empty
+        type: element
+        dynamic_testid: false
+      - testid: snippet-search
+        type: input
+        dynamic_testid: false
+      - testid: snippet-tag-filters
+        type: element
+        dynamic_testid: false
+      - testid: snippet-clear-tag
+        type: button
+        dynamic_testid: false
+      - testid: snippet-loading
+        type: element
+        dynamic_testid: false
+      - testid: snippet-empty
+        type: element
+        dynamic_testid: false
+      - testid: snippet-empty-create
+        type: button
+        dynamic_testid: false
+      - testid: snippet-no-matches
+        type: element
+        dynamic_testid: false
+      - testid: snippet-content
+        type: element
+        dynamic_testid: false
+      - testid: snippet-list
+        type: element
+        dynamic_testid: false
+      - testid: snippet-viewer
+        type: element
+        dynamic_testid: false
+      - testid: snippet-viewer-tags
+        type: element
+        dynamic_testid: false
+      - testid: snippet-source
+        type: element
+        dynamic_testid: false
+      - testid: snippet-edit-button
+        type: button
+        dynamic_testid: false
+      - testid: snippet-delete-button
+        type: button
+        dynamic_testid: false
+      - testid: snippet-status
+        type: element
+        dynamic_testid: false
+      - testid: snippet-editor-dialog
+        type: element
+        dynamic_testid: false
+      - testid: snippet-editor-name
+        type: input
+        dynamic_testid: false
+      - testid: snippet-editor-slug
+        type: input
+        dynamic_testid: false
+      - testid: snippet-editor-kind
+        type: select
+        dynamic_testid: false
+      - testid: snippet-editor-folder
+        type: select
+        dynamic_testid: false
+      - testid: snippet-editor-tags
+        type: input
+        dynamic_testid: false
+      - testid: snippet-editor-body
+        type: input
+        dynamic_testid: false
+      - testid: snippet-editor-cancel
+        type: button
+        dynamic_testid: false
+      - testid: snippet-editor-save
+        type: button
+        dynamic_testid: false
+      - testid: snippet-folder-dialog
+        type: element
+        dynamic_testid: false
+      - testid: snippet-folder-name
+        type: input
+        dynamic_testid: false
+      - testid: snippet-folder-cancel
+        type: button
+        dynamic_testid: false
+      - testid: snippet-folder-save
+        type: button
+        dynamic_testid: false
+      - testid: snippet-delete-dialog
+        type: element
+        dynamic_testid: false
+      - testid: snippet-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: snippet-delete-confirm
+        type: button
         dynamic_testid: false
     /agents/:id:
       - testid: agent-detail-back-link
