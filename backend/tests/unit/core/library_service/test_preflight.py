@@ -693,3 +693,29 @@ class TestPreflightAgentDefinitionAndEnvironmentProfile:
 
         assert report.installable
         validate.assert_awaited_once()
+
+
+class TestTemplateAgentInvalidVersionPreflight:
+    async def test_invalid_template_agent_version_is_a_preflight_issue(self) -> None:
+        primitive = LibraryPrimitive(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_ID,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Bad Template",
+            slug="bad-template",
+            author="a",
+            version="1.0",
+            content_json={
+                "agents": [{"name": "Bad Template Agent", "prompt_template": "pt", "agent_version": "one"}],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+            manifest_pins=[],
+            status="published",
+        )
+        bundle, issues = await preflight_mod._build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
+        assert bundle is None
+        assert issues[0].code == "bundle_unbuildable"
+        assert "invalid agent_version" in issues[0].detail
+        assert "Bad Template Agent" in issues[0].detail

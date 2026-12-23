@@ -1688,8 +1688,10 @@ def _agent_bundle_entry(
             entry[id_key] = schema_ids_by_slug[slug_ref]
     # A versioned library agent needs an explicit positive version number when
     # it declares snippet/file/secret composition; legacy entries simply omit it.
-    if entry["agent_version"] is not None and not isinstance(entry["agent_version"], int):
-        raise CollectionInstallError(f"Agent library primitive '{pin.slug}' declares an invalid agent_version")
+    raw_version = entry["agent_version"]
+    if raw_version is not None and (not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1):
+        label = getattr(pin, "slug", None) or content.get("slug") or getattr(pin, "name", None) or entry.get("name") or "<unknown>"
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
     return entry
 
 

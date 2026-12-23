@@ -1515,25 +1515,7 @@ async def export_agent_version_service(
     except AgentBundleError as exc:
         raise AgentConflictError(f"Stored agent bundle failed verification: {exc.code}") from None
     files = [{"path": item["path"], "content": item["content"]} for item in bundle["files"]]
-    children = await children_for_version(session, org_id=org_id, version_id=version.id)
-    snippet_ids = {row.snippet_version_id for row in children.snippets if row.mode != "remove"}
-    snippet_versions = (
-        (
-            await session.execute(
-                select(SnippetVersion, Snippet)
-                .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
-                .where(
-                    SnippetVersion.id.in_(snippet_ids),
-                    SnippetVersion.organisation_id == org_id,
-                    Snippet.organisation_id == org_id,
-                    Snippet.deleted_at.is_(None),
-                )
-            )
-        ).all()
-        if snippet_ids
-        else []
-    )
-    snippets = [_export_snippet_version(snippet_version, snippet) for snippet_version, snippet in snippet_versions]
+    snippets = await _export_effective_snippets(session, org_id=org_id, version=version)
     result = {
         "agent_id": str(agent.id),
         "agent_version_id": str(version.id),
@@ -1559,6 +1541,84 @@ async def export_agent_version_service(
 
 def _mask_secret_reference(value: str | None) -> str | None:
     return _MASK if value is not None else None
+
+
+def _resolved_snippet_version_ids(resolved_json: Any) -> list[uuid.UUID] | None:
+    """Return effective snippet-version ids from a resolved composition.
+
+    Extended child versions store only their own operation rows, so their
+    effective snippets include inherited entries (minus removals/overrides)
+    flattened in ``resolved_json.roleSnippets`` / ``guidanceSnippets``. Returns
+    ``None`` only when the resolved payload predates those lists, signalling
+    the direct-children fallback.
+    """
+    if not isinstance(resolved_json, Mapping):
+        return None
+    ordered: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    saw_list = False
+    for key in ("roleSnippets", "guidanceSnippets"):
+        if key not in resolved_json:
+            continue
+        entries = resolved_json[key]
+        if not isinstance(entries, list):
+            return None
+        saw_list = True
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            raw_id = entry.get("snippetVersionId")
+            if raw_id is None:
+                continue
+            try:
+                version_id = uuid.UUID(str(raw_id))
+            except (TypeError, ValueError):
+                continue
+            if version_id not in seen:
+                seen.add(version_id)
+                ordered.append(version_id)
+    return ordered if saw_list else None
+
+
+async def _export_effective_snippets(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    version: AgentVersion,
+) -> list[dict[str, Any]]:
+    version_ids = _resolved_snippet_version_ids(version.resolved_json)
+    if version_ids is None:
+        children = await children_for_version(session, org_id=org_id, version_id=version.id)
+        version_ids = []
+        seen: set[uuid.UUID] = set()
+        for row in children.snippets:
+            if row.mode == "remove" or row.snippet_version_id in seen:
+                continue
+            seen.add(row.snippet_version_id)
+            version_ids.append(row.snippet_version_id)
+    if not version_ids:
+        return []
+    rows = (
+        await session.execute(
+            select(SnippetVersion, Snippet)
+            .join(Snippet, Snippet.id == SnippetVersion.snippet_id)
+            .where(
+                SnippetVersion.id.in_(version_ids),
+                SnippetVersion.organisation_id == org_id,
+                Snippet.organisation_id == org_id,
+                Snippet.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    by_id = {snippet_version.id: (snippet_version, snippet) for snippet_version, snippet in rows}
+    snippets: list[dict[str, Any]] = []
+    for version_id in version_ids:
+        pair = by_id.get(version_id)
+        if pair is None:
+            continue
+        snippet_version, snippet = pair
+        snippets.append(_export_snippet_version(snippet_version, snippet))
+    return snippets
 
 
 def _export_snippet_version(

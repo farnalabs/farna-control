@@ -483,6 +483,47 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
         )
         assert export["bundle_digest"] == child_published.bundle_digest
         assert export["files"]
+        assert [item["slug"] for item in export["snippets"]] == ["python-guide"]
+        assert export["snippets"][0] == {
+            "id": str(guidance.id),
+            "slug": "python-guide",
+            "kind": "guidance",
+            "version": 2,
+            "body": draft_child.body,
+            "body_sha256": draft_child.body_sha256,
+            "config_json": dict(draft_child.config_json or {}),
+        }
+        assert export["provenance"]["snippets"] == [{"id": str(guidance.id), "version": 2}]
+        stored_child = await get_agent_version(session, child.id, org_id=ORG_ID)
+        assert stored_child is not None
+        original_resolved = stored_child.resolved_json
+        stored_child.resolved_json = {}
+        await session.flush()
+        fallback_export = await export_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            agent_id=child_agent.id,
+            version_ref=str(child.id),
+            export_format="farna",
+        )
+        assert [item["slug"] for item in fallback_export["snippets"]] == ["python-guide"]
+        assert fallback_export["provenance"]["snippets"] == [{"id": str(guidance.id), "version": 2}]
+        stored_child.resolved_json = {
+            "roleSnippets": [{"snippetVersionId": str(uuid.uuid4())}],
+            "guidanceSnippets": [],
+        }
+        await session.flush()
+        missing_snippet_export = await export_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            agent_id=child_agent.id,
+            version_ref=str(child.id),
+            export_format="farna",
+        )
+        assert not missing_snippet_export["snippets"]
+        assert not missing_snippet_export["provenance"]["snippets"]
+        stored_child.resolved_json = original_resolved
+        await session.flush()
         export_by_number = await export_agent_version_service(
             session,
             org_id=ORG_ID,
@@ -1413,6 +1454,15 @@ async def test_chain_edge_cases_model_resolution_and_export_tamper(engine: Async
             )
         stored_root.bundle_text = original_bundle
         await session.flush()
+        root_export = await export_agent_version_service(
+            session,
+            org_id=ORG_ID,
+            agent_id=agent.id,
+            version_ref=str(root.id),
+            export_format="farna",
+        )
+        assert not root_export["snippets"]
+        assert not root_export["provenance"]["snippets"]
         # MCP server without a pinned tools_hash is pinned at publish.
         server = await seed_mcp_server(session, tools_hash=TOOLS_HASH)
         unpinned, _ = await create_draft_version_service(
@@ -2137,3 +2187,24 @@ async def test_malformed_child_collections_raise_validation_errors(engine: Async
                     version_id=draft.id,
                     payload=payload,
                 )
+
+
+def test_resolved_snippet_version_ids_handles_malformed_and_deduplicates() -> None:
+    from farna.core.agent_version_service import _resolved_snippet_version_ids
+
+    snippet_version_id = uuid.uuid4()
+    assert _resolved_snippet_version_ids(None) is None
+    assert _resolved_snippet_version_ids({}) is None
+    assert _resolved_snippet_version_ids({"roleSnippets": "not-a-list", "guidanceSnippets": []}) is None
+    assert _resolved_snippet_version_ids(
+        {
+            "roleSnippets": [],
+            "guidanceSnippets": [
+                None,
+                {"snippetVersionId": None},
+                {"snippetVersionId": "not-a-uuid"},
+                {"snippetVersionId": str(snippet_version_id)},
+                {"snippetVersionId": str(snippet_version_id)},
+            ],
+        }
+    ) == [snippet_version_id]

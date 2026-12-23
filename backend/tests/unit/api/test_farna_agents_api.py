@@ -641,3 +641,124 @@ def test_agent_export_endpoint_round_trips_provenance_and_snippet_definitions(
             "config_json": {},
         }
     ]
+
+
+def test_extended_child_export_endpoint_flattens_inherited_snippets(
+    api: tuple[TestClient, AsyncEngine, Any],
+    registry: None,
+) -> None:
+    client, engine, _factory = api
+    parent_agent = _create_harness_agent(client, engine, slug="parent-export")
+    role_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Parent Role", "slug": "parent-role", "kind": "role", "body": "Parent role.\n"},
+    )
+    assert role_resp.status_code == 201, role_resp.text
+    role = role_resp.json()
+    guidance_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Parent Guidance", "slug": "parent-guidance", "kind": "guidance", "body": "Parent guidance.\n"},
+    )
+    assert guidance_resp.status_code == 201, guidance_resp.text
+    guidance = guidance_resp.json()
+    keep_resp = client.post(
+        "/api/v1/snippets",
+        json={"name": "Inherited Role", "slug": "inherited-role", "kind": "role", "body": "Inherited role.\n"},
+    )
+    assert keep_resp.status_code == 201, keep_resp.text
+    keep = keep_resp.json()
+    parent_create = client.post(
+        f"/api/v1/agents/{parent_agent['id']}/versions",
+        json=_version_payload(
+            snippets=[
+                {
+                    "mode": "include",
+                    "target_key": "role-base",
+                    "snippet_version_id": role["latest_version"]["id"],
+                    "ordinal": 0,
+                },
+                {
+                    "mode": "include",
+                    "target_key": "guide-base",
+                    "snippet_version_id": guidance["latest_version"]["id"],
+                    "ordinal": 1,
+                },
+                {
+                    "mode": "include",
+                    "target_key": "role-keep",
+                    "snippet_version_id": keep["latest_version"]["id"],
+                    "ordinal": 2,
+                },
+            ],
+            files=[
+                {
+                    "path": "skill/review/SKILL.md",
+                    "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nRead the diff.\n",
+                }
+            ],
+        ),
+    )
+    assert parent_create.status_code == 201, parent_create.text
+    parent = parent_create.json()
+    parent_publish = client.post(f"/api/v1/agents/{parent_agent['id']}/versions/{parent['id']}/publish")
+    assert parent_publish.status_code == 200, parent_publish.text
+
+    guidance_v2_resp = client.post(
+        f"/api/v1/snippets/{guidance['id']}/versions",
+        json={"body": "Updated guidance for children.\n"},
+    )
+    assert guidance_v2_resp.status_code == 201, guidance_v2_resp.text
+    guidance_v2 = guidance_v2_resp.json()
+    child_agent = _create_harness_agent(client, engine, slug="child-export")
+    child_create = client.post(
+        f"/api/v1/agents/{child_agent['id']}/versions",
+        json=_version_payload(
+            parent_version_id=parent["id"],
+            snippets=[
+                {
+                    "mode": "override",
+                    "target_key": "guide-base",
+                    "snippet_version_id": guidance_v2["id"],
+                    "ordinal": 0,
+                },
+                {"mode": "remove", "target_key": "role-base", "ordinal": 1},
+            ],
+        ),
+    )
+    assert child_create.status_code == 201, child_create.text
+    child = child_create.json()
+    child_publish = client.post(f"/api/v1/agents/{child_agent['id']}/versions/{child['id']}/publish")
+    assert child_publish.status_code == 200, child_publish.text
+
+    export_resp = client.get(f"/api/v1/agents/{child_agent['id']}/export", params={"version": child["id"]})
+    assert export_resp.status_code == 200, export_resp.text
+    exported = export_resp.json()
+    assert exported["provenance"]["source"] == "authored"
+    assert exported["provenance"]["agent_version"] == {"id": child["id"], "version": 1}
+    assert {(item["id"], item["version"]) for item in exported["provenance"]["snippets"]} == {
+        (guidance["id"], 2),
+        (keep["id"], 1),
+    }
+    by_slug = {item["slug"]: item for item in exported["snippets"]}
+    assert set(by_slug) == {"parent-guidance", "inherited-role"}
+    assert by_slug["parent-guidance"] == {
+        "id": guidance["id"],
+        "slug": "parent-guidance",
+        "kind": "guidance",
+        "version": 2,
+        "body": guidance_v2["body"],
+        "body_sha256": guidance_v2["body_sha256"],
+        "config_json": guidance_v2["config_json"],
+    }
+    assert by_slug["inherited-role"] == {
+        "id": keep["id"],
+        "slug": "inherited-role",
+        "kind": "role",
+        "version": 1,
+        "body": keep["latest_version"]["body"],
+        "body_sha256": keep["latest_version"]["body_sha256"],
+        "config_json": keep["latest_version"]["config_json"],
+    }
+    exported_paths = {item["path"] for item in exported["files"]}
+    assert "resources/skills/review/SKILL.md" in exported_paths
+    assert "resources/guidance/parent-guidance.md" in exported_paths

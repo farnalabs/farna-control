@@ -1451,3 +1451,33 @@ class TestAgentVersionLibraryBundleEntries:
         assert entry["snippets"][0]["slug"] == "role"
         assert entry["files"][0]["path"] == "skill/x/SKILL.md"
         assert entry["slug"] == "harness-template-agent"
+
+
+class TestTemplateAgentInvalidVersionLabel:
+    def test_template_agent_invalid_version_raises_collection_error_not_attribute_error(self) -> None:
+        pid = uuid.uuid4()
+        pin = _prim(
+            pid,
+            primitive_type="pipeline_template",
+            name="Tpl",
+            slug="tpl",
+            content_json={
+                "agents": [{"name": "Bad Template Agent", "prompt_template": "pt", "agent_version": "one"}],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+        )
+        with pytest.raises(CollectionInstallError, match="invalid agent_version") as excinfo:
+            install_mod._build_bundle_from_pins([pin])
+        assert "Bad Template Agent" in str(excinfo.value)
+        assert "Tpl" not in str(excinfo.value)
+        for bad_version in (True, False, 0, -1):
+            bad_pin = _prim(
+                uuid.uuid4(),
+                primitive_type="agent",
+                name="Bad Bool",
+                slug="bad-bool",
+                content_json={"agent_version": bad_version},
+            )
+            with pytest.raises(CollectionInstallError, match="invalid agent_version"):
+                install_mod._agent_bundle_entry(bad_pin, {})
