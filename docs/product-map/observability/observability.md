@@ -56,22 +56,15 @@ status: partial
 # Observability
 
 Error tracking (ingestion, grouping, dashboard, alerting) plus infrastructure
-observability exports (OTLP metrics/traces and frontend browser-monitoring
-config). Surfaces: `/admin/errors`, `/admin/errors/:id`,
-`/settings/observability`, `/settings/monitoring` (`feat-observability`).
-`/settings/monitoring` is re-enabled for instance administrators: it sits in
-the SYSTEM sidebar group (system-admin-only) and its API routes require
-`system.config.manage` (strict system admin) and the `error_tracking` behaviour
-flag.
-
-_Two settings pages remain hidden from the MVP nav via `visibility: unreleased`
-(a system administrator with dev mode off is redirected to the dashboard; other
-roles hit the SYSTEM sidebar-group gate first).
-`/settings/observability` ships with its behavior detail below; Error
-Forwarders (`/settings/error-forwarders`) is deferred from the MVP cut - its
-route, view and API surface ship but stay hidden behind `unreleased`, and its
-behavior detail is removed from this tracker, so restore it from git history
-when re-enabling. See FAR-547 (error forwarders)._
+observability exports (OTLP metrics/traces, frontend browser-monitoring config
+and error forwarders). Surfaces: `/admin/errors`, `/admin/errors/:id`,
+`/settings/observability`, `/settings/monitoring`, `/settings/error-forwarders`
+(`feat-observability`). Both settings pages are re-enabled for instance
+administrators: they sit in the SYSTEM sidebar group (system-admin-only).
+`/settings/monitoring` API routes require `system.config.manage` (strict
+system admin) and the `error_tracking` behaviour flag;
+`/settings/error-forwarders` API routes require `error_forwarder.manage` and
+the `error_forwarders` feature flag.
 
 ## Behaviors
 
@@ -162,7 +155,16 @@ when re-enabling. See FAR-547 (error forwarders)._
       need that would justify a separate read key. Operators run pipelines and
       receive the alerts; they do not own where those alerts are delivered.
       <!-- behaviour: observability-06 | tests: backend/tests/bdd/features/error_tracking/error_notifications.feature -->
-- _Error forwarders behavior detail removed for the MVP cut (see the pointer above)._
+- [x] Error forwarders: `GET /api/v1/errors/forwarders` lists all known types
+      (sentry / datadog / loki / opsgenie / pagerduty / rollbar) with configured
+      status; config validation rejects an unknown type (404) and enforces
+      per-type required/optional credential keys (422 on a missing, blank or
+      wrong-type value); configure/test/delete/restore manage the per-org
+      configuration, and forwarders dispatch on ingest
+      (`error_forwarders.feature`, `unit/api/test_error_forwarder_config.py`,
+      `unit/error_tracking/test_forwarders.py`,
+      `core/error_tracking/forwarders/`)
+      <!-- behaviour: observability-13 | tests: backend/tests/bdd/features/observability/error_forwarders.feature, backend/tests/unit/api/test_error_forwarder_config.py::test_list_returns_all_types, backend/tests/unit/api/test_error_forwarder_config.py::test_configure_missing_required_field_returns_422, backend/tests/unit/api/test_error_forwarder_config.py::test_restore_forwarder_returns_200, backend/tests/unit/error_tracking/test_forwarders.py::test_dispatch_forwarders_prefers_org_config_over_default -->
 - [x] The forwarder and notification-rule LIST reads are admin-gated, not just
       their writes: `GET /api/v1/errors/forwarders` requires
       `error_forwarder.manage` and `GET /api/v1/errors/notification-rules`
@@ -190,11 +192,12 @@ when re-enabling. See FAR-547 (error forwarders)._
       system admin, 403 otherwise) plus the `error_tracking` behaviour flag, and
       merges stored configuration over the builtin defaults
       (`monitor_config.feature`, `unit/api/test_admin_monitor_config.py`)
-      <!-- behaviour: observability-13 | tests: backend/tests/bdd/features/observability/monitor_config.feature, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_gets_default_config_when_unset, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_gets_stored_config_merged_with_defaults, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_updates_config, backend/tests/unit/api/test_admin_monitor_config.py::test_sentry_enabled_without_dsn_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_datadog_enabled_without_client_token_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_grafana_enabled_without_url_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_unknown_backend_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_empty_backends_rejected_422 -->
-- [x] Frontend views behind the shipped routes render the settings and the admin
-      error dashboard/detail surfaces (`SettingsObservabilityView.vue`,
-      `SettingsMonitorConfigView.vue`, `AdminErrorsView.vue`,
-      `AdminErrorDetailView.vue`)
+      <!-- behaviour: observability-14 | tests: backend/tests/bdd/features/observability/monitor_config.feature, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_gets_default_config_when_unset, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_gets_stored_config_merged_with_defaults, backend/tests/unit/api/test_admin_monitor_config.py::test_admin_updates_config, backend/tests/unit/api/test_admin_monitor_config.py::test_sentry_enabled_without_dsn_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_datadog_enabled_without_client_token_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_grafana_enabled_without_url_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_unknown_backend_rejected_422, backend/tests/unit/api/test_admin_monitor_config.py::test_empty_backends_rejected_422 -->
+- [x] Frontend views behind the shipped routes render the settings, monitor
+      configuration, forwarder configuration, and the admin error
+      dashboard/detail surfaces (`SettingsObservabilityView.vue`,
+      `SettingsMonitorConfigView.vue`, `SettingsErrorForwardersView.vue`,
+      `AdminErrorsView.vue`, `AdminErrorDetailView.vue`)
       <!-- behaviour: observability-09 | tests: none -->
 - [x] Active-run observability contract: run detail exposes `trigger_actor`,
       `heartbeat_at`, `capacity`, `work_item_refs` and `child_runs`, and the run
