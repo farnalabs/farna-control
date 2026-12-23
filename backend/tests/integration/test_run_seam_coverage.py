@@ -250,7 +250,7 @@ class TestSeamCoverageInputGuardrailBlock:
         # The blocked run should be terminal check_failed
         status, error_code = await _read_run_status(db_engine, run_id)
         assert status == "check_failed"
-        assert error_code == "check_blocked"
+        assert error_code == "check.blocked"
 
 
 class TestSeamCoverageOutputGuardrailOnly:
