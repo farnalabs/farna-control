@@ -5,12 +5,14 @@
 # canonical bundle fixture mounted read-only. Proves the pinned runtime works
 # without Docker-in-Docker: local-source generate/check, remote-source generate
 # against a loopback fixture control server, raw-byte digest tamper failure,
-# the wrapper contract (materialise, bootstrapper, harness env isolation,
-# provenance), missing-runtime fail-closed, and no token in any logs/files.
+# the shipped fetch script wrong-token auth failure, the wrapper contract
+# (materialise, bootstrapper, harness env isolation, provenance), missing-runtime
+# fail-closed, and no token in any logs/files.
 set -euo pipefail
 
 SMOKE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FIXTURE="${FIXTURE_BUNDLE:-/fixtures/resolved_agent.bundle.json}"
+FETCH_SCRIPT_SOURCE="${FETCH_SCRIPT_SOURCE:-/backend-src/agent_bundle_grants.py}"
 BOOTSTRAPPER="${FARNA_BOOTSTRAPPER_BIN:-farna-bootstrapper}"
 WRAPPER="${FARNA_WRAPPER_BIN:-/usr/local/bin/farna-runner-wrapper}"
 TOKEN="abg_smoke_fixture_token_0123456789"
@@ -19,6 +21,7 @@ WRONG_TOKEN="abg_smoke_wrong_token_0123456789"
 [ -x "$WRAPPER" ] || { echo "smoke: wrapper not executable at $WRAPPER" >&2; exit 1; }
 command -v "$BOOTSTRAPPER" >/dev/null 2>&1 || { echo "smoke: bootstrapper missing from PATH" >&2; exit 1; }
 [ -f "$FIXTURE" ] || { echo "smoke: fixture bundle missing at $FIXTURE" >&2; exit 1; }
+[ -f "$FETCH_SCRIPT_SOURCE" ] || { echo "smoke: shipped fetch-script source missing at $FETCH_SCRIPT_SOURCE" >&2; exit 1; }
 
 WORK="$(mktemp -d /tmp/farna-runner-smoke.XXXXXX)"
 SERVER_PID=""
@@ -41,6 +44,26 @@ fail() {
 FIXTURE_RAW="$FIXTURE"
 FIXTURE="$WORK/bundle.json"
 python3 -c 'import pathlib,sys; raw=pathlib.Path(sys.argv[1]).read_bytes(); pathlib.Path(sys.argv[2]).write_bytes(raw[:-1] if raw.endswith(b"\n") else raw)' "$FIXTURE_RAW" "$FIXTURE"
+python3 - "$FETCH_SCRIPT_SOURCE" "$WORK/fetch_script.py" <<'PY'
+import ast
+import pathlib
+import sys
+
+source = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+module = ast.parse(source)
+for node in module.body:
+    if isinstance(node, ast.Assign) and any(
+        isinstance(target, ast.Name) and target.id == "BOOTSTRAP_FETCH_SCRIPT"
+        for target in node.targets
+    ):
+        value = ast.literal_eval(node.value)
+        pathlib.Path(sys.argv[2]).write_text(value, encoding="utf-8")
+        break
+else:
+    raise SystemExit("BOOTSTRAP_FETCH_SCRIPT assignment not found in source")
+PY
+[ -s "$WORK/fetch_script.py" ] || fail "could not extract BOOTSTRAP_FETCH_SCRIPT"
+
 DIGEST="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],"rb").read()).hexdigest())' "$FIXTURE")"
 read -r VERSION_ID PERSONA MODEL HARNESS < <(python3 -c 'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); print(d["agentVersionId"], d["personaId"], d["modelId"], d["harness"])' "$FIXTURE")
 
@@ -120,6 +143,27 @@ set -e
 [ "$AUTH_RC" -eq 6 ] || fail "auth refusal expected exit 6, got $AUTH_RC"
 grep -q "F014_SOURCE_AUTH_FAILED" "$WORK/authfail.log" || fail "auth refusal did not report F014_SOURCE_AUTH_FAILED"
 [ ! -e "$WORK/authfail/opencode.jsonc" ] || fail "auth refusal still generated opencode.jsonc"
+
+# 4b. shipped fetch script wrong-token auth failure: 78, auth_failed, no bundle
+mkdir -p "$WORK/fetch-authfail"
+set +e
+FARNA_CONTROL_AGENT_BUNDLE_TOKEN="$WRONG_TOKEN" \
+FARNA_CONTROL_URL="http://127.0.0.1:${PORT}" \
+FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID="$VERSION_ID" \
+FARNA_CONTROL_AGENT_BUNDLE_DIGEST="$DIGEST" \
+FARNA_CONTROL_AGENT_BUNDLE_PATH="$WORK/fetch-authfail/agent-bundle.json" \
+FARNA_BOOTSTRAP_ERROR_PATH="$WORK/fetch-authfail/bootstrap-error.json" \
+  python3 "$WORK/fetch_script.py" >"$WORK/fetch-authfail.log" 2>&1
+FETCH_AUTH_RC=$?
+set -e
+[ "$FETCH_AUTH_RC" -eq 78 ] || fail "fetch-script auth refusal expected exit 78, got $FETCH_AUTH_RC"
+grep -q '"error_code": "agent_bundle.auth_failed"' "$WORK/fetch-authfail/bootstrap-error.json" || fail "fetch-script auth refusal envelope missing agent_bundle.auth_failed"
+grep -q '"detail": "401"' "$WORK/fetch-authfail/bootstrap-error.json" || fail "fetch-script auth refusal envelope missing 401 detail"
+grep -q "http_status" "$WORK/fetch-authfail.log" || fail "fetch-script auth refusal did not log http_status"
+[ ! -e "$WORK/fetch-authfail/agent-bundle.json" ] || fail "fetch-script auth refusal wrote a bundle file"
+if grep -q "$WRONG_TOKEN" "$WORK/fetch-authfail.log" "$WORK/fetch-authfail/bootstrap-error.json"; then
+  fail "fetch-script auth refusal leaked the wrong token"
+fi
 
 # 5. wrapper contract: materialise staged bundle, invoke pinned bootstrapper,
 # run harness with generated config, strip fetch-only env, write provenance.

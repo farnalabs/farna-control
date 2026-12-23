@@ -803,8 +803,9 @@ async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, cont
 async def _assert_runner_runtime_preflight(provider: Any, provider_ref: str) -> None:
     """Fail closed when a BYO runner image lacks the wrapper runtime."""
     from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import RUNNER_RUNTIME_PREFLIGHT_SCRIPT
 
-    script = "test -x /usr/local/bin/farna-runner-wrapper && command -v farna-bootstrapper >/dev/null 2>&1 && command -v node >/dev/null 2>&1"
+    script = RUNNER_RUNTIME_PREFLIGHT_SCRIPT
     try:
         result = await provider.exec_command(provider_ref, ["sh", "-c", script], cmd_timeout=30)
     except asyncio.CancelledError:
@@ -814,7 +815,7 @@ async def _assert_runner_runtime_preflight(provider: Any, provider_ref: str) -> 
     if getattr(result, "exit_code", None) != 0:
         raise AgentBundleGrantError(
             "bootstrap.runtime_missing",
-            "runner image lacks farna-runner-wrapper, farna-bootstrapper or node; use a first-party runner image or build one with the required runtime",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
         )
 
 

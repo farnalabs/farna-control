@@ -2091,12 +2091,38 @@ async def _maybe_wrap_agent_bundle_command(
     """Wrap a pinned agent bundle node through the runner wrapper contract."""
     if _state.agent_bundle_bootstrap is None:
         return rendered_command
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
     from farna.core.bundled_runner.runner_wrapper import (
         RUNNER_COMMAND_PATH,
         RUNNER_MANIFEST_PATH,
+        RUNNER_RUNTIME_PREFLIGHT_SCRIPT,
         build_manifest_payload,
         runner_wrapper_command,
     )
+
+    try:
+        preflight = await asyncio.wait_for(
+            _provider_seams._exec_command_via_provider(
+                _state.sandbox_id,
+                ["bash", "-c", RUNNER_RUNTIME_PREFLIGHT_SCRIPT],
+                provider_type=_resolved_provider,
+                borrowed_provider=_state.dispatch_provider,
+                cmd_timeout=30,
+            ),
+            timeout=_SANDBOX_IO_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            f"runner runtime preflight failed: {type(exc).__name__}",
+        ) from exc
+    if getattr(preflight, "exit_code", None) != 0:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
+        )
 
     _bootstrap_grant = _state.agent_bundle_bootstrap.grant
     manifest = build_manifest_payload(

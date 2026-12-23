@@ -35,6 +35,16 @@ MAX_PATH_LENGTH = 512
 MIN_BOOTSTRAPPER_VERSION = (0, 5, 1)
 SUPPORTED_TARGETS = ("opencodev1",)
 WRAPPER_EXIT_CODE = 78
+#: Shell probe the runner executes in the workspace before invoking the wrapper
+#: (shared by the bundled Docker dispatch and the provider-mediated sandbox path).
+RUNNER_RUNTIME_PREFLIGHT_SCRIPT = (
+    "test -x /usr/local/bin/farna-runner-wrapper"
+    " && command -v farna-bootstrapper >/dev/null 2>&1"
+    " && command -v node >/dev/null 2>&1"
+    " && command -v python3 >/dev/null 2>&1"
+    " && FARNA_BOOTSTRAP_ERROR_PATH=/tmp/farna-runner-preflight-error.json"
+    " python3 /usr/local/bin/farna-runner-wrapper --preflight >/dev/null 2>&1"
+)
 
 FETCH_ONLY_ENV = frozenset(
     {

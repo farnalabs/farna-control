@@ -397,6 +397,7 @@ jobs:
         run: |
           docker run --rm --entrypoint bash \
             --volume "$PWD/scripts:/smoke:ro" \
+            --volume "$PWD/backend/src/farna/core:/backend-src:ro" \
             --volume "$PWD/backend/tests/unit/core/fixtures/agent_bundles:/fixtures:ro" \
             farna-runner-image-smoke /smoke/smoke_runner_wrapper_image.sh
 

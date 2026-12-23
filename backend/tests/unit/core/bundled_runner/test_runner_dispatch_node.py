@@ -403,7 +403,12 @@ async def test_bundled_runner_pinned_node_invokes_wrapper_process(patch_node_run
     assert token not in command
     assert token not in provider.stream_environments[0].values()
     execs = [" ".join(call) for call in provider.exec_calls]
-    assert any("test -x /usr/local/bin/farna-runner-wrapper" in call for call in execs)
+    preflight = [call for call in execs if "test -x /usr/local/bin/farna-runner-wrapper" in call]
+    assert len(preflight) == 1
+    assert "command -v python3" in preflight[0]
+    assert "--preflight" in preflight[0]
+    assert "command -v farna-bootstrapper" in preflight[0]
+    assert "command -v node" in preflight[0]
     assert any("runner-manifest.json" in call for call in execs)
     assert any("harness-command.sh" in call for call in execs)
 

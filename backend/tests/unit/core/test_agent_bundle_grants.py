@@ -518,6 +518,36 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     assert not (tmp_path / "badstatus.json").exists()
 
 
+def test_bootstrap_fetch_script_wrong_token_maps_auth_failed_without_bundle(tmp_path) -> None:
+    body = json.dumps({"schemaVersion": 1, "agentVersionId": "v1"}).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    server, port = _serve_bundle(body)
+    target = tmp_path / "wrong-token" / "agent-bundle.json"
+    error_path = tmp_path / "wrong-token" / "bootstrap-error.json"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
+        CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
+        AGENT_BUNDLE_TOKEN_ENV: "bad-token",
+        AGENT_BUNDLE_VERSION_ENV: "v1",
+        AGENT_BUNDLE_DIGEST_ENV: digest,
+        AGENT_BUNDLE_PATH_ENV: str(target),
+    }
+    try:
+        completed = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert completed.returncode == 78
+    assert "http_status" in completed.stderr
+    assert "bad-token" not in completed.stderr
+    payload = json.loads(error_path.read_text(encoding="utf-8"))
+    assert payload["error_code"] == "agent_bundle.auth_failed"
+    assert payload["detail"] == "401"
+    assert "bad-token" not in error_path.read_text(encoding="utf-8")
+    assert not target.exists()
+
+
 class TestDispatchMarkerTeardown:
     async def test_dispatch_marker_clear_revokes_attempt_grant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.pipeline_engine import node_sandbox_commands as commands

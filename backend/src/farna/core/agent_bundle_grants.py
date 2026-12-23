@@ -69,6 +69,7 @@ import hashlib
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -125,6 +126,10 @@ try:
                 _fail("http_status", str(response.status), "agent_bundle.auth_failed")
             _fail("http_status", str(response.status), "agent_bundle.unreachable")
         data = response.read(MAX_BYTES + 1)
+except urllib.error.HTTPError as exc:
+    if exc.code in (401, 403):
+        _fail("http_status", str(exc.code), "agent_bundle.auth_failed")
+    _fail("http_status", str(exc.code), "agent_bundle.unreachable")
 except Exception as exc:
     _fail("fetch_failed", type(exc).__name__, "agent_bundle.unreachable")
 if len(data) > MAX_BYTES:

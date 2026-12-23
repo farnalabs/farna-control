@@ -194,10 +194,24 @@ async def test_sandbox_prepare_wraps_pinned_agent_node_through_wrapper(monkeypat
         writes.append((path, content))
 
     monkeypatch.setattr(execution._provider_seams, "_write_file_via_provider", _write)
+    preflight_calls: list[tuple[list[str], str | None]] = []
+
+    async def _exec(sandbox_id: str | None, command: list[str], *, provider_type: str | None = None, borrowed_provider: object = None, cmd_timeout: int = 30):
+        preflight_calls.append((command, provider_type))
+        return SimpleNamespace(exit_code=0)
+
+    monkeypatch.setattr(execution._provider_seams, "_exec_command_via_provider", _exec)
     state = SimpleNamespace(agent_bundle_bootstrap=bootstrap, sandbox_id="sbx", dispatch_provider=None)
     wrapped = await execution._maybe_wrap_agent_bundle_command(state, "echo harness", _resolved_provider="e2b")
 
     assert wrapped == runner_wrapper_command_for_test(RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH)
+    assert len(preflight_calls) == 1
+    preflight_command, preflight_provider = preflight_calls[0]
+    assert preflight_command[:2] == ["bash", "-c"]
+    assert "command -v python3" in preflight_command[2]
+    assert "--preflight" in preflight_command[2]
+    assert "command -v farna-bootstrapper" in preflight_command[2]
+    assert preflight_provider == "e2b"
     paths = [path for path, _content in writes]
     assert paths == [RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH]
     manifest = json.loads(writes[0][1])
@@ -223,6 +237,11 @@ async def test_sandbox_prepare_leaves_legacy_node_command_unchanged(monkeypatch:
         raise AssertionError("legacy node must not write runner wrapper files")
 
     monkeypatch.setattr(execution._provider_seams, "_write_file_via_provider", _unexpected)
+
+    async def _unexpected_exec(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("legacy node must not run the wrapper preflight")
+
+    monkeypatch.setattr(execution._provider_seams, "_exec_command_via_provider", _unexpected_exec)
     state = SimpleNamespace(agent_bundle_bootstrap=None, sandbox_id="sbx", dispatch_provider=None)
     assert await execution._maybe_wrap_agent_bundle_command(state, "echo legacy", _resolved_provider="e2b") == "echo legacy"
 
@@ -340,3 +359,61 @@ async def test_sandbox_agent_impl_propagates_agent_bundle_grant_error(monkeypatc
     state = {"_run_id": "run-1", "_pipeline_id": "pipe-1", "_org_id": str(uuid.uuid4()), "run_context": {}}
     with pytest.raises(AgentBundleGrantError, match=r"bootstrap\.runtime_missing"):
         await sandbox_entrypoint._sandbox_agent_impl(state, config=config)
+
+
+async def test_sandbox_prepare_missing_wrapper_runtime_fails_typed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.pipeline_engine.sandbox_agent import execution
+
+    async def _exec(*_args: object, **_kwargs: object):
+        return SimpleNamespace(exit_code=127)
+
+    monkeypatch.setattr(execution._provider_seams, "_exec_command_via_provider", _exec)
+    state = SimpleNamespace(agent_bundle_bootstrap=_bootstrap(), sandbox_id="sbx", dispatch_provider=None)
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await execution._maybe_wrap_agent_bundle_command(state, "echo harness", _resolved_provider="e2b")
+    assert exc.value.code == "bootstrap.runtime_missing"
+    assert "python3" in str(exc.value)
+
+
+async def test_sandbox_prepare_preflight_transport_error_maps_runtime_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.pipeline_engine.sandbox_agent import execution
+
+    async def _exec(*_args: object, **_kwargs: object):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr(execution._provider_seams, "_exec_command_via_provider", _exec)
+    state = SimpleNamespace(agent_bundle_bootstrap=_bootstrap(), sandbox_id="sbx", dispatch_provider=None)
+    with pytest.raises(AgentBundleGrantError) as exc:
+        await execution._maybe_wrap_agent_bundle_command(state, "echo harness", _resolved_provider="e2b")
+    assert exc.value.code == "bootstrap.runtime_missing"
+    assert "RuntimeError" in str(exc.value)
+
+
+async def test_exec_command_seam_runs_bounded_provider_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.core.pipeline_engine import node_provider_seams
+
+    calls: list[tuple[str, list[str], int]] = []
+
+    class _Provider:
+        async def exec_command(self, ref: str, command: list[str], *, cmd_timeout: int = 0):
+            calls.append((ref, command, cmd_timeout))
+            return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
+    @asynccontextmanager
+    async def _session(sandbox_id: str | None, *, provider_type: str | None = None, borrowed_provider: object = None):
+        yield _Provider(), sandbox_id or ""
+
+    monkeypatch.setattr(node_provider_seams, "_file_io_provider_session", _session)
+    result = await node_provider_seams._exec_command_via_provider(
+        "sbx-1",
+        ["bash", "-c", "echo preflight"],
+        provider_type="e2b",
+        borrowed_provider=object(),
+        cmd_timeout=17,
+    )
+    assert result.exit_code == 0
+    assert calls == [("sbx-1", ["bash", "-c", "echo preflight"], 17)]
