@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-23T06:31:43Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798007459-c7b09bfc::4547": {
-      "agent_returncode": 124,
-      "attempts": 2,
-      "batch_id": "1798007459-c7b09bfc",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T07:34:56Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4547,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "afefc482-4344-41b4-bb2c-91fa027a36b3",
   "created_at": "2026-12-23T06:30:59Z",
   "dispatched_at": null,
@@ -171,6 +154,16 @@
       "number": 4532,
       "reason": "merge conflict unresolved",
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "agent_returncode": -9,
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
     }
   ],
   "included": [
@@ -196,21 +189,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "real-roll-3339",
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4547,
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
-    },
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -274,6 +252,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T07:45:21Z",
+  "updated_at": "2026-12-23T07:51:49Z",
   "version": 1
 }
