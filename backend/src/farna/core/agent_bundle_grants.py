@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import secrets
+import socket
 import time
 import uuid
 from collections.abc import Callable
@@ -255,6 +256,79 @@ def active_dispatch_attempt_key(marker: Any) -> str | None:
     return attempt_key
 
 
+def _parse_legacy_ipv4_host(host: str) -> ipaddress.IPv4Address | None:
+    """Parse legacy numeric IPv4 forms (``127.1``, decimal, hex, octal)."""
+    if not host or ":" in host:
+        return None
+    parts = host.split(".")
+    if len(parts) > 4:
+        return None
+    values: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        lowered = part.lower()
+        try:
+            if lowered.startswith("0x"):
+                value = int(lowered, 16)
+            elif len(lowered) > 1 and lowered.startswith("0"):
+                value = int(lowered, 8)
+            else:
+                value = int(lowered, 10)
+        except ValueError:
+            return None
+        if value < 0:
+            return None
+        values.append(value)
+    if len(values) == 1:
+        if values[0] > 0xFFFFFFFF:
+            return None
+        return ipaddress.IPv4Address(values[0])
+    if any(value > 255 for value in values[:-1]):
+        return None
+    final_bytes = 5 - len(values)
+    if values[-1] >= 256**final_bytes:
+        return None
+    packed = 0
+    for value in values[:-1]:
+        packed = (packed << 8) | value
+    packed = (packed << (8 * final_bytes)) | values[-1]
+    return ipaddress.IPv4Address(packed)
+
+
+def _is_loopback_or_unspecified_address(value: str) -> bool:
+    try:
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return bool(address.is_loopback or address.is_unspecified)
+
+
+def _is_local_or_unspecified_host(host: str) -> bool:
+    """Classify loopback/unspecified hosts across literal and DNS forms."""
+    normalized = host.strip().lower().rstrip(".")
+    if not normalized:
+        return False
+    if normalized in _LOOPBACK_HOSTS:
+        return True
+    legacy = _parse_legacy_ipv4_host(normalized)
+    if legacy is not None:
+        return bool(legacy.is_loopback or legacy.is_unspecified)
+    if _is_loopback_or_unspecified_address(normalized):
+        return True
+    try:
+        infos = socket.getaddrinfo(normalized, 0, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr and _is_loopback_or_unspecified_address(str(sockaddr[0])):
+            return True
+    return False
+
+
 def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
     """Resolve the runner-reachable control URL for bundle fetches."""
     from farna.core.runtime_config.key_bridge import get_public_url
@@ -273,18 +347,14 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must not carry credentials")
     host = parsed.hostname.lower()
     provider = (provider_type or "").strip().lower()
-    try:
-        is_loopback = host in _LOOPBACK_HOSTS or ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        is_loopback = host in _LOOPBACK_HOSTS
-    if is_loopback:
+    if _is_local_or_unspecified_host(host):
         if provider in _DOCKER_PROVIDERS:
             netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
             raw = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
         elif provider != "local":
             raise AgentBundleGrantError(
                 "agent_bundle_control_url_unreachable",
-                f"loopback control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
+                f"loopback or unspecified control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
             )
     return raw.rstrip("/")
 
@@ -299,7 +369,9 @@ async def _read_bootstrap_error(provider: Any, provider_ref: str, path: str) -> 
         raw = str(getattr(result, "stdout", "") or "")
         payload = json.loads(raw)
         return payload if isinstance(payload, dict) else None
-    except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+    except asyncio.CancelledError:
+        raise
+    except Exception:
         return None
 
 

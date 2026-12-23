@@ -140,8 +140,43 @@ def test_manifest_rejects_missing_fields(tmp_path: Path) -> None:
         RunnerManifest.load(path)
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "127.255.255.254", "::1", "localhost"])
-def test_loopback_variants_are_rejected_for_container_providers(host: str, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "host",
+    [
+        "127.0.0.1",
+        "127.0.0.2",
+        "127.255.255.254",
+        "127.1",
+        "2130706433",
+        "0x7f000001",
+        "::1",
+        "localhost",
+        "localhost.",
+        "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
+        "::",
+        "::ffff:127.0.0.1",
+    ],
+    ids=[
+        "canonical-ipv4",
+        "ipv4-low",
+        "ipv4-high",
+        "short-ipv4",
+        "decimal-ipv4",
+        "hex-ipv4",
+        "ipv6-loopback",
+        "localhost",
+        "localhost-fqdn",
+        "ipv4-unspecified",
+        "ipv6-unspecified",
+        "ipv4-mapped-loopback",
+    ],
+)
+@pytest.mark.parametrize("provider", ["e2b", "kubernetes"])
+def test_loopback_variants_are_rejected_for_container_providers(
+    host: str,
+    provider: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from types import SimpleNamespace
 
     import farna.settings as settings
@@ -153,7 +188,7 @@ def test_loopback_variants_are_rejected_for_container_providers(host: str, monke
         lambda: SimpleNamespace(agent_bundle_control_url=f"http://{bracketed}:8000", egress_broker_url="", public_url="http://localhost:8000"),
     )
     with pytest.raises(AgentBundleGrantError, match="unreachable"):
-        resolve_agent_bundle_control_url("e2b")
+        resolve_agent_bundle_control_url(provider)
 
 
 def test_loopback_variants_rewrite_for_docker_and_local(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -28,7 +28,10 @@ from farna.core.agent_bundle_grants import (
     AgentBundleGrantError,
     IssuedAgentBundleGrant,
     _bootstrap_error_path,
+    _is_local_or_unspecified_host,
+    _is_loopback_or_unspecified_address,
     _kill_bootstrap_process,
+    _parse_legacy_ipv4_host,
     _read_bootstrap_error,
     _revoke_live_grants_in_session,
     _typed_bootstrap_error,
@@ -173,6 +176,71 @@ class TestControlUrl:
     def test_docker_explicit_host_route_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_urls(monkeypatch, bundle_url="http://192.168.1.20:8000")
         assert resolve_agent_bundle_control_url("runner_docker") == "http://192.168.1.20:8000"
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.255.255.254",
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "017700000001",
+            "::1",
+            "localhost",
+            "localhost.",
+            "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
+            "::",
+            "::ffff:127.0.0.1",
+        ],
+        ids=[
+            "canonical-ipv4",
+            "ipv4-low",
+            "ipv4-high",
+            "short-ipv4",
+            "decimal-ipv4",
+            "hex-ipv4",
+            "octal-ipv4",
+            "ipv6-loopback",
+            "localhost",
+            "localhost-fqdn",
+            "ipv4-unspecified",
+            "ipv6-unspecified",
+            "ipv4-mapped-loopback",
+        ],
+    )
+    @pytest.mark.parametrize("provider", ["e2b", "kubernetes", None])
+    def test_container_providers_refuse_every_local_or_unspecified_form(
+        self,
+        host: str,
+        provider: str | None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        bracketed = f"[{host}]" if ":" in host else host
+        _patch_urls(monkeypatch, public=f"http://{bracketed}:8000")
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_control_url_unreachable"):
+            resolve_agent_bundle_control_url(provider)
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "localhost.",
+            "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
+            "::",
+        ],
+    )
+    def test_docker_rewrites_every_local_or_unspecified_form(
+        self,
+        host: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        bracketed = f"[{host}]" if ":" in host else host
+        _patch_urls(monkeypatch, bundle_url=f"http://{bracketed}:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "http://host.docker.internal:8000"
 
     def test_url_with_credentials_or_bad_scheme_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for url, code in (
@@ -652,10 +720,23 @@ class TestTypedBootstrapErrorParsing:
             async def exec_command(self, *_args: object, **_kwargs: object):
                 return SimpleNamespace(stdout=self._stdout)
 
+        class ProviderUnreachableError(RuntimeError):
+            pass
+
+        class _RaisingProvider:
+            def __init__(self, error: BaseException) -> None:
+                self._error = error
+
+            async def exec_command(self, *_args: object, **_kwargs: object):
+                raise self._error
+
         assert await _read_bootstrap_error(_Provider('{"error_code": "agent_bundle.invalid"}'), "sbx", "/x") == {"error_code": "agent_bundle.invalid"}
         assert await _read_bootstrap_error(_Provider("[]"), "sbx", "/x") is None
         assert await _read_bootstrap_error(_Provider("not-json"), "sbx", "/x") is None
         assert await _read_bootstrap_error(object(), "sbx", "/x") is None
+        assert await _read_bootstrap_error(_RaisingProvider(ProviderUnreachableError("provider down")), "sbx", "/x") is None
+        with pytest.raises(asyncio.CancelledError):
+            await _read_bootstrap_error(_RaisingProvider(asyncio.CancelledError()), "sbx", "/x")
 
     def test_bootstrap_error_path_prefers_env_and_falls_back_to_bundle_sibling(self) -> None:
         bootstrap = _bootstrap()
@@ -675,3 +756,84 @@ class TestTypedBootstrapErrorParsing:
         assert "x" in str(_typed_bootstrap_error({"error_code": "bootstrap.token_missing"}, "x"))
         assert "bad" in str(_typed_bootstrap_error({"error_code": "agent_bundle.invalid", "detail": "bad"}, "x"))
         assert _typed_bootstrap_error({"error_code": "token_missing"}, "x").code == "token_missing"
+
+
+class TestHostClassificationHelpers:
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("127.1", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("2130706433", "127.0.0.1"),
+            ("0x7f000001", "127.0.0.1"),
+            ("017700000001", "127.0.0.1"),
+            ("0.0.0.0", "0.0.0.0"),  # noqa: S104 - host input under test
+            ("127.1.2.3", "127.1.2.3"),
+        ],
+        ids=["short", "full", "decimal", "hex", "octal", "unspecified", "mixed"],
+    )
+    def test_parse_legacy_ipv4_host_accepts_numeric_forms(self, host: str, expected: str) -> None:
+        parsed = _parse_legacy_ipv4_host(host)
+        assert parsed is not None
+        assert str(parsed) == expected
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "",
+            "127.0.0.1.5",
+            "1..2",
+            "not-an-ip",
+            "127.0.0.256",
+            "256.0.0.1",
+            "4294967296",
+            "-1",
+            "127.0.0.1.1",
+            "127.1.16777216",
+            "127.0.0.4294967296",
+            "fe80::1",
+        ],
+    )
+    def test_parse_legacy_ipv4_host_rejects_invalid(self, host: str) -> None:
+        assert _parse_legacy_ipv4_host(host) is None
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("127.0.0.1", True),
+            ("0.0.0.0", True),  # noqa: S104 - host input under test
+            ("::1", True),
+            ("::", True),
+            ("::ffff:127.0.0.1", True),
+            ("::ffff:0.0.0.0", True),
+            ("192.168.1.1", False),
+            ("not-an-ip", False),
+        ],
+        ids=[
+            "loopback-v4",
+            "unspecified-v4",
+            "loopback-v6",
+            "unspecified-v6",
+            "mapped-loopback",
+            "mapped-unspecified",
+            "private",
+            "invalid",
+        ],
+    )
+    def test_is_loopback_or_unspecified_address(self, value: str, expected: bool) -> None:
+        assert _is_loopback_or_unspecified_address(value) is expected
+
+    def test_is_local_host_handles_dns_error_and_empty_results(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import socket as socket_mod
+
+        assert _is_local_or_unspecified_host("   ") is False
+        monkeypatch.setattr(socket_mod, "getaddrinfo", lambda *_args, **_kwargs: (_ for _ in ()).throw(socket_mod.gaierror("dns down")))
+        assert _is_local_or_unspecified_host("unresolvable.invalid") is False
+        monkeypatch.setattr(socket_mod, "getaddrinfo", lambda *_args, **_kwargs: [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", ())])
+        assert _is_local_or_unspecified_host("empty-sockaddr.invalid") is False
+        monkeypatch.setattr(
+            socket_mod,
+            "getaddrinfo",
+            lambda *_args, **_kwargs: [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", ("127.0.0.1", 0))],
+        )
+        assert _is_local_or_unspecified_host("alias.invalid") is True
