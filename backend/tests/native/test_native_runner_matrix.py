@@ -93,9 +93,11 @@ from tests.native._native_matrix import (
     NativeMatrixApi,
     NativeMatrixConfig,
     NativeMatrixError,
+    child_pids_of,
     container_absent,
     launcher_status,
     marker_bearing_run_ids,
+    read_proc_cmdline,
     read_proc_environ,
     run_claimed_by,
     run_diagnostics,
@@ -296,46 +298,56 @@ async def _wait_for_two_runs_workers(matrix_config: NativeMatrixConfig, *, deadl
 async def _assert_default_two_worker_split(matrix_config: NativeMatrixConfig) -> tuple[dict[str, int], dict[str, int]]:
     """Assert the launcher's native two-worker topology and per-worker limits.
 
-    Returns ``(pids_by_name, per_worker_limit_by_name)``. Every fact comes from
-    runtime evidence: the CLI's status product record for the two worker child
-    pids, each worker's own ``/proc/<pid>/environ`` for the count/index split
-    env the launcher composed, and the shipped split resolver applied to that
-    real total/count/index.
+    Returns ``(worker_pids_by_name, per_worker_limit_by_name)``. Every fact
+    comes from runtime evidence: the CLI's status product record for the two
+    runs-worker shims the supervisor kept alive, the single real SAQ worker
+    child each shim spawned, that worker's own ``/proc/<pid>/environ`` for the
+    count/index split env the launcher composed, and the shipped split
+    resolver applied to that real total/count/index.
     """
     component = await _wait_for_two_runs_workers(matrix_config)
-    raw_pids = component.get("pids")
-    assert isinstance(raw_pids, dict), f"the saq-runs status carries no pid map: {component}"
-    pids = {str(name): int(pid) for name, pid in raw_pids.items()}
-    assert set(pids) == {"saq-runs", "saq-runs-2"}, f"the native default must launch saq-runs and saq-runs-2, status reported {sorted(pids)}"
-    assert len(set(pids.values())) == 2, f"the two runs workers must have distinct pids, status reported {pids}"
+    raw_shim_pids = component.get("pids")
+    assert isinstance(raw_shim_pids, dict), f"the saq-runs status carries no pid map: {component}"
+    shim_pids = {str(name): int(pid) for name, pid in raw_shim_pids.items()}
+    assert set(shim_pids) == {"saq-runs", "saq-runs-2"}, f"the native default must launch saq-runs and saq-runs-2, status reported {sorted(shim_pids)}"
+    assert len(set(shim_pids.values())) == 2, f"the two runs-worker shims must have distinct pids, status reported {shim_pids}"
     expected_index = {"saq-runs": 0, "saq-runs-2": 1}
+    worker_pids: dict[str, int] = {}
     limits: dict[str, int] = {}
     worker_envs: dict[str, dict[str, str]] = {}
     for name, index in expected_index.items():
-        env = read_proc_environ(pids[name])
+        children = child_pids_of(shim_pids[name])
+        assert len(children) == 1, f"runs-worker shim {name} (pid {shim_pids[name]}) should have exactly one child worker, saw {children}"
+        worker_pid = children[0]
+        cmdline = read_proc_cmdline(worker_pid)
+        assert any("saq" in arg for arg in cmdline), f"the child of shim {name} (pid {worker_pid}) is not the SAQ worker: cmdline={cmdline}"
+        worker_pids[name] = worker_pid
+        env = read_proc_environ(worker_pid)
         worker_envs[name] = {
             "SAQ_RUNS_WORKER_COUNT": env.get("SAQ_RUNS_WORKER_COUNT", ""),
             "SAQ_RUNS_WORKER_INDEX": env.get("SAQ_RUNS_WORKER_INDEX", ""),
             "SAQ_WORKER_CONCURRENCY": env.get("SAQ_WORKER_CONCURRENCY", ""),
             "MAX_LOCAL_OVERRIDE": env.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", ""),
         }
-        assert env.get("SAQ_RUNS_WORKER_COUNT") == "2", f"worker {name} (pid {pids[name]}) does not carry the native default count 2: {worker_envs[name]}"
-        assert env.get("SAQ_RUNS_WORKER_INDEX") == str(index), f"worker {name} (pid {pids[name]}) carries the wrong worker index: {worker_envs[name]}"
-        assert env.get("SAQ_WORKER_CONCURRENCY") == "3", f"worker {name} (pid {pids[name]}) does not carry the matrix-pinned SAQ job concurrency 3: {worker_envs[name]}"
-        assert "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" not in env, f"worker {name} (pid {pids[name]}) carries an explicit local-concurrency override; this scenario proves the default total of 2: {env.get('FARNA_CONTROL_MAX_LOCAL_CONCURRENCY')!r}"
+        assert env.get("SAQ_RUNS_WORKER_COUNT") == "2", f"worker {name} (pid {worker_pid}) does not carry the native default count 2: {worker_envs[name]}"
+        assert env.get("SAQ_RUNS_WORKER_INDEX") == str(index), f"worker {name} (pid {worker_pid}) carries the wrong worker index: {worker_envs[name]}"
+        assert env.get("SAQ_WORKER_CONCURRENCY") == "3", f"worker {name} (pid {worker_pid}) does not carry the matrix-pinned SAQ job concurrency 3: {worker_envs[name]}"
+        assert "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" not in env, f"worker {name} (pid {worker_pid}) carries an explicit local-concurrency override; this scenario proves the default total of 2: {env.get('FARNA_CONTROL_MAX_LOCAL_CONCURRENCY')!r}"
         limits[name] = effective_local_concurrency(2, worker_count=2, worker_index=index)
+    assert len(set(worker_pids.values())) == 2, f"the two runs workers must be distinct processes, saw {worker_pids}"
     assert limits == {"saq-runs": 1, "saq-runs-2": 1}, f"each of the two workers must get a local-concurrency share of 1 from total 2, got {limits}"
     assert sum(limits.values()) == 2, f"the host local-concurrency total (sum across workers) must be 2, got {sum(limits.values())}"
     _log_evidence(
         "worker split",
         {
-            "worker_pids": pids,
+            "shim_pids": shim_pids,
+            "worker_pids": worker_pids,
             "per_worker_limits": limits,
             "host_total": sum(limits.values()),
             "worker_envs": worker_envs,
         },
     )
-    return pids, limits
+    return worker_pids, limits
 
 
 # ---------------------------------------------------------------------------

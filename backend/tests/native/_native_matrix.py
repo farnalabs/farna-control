@@ -214,6 +214,25 @@ def read_proc_environ(pid: int) -> dict[str, str]:
     return env
 
 
+def read_proc_cmdline(pid: int) -> list[str]:
+    """Read ``/proc/<pid>/cmdline`` as an argv list."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read /proc/{pid}/cmdline for pid {pid}: {exc}") from exc
+    return [part for part in raw.decode("utf-8", errors="replace").split("\0") if part]
+
+
+def child_pids_of(pid: int) -> list[int]:
+    """Direct child pids of *pid* from ``/proc/<pid>/task/<pid>/children``."""
+    children_path = Path(f"/proc/{pid}/task/{pid}/children")
+    try:
+        raw = children_path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError as exc:
+        raise NativeMatrixError(f"cannot read {children_path} for the child pids of pid {pid}: {exc}") from exc
+    return [int(token) for token in raw.split() if token.isdigit()]
+
+
 # ---------------------------------------------------------------------------
 # API client (public REST surface of the installed app)
 # ---------------------------------------------------------------------------
