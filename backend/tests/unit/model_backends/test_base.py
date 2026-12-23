@@ -233,7 +233,7 @@ class TestOpenAICompatibleHealthCheck:
 
     async def test_model_list_ignores_non_object_items(self):
         async def _handler(url, **kwargs):
-            return httpx.Response(200, json={"data": [{"id": "other"}, "not-a-dict"]})
+            return httpx.Response(200, json={"data": [{"id": "other"}, {"id": "", "name": ""}, {"foo": "x"}, {"model": "m"}, "not-a-dict"]})
 
         with _patched_http_client(_handler):
             result = await openai_compatible_health_check(
