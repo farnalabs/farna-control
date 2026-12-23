@@ -138,6 +138,7 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_membership_is_deleted,
     scim_refresh_user_timestamps,
     scim_remove_group_member,
     scim_revive_user,
@@ -375,10 +376,11 @@ async def _assert_user_create_allowed(
         bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
         raise _user_create_collision_error(user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
-    # FAR-3549: a visible membership (live OR deactivated active=false) is an
-    # existing SCIM resource and collides (409). Only a SCIM-deleted membership
-    # (scim_deleted_at set) may be revived/recreated by POST.
-    if membership is not None and membership.scim_deleted_at is None:
+    # FAR-3549: a visible membership (live OR deactivated active=false, or a
+    # non-SCIM reactivation of a previously deleted row) is an existing SCIM
+    # resource and collides (409). Only a currently SCIM-deleted membership
+    # (both lifecycle markers set) may be revived/recreated by POST.
+    if membership is not None and not scim_membership_is_deleted(membership):
         raise _user_create_collision_error(user_name)
 
 
@@ -1312,7 +1314,7 @@ async def _resolve_existing_user_for_create(
     (``active=false``) — is an existing resource, so the POST answers 200
     unchanged (no state change, no success audit event).
     """
-    deleted = getattr(existing, "scim_membership_scim_deleted", False) is True
+    deleted = getattr(existing, "scim_membership_scim_deleted", False) is True and getattr(existing, "scim_membership_deactivated", False) is True
     if not deleted:
         await scim_load_user_profile(session, org_id, existing)
         active = await scim_user_active(session, org_id, existing.id)

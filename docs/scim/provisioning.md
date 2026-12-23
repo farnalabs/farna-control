@@ -87,7 +87,7 @@ The SCIM router lives under `/scim/v2`:
 | `GET /scim/v2/Users/{user_id}` | Read one user |
 | `PUT /scim/v2/Users/{user_id}` | Replace writable user attributes |
 | `PATCH /scim/v2/Users/{user_id}` | Apply SCIM PATCH operations |
-| `DELETE /scim/v2/Users/{user_id}` | Tombstone the membership (idempotent) |
+| `DELETE /scim/v2/Users/{user_id}` | Delete the SCIM resource (stamps deactivated_at + scim_deleted_at; idempotent) |
 | `GET /scim/v2/Groups` | Filtered, paginated group list |
 | `POST /scim/v2/Groups` | Create a group (team), idempotent on `externalId` |
 | `GET /scim/v2/Groups/{group_id}` | Read one group |
@@ -318,10 +318,13 @@ distinct states:
 - `DELETE /scim/v2/Users/{id}` stamps both `deactivated_at` and
   `scim_deleted_at` and returns `204`. The resource is then absent: `GET`
   returns `404` with `scimType: noTarget`, LIST and filters exclude it, and
-  `PUT`/`PATCH` by id are `404`. A repeated DELETE on the still-deactivated
-  membership is an idempotent `204` with no mutation and no second success
-  event; if an external non-SCIM reactivation made the membership live again,
-  DELETE re-runs the guarded deactivation instead of short-circuiting.
+  `PUT`/`PATCH` by id are `404`. A membership is SCIM-deleted only while both
+  markers are set. A repeated DELETE on the still-deactivated membership is an
+  idempotent `204` with no mutation and no second success event; if an external
+  non-SCIM reactivation (admin UI, SSO, invitation) clears `deactivated_at`,
+  the membership is live again and SCIM treats the resource as visible and live
+  again, and a later DELETE re-runs the guarded deactivation instead of
+  short-circuiting.
 - A POST with the same `externalId` or `userName` after a delete revives the
   membership and clears both markers.
 - Deactivation and delete are membership-scoped. They never write the

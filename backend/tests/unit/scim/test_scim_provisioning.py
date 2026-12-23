@@ -1314,7 +1314,7 @@ class TestCreateUser:
         """
         session = make_mock_session()
         result = MagicMock()
-        result.first.return_value = (True, "tombstoned", None)
+        result.first.return_value = (True, "tombstoned")
         session.execute = AsyncMock(return_value=result)
         client = scim_client(session=session)
         body = {**USER_CREATE_BODY, "active": False}
@@ -1423,6 +1423,7 @@ class TestCreateUser:
         """A tombstoned membership owning externalId is revived in place, even under a new userName."""
         existing = make_user(email="old@example.com")
         existing.scim_membership_scim_deleted = True
+        existing.scim_membership_deactivated = True
 
         async def _deactivated_membership(*_args: object, **_kwargs: object) -> MagicMock:
             membership = MagicMock()
@@ -1463,6 +1464,7 @@ class TestCreateUser:
         """Same-userName re-create still revives the membership owning externalId (no duplicate insert)."""
         existing = make_user(email=USER_CREATE_BODY["userName"])
         existing.scim_membership_scim_deleted = True
+        existing.scim_membership_deactivated = True
 
         async def _deactivated_membership(*_args: object, **_kwargs: object) -> MagicMock:
             membership = MagicMock()
@@ -1741,7 +1743,7 @@ class TestPatchUser:
         """
         session = make_mock_session()
         result = MagicMock()
-        result.first.return_value = (True, "tombstoned", None)
+        result.first.return_value = (True, "tombstoned")
         session.execute = AsyncMock(return_value=result)
         client = scim_client(session=session)
         with (

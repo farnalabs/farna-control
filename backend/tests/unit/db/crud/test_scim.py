@@ -317,10 +317,9 @@ class TestScimGetUser:
 def _active_result(
     account_active: bool = True,
     deactivated_at: object | None = None,
-    scim_deleted_at: object | None = None,
 ) -> MagicMock:
     result = MagicMock()
-    result.first.return_value = (account_active, deactivated_at, scim_deleted_at)
+    result.first.return_value = (account_active, deactivated_at)
     return result
 
 
@@ -348,8 +347,13 @@ class TestScimUserActive:
     async def test_scim_deleted_membership_is_inactive(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
 
-        mock_session.execute = AsyncMock(return_value=_active_result(scim_deleted_at=object()))
+        # DELETE stamps both markers, so the deleted membership is deactivated;
+        # effective active reads the deactivation column (a stale delete marker
+        # on an externally reactivated live membership does not keep it inactive).
+        mock_session.execute = AsyncMock(return_value=_active_result(deactivated_at=object()))
         assert await scim_user_active(mock_session, _ORG_ID, _ACCOUNT_ID) is False
+        (stmt,) = mock_session.execute.call_args.args
+        assert "org_memberships.scim_deleted_at" not in str(stmt)
 
     async def test_global_ban_makes_a_live_membership_inactive(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_user_active
@@ -554,11 +558,12 @@ class TestScimListUsers:
         assert "accounts.email" in str(page_stmt)
 
     async def test_exclusions_apply_to_both_count_and_page(self, mock_session: AsyncMock) -> None:
-        """FAR-3228: tombstone/service/break-glass exclusions are in the SQL predicate.
+        """FAR-3228/FAR-3549: SCIM-delete/service/break-glass exclusions are in the SQL predicate.
 
-        Both the count query and the page query must carry the same live-set
+        Both the count query and the page query must carry the same visible-set
         exclusions BEFORE OFFSET/LIMIT, so totals are exact and paging cannot be
-        underfilled by post-paging filtering.
+        underfilled by post-paging filtering. A membership is SCIM-deleted only
+        when both lifecycle markers are set.
         """
         mock_session.execute = AsyncMock(side_effect=[_count_result(0), _row_listing_result([])])
         from farna.db.crud.scim import scim_list_users
@@ -568,6 +573,7 @@ class TestScimListUsers:
         for stmt in (count_stmt, page_stmt):
             sql = str(stmt)
             assert "org_memberships.scim_deleted_at IS NULL" in sql
+            assert "org_memberships.deactivated_at IS NULL" in sql
             assert "accounts.kind" in sql
             assert "accounts.is_break_glass" in sql
         page_sql = str(page_stmt)
@@ -1229,6 +1235,14 @@ class TestScimExternalIdCrud:
 
         found = await scim_get_user_by_external_id(mock_session, _ORG_ID, "missing-external-id")
         assert found is None
+
+    def test_membership_is_scim_deleted_only_with_both_markers(self) -> None:
+        from farna.db.crud.scim import scim_membership_is_deleted
+
+        assert scim_membership_is_deleted(_make_membership(deactivated_at=object(), scim_deleted_at=object())) is True
+        assert scim_membership_is_deleted(_make_membership(deactivated_at=object())) is False
+        assert scim_membership_is_deleted(_make_membership(scim_deleted_at=object())) is False
+        assert scim_membership_is_deleted(_make_membership()) is False
 
     async def test_set_user_external_id_updates_and_flushes(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_set_user_external_id

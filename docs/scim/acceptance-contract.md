@@ -373,14 +373,16 @@ writes exactly one audit event consistent with the outcome, or changes nothing.
 1. For each successful mutation (`create`, `update`/`PATCH`, `delete` for User
    and Group) exactly one audit event exists with the expected event type
    (`scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
-   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), the
-   resolved SCIM admin as `actor_user_id`, and a success outcome.
+   `scim_group_created`, `scim_group_updated`, `scim_group_deleted`), machine
+   attribution (`actor_user_id` NULL, `principal_kind` machine, the `scim`
+   channel) and the resource id, with a success outcome.
 2. A mutation the server refuses (unknown user `404`, last-admin `409`,
    invalid PATCH `400`) writes no success event and leaves the resource
    unchanged (a following `GET` equals the pre-mutation `GET`).
 3. The audit row carries no secret, no raw request body and no token.
-4. The audit trail's actor is the same on every event with the same resolved
-   attribution rule, so the provenance is not fabricated.
+4. The audit trail's actor is the same on every event with the same machine
+   attribution (never a fabricated human admin), so the provenance is not
+   fabricated.
 
 **Evidence artefact.** `audit-before-after.sql.txt` (the exact audit query and
 its output before/after the cycle) plus `atomicity.json` holding the

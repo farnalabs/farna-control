@@ -37,19 +37,24 @@ update, revival and create persistence.
 
 FAR-3228 / FAR-3549 (lifecycle truth and pagination)
 ----------------------------------------------------
-A SCIM User resource is the org membership and is VISIBLE while it is not
-SCIM-deleted (``scim_deleted_at IS NULL``). Deactivation (``deactivated_at``)
-is a separate, readable state:
+A SCIM User resource is the org membership and is VISIBLE unless it is
+SCIM-deleted — DELETE and the 0391 backfill stamp BOTH ``deactivated_at`` and
+``scim_deleted_at`` together, and a membership is SCIM-deleted iff both markers
+are set. Deactivation (``deactivated_at`` alone) is a separate, readable state:
 
 * a deactivated membership (``active=false``) is returned by GET with
   ``active=false`` and included by LIST; filters ``active eq false`` /
   ``active eq true`` evaluate against the same live-or-deactivated set;
-* a SCIM-deleted membership (``scim_deleted_at`` set by DELETE) is absent from
+* a SCIM-deleted membership (both markers set by DELETE) is absent from
   external reads: the default :func:`scim_get_user` returns ``None`` (GET 404
   ``noTarget``) and :func:`scim_list_users` excludes it, service principals and
   break-glass accounts in the SAME SQL predicate used by the count and the page
   query - before ORDER/OFFSET/LIMIT - so ``totalResults`` is exact and a page
   is never underfilled by post-paging filtering;
+* a non-SCIM reactivation (admin UI, SSO, invitation) clears ``deactivated_at``
+  without clearing ``scim_deleted_at``; the membership is live again, so SCIM
+  treats the resource as visible/live again (the pre-FAR-3549 behaviour) and a
+  later SCIM DELETE re-runs the guarded deactivation instead of short-circuiting;
 * internal mutation lookups (PUT/PATCH) use the default visible lookup so a
   deactivated membership can be reactivated by ``active=true``; DELETE passes
   ``include_deleted=True`` so a repeat DELETE can answer idempotently and is
@@ -63,7 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, func, select, text
+from sqlalchemy import ColumnElement, func, or_, select, text
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -365,6 +370,18 @@ def _is_break_glass(account: Account) -> bool:
     return getattr(account, "is_break_glass", False) is True
 
 
+def scim_membership_is_deleted(membership: Any) -> bool:
+    """Whether *membership* is in the SCIM-deleted state.
+
+    DELETE and the 0391 backfill stamp BOTH ``deactivated_at`` and
+    ``scim_deleted_at``; a non-SCIM reactivation clears ``deactivated_at``
+    alone. A membership is therefore SCIM-deleted iff both markers are set: a
+    reactivated membership is live again and SCIM-visible again, and a later
+    DELETE re-runs the guarded deactivation.
+    """
+    return getattr(membership, "deactivated_at", None) is not None and getattr(membership, "scim_deleted_at", None) is not None
+
+
 def _refuse_if_break_glass(account: Account, operation: str) -> None:
     """Refuse (and log) a SCIM mutation that targets a break-glass account.
 
@@ -541,14 +558,15 @@ async def scim_get_user(
 ) -> Account | None:
     """Resolve a SCIM User in *org_id*; default is the VISIBLE-resource lookup.
 
-    FAR-3549: a membership is a visible SCIM resource while ``scim_deleted_at``
-    is NULL, whether live or deactivated (``active=false`` is reported on the
-    resource, not hidden). The default lookup therefore returns a deactivated
-    membership and returns ``None`` only for a SCIM-deleted membership (so
-    external GET answers 404 ``noTarget``). DELETE passes
-    ``include_deleted=True`` to find an already SCIM-deleted membership for an
-    idempotent repeat; group member resolution passes ``live_only=True`` so a
-    deactivated membership is not a candidate for adding to a group.
+    FAR-3549: a membership is a visible SCIM resource unless it is SCIM-deleted
+    (both ``deactivated_at`` and ``scim_deleted_at`` set), whether live or
+    deactivated (``active=false`` is reported on the resource, not hidden). The
+    default lookup therefore returns a deactivated membership and returns
+    ``None`` only for a SCIM-deleted membership (so external GET answers 404
+    ``noTarget``). DELETE passes ``include_deleted=True`` to find an already
+    SCIM-deleted membership for an idempotent repeat; group member resolution
+    passes ``live_only=True`` so a deactivated membership is not a candidate
+    for adding to a group.
     """
     account = await get_account_by_id(session, user_id)
     if account is None:
@@ -556,9 +574,9 @@ async def scim_get_user(
     membership = await get_membership_by_account_and_org(session, user_id, org_id)
     if membership is None:
         return None
-    if not include_deleted and membership.scim_deleted_at is not None:
+    if not include_deleted and scim_membership_is_deleted(membership):
         return None
-    if live_only and (membership.deactivated_at is not None or membership.scim_deleted_at is not None):
+    if live_only and membership.deactivated_at is not None:
         return None
     # Carry the membership-scoped SCIM attributes (externalId, displayName,
     # name parts, emails, enterprise extension, timestamps) on the returned
@@ -573,9 +591,9 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
 
     FAR-3549: ``active`` is the conjunction of the operator-only global
     ``accounts.active`` flag and a live membership — the membership must exist
-    in this org, not be deactivated and not be SCIM-deleted. The global flag is
-    never rendered on its own, and SCIM never writes it. A missing membership
-    is inactive.
+    in this org and not be deactivated (a SCIM-deleted membership always
+    carries ``deactivated_at`` too). The global flag is never rendered on its
+    own, and SCIM never writes it. A missing membership is inactive.
 
     The effective columns are read straight from the database in one query
     (not from the identity-mapped membership), so a deactivation that ran the
@@ -583,7 +601,7 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     not notify the ORM identity map can never leave this result stale.
     """
     stmt = (
-        select(Account.active, OrgMembership.deactivated_at, OrgMembership.scim_deleted_at)
+        select(Account.active, OrgMembership.deactivated_at)
         .join(OrgMembership, OrgMembership.account_id == Account.id)
         .where(
             OrgMembership.account_id == account_id,
@@ -594,8 +612,8 @@ async def scim_user_active(session: AsyncSession, org_id: uuid.UUID, account_id:
     row = (await session.execute(stmt)).first()
     if row is None:
         return False
-    account_active, deactivated_at, scim_deleted_at = row
-    return bool(account_active) and deactivated_at is None and scim_deleted_at is None
+    account_active, deactivated_at = row
+    return bool(account_active) and deactivated_at is None
 
 
 async def scim_user_active_map(
@@ -619,7 +637,6 @@ async def scim_user_active_map(
             OrgMembership.account_id,
             Account.active,
             OrgMembership.deactivated_at,
-            OrgMembership.scim_deleted_at,
         )
         .join(Account, Account.id == OrgMembership.account_id)
         .where(
@@ -629,7 +646,7 @@ async def scim_user_active_map(
         .execution_options(populate_existing=True)
     )
     rows = (await session.execute(stmt)).all()
-    return {account_id: bool(account_active) and deactivated_at is None and scim_deleted_at is None for account_id, account_active, deactivated_at, scim_deleted_at in rows}
+    return {account_id: bool(account_active) and deactivated_at is None for account_id, account_active, deactivated_at in rows}
 
 
 async def scim_update_user(
@@ -772,16 +789,18 @@ async def scim_list_users(
     ``filter_expression`` is a SQLAlchemy predicate produced by the RFC 7644
     filter parser (``farna.api.scim.filter``) against the fixed attribute
     allowlist — never a raw string or interpolated SQL. FAR-3549: SCIM-deleted
-    memberships, service principals and break-glass accounts are excluded in the
-    SAME predicate for the count and the page, BEFORE OFFSET/LIMIT, so
-    ``totalResults`` is exact, the page is never underfilled by post-paging
-    filtering, and the filter applies only to the visible resource set. A
-    deactivated (``active=false``) membership is VISIBLE and stays in this set.
-    ``None`` means no filter.
+    memberships (both lifecycle markers set), service principals and
+    break-glass accounts are excluded in the SAME predicate for the count and
+    the page, BEFORE OFFSET/LIMIT, so ``totalResults`` is exact, the page is
+    never underfilled by post-paging filtering, and the filter applies only to
+    the visible resource set. A deactivated (``active=false``) membership is
+    VISIBLE and stays in this set, and a non-SCIM reactivation clearing
+    ``deactivated_at`` makes the membership visible again. ``None`` means no
+    filter.
     """
     conditions = [
         OrgMembership.organisation_id == org_id,
-        OrgMembership.scim_deleted_at.is_(None),
+        or_(OrgMembership.scim_deleted_at.is_(None), OrgMembership.deactivated_at.is_(None)),
         Account.kind == KIND_HUMAN,
         Account.is_break_glass.is_(False),
     ]

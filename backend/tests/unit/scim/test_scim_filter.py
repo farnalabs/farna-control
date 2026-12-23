@@ -137,8 +137,9 @@ async def _seed(session: AsyncSession) -> None:
         session.add(_account(_ALICE, "alice@example.com", "Alice Smith"))
         session.add(_account(_BOB, "bob@example.com", "Bob Jones"))
         session.add(_account(_CAROL, "carol@example.com", "Carol White"))
-        # Globally banned (accounts.active=False) but a LIVE membership: SCIM
-        # ``active`` is membership-scoped, so this user must read as active.
+        # Globally banned (accounts.active=False) but a LIVE membership: the
+        # effective SCIM ``active`` is the global flag AND a live membership, so
+        # this user reads as inactive.
         session.add(_account(_BANNED, "banned@example.com", "Banned User", active=False))
         session.add(_account(_WEIRD, "weird%_@example.com", "Weird Percent"))
         session.add(_account(_DELETED, "deleted@example.com", "Deleted User"))

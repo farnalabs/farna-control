@@ -893,8 +893,10 @@ A SCIM User resource is the org membership. Deactivation (`PATCH` or `PUT` with
 `active=false` (`GET` `200`, listed, matching `active eq false`) and is not
 deleted. `DELETE /scim/v2/Users/{id}` sets both `deactivated_at` and
 `scim_deleted_at` and returns `204`; a repeat DELETE on the still-deactivated
-membership is an idempotent `204`, and a SCIM-deleted user returns `404`
-(`noTarget`) on GET and is excluded from lists and filters. `active=true`
+membership is an idempotent `204`, and a SCIM-deleted user (both markers set)
+returns `404` (`noTarget`) on GET and is excluded from lists and filters. A
+non-SCIM reactivation clearing `deactivated_at` makes the membership live and
+SCIM-visible again. `active=true`
 reactivates a deactivated membership; a POST with the same `externalId` or
 `userName` revives a SCIM-deleted one. The rendered `active` is the
 account-global `accounts.active` flag AND a live membership: deactivation,

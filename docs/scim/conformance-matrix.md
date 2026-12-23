@@ -206,7 +206,7 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_recreate_with_external_id_clears_both_markers`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_revive_never_lifts_an_operator_ban`
-- **Note:** DELETE stamps deactivated_at and scim_deleted_at with 204 and repeat DELETE is idempotent; active=false is visible with active=false, active=true reactivates a deactivated membership, a SCIM-deleted user is absent for GET/PUT/PATCH by id and revived only by POST (clearing both markers); effective active is the global account flag AND a live membership and never lifts an operator ban.
+- **Note:** DELETE stamps deactivated_at and scim_deleted_at with 204 and repeat DELETE is idempotent; a membership is SCIM-deleted only while both markers are set (a non-SCIM reactivation that clears deactivated_at makes it visible and live again, and a later DELETE re-runs the guarded deactivation); active=false is visible with active=false, active=true reactivates a deactivated membership, a SCIM-deleted user is absent for GET/PUT/PATCH by id and revived only by POST (clearing both markers); effective active is the global account flag AND a live membership and never lifts an operator ban.
 
 ### rfc7644-bulk (not_supported)
 

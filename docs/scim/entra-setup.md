@@ -157,7 +157,7 @@ Mapping notes:
 
 - **`externalId` idempotency.** Map a stable Entra identifier to `externalId`.
   A repeated create carrying the same `externalId` returns `200` with the
-  existing live resource; a re-create after a delete revives the SCIM-deleted
+  existing visible resource; a re-create after a delete revives the SCIM-deleted
   membership with `201` rather than a permanent conflict.
 - **Unique identifier.** `userName` and `externalId` are both filterable
   (`userName eq`, `externalId eq`, `id eq`). **Verify in the FAR-3239 run:**

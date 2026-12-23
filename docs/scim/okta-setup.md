@@ -139,7 +139,7 @@ Mapping notes:
 
 - **`externalId` is the create idempotency key.** Map a stable Okta identifier
   (for example the Okta user id) to `externalId`. A repeated create with the
-  same `externalId` returns the existing live resource (`200`) instead of
+  same `externalId` returns the existing visible resource (`200`) instead of
   duplicating it; a re-create after a delete revives the SCIM-deleted membership
   (`201`) instead of a permanent conflict.
 - **Unique identifier field.** Use `userName` or `externalId` as Okta's unique

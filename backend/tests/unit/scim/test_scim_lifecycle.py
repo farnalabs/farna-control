@@ -405,12 +405,61 @@ def test_delete_after_external_reactivation_re_runs_the_guarded_delete(
     asyncio.run(_reactivate_externally())
     assert _read_membership_markers(engine, _TOMBSTONED_ID) == (False, True)
 
+    # A SCIM-deleted membership is deleted only while BOTH markers are set: the
+    # non-SCIM reactivation made the membership live again, so the resource is
+    # visible and active again (no live membership stays hidden from SCIM).
+    reactivated = client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
+    assert reactivated.status_code == 200, reactivated.text
+    assert reactivated.json()["active"] is True
+    listed = client.get("/scim/v2/Users", params={"count": 100}, headers=AUTH_HEADERS)
+    assert listed.status_code == 200, listed.text
+    assert str(_TOMBSTONED_ID) in {resource["id"] for resource in listed.json()["Resources"]}
+
     delete_mock = AsyncMock(side_effect=_fake_delete)
     with patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_mock):
         response = client.delete(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS)
     assert response.status_code == 204, response.text
     assert delete_mock.await_count == 1
     assert _read_membership_markers(engine, _TOMBSTONED_ID) == (True, True)
+    assert_scim_error(client.get(f"/scim/v2/Users/{_TOMBSTONED_ID}", headers=AUTH_HEADERS), 404, scim_type="noTarget")
+
+
+def test_migration_0391_backfill_hides_only_pre_existing_tombstones(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """The 0391 backfill stamps every deactivated tombstone as SCIM-deleted.
+
+    A pre-0391 deactivated row had no ``scim_deleted_at`` and was hidden by the
+    old conflated policy; the migration must keep it hidden, while a live
+    membership stays ``scim_deleted_at IS NULL``. Executing the migration's own
+    SQL against the seeded state proves deleting or breaking the backfill fails.
+    """
+    import importlib.util
+    from pathlib import Path
+
+    _client, engine = real_client
+    migration_path = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0391_scim_deleted_at.py"
+    spec = importlib.util.spec_from_file_location("scim_deleted_at_migration_0391", migration_path)
+    assert spec is not None
+    assert spec.loader is not None
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    async def _apply_backfill() -> None:
+        async with engine.begin() as conn:
+            await conn.execute(text(migration._BACKFILL_SCIM_DELETED))
+
+    # _SUSPENDED_ID is the pre-existing tombstone shape (deactivated, not yet
+    # SCIM-deleted); the live/banned rows have no deactivation marker.
+    assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, False)
+    asyncio.run(_apply_backfill())
+    assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, True)
+    assert _read_membership_markers(engine, _LIVE_1_ID) == (False, False)
+    assert _read_membership_markers(engine, _BANNED_ID) == (False, False)
+    # Re-running the backfill is a no-op.
+    asyncio.run(_apply_backfill())
+    assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, True)
+    assert _read_membership_markers(engine, _LIVE_1_ID) == (False, False)
 
 
 def test_delete_of_unknown_id_is_404(real_client: tuple[TestClient, AsyncEngine]) -> None:
@@ -611,6 +660,56 @@ def test_recreate_with_external_id_on_deactivated_visible_user_does_not_change_s
     assert recreated.status_code == 200, recreated.text
     assert recreated.json()["active"] is False
     assert _read_membership_markers(engine, _SUSPENDED_ID) == (True, False)
+
+
+def test_recreate_with_external_id_on_externally_reactivated_deleted_user_returns_visible_resource(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """A deleted row reactivated externally is visible, so POST is a 200 no-op."""
+    client, engine = real_client
+
+    async def _reactivate_externally() -> None:
+        async with engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE org_memberships SET deactivated_at = NULL WHERE account_id = :aid AND organisation_id = :oid"),
+                {"aid": _TOMBSTONED_ID.hex, "oid": ORG_ID.hex},
+            )
+
+    asyncio.run(_reactivate_externally())
+    recreated = client.post(
+        "/scim/v2/Users",
+        json=_put_body("tombstoned@example.com", active=True, external_id="ext-deleted"),
+        headers=AUTH_HEADERS,
+    )
+    assert recreated.status_code == 200, recreated.text
+    assert recreated.json()["id"] == str(_TOMBSTONED_ID)
+    assert recreated.json()["active"] is True
+    assert _read_membership_markers(engine, _TOMBSTONED_ID) == (False, True)
+
+
+def test_recreate_banned_user_after_delete_keeps_the_operator_ban(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """AC5 step 5: DELETE then POST re-push of a banned account never lifts the ban."""
+    client, engine = real_client
+    with patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(side_effect=_fake_delete)):
+        deleted = client.delete(f"/scim/v2/Users/{_BANNED_ID}", headers=AUTH_HEADERS)
+    assert deleted.status_code == 204, deleted.text
+    assert _read_membership_markers(engine, _BANNED_ID) == (True, True)
+
+    recreated = client.post(
+        "/scim/v2/Users",
+        json=_put_body("banned@example.com", active=True),
+        headers=AUTH_HEADERS,
+    )
+    assert recreated.status_code in (200, 201), recreated.text
+    assert recreated.json()["id"] == str(_BANNED_ID)
+    assert recreated.json()["active"] is False
+    assert _read_account_active(engine, _BANNED_ID) is False
+
+    fetched = client.get(f"/scim/v2/Users/{_BANNED_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["active"] is False
 
 
 @pytest.mark.parametrize(
