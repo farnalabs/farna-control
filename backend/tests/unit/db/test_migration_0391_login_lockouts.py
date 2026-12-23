@@ -42,3 +42,15 @@ def test_login_lockout_table_is_registered_without_organisation_scoping() -> Non
     assert "email_hash" in table.c
     assert "organisation_id" not in table.c
     assert table.c["last_failed_at"].index is True
+
+
+def test_login_lockout_migration_has_a_unique_revision_prefix() -> None:
+    """Two batch PRs both originally used ``0390_*``; keep revision prefixes unique."""
+    prefixes: dict[str, list[str]] = {}
+    for path in sorted(_VERSIONS_DIR.glob("*.py")):
+        if path.name.startswith("_"):
+            continue
+        prefixes.setdefault(path.stem[:4], []).append(path.name)
+    duplicates = {prefix: names for prefix, names in prefixes.items() if len(names) > 1}
+    assert duplicates == {}
+    assert prefixes["0391"] == ["0391_login_lockouts.py"]
