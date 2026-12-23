@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "73db8e99988ebc80c81c91aa668596d61c4570c5",
   "batch_head_sha": "e6fc4c69086e5f9708a9d95785f416e104f693cd",
   "batch_id": "1797983189-5130951e",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-22T23:46:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "bf72387d-4cb6-4ee0-9e31-7d949363869e",
   "created_at": "2026-12-22T23:46:29Z",
-  "dispatched_at": "2026-12-23T01:09:55Z",
+  "dispatched_at": "2026-12-23T01:44:39Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -296,97 +295,6 @@
       "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
-  "failed_at": "2026-12-23T01:27:51Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 158192965434,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965436,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965437,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965502,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965521,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965536,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158192965763,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 158202228077,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 158192965434,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965436,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965437,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965502,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965521,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965536,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158192965763,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 158202228077,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51215570716
-  },
   "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
@@ -452,8 +360,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51215570716
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -521,79 +431,8 @@
     }
   ],
   "repair_commit": "e6fc4c69086e5f9708a9d95785f416e104f693cd",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 5/6)",
-      "job:Validation: integration shard 1/4",
-      "job:Validation: integration shard 2/4"
-    ],
-    "run_id": 51215570716
-  },
-  "run_id": 51215570716,
-  "updated_at": "2026-12-23T01:44:35Z",
-  "validation_conclusion": "failure",
+  "run_id": 51221292746,
+  "updated_at": "2026-12-23T01:45:10Z",
   "validation_pr_number": 4649,
   "version": 1
 }
