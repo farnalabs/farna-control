@@ -83,10 +83,10 @@ def _sync_url(asyncpg_url: str) -> str:
 
 def _script_head(db_url: str) -> str:
     script = ScriptDirectory.from_config(_alembic_config(db_url))
-    head = script.get_current_head()
-    if head is None:
-        raise RuntimeError("migration chain has no head revision")
-    return head
+    heads = script.get_heads()
+    if len(heads) != 1:
+        raise RuntimeError(f"migration chain must have exactly one head, found {sorted(heads)}")
+    return heads[0]
 
 
 def _table_counts(sync_db_url: str) -> dict[str, int]:
@@ -172,6 +172,13 @@ def _table_exists(sync_db_url: str, table: str) -> bool:
             return int(present) > 0
     finally:
         engine.dispose()
+
+
+def test_migration_chain_has_single_head() -> None:
+    """A diverged chain (two unmerged heads) breaks every rehearsal upgrade."""
+    script = ScriptDirectory.from_config(_alembic_config("postgresql+psycopg://unused/unused"))
+    heads = script.get_heads()
+    assert len(heads) == 1, f"migration chain must have exactly one head, found {sorted(heads)}"
 
 
 @pytest.fixture
