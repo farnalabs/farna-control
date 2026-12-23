@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "73db8e99988ebc80c81c91aa668596d61c4570c5",
-  "batch_head_sha": "476ceef035872564e3e1b44f5b6750208e7cac16",
+  "batch_head_sha": "5b776b11491d6f4d1fb0988561c22a0ac7309679",
   "batch_id": "1797992125-7ec50457",
   "branch": "batch/1797992125-7ec50457",
   "checkpointed_at": "2026-12-23T02:16:17Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "f7b624de-fcbe-4333-b185-5ed8862f4499",
   "created_at": "2026-12-23T02:15:25Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-23T03:51:29Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -162,13 +162,7 @@
       ],
       "number": 4629,
       "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2343-multi-arch-images",
       "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
@@ -213,8 +207,14 @@
       "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-23T03:50:55Z",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51241499905,
+  "updated_at": "2026-12-23T03:52:00Z",
+  "validation_pr_number": 4655,
   "version": 1
 }
