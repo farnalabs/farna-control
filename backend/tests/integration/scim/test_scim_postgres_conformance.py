@@ -880,6 +880,59 @@ async def test_group_creation_persists_a_valid_member(
     assert await _team_member_count(db_engine, group_id) == 0
 
 
+async def test_get_and_list_groups_honour_attribute_projection(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    group_name = _unique_group_name()
+    created = await scim_client.post(
+        "/scim/v2/Groups",
+        json=_group_body(group_name, [scim_seed.live_id], external_id=_unique_external_id("projection")),
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    group_id = created.json()["id"]
+
+    included = await scim_client.get(
+        f"/scim/v2/Groups/{group_id}",
+        params={"attributes": "displayName,members.value"},
+        headers=scim_headers(),
+    )
+    assert included.status_code == 200, included.text
+    payload = included.json()
+    assert set(payload) == {"schemas", "id", "meta", "displayName", "members"}
+    assert payload["displayName"] == group_name
+    assert payload["members"] == [{"value": str(scim_seed.live_id)}]
+    assert payload["meta"]["resourceType"] == "Group"
+    assert "externalId" not in payload
+
+    excluded = await scim_client.get(
+        f"/scim/v2/Groups/{group_id}",
+        params={"excludedAttributes": "displayName,members,externalId"},
+        headers=scim_headers(),
+    )
+    assert excluded.status_code == 200, excluded.text
+    excluded_payload = excluded.json()
+    assert set(excluded_payload) == {"schemas", "id", "meta"}
+    assert excluded_payload["meta"]["resourceType"] == "Group"
+
+    listed = await scim_client.get(
+        "/scim/v2/Groups",
+        params={"attributes": "displayName,members.value"},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    list_payload = listed.json()
+    assert list_payload["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:ListResponse"]
+    assert list_payload["totalResults"] == 1
+    assert list_payload["itemsPerPage"] == 1
+    assert list_payload["startIndex"] == 1
+    resource = list_payload["Resources"][0]
+    assert set(resource) == {"schemas", "id", "meta", "displayName", "members"}
+    assert resource["members"] == [{"value": str(scim_seed.live_id)}]
+    assert resource["meta"]["resourceType"] == "Group"
+
+
 # ── externalId (FAR-3226) ────────────────────────────────────────────
 
 

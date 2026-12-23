@@ -164,6 +164,64 @@ async def test_create_persists_and_echoes_every_user_attribute(
     assert fetched.json() == created
 
 
+async def test_get_and_list_users_honour_attribute_projection(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("projection")
+    body = _full_user_body(user_name, manager_value=str(scim_seed.admin_id))
+    created = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    included = await scim_client.get(
+        f"/scim/v2/Users/{user_id}",
+        params={"attributes": f"displayName,name.givenName,emails.value,{_ENTERPRISE_SCHEMA}:department"},
+        headers=scim_headers(),
+    )
+    assert included.status_code == 200, included.text
+    payload = included.json()
+    assert set(payload) == {"schemas", "id", "meta", "displayName", "name", "emails", _ENTERPRISE_SCHEMA}
+    assert payload["name"] == {"givenName": "Jane"}
+    assert payload["emails"] == [{"value": user_name}, {"value": f"home-{user_name}"}]
+    assert payload[_ENTERPRISE_SCHEMA] == {"department": "Platform"}
+    assert payload["schemas"] == [_USER_SCHEMA, _ENTERPRISE_SCHEMA]
+    assert payload["meta"]["resourceType"] == "User"
+    assert "userName" not in payload
+    assert "active" not in payload
+
+    excluded = await scim_client.get(
+        f"/scim/v2/Users/{user_id}",
+        params={"excludedAttributes": "name,emails,active,groups"},
+        headers=scim_headers(),
+    )
+    assert excluded.status_code == 200, excluded.text
+    excluded_payload = excluded.json()
+    assert "name" not in excluded_payload
+    assert "emails" not in excluded_payload
+    assert "active" not in excluded_payload
+    assert "groups" not in excluded_payload
+    assert excluded_payload["userName"] == user_name
+    assert excluded_payload["displayName"] == "Jane Q. Doe"
+    assert excluded_payload["id"] == user_id
+
+    listed = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"', "attributes": "userName,emails.value"},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    list_payload = listed.json()
+    assert list_payload["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:ListResponse"]
+    assert list_payload["totalResults"] == 1
+    assert list_payload["itemsPerPage"] == 1
+    assert list_payload["startIndex"] == 1
+    resource = list_payload["Resources"][0]
+    assert set(resource) == {"schemas", "id", "meta", "userName", "emails"}
+    assert resource["emails"] == [{"value": user_name}, {"value": f"home-{user_name}"}]
+    assert resource["meta"]["resourceType"] == "User"
+
+
 async def test_meta_block_is_accurate_and_carries_no_version(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
