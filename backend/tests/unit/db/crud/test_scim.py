@@ -1221,6 +1221,15 @@ class TestScimExternalIdCrud:
         assert found is account
         assert account.scim_membership_scim_deleted is False
 
+    async def test_get_user_by_external_id_returns_none_when_absent(self, mock_session: AsyncMock) -> None:
+        result = MagicMock()
+        result.first.return_value = None
+        mock_session.execute = AsyncMock(return_value=result)
+        from farna.db.crud.scim import scim_get_user_by_external_id
+
+        found = await scim_get_user_by_external_id(mock_session, _ORG_ID, "missing-external-id")
+        assert found is None
+
     async def test_set_user_external_id_updates_and_flushes(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.scim import scim_set_user_external_id
 
