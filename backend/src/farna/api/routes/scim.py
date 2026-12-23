@@ -826,22 +826,16 @@ class _ScimProjection:
         return projected
 
     def _is_included(self, path: _ProjectionPath) -> bool:
-        if _is_core_projection_path(path):
-            return True
         if self.included is None:
             return True
         return any(_path_is_prefix(requested, path) or _path_is_prefix(path, requested) for requested in self.included)
 
     def _is_excluded(self, path: _ProjectionPath) -> bool:
-        if _is_core_projection_path(path):
-            return False
         if self.excluded is None:
             return False
         return any(_path_is_prefix(excluded_path, path) for excluded_path in self.excluded)
 
     def _is_directly_selected(self, path: _ProjectionPath) -> bool:
-        if _is_core_projection_path(path):
-            return True
         if self.included is None:
             return True
         return any(_path_is_prefix(requested, path) for requested in self.included)
@@ -849,10 +843,6 @@ class _ScimProjection:
 
 def _path_is_prefix(prefix: _ProjectionPath, path: _ProjectionPath) -> bool:
     return len(prefix) <= len(path) and path[: len(prefix)] == prefix
-
-
-def _is_core_projection_path(path: _ProjectionPath) -> bool:
-    return path[0] in _PROJECTION_CORE_ATTRIBUTES
 
 
 def _find_attribute(attributes: Sequence[ScimAttribute], name: str) -> ScimAttribute | None:
