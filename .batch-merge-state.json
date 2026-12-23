@@ -244,7 +244,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "validated",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -260,7 +260,10 @@
   ],
   "repair_commit": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
   "run_id": 51455169684,
-  "updated_at": "2026-12-23T22:39:05Z",
+  "updated_at": "2026-12-23T23:01:33Z",
+  "validated_at": "2026-12-23T23:01:33Z",
+  "validated_run_id": 51455169684,
+  "validation_conclusion": "success",
   "validation_pr_number": 4684,
   "version": 1
 }
