@@ -42,10 +42,11 @@ detection-only label, with a corresponding detection-only output record. Known c
 metadata) are refused: the operation fails closed with a named error naming
 only the offending path, masked when the path itself is credential-shaped, and
 never the credential value. Credential detection normalises encoded forms
-(JSON/YAML escaped slashes, markdown punctuation escapes and repeated unicode
-or backslash escapes) and refuses plain-letter values under plural sensitive
-keys (`passwords`, `tokens`, `secrets`, `api_keys`) unless they are
-placeholders, collections, null markers or prose. Compiled rule targets are
+(JSON/YAML escaped slashes, markdown punctuation escapes, repeated unicode or
+backslash escapes, percent-encoding and HTML entities) and refuses plain-letter
+values under plural sensitive keys, including comment-separated block values
+and flow-collection entries, unless they are placeholders, benign
+collections/identifiers, null/boolean markers or prose. Compiled rule targets are
 confined to `AGENTS.md`, `.farna-rules/` and `.farna-guidance/`, and a document
 id is validated before it can become a target path. Projecting rules leaves the out-of-process sandbox floor properties (baked policy
 bundle identity, version and digest, policy application decisions, workspace
@@ -71,4 +72,4 @@ isolation fields and egress policy) unchanged.
 ## QA History
 
 - 2026-12-22: Added the closed rules-projection capability port, the named Beta `python-workspace-rules` binding for the Python stack, synthetic reference conformance fixtures with replay and drift negative controls, the four named drift states, credential exclusion across rule source and compiled artefacts, detection-only reported projection output, sandbox floor property inspection and the version-manifest binding and capability proof.
-- 2026-12-23: Hardened credential exclusion to normalise escaped credential forms (escaped slashes, markdown punctuation escapes and repeated unicode/backslash escapes) in rule bodies, paths and error text, and to refuse plain-letter secret values under plural sensitive-key assignments in inline and block forms while keeping benign plural prose, collections and placeholders projectable.
+- 2026-12-23: Hardened credential exclusion to normalise escaped, percent-encoded and HTML-entity credential forms in rule bodies, paths and error text, and to refuse plain-letter secret values under plural sensitive-key assignments in inline, comment-separated block and flow-collection forms while keeping benign plural prose, collections, identifiers and placeholders projectable.

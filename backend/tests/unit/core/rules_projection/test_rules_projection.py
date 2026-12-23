@@ -549,7 +549,11 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         ("passwords:  # rotated on 2026-12-01\n  mysecretword", "mysecretword"),
         ("passwords:\n  # items\n  - mysecretword", "mysecretword"),
         ("passwords: [correcthorsebatterystaple]", "correcthorsebatterystaple"),
+        ("passwords: [mysecretword]", "mysecretword"),
         ("tokens: [123456789]", "123456789"),
+        ("tokens: [abcdEFGH]", "abcdEFGH"),
+        ("tokens: abc%20def", "abc%20def"),
+        ("tokens: mysecret&#32;word", "mysecret&#32;word"),
         ("passwords&#58; mysecretword", "mysecretword"),
         ("passwords%3A mysecretword", "mysecretword"),
     ],
@@ -569,7 +573,11 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         "passwords-inline-comment-block",
         "passwords-comment-list",
         "passwords-flow-long",
+        "passwords-flow-plain",
         "tokens-flow-digits",
+        "tokens-flow-mixed",
+        "tokens-encoded-space",
+        "tokens-html-encoded-space",
         "passwords-html-entity",
         "passwords-percent-encoded",
     ],
@@ -595,6 +603,15 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
         rule_id="plural-benign",
     )
     assert ".farna-rules/plural-benign.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(benign_source)).files]
+    comment_source = _rule_source_with_body("tokens:  # none configured\nnext: value\n", rule_id="plural-comment")
+    assert ".farna-rules/plural-comment.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(comment_source)).files]
+    dash_comment_source = _rule_source_with_body("tokens:  # none yet\n---\n", rule_id="plural-dash-comment")
+    assert ".farna-rules/plural-dash-comment.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(dash_comment_source)).files]
+    flow_identifiers_source = _rule_source_with_body(
+        "keys: [SENTRY_DSN]\nsecrets: [GITHUB_TOKEN, NPM_TOKEN]\nkeywords: [security-guides]\n",
+        rule_id="plural-flow-identifiers",
+    )
+    assert ".farna-rules/plural-flow-identifiers.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(flow_identifiers_source)).files]
     prose_source = _rule_source_with_body(
         "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\npasswords: <placeholder>\ntokens: $GITHUB_TOKEN\ntokens: \\$GITHUB_TOKEN\npasswords: \\<placeholder\\>\n",
         rule_id="plural-prose",

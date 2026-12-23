@@ -65,7 +65,10 @@ _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?:#[^\n]*\s*)*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
+    r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)"
+    r"[ \t]*[:=][ \t]*(?:#[^\n]*(?=\r?\n|$))?"
+    r"(?:(?:\r?\n(?:[ \t]*(?:\r?\n|#[^\n]*\r?\n))*[ \t]+))?"
+    r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s#]\S*)",
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer[ \t]+([^\s\"'}]+)")
 _TRAILING_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?im)\bBearer(?=[ \t]*$)")
@@ -81,6 +84,11 @@ _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacte
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
 _PLURAL_SENSITIVE_KEY_SUFFIXES: Final[tuple[str, ...]] = ("_keys", "_credentials", "_secrets", "_tokens", "_passwords")
 _NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~", "true", "false"})
+_FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
+    re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"),
+    re.compile(r"^[a-z][a-z0-9]*(?:[-_][a-z0-9]+)+$"),
+)
+_SHORT_PLAIN_LIST_WORD_LIMIT: Final[int] = 8
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
         "key",
@@ -446,12 +454,39 @@ def _looks_like_assignment_secret(value: str) -> bool:
     return len(stripped) >= 16
 
 
+def _flow_list_element_is_secret(element: str) -> bool:
+    raw = element.strip().strip("\"'`")
+    if not raw or _is_placeholder_assignment_value(raw) or raw.lower() in _NON_SECRET_PLURAL_SCALARS:
+        return False
+    if mask_secret_values_in_text(raw) != raw:
+        return True
+    if any(pattern.fullmatch(raw) for pattern in _FLOW_LIST_IDENTIFIER_PATTERNS):
+        return False
+    if any(character.isdigit() for character in raw):
+        return True
+    if any(character in "_-./+=" for character in raw):
+        return True
+    return len(raw) >= _SHORT_PLAIN_LIST_WORD_LIMIT
+
+
+def _flow_list_is_secret(text: str, match: re.Match[str]) -> bool:
+    start = match.start("value")
+    line_end = text.find("\n", start)
+    segment_end = len(text) if line_end == -1 else line_end
+    close = text.find("]", start, segment_end)
+    segment = text[start : close + 1] if close != -1 else text[start:segment_end]
+    inner = segment.strip().removeprefix("[").removesuffix("]")
+    return any(_flow_list_element_is_secret(element) for element in inner.split(","))
+
+
 def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: bool) -> bool:
     value = match.group("value")
     raw = value.strip()
+    if raw.startswith("["):
+        return _flow_list_is_secret(text, match)
     if _looks_like_assignment_secret(value):
         return True
-    if not strict or raw.startswith(("[", "{")):
+    if not strict or raw.startswith("{"):
         return False
     quoted = len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'"
     stripped = raw.strip("\"'").strip(".,;:!?").strip("\"'")
@@ -468,7 +503,7 @@ def _has_sensitive_assignment(text: str) -> bool:
     for key, match in _iter_sensitive_assignments(text):
         normalized_key = _normalize_assignment_key(key)
         value = match.group("value")
-        if _is_placeholder_assignment_value(value):
+        if _is_placeholder_assignment_value(value) or _is_placeholder_assignment_value(_normalise_escaped_text(value)):
             continue
         if _is_plural_sensitive_key(normalized_key):
             if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
@@ -479,10 +514,14 @@ def _has_sensitive_assignment(text: str) -> bool:
 
 
 def _has_credential(text: str) -> bool:
-    candidate = _normalise_escaped_text(text)
-    scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", candidate)
-    scrubbed = _strip_benign_bearer_prose(scrubbed)
-    return mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(candidate)
+    normalised = _normalise_escaped_text(text)
+    candidates = (text, normalised) if normalised != text else (text,)
+    for candidate in candidates:
+        scrubbed = _PLACEHOLDER_CONNECTION_PATTERN.sub("placeholder-connection", candidate)
+        scrubbed = _strip_benign_bearer_prose(scrubbed)
+        if mask_secret_values_in_text(scrubbed) != scrubbed or _has_sensitive_assignment(candidate):
+            return True
+    return False
 
 
 def _credential_in_value(value: Any) -> bool:
