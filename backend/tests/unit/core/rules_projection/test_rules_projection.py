@@ -635,6 +635,10 @@ def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     assert ".farna-rules/plural-comment.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(comment_source)).files]
     dash_comment_source = _rule_source_with_body("tokens:  # none yet\n---\n", rule_id="plural-dash-comment")
     assert ".farna-rules/plural-dash-comment.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(dash_comment_source)).files]
+    keywords_frontmatter = {
+        ".farna/resources/rules/keywordsfront.md": "---\nkind: rule\nid: keywordsfront\ndisplayName: Keywordsfront\nkeywords: security\n---\n\nSafe body.\n",
+    }
+    assert "keywordsfront" in {document.document_id for document in adapter.compile_rules(keywords_frontmatter).documents}
     flow_identifiers_source = _rule_source_with_body(
         "keys: [SENTRY_DSN, <placeholder>]\nsecrets: [GITHUB_TOKEN, NPM_TOKEN]\nkeywords: [security-guides]\n",
         rule_id="plural-flow-identifiers",
@@ -695,6 +699,14 @@ def test_compound_sensitive_assignment_path_is_masked_in_error() -> None:
         "myPasswords: mysecretword",
         "APIKeys: mysecretword",
         "apikeys: mysecretword",
+        "accesstokens: mysecretword",
+        "authtokens: mysecretword",
+        "clientsecrets: mysecretword",
+        "mypasswords: mysecretword",
+        "somekeys: mysecretword",
+        "privatekeys: mysecretword",
+        "dbpasswords: mysecretword",
+        "tokenvalues: mysecretword",
     ],
     ids=[
         "access-tokens",
@@ -705,6 +717,14 @@ def test_compound_sensitive_assignment_path_is_masked_in_error() -> None:
         "my-passwords",
         "upper-api-keys",
         "concatenated-apikeys",
+        "concatenated-access-tokens",
+        "concatenated-auth-tokens",
+        "concatenated-client-secrets",
+        "concatenated-my-passwords",
+        "concatenated-some-keys",
+        "concatenated-private-keys",
+        "concatenated-db-passwords",
+        "concatenated-token-values",
     ],
 )
 def test_camel_case_and_concatenated_plural_sensitive_keys_are_refused(assignment: str) -> None:
