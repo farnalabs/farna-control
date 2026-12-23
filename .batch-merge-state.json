@@ -338,8 +338,26 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_retries": {
+    "51310155201::job:Validation: backend unit (shard 1/6)": {
+      "agent_returncode": 1,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 10:53:41 GMT\",\"fly-request-id\":\"01MAH8J39SS06NSH5WTYG98810-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"75e08929-000b-4088-9471-d6fa2203bf32\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/0744e441-2d28-42e5-8a4d-386db2021989/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "last_failure_at": "2026-12-23T10:53:41Z",
+      "last_reason": "repair_failed_agent_exit",
+      "run_id": 51310155201,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 51310155201,
-  "updated_at": "2026-12-23T10:50:24Z",
+  "updated_at": "2026-12-23T10:53:41Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4662,
   "version": 1
