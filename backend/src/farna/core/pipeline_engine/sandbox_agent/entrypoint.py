@@ -1541,6 +1541,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 _route_provider=_route_provider,
                 _route_image_ref=_route_image_ref,
                 _resolved_provider=_resolved_provider,
+                _pending_workspace_selection=_pending_workspace_selection,
             ),
         )
         _exec_outcome = await _sandbox_apply_policy_and_exec(
