@@ -1852,6 +1852,8 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
     async def _fake_write(_provider, _ref, path, content):
         written[path] = content
 
+    from farna.policy_bundle_pin import control_plane_policy_bundle_pin
+
     monkeypatch.setattr(runner_dispatch, "_write_file_via_exec", _fake_write)
     provider = _FakeProvider()
     raw_input = {"blob": "x" * 20_000}
@@ -1868,6 +1870,7 @@ async def test_provision_workspace_truncates_oversized_llm_input(patch_node_runn
         input_json=json.dumps(raw_input),
         raw_input=raw_input,
         rendered_prompt="prompt",
+        policy_bundle_pin=control_plane_policy_bundle_pin(),
     )
 
     result = await runner_dispatch._provision_workspace(lambda: _session_cm(), request)

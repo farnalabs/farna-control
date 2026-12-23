@@ -1423,13 +1423,12 @@ async def _provision_workspace(
         reject_policy_bundle_modification,
     )
 
-    if request.policy_bundle_pin is not None:
-        await install_read_only_policy_bundle(
-            provider,
-            provider_ref,
-            pin=request.policy_bundle_pin,
-            bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
-        )
+    await install_read_only_policy_bundle(
+        provider,
+        provider_ref,
+        pin=request.policy_bundle_pin,
+        bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+    )
 
     for raw_path, raw_content in request.context_files.items():
         write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path

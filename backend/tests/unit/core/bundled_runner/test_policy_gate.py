@@ -277,6 +277,21 @@ async def test_policy_gate_rejects_malformed_decision_slot_pin() -> None:
     assert exc_info.value.reason == "snapshot_policy_bundle_invalid"
 
 
+async def test_policy_gate_rejects_invalid_run_id() -> None:
+    with pytest.raises(PolicyEnforcementError) as exc_info:
+        await enforce_runner_dispatch_policy(session_factory=object(), org_id=uuid.uuid4(), run_id="not-a-uuid")
+    assert exc_info.value.reason == "invalid_run_id"
+
+
+def test_policy_pin_helper_allows_absent_decision_slot() -> None:
+    from farna.core.bundled_runner.policy_gate import _policy_bundle_pin_from_snapshot
+
+    enforcement_only = tuple(snapshot for snapshot in build_slot_snapshots() if snapshot.slot in {"policy_enforcement", "policy_decision"})
+    enforcement_only = tuple(snapshot for snapshot in enforcement_only if snapshot.slot == "policy_enforcement")
+    pin = _policy_bundle_pin_from_snapshot(enforcement_only, action=CONTROL_PLANE_DISPATCH_ACTION)
+    assert pin.bundle_id == CONTROL_PLANE_POLICY_BUNDLE_ID
+
+
 async def test_policy_gate_rejects_pin_identity_disagreeing_with_baked_bundle() -> None:
     org_id = uuid.uuid4()
     run_id = str(uuid.uuid4())
