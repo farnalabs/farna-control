@@ -1628,7 +1628,9 @@ export default {
       "draft": "Draft",
       "default_harness": "Default harness",
       "used_by_unknown": "Not reported",
-      "read_only": "You have read-only access to agents."
+      "read_only": "You have read-only access to agents.",
+      "load_more": "Load more agents",
+      "loading_more": "Loading more agents..."
     },
     "AgentSnippetsView": {
       "placeholder_title": "Snippets",
@@ -1673,6 +1675,8 @@ export default {
       "publish_read_only": "Publishing requires the agent.publish permission.",
       "published": "Published",
       "published_notice": "Published version {version}. Digest: {digest}",
+      "load_more": "Load more versions",
+      "loading_more": "Loading more versions...",
       "status": {
         "draft": "Draft",
         "published": "Published",

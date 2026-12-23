@@ -559,7 +559,6 @@ const publishing = ref(false)
 const submitError = ref<string | null>(null)
 const publishedNotice = ref<string | null>(null)
 
-/** The agent id once a create has succeeded, so a retry updates instead of duplicating. */
 const createdId = ref<string | null>(null)
 const draftVersionId = ref<string | null>(null)
 const parentVersionId = ref('')
@@ -622,6 +621,25 @@ function splitCommands(raw: string): string[] | null {
     .map((line) => line.trim())
     .filter((line) => line.length > 0)
   return lines.length > 0 ? lines : null
+}
+
+function resetForm(): void {
+  form.name = ''
+  form.description = ''
+  form.slug = ''
+  form.kind = 'harness'
+  form.harness = 'opencodev1'
+  form.model_class = ''
+  form.prompt_template = ''
+  form.model_backend_id = undefined
+  form.input_schema_id = undefined
+  form.output_schema_id = undefined
+  form.template_id = ''
+  form.required_environment_capabilities = ''
+  form.agent_commands = ''
+  form.is_executable = true
+  originalSchemas.input_schema_id = null
+  originalSchemas.output_schema_id = null
 }
 
 function slugify(value: string): string {
@@ -697,8 +715,19 @@ function applySourceExample(): void {
   form.name = example.name
   form.description = example.description ?? ''
   form.slug = slugify(example.slug || example.name)
-  form.kind = content.kind === 'harness' ? 'harness' : 'inline_llm'
-  form.prompt_template = typeof content.prompt_template === 'string' ? content.prompt_template : ''
+  form.kind = 'inline_llm'
+  form.harness = 'opencodev1'
+  form.model_class = ''
+  form.prompt_template = ''
+  form.model_backend_id = undefined
+  form.input_schema_id = undefined
+  form.output_schema_id = undefined
+  form.template_id = ''
+  form.required_environment_capabilities = ''
+  form.agent_commands = ''
+  form.is_executable = true
+  if (content.kind === 'harness') form.kind = 'harness'
+  if (typeof content.prompt_template === 'string') form.prompt_template = content.prompt_template
   if (typeof content.harness === 'string') form.harness = content.harness
   if (typeof content.model_class === 'string') form.model_class = content.model_class
   if (Array.isArray(content.required_environment_capabilities)) {
@@ -706,6 +735,8 @@ function applySourceExample(): void {
       .filter((item): item is string => typeof item === 'string')
       .join(', ')
   }
+  originalSchemas.input_schema_id = null
+  originalSchemas.output_schema_id = null
   parentVersionId.value = ''
   basedOnParentNo.value = null
   startFromLibraryId.value = example.id
@@ -763,7 +794,15 @@ async function loadSourceExamples(): Promise<void> {
 }
 
 watch(startMode, (mode) => {
+  selectedAgentId.value = ''
+  selectedAgentVersionId.value = ''
+  selectedExampleId.value = ''
+  sourceVersions.value = []
   sourceError.value = null
+  startFromLibraryId.value = null
+  parentVersionId.value = ''
+  basedOnParentNo.value = null
+  resetForm()
   if (mode === 'existing') void loadSourceAgents()
   if (mode === 'seeded') void loadSourceExamples()
 })

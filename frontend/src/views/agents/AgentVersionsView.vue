@@ -49,6 +49,23 @@
         <pre v-if="version.prompt_template" class="mt-3 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(version.prompt_template) }}</pre>
       </article>
     </div>
+    <div v-if="hasMore && !loading" class="mt-4 flex justify-center">
+      <Button
+        variant="secondary"
+        data-testid="agent-versions-load-more"
+        :loading="loadingMore"
+        @click="loadMore"
+      >
+        {{ loadingMore ? $t('views.AgentVersionsView.loading_more') : $t('views.AgentVersionsView.load_more') }}
+      </Button>
+    </div>
+    <ErrorAlert
+      v-if="loadMoreError"
+      :message="loadMoreError"
+      :on-retry="loadMore"
+      data-testid="agent-versions-load-more-error"
+      class="mt-4"
+    />
     <Notice v-if="notice" variant="success" live="polite" data-testid="agent-versions-notice" class="mt-4">{{ notice }}</Notice>
     <ErrorAlert v-if="actionError" :message="actionError" :retryable="false" data-testid="agent-versions-action-error" class="mt-4" />
   </div>
@@ -61,6 +78,7 @@ import type { components } from '../../lib/api/client'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { usePlanStore } from '../../stores/planStore'
+import { useAgentDisplay } from '../../composables/useAgentDisplay'
 import BackLink from '../../components/BackLink.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
@@ -72,21 +90,23 @@ import Button from '../../components/ui/Button.vue'
 type Version = components['schemas']['AgentVersionResponse']
 const route = useRoute()
 const { t, te } = useI18n()
+const { safePreview } = useAgentDisplay()
 const planStore = usePlanStore()
 void planStore.fetchPermissions()
 
 const versions = ref<Version[]>([])
 const loading = ref(true)
+const loadingMore = ref(false)
 const error = ref<string | null>(null)
+const loadMoreError = ref<string | null>(null)
+const nextCursor = ref<string | null>(null)
+const hasMore = ref(false)
 const publishing = ref<string | null>(null)
 const actionError = ref<string | null>(null)
 const notice = ref<string | null>(null)
 const permissionsReady = computed(() => planStore.permissionsSource !== 'none')
 const canPublish = computed(() => planStore.userPermissions.includes('agent.publish'))
 
-function safePreview(value: string): string {
-  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '\uFFFD')
-}
 function label(group: 'status' | 'source', value: string): string {
   const key = `views.AgentVersionsView.${group}.${value}`
   return te(key) ? t(key) : value
@@ -94,15 +114,38 @@ function label(group: 'status' | 'source', value: string): string {
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
+  loadMoreError.value = null
+  nextCursor.value = null
+  hasMore.value = false
   try {
     const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
       params: { path: { agent_id: String(route.params.id) }, query: { limit: 100 } },
     })
     if (response.error) throw new Error(formatApiError(response.error))
     versions.value = response.data?.items ?? []
+    nextCursor.value = response.data?.next_cursor ?? null
+    hasMore.value = Boolean(response.data?.has_more)
   } catch (err) {
     error.value = formatApiError(err)
   } finally { loading.value = false }
+}
+async function loadMore(): Promise<void> {
+  if (loadingMore.value || !hasMore.value || !nextCursor.value) return
+  loadingMore.value = true
+  loadMoreError.value = null
+  try {
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
+      params: { path: { agent_id: String(route.params.id) }, query: { limit: 100, cursor: nextCursor.value } },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    versions.value = [...versions.value, ...(response.data?.items ?? [])]
+    nextCursor.value = response.data?.next_cursor ?? null
+    hasMore.value = Boolean(response.data?.has_more)
+  } catch (err) {
+    loadMoreError.value = formatApiError(err)
+  } finally {
+    loadingMore.value = false
+  }
 }
 async function publish(version: Version): Promise<void> {
   publishing.value = version.id

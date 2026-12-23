@@ -225,7 +225,6 @@ class AgentResponse(BaseModel):
     )
     @classmethod
     def _coerce_int_version_metadata(cls, value: Any) -> int | None:
-        """Read integer business metadata defensively; stand-ins degrade to None."""
         if isinstance(value, bool) or not isinstance(value, int):
             return None
         return value
@@ -238,7 +237,6 @@ class AgentResponse(BaseModel):
     )
     @classmethod
     def _coerce_str_version_metadata(cls, value: Any) -> str | None:
-        """Read string business metadata defensively; stand-ins degrade to None."""
         return value if isinstance(value, str) else None
 
     @field_validator("connector_type_refs", mode="before")
@@ -470,12 +468,7 @@ def _validate_agent_git_content(
 
 
 async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> dict[uuid.UUID, int]:
-    """Count how many live pipelines in the org reference each agent.
-
-    One query per request (no per-agent N+1). A pipeline counts once for an
-    agent even when several of its nodes bind the same agent.
-    """
-    rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id))).scalars().all()
+    rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id, Pipeline.archived_at.is_(None)))).scalars().all()
     counts: dict[uuid.UUID, int] = {}
     for graph in rows:
         referenced: set[uuid.UUID] = set()
@@ -496,7 +489,6 @@ async def _agent_version_metadata(
     *,
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, dict[str, Any]]:
-    """Return business-facing current-version metadata per agent (no extra IDs)."""
     usage = await _agent_usage_counts(session, org_id=org_id)
     version_ids = {agent.current_version_id for agent in agents if agent.current_version_id is not None}
     versions_by_id: dict[uuid.UUID, AgentVersion] = {}

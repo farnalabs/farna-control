@@ -74,6 +74,22 @@
           </tbody>
         </table>
       </div>
+      <div v-if="hasMore && !loading" class="flex justify-center">
+        <Button
+          variant="secondary"
+          data-testid="agents-list-load-more"
+          :loading="loadingMore"
+          @click="loadMore"
+        >
+          {{ loadingMore ? $t('views.AgentsListView.loading_more') : $t('views.AgentsListView.load_more') }}
+        </Button>
+      </div>
+      <ErrorAlert
+        v-if="loadMoreError"
+        :message="loadMoreError"
+        :on-retry="loadMore"
+        data-testid="agents-list-load-more-error"
+      />
     </div>
   </div>
 </template>
@@ -94,17 +110,23 @@ import Button from '../../components/ui/Button.vue'
 import Input from '../../components/ui/Input.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
 import { usePlanStore } from '../../stores/planStore'
+import { useAgentDisplay } from '../../composables/useAgentDisplay'
 
 type Agent = components['schemas']['AgentResponse']
 const router = useRouter()
 const { t } = useI18n()
+const { kindLabel } = useAgentDisplay()
 const planStore = usePlanStore()
 void planStore.fetchPermissions()
 const agents = ref<Agent[]>([])
 const search = ref('')
 const kind = ref('all')
 const loading = ref(true)
+const loadingMore = ref(false)
 const error = ref<string | null>(null)
+const loadMoreError = ref<string | null>(null)
+const page = ref(1)
+const total = ref(0)
 const permissionsReady = computed(() => planStore.permissionsSource !== 'none')
 const canCreate = computed(() => planStore.userPermissions.includes('agent.create'))
 const kindOptions = computed(() => [
@@ -112,6 +134,7 @@ const kindOptions = computed(() => [
   { value: 'harness', label: t('views.AgentsListView.harness_kind') },
   { value: 'inline_llm', label: t('views.AgentsListView.inline_llm') },
 ])
+const hasMore = computed(() => agents.value.length < total.value)
 const hasFilters = computed(() => search.value.trim().length > 0 || kind.value !== 'all')
 const filteredAgents = computed(() => agents.value.filter((agent) => {
   const query = search.value.trim().toLowerCase()
@@ -122,23 +145,41 @@ const filteredAgents = computed(() => agents.value.filter((agent) => {
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
+  loadMoreError.value = null
+  page.value = 1
   try {
     const response = await api.GET('/api/v1/agents', { params: { query: { page: 1, page_size: 100 } } })
     if (response.error) throw new Error(formatApiError(response.error))
-    agents.value = response.data?.items ?? []
+    const items = response.data?.items ?? []
+    agents.value = items
+    total.value = response.data?.total ?? items.length
   } catch (err) {
     error.value = formatApiError(err)
   } finally { loading.value = false }
+}
+async function loadMore(): Promise<void> {
+  if (loadingMore.value || !hasMore.value) return
+  loadingMore.value = true
+  loadMoreError.value = null
+  try {
+    const nextPage = page.value + 1
+    const response = await api.GET('/api/v1/agents', { params: { query: { page: nextPage, page_size: 100 } } })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const items = response.data?.items ?? []
+    agents.value = [...agents.value, ...items]
+    page.value = nextPage
+    total.value = response.data?.total ?? agents.value.length
+  } catch (err) {
+    loadMoreError.value = formatApiError(err)
+  } finally {
+    loadingMore.value = false
+  }
 }
 function clearFilters(): void { search.value = ''; kind.value = 'all' }
 function newAgent(startFrom: 'blank' | 'existing'): void {
   void router.push({ name: 'agent-create', query: { start_from: startFrom } })
 }
 function openAgent(id: string): void { void router.push({ name: 'agent-detail', params: { id } }) }
-function kindLabel(value: string | null | undefined): string {
-  if (value === 'harness') return t('views.AgentsListView.harness_kind')
-  return t('views.AgentsListView.inline_llm')
-}
 function version(agent: Agent): string {
   return agent.current_version_no != null
     ? t('views.AgentsListView.version_number', { version: agent.current_version_no })

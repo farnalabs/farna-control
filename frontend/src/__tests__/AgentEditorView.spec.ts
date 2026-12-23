@@ -910,7 +910,6 @@ describe('AgentEditorView', () => {
     expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('Draft prompt')
     expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('Harness Agent')
     expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('v2')
-    // Select an exact older published version as the base of the next save.
     await wrapper.find('[data-testid="agent-editor-parent-version"]').setValue('ver-1')
     await nextTick()
     expect(wrapper.find('[data-testid="agent-editor-based-on"]').text()).toContain('v1')
@@ -1572,4 +1571,100 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
+  it('clears source selections and copied fields on mode change and resets the form on blank', async () => {
+    route.query = { start_from: 'existing' }
+    apiPOST.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/{agent_id}/versions') return Promise.resolve({ data: { id: 'draft-cleared' }, error: undefined })
+      return Promise.resolve({ data: { id: 'agent-cleared' }, error: undefined })
+    })
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create', 'agent.update', 'agent.publish'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [{ id: 'schema-1', name: 'Input' }] }, error: undefined })
+      if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [{ id: 'agent-9', name: 'Source', description: 'Desc', kind: 'harness', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] }, error: undefined })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({ data: { items: [{ id: 'ver-7', version_no: 7, status: 'published', kind: 'harness', harness: 'claudecode', model_class: 'reviewer', prompt_template: 'Version prompt', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', required_environment_capabilities: ['docker'], agent_commands: ['cmd'] }] }, error: undefined })
+      }
+      if (url === '/api/v1/libraries') {
+        return Promise.resolve({ data: { items: [{ id: 'lib-1', name: 'Seeded Agent', slug: 'seeded-agent', description: 'Seeded desc', content_json: { kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Seeded prompt', required_environment_capabilities: ['docker'] } }] }, error: undefined })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await wrapper.find('[data-testid="agent-editor-start-agent"]').setValue('agent-9')
+    await vi.waitFor(() => expect(wrapper.findAll('[data-testid="agent-editor-start-version"] option').length).toBe(2))
+    await wrapper.find('[data-testid="agent-editor-start-version"]').setValue('ver-7')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe('Source copy')
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="agent-editor-start-mode"]').setValue('seeded')
+    await vi.waitFor(() => expect(wrapper.findAll('[data-testid="agent-editor-start-example"] option').length).toBe(2))
+    expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('')
+    expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
+
+    await wrapper.find('[data-testid="agent-editor-start-example"]').setValue('lib-1')
+    await nextTick()
+    const selects = wrapper.findAllComponents(AppSelect)
+    await selects[0].vm.$emit('update:modelValue', 'mb-1')
+    await selects[1].vm.$emit('update:modelValue', 'schema-1')
+    await selects[2].vm.$emit('update:modelValue', 'schema-1')
+    await nextTick()
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(2))
+    expect(apiPOST.mock.calls[0][1].body.library_id).toBe('lib-1')
+    expect(apiPOST.mock.calls[1][1].body.parent_version_id).toBeUndefined()
+    expect(apiPOST.mock.calls[1][1].body.harness).toBe('opencodev1')
+
+    await wrapper.find('[data-testid="agent-editor-start-mode"]').setValue('existing')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-start-agent"]').element as HTMLSelectElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe('')
+    await wrapper.find('[data-testid="agent-editor-start-mode"]').setValue('blank')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-name"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-slug"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-model-class"]').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('resets config defaults before applying a sparse seeded example', async () => {
+    route.query = { start_from: 'seeded' }
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
+      if (url === '/api/v1/libraries') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'lib-full', name: 'Full Seed', slug: 'full-seed', description: 'Full', content_json: { kind: 'harness', harness: 'claudecode', model_class: 'reviewer', prompt_template: 'Full prompt', required_environment_capabilities: ['docker'], agent_commands: ['cmd'] } },
+              { id: 'lib-sparse', name: 'Sparse Seed', slug: 'sparse-seed', description: 'Sparse', content_json: { kind: 'harness', prompt_template: 'Sparse prompt' } },
+            ],
+          },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-example"]').exists()).toBe(true))
+    await wrapper.find('[data-testid="agent-editor-start-example"]').setValue('lib-full')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-harness"]').element as HTMLSelectElement).value).toBe('claudecode')
+    expect((wrapper.find('[data-testid="agent-editor-model-class"]').element as HTMLInputElement).value).toBe('reviewer')
+    expect((wrapper.find('[data-testid="agent-editor-capabilities"]').element as HTMLInputElement).value).toBe('docker')
+    await wrapper.find('[data-testid="agent-editor-start-example"]').setValue('lib-sparse')
+    await nextTick()
+    expect((wrapper.find('[data-testid="agent-editor-kind"]').element as HTMLSelectElement).value).toBe('harness')
+    expect((wrapper.find('[data-testid="agent-editor-harness"]').element as HTMLSelectElement).value).toBe('opencodev1')
+    expect((wrapper.find('[data-testid="agent-editor-model-class"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-capabilities"]').element as HTMLInputElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-commands"]').element as HTMLTextAreaElement).value).toBe('')
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('Sparse prompt')
+    wrapper.unmount()
+  })
 })

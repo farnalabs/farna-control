@@ -173,7 +173,7 @@ describe('agent management views', () => {
     wrapper.unmount()
   })
 
-  it('publishes a draft version, announces the digest and reloads the history', async () => {
+  it('publishes a draft version and announces the digest', async () => {
     const wrapper = mountWithPinia(AgentVersionsView)
     await flushPromises()
     expect(wrapper.text()).toContain('Draft')
@@ -490,4 +490,112 @@ describe('agent management views', () => {
     nullVersion.unmount()
   })
 
+  it('loads further agent pages, keeps load more reachable when filtered empty, and recovers from a page error', async () => {
+    let pageTwoFails = true
+    let pageTwoGate: (() => void) | null = null
+    apiGET.mockImplementation((url: string, init?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url === '/api/v1/agents') {
+        const requestedPage = init?.params?.query?.page ?? 1
+        if (requestedPage === 2) {
+          if (pageTwoFails) return Promise.resolve({ data: undefined, error: { detail: 'page two down' } })
+          if (pageTwoGate) {
+            return new Promise((resolve) => {
+              pageTwoGate = () => resolve({ data: { items: [{ id: 'agent-2', name: 'Second bot', description: 'Inline', kind: 'inline_llm' }], total: 2, page: 2, page_size: 100 } })
+            })
+          }
+          return Promise.resolve({ data: { items: [{ id: 'agent-2', name: 'Second bot', description: 'Inline', kind: 'inline_llm' }], total: 2, page: 2, page_size: 100 } })
+        }
+        return Promise.resolve({ data: { items: [agents[0]], total: 2, page: 1, page_size: 100 } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    await wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'inline_llm')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agents-list-load-more"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agents-list-load-more"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-load-more-error"]').text()).toContain('page two down')
+    pageTwoFails = false
+    await wrapper.find('[data-testid="agents-list-load-more-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-row-agent-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agents-list-load-more"]').exists()).toBe(false)
+    const vm = wrapper.vm as unknown as { loadMore: () => Promise<void> }
+    await vm.loadMore()
+
+    apiGET.mockImplementation((url: string, init?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url === '/api/v1/agents') {
+        const requestedPage = init?.params?.query?.page ?? 1
+        if (requestedPage === 2) {
+          return new Promise((resolve) => {
+            pageTwoGate = () => resolve({ data: { items: [{ id: 'agent-2', name: 'Second bot', description: 'Inline', kind: 'inline_llm' }], total: 2, page: 2, page_size: 100 } })
+          })
+        }
+        return Promise.resolve({ data: { items: [agents[0]], total: 2, page: 1, page_size: 100 } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const concurrent = mountWithPinia(AgentsListView)
+    await flushPromises()
+    await concurrent.find('[data-testid="agents-list-load-more"]').trigger('click')
+    await vmLoadMore(concurrent)
+    expect(pageTwoGate).not.toBeNull()
+    pageTwoGate!()
+    await flushPromises()
+    concurrent.unmount()
+    wrapper.unmount()
+  })
+
+  it('loads further version pages and recovers from a page error', async () => {
+    let pageTwoFails = true
+    apiGET.mockImplementation((url: string, init?: { params?: { query?: { cursor?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url.includes('/versions')) {
+        if (init?.params?.query?.cursor === 'cursor-1') {
+          if (pageTwoFails) return Promise.resolve({ data: undefined, error: { detail: 'versions page down' } })
+          return Promise.resolve({
+            data: {
+              items: [{ id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'sha256:v2', parent_version_no: 1, prompt_template: 'Second version' }],
+              total: 2,
+              next_cursor: null,
+              has_more: false,
+            },
+          })
+        }
+        return Promise.resolve({
+          data: {
+            items: [{ id: 'version-1', version_no: 1, status: 'draft', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'sha256:v1', parent_version_no: null, prompt_template: 'First version' }],
+            total: 2,
+            next_cursor: 'cursor-1',
+            has_more: true,
+          },
+        })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-load-more"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agent-versions-load-more"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-load-more-error"]').text()).toContain('versions page down')
+    pageTwoFails = false
+    await wrapper.find('[data-testid="agent-versions-load-more-error"] [data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-version-2"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-versions-load-more"]').exists()).toBe(false)
+    const vm = wrapper.vm as unknown as { loadMore: () => Promise<void> }
+    await vm.loadMore()
+    wrapper.unmount()
+  })
 })
+
+async function vmLoadMore(wrapper: ReturnType<typeof mountWithPinia>) {
+  const vm = wrapper.vm as unknown as { loadMore: () => Promise<void> }
+  await vm.loadMore()
+}

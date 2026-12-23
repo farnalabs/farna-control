@@ -1106,7 +1106,6 @@ def test_apply_optimized_prompt_with_unpinned_git_prompt_is_rejected(client: Tes
 
 
 def test_agent_response_coerces_version_metadata_types() -> None:
-    """Business metadata accepts only int/str values; stand-ins degrade to None."""
     from farna.api.routes.agents import AgentResponse
 
     agent = _make_agent()

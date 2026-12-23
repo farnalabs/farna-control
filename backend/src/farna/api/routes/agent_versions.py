@@ -225,7 +225,6 @@ async def _parent_version_numbers(
     *,
     org_id: uuid.UUID,
 ) -> dict[uuid.UUID, int]:
-    """Resolve each version's parent_version_id to its business-facing version_no."""
     parent_ids = {version.parent_version_id for version in versions if version.parent_version_id is not None}
     if not parent_ids:
         return {}

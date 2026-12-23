@@ -72,6 +72,7 @@ import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import PageHeader from '../../components/shared/PageHeader.vue'
 import Button from '../../components/ui/Button.vue'
 import { usePlanStore } from '../../stores/planStore'
+import { useAgentDisplay } from '../../composables/useAgentDisplay'
 
 type Agent = components['schemas']['AgentResponse']
 type AgentVersion = components['schemas']['AgentVersionResponse']
@@ -79,6 +80,7 @@ type AgentVersion = components['schemas']['AgentVersionResponse']
 const route = useRoute()
 const router = useRouter()
 const { t, te } = useI18n()
+const { kindLabel, safePreview } = useAgentDisplay()
 const planStore = usePlanStore()
 void planStore.fetchPermissions()
 
@@ -100,12 +102,6 @@ const usedByLabel = computed(() => {
   return count != null ? t('views.AgentDetailView.used_by_count', { count }) : t('common.not_available')
 })
 
-function safePreview(value: string): string {
-  return value.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '\uFFFD')
-}
-function kindLabel(value: string | null | undefined): string {
-  return value === 'harness' ? t('views.AgentsListView.harness_kind') : t('views.AgentsListView.inline_llm')
-}
 function statusLabel(status: string): string {
   const key = `views.AgentVersionsView.status.${status}`
   return te(key) ? t(key) : status
