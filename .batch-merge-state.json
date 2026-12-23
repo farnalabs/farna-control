@@ -10,14 +10,14 @@
   "conflict_retries": {
     "1798038027-87935e9e::4583": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1798038027-87935e9e",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "rjmjE\",\"sessionID\":\"ses_d5c686560ffeoZcIRgHnHsuWbt\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798041004201,\"sessionID\":\"ses_d5c686560ffeoZcIRgHnHsuWbt\",\"part\":{\"id\":\"prt_2a3986826001fXFTQfXR6zk0Gy\",\"messageID\":\"msg_2a3985c19001orEL3Yv1VrjmjE\",\"sessionID\":\"ses_d5c686560ffeoZcIRgHnHsuWbt\",\"type\":\"text\",\"text\":\"Resolved the conflict in `backend/src/farna/core/housekeeping.py` by combining both intents: referencing `collect_environment_profile_references` for pipeline graphs, composite templates, and snapshots while preserving the seeded runner profile exemption (`runner_docker` plus seeded `Kubernetes Runner`).\\n\\nQuick gates passed: `git diff --check`, `python3 -m py_compile`, and `ruff check` / `ruff format --check`. No conflict markers remain.\",\"time\":{\"start\":1798041004070,\"end\":1798041004143}}}\n{\"type\":\"step_finish\",\"timestamp\":1798041004201,\"sessionID\":\"ses_d5c686560ffeoZcIRgHnHsuWbt\",\"part\":{\"id\":\"prt_2a3986873001Ap2RYVg0m57J5a\",\"reason\":\"stop\",\"messageID\":\"msg_2a3985c19001orEL3Yv1VrjmjE\",\"sessionID\":\"ses_d5c686560ffeoZcIRgHnHsuWbt\",\"type\":\"step-finish\",\"tokens\":{\"total\":34874,\"input\":682,\"output\":99,\"reasoning\":45,\"cache\":{\"write\":0,\"read\":34048}},\"cost\":0.000290844}}\n"
+        "agent_stdout": "D\":\"ses_d5c63c7b6ffeYYI8eo4fO46Aya\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798041299853,\"sessionID\":\"ses_d5c63c7b6ffeYYI8eo4fO46Aya\",\"part\":{\"id\":\"prt_2a39ce8d1001AtCbLXjiBk6emM\",\"messageID\":\"msg_2a39cdf990012q6ppQ42PPBTiS\",\"sessionID\":\"ses_d5c63c7b6ffeYYI8eo4fO46Aya\",\"type\":\"text\",\"text\":\"Resolved the conflict in `backend/src/farna/core/housekeeping.py` by combining both intents: using `collect_environment_profile_references` for pipeline graphs, composite templates, and snapshots while preserving the seeded runner exemption (`runner_docker` and the seeded `Kubernetes Runner`).\\n\\nQuick gates passed: `git diff --check`, `python3 -m py_compile`, `python3.12 -m py_compile`, and `ruff check` / `ruff format --check`. No conflict markers remain.\",\"time\":{\"start\":1798041299153,\"end\":1798041299805}}}\n{\"type\":\"step_finish\",\"timestamp\":1798041299853,\"sessionID\":\"ses_d5c63c7b6ffeYYI8eo4fO46Aya\",\"part\":{\"id\":\"prt_2a39ceb61001XCQgD5W2G9zFdQ\",\"reason\":\"stop\",\"messageID\":\"msg_2a39cdf990012q6ppQ42PPBTiS\",\"sessionID\":\"ses_d5c63c7b6ffeYYI8eo4fO46Aya\",\"type\":\"step-finish\",\"tokens\":{\"total\":43802,\"input\":171,\"output\":110,\"reasoning\":1,\"cache\":{\"write\":0,\"read\":43520}},\"cost\":0.00022281}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T15:50:05Z",
+      "last_failure_at": "2026-12-23T15:55:00Z",
       "last_reason": "conflict_failed_quick_gate",
       "pr_number": 4583,
       "quick_gate": {
@@ -370,6 +370,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T15:51:22Z",
+  "updated_at": "2026-12-23T15:55:00Z",
   "version": 1
 }
