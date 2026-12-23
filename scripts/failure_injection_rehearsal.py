@@ -1519,9 +1519,8 @@ class Rehearsal:
         itself is the evidence.
         """
         try:
-            # Fixed argv list, never a shell; kubectl is resolved from PATH.
-            proc = subprocess.run(  # noqa: S603
-                ["kubectl", "--context", self.context, *args],  # noqa: S607
+            proc = subprocess.run(  # noqa: S603  # fixed argv list, never a shell
+                ["kubectl", "--context", self.context, *args],  # noqa: S607  # kubectl resolved from PATH
                 cwd=REPO_ROOT,
                 capture_output=True,
                 text=True,
