@@ -84,8 +84,6 @@ _log = logging.getLogger(__name__)
 _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
-#: Prefix of the host temp directory a LocalRuntimeProvider workspace lives in.
-#: Defined in a neutral module so the Docker provider can share it.
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
