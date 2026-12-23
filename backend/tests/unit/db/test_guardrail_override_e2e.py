@@ -206,7 +206,7 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
     await _seed_guardrail(session)
     run = await _blocked_run(session)
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     run_id = run.id
 
     with pytest.raises(GuardrailOverrideRejectedError):
@@ -220,7 +220,7 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
     assert fresh.status == "check_failed"
-    assert fresh.error_code == "check_blocked"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 
@@ -362,7 +362,7 @@ async def test_override_node_started_run_without_checkpoint_fails_closed(session
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
     assert fresh.status == "check_failed"
-    assert fresh.error_code == "check_blocked"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 

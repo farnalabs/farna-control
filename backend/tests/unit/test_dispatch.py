@@ -1587,7 +1587,7 @@ class _F6aMockSession:
             if "node_attempt_count" in s:
                 # FAR-1329 age-bound wedge gate (error code is a bound param).
                 ids = self.terminalizer_rows.get("no_progress", [])
-            elif "claim_cap_exhausted" in s:
+            elif "capacity.claim" in s:
                 ids = self.terminalizer_rows.get("claim_cap_exhausted", [])
             r = MagicMock()
             r.all.return_value = [(uid,) for uid in ids]

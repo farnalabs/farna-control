@@ -807,7 +807,7 @@ class TestExecuteResumeWrappers:
             result = await sw.execute_run({}, run_id="7b2f2e7e-3a0a-4f5c-9a0e-1a2b3c4d5e6f", org_id="8c3f3f8f-4b0b-4f6d-9b1f-2b3c4d5e6f70")
         assert result == {"status": "setup_failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -903,7 +903,7 @@ class TestExecuteResumeWrappers:
 
         assert result == {"status": "setup_failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -2392,7 +2392,7 @@ class TestExecuteRunMissingRun:
         fail.assert_awaited_once()
         assert fail.await_args.args[1] == _UUID_1
         assert fail.await_args.args[2] == _UUID_ORG
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
         watchdog.assert_not_awaited()
 
