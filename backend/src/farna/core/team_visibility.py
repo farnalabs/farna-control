@@ -71,7 +71,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -80,6 +80,8 @@ from farna.core.graph_validator._types import try_parse_uuid, try_parse_uuids
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
+
+_MismatchT = TypeVar("_MismatchT")
 
 CONNECTOR_TEAM_MISMATCH = "connector_team_mismatch"
 MODEL_BACKEND_TEAM_MISMATCH = "model_backend_team_mismatch"
@@ -331,7 +333,7 @@ async def _select_candidate_rows(
         return (await session.execute(stmt)).scalars().all()
 
 
-async def _find_team_scope_mismatches[MismatchT](
+async def _find_team_scope_mismatches(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
@@ -340,8 +342,8 @@ async def _find_team_scope_mismatches[MismatchT](
     id_key: str,
     model: type[Any],
     check_mismatch: Callable[[str | None, uuid.UUID | None, uuid.UUID | None], bool],
-    build_mismatch: Callable[[Any, uuid.UUID | None, str | None], MismatchT],
-) -> tuple[list[MismatchT], list[tuple[uuid.UUID, str | None]]]:
+    build_mismatch: Callable[[Any, uuid.UUID | None, str | None], _MismatchT],
+) -> tuple[list[_MismatchT], list[tuple[uuid.UUID, str | None]]]:
     """Shared fetch-and-filter pattern for team-scoped binding enforcement.
 
     Looks up the org-scoped resource rows referenced by ``entries`` - read
@@ -364,7 +366,7 @@ async def _find_team_scope_mismatches[MismatchT](
     rows = await _select_candidate_rows(session, model, org_id, parsed_ids)
     found: dict[uuid.UUID, Any] = {r.id: r for r in rows}
 
-    mismatches: list[MismatchT] = []
+    mismatches: list[_MismatchT] = []
     missing: list[tuple[uuid.UUID, str | None]] = []
     for entry in entries:
         node_id = str(entry.get("node_id")) if entry.get("node_id") else None

@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -172,6 +172,7 @@ _CODE_RUN_STATUS = "run.status"
 
 
 _log = logging.getLogger(__name__)
+_R = TypeVar("_R")
 
 # Guardrail-override rate limit (FAR-223 PR C gap). The override re-runs the
 # guardrail pass and re-dispatches the run, so an operator must not be able to
@@ -244,9 +245,9 @@ class RunNotFoundError(KeyError):
 
 
 @_RETRY_TRANSIENT
-async def _run_with_retry[R](
-    fn: Callable[[], Awaitable[R]],
-) -> R:
+async def _run_with_retry(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    fn: Callable[[], Awaitable[_R]],
+) -> _R:
     """Execute fn with retry on transient connection errors."""
     return await fn()
 

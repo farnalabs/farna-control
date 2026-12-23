@@ -397,12 +397,12 @@ def _translate_wrapped_exception(exc: Exception, log_prefix: str) -> NoReturn:
         _handle_unexpected_error(exc, log_prefix)
 
 
-async def prime_stream[T](
-    stream: AsyncIterator[T],
+async def prime_stream(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    stream: AsyncIterator[_R],
     log_prefix: str,
     *,
     map_domain_error: Callable[[Exception], HTTPException | None] | None = None,
-) -> T | None:
+) -> _R | None:
     """Pull a streaming body's FIRST item out of *stream*, mapping any failure.
 
     Streaming routes return a ``StreamingResponse`` whose generator is consumed
@@ -445,10 +445,10 @@ async def prime_stream[T](
         _translate_wrapped_exception(exc, log_prefix)
 
 
-async def reemit_primed_stream[T](
-    stream: AsyncIterator[T],
-    first: T | None,
-    render: Callable[[T], str],
+async def reemit_primed_stream(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    stream: AsyncIterator[_R],
+    first: _R | None,
+    render: Callable[[_R], str],
     *,
     header: str | None = None,
     trailer: str | None = None,
