@@ -65,13 +65,13 @@ _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)\s*[:=]\s*(?P<value>\"[^\"]*\"|'[^']*'|\S+)",
 )
-_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer\s+([^\s\"'}]+)")
+_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer[ \t]+([^\s\"'}]+)")
+_TRAILING_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?im)\bBearer(?=[ \t]*$)")
 _UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})|([\"'\\]))")
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
 )
-_BENIGN_BEARER_MAX_LENGTH: Final[int] = 16
-_PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"redacted", "tombstone"})
+_PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
@@ -387,13 +387,12 @@ def _strip_benign_bearer_prose(text: str) -> str:
         cleaned = token.strip(".,;:()[]{}\"'`")
         if cleaned.lower() in _PLACEHOLDER_BEARER_VALUES or cleaned == SENSITIVE_VALUE_MASK:
             return f"BearerX {token}"
-        if cleaned.startswith(("$", "{{")):
-            return f"BearerX {token}"
-        if len(cleaned) < _BENIGN_BEARER_MAX_LENGTH and mask_secret_values_in_text(cleaned) == cleaned:
+        if cleaned.startswith(("$", "{{")) or (cleaned.startswith("<") and cleaned.endswith(">")):
             return f"BearerX {token}"
         return match.group(0)
 
-    return _BEARER_PATTERN.sub(_replace, text)
+    neutralised = _TRAILING_BEARER_PATTERN.sub("BearerX", text)
+    return _BEARER_PATTERN.sub(_replace, neutralised)
 
 
 def _is_placeholder_assignment_value(value: str) -> bool:
