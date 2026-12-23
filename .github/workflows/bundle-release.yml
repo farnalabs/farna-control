@@ -989,7 +989,11 @@ jobs:
         run: |
           set -euo pipefail
           BUNDLE="$(cd "build/${BUNDLE_ROOT}" && pwd)"
-          python3 scripts/mxc_bundle_smoke.py \
+          # The smoke imports the product resolver, and the product requires
+          # Python >=3.12 (product source uses 3.12-only syntax). The ubuntu-22.04
+          # host `python3` is 3.10, so run it through uv's pinned 3.12 - no
+          # project deps are needed (the smoke contract is stdlib-only).
+          uv run --no-project --python 3.12 python scripts/mxc_bundle_smoke.py \
             --pin deploy/mxc/PIN.json \
             --platform "${MXC_PLATFORM}" \
             --install-root "${BUNDLE}" \
@@ -1336,6 +1340,7 @@ jobs:
           mkdir -p "$smoke_root/bundle" "$smoke_root/scripts/linux"
           cp -a smoke-bundle/. "$smoke_root/bundle/"
           cp scripts/native-stack-assertions.sh "$smoke_root/scripts/"
+          cp scripts/install.sh "$smoke_root/scripts/"
           cp scripts/linux/native-firstrun-smoke.sh "$smoke_root/scripts/linux/"
           chown -R fc-smoke "$smoke_root"
           # A cwd the smoke user may enter but neither read nor write: the

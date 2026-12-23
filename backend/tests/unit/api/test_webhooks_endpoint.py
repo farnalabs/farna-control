@@ -14,6 +14,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_system_db_session
@@ -2024,3 +2025,71 @@ def test_verify_github_signature_non_ascii_header_is_rejected_not_raised() -> No
 
 def test_verify_github_signature_none_header_is_rejected() -> None:
     assert verify_github_signature(_GH_BODY, _GH_SECRET, None) is False
+
+
+def test_receive_webhook_environment_profile_binding_error_returns_422(client: TestClient) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        patch("farna.api.routes.webhooks._trigger_engine.handle_webhook", new_callable=AsyncMock) as engine,
+        patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock) as dispatch,
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook",
+            json={"event": "test"},
+            headers={"X-Farna-Control-Timestamp": str(int(time.time()))},
+        )
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    engine.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+def test_replay_webhook_environment_profile_binding_error_returns_422(client: TestClient) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    event_id = uuid.uuid4()
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock) as engine,
+        patch("farna.api.routes.webhooks._dispatch_webhook_run", new_callable=AsyncMock) as dispatch,
+        patch("farna.api.routes.webhooks.set_rls_org"),
+    ):
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+            headers=_auth_headers("admin"),
+        )
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+    engine.assert_not_awaited()
+    dispatch.assert_not_awaited()
+
+
+async def test_create_tracker_snapshot_maps_environment_profile_binding_error_to_422() -> None:
+    from farna.api.routes.webhooks import _create_tracker_snapshot
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_tracker_snapshot(AsyncMock(), uuid.uuid4())
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

@@ -117,3 +117,33 @@ Bind the seeded environment profile to the pipeline (or use a profile-less
 pipeline once the default E2B route is configured), then trigger the run.
 See the chart README, "First Run: Configure an Execution Engine".
 {{- end }}
+{{- if and .Values.migration.enabled .Values.migration.snapshot.enabled }}
+
+=== Pre-upgrade database snapshots (FAR-2675) ===
+
+The migration Job takes a verified pre-upgrade snapshot before it runs
+`alembic upgrade heads` on each install and upgrade, and skips the dump when the
+database is pristine or already at head. Snapshots are written to
+{{ include "farna-control.snapshotClaimName" . }} at
+{{ .Values.migration.snapshot.mountPath }} (a separate claim from the database
+volume). Retention keeps the two newest verified snapshots plus the one matching
+the database's current schema; the Job refuses before migrating when the claim
+has too little free space.
+
+{{- if .Values.migration.snapshot.existingClaim }}
+This release mounts the operator-managed claim
+{{ .Values.migration.snapshot.existingClaim }} on every install and upgrade;
+ensure it exists and is writable by uid/fsGroup 1000.
+{{- else }}
+The chart-created claim is created before the migration Job (as a pre-install /
+pre-upgrade hook only while it does not exist, then managed as a normal
+resource with helm.sh/resource-policy: keep). The migration Job mounts it on
+install and upgrade alike: a pristine fresh install takes no dump
+(`--skip-if-pristine`), while an install against an already-populated database
+still gets a pre-migration snapshot. Every path snapshots only when a migration
+is pending.
+{{- end }}
+
+Recovery procedure: see the chart README, "Recovering from a failed migration
+(Kubernetes)".
+{{- end }}

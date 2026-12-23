@@ -898,3 +898,84 @@ async def test_fire_ongoing_trigger_create_run_unbound_slot_rejects_naming_slot_
     assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     log_event.assert_not_awaited()
+
+
+class TestOngoingEnvironmentProfileBindingRefusal:
+    @pytest.mark.asyncio
+    async def test_auto_create_binding_error_records_typed_skip_without_run(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        now = datetime.now(UTC)
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        outcome: dict[str, Any] = {}
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ):
+            created, create_run, log_event = await _run_topup(session, now=now, in_flight=0, outcome=outcome)
+        assert created == []
+        create_run.assert_not_called()
+        assert outcome == {
+            "status": "skipped",
+            "reason": "environment_profile_binding_invalid",
+            "error_code": "node_environment_profile_invalid",
+        }
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        assert "node_environment_profile_invalid" in log_event.await_args.kwargs["error_detail"]
+
+
+class TestOngoingEnvironmentProfileBindingRefusalWithoutOutcome:
+    @pytest.mark.asyncio
+    async def test_auto_create_binding_error_without_outcome_still_skips(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        now = datetime.now(UTC)
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ):
+            created, create_run, log_event = await _run_topup(session, now=now, in_flight=0)
+        assert created == []
+        create_run.assert_not_called()
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+
+
+class TestFireOngoingTriggerEnvironmentProfileSummary:
+    @pytest.mark.asyncio
+    async def test_summary_includes_typed_error_code(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        factory = MagicMock(return_value=session)
+        redis_client = AsyncMock()
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with (
+            patch.object(ch, "get_settings", return_value=_settings()),
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_ongoing_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+            patch.object(ch, "_log_ongoing_event", new_callable=AsyncMock),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new_callable=AsyncMock,
+                side_effect=error,
+            ),
+            patch.object(ch, "AsyncRedis") as redis_cls,
+            patch.object(ch, "_dispatch_ongoing_runs", new_callable=AsyncMock, return_value=[]),
+        ):
+            redis_cls.from_url.return_value = redis_client
+            summary = await ch.fire_ongoing_trigger(
+                trigger_id=TRIGGER_ID,
+                org_id=ORG,
+                pipeline_id=PIPELINE_ID,
+                latest_snapshot_id="",
+            )
+        assert summary["status"] == "skipped"
+        assert summary["reason"] == "environment_profile_binding_invalid"
+        assert summary["error_code"] == "node_environment_profile_invalid"

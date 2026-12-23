@@ -194,3 +194,69 @@ async def test_no_hook_leaves_only_the_graph_write(patch_rollback_collaborators:
         )
 
     assert pipeline.order == ["graph_write"], pipeline.order
+
+
+async def test_rollback_strips_server_only_environment_profile_stamps_and_live_node_validates(
+    patch_rollback_collaborators: Any,
+) -> None:
+    """FAR-3512 review MAJOR 6: restored live graph nodes must not carry
+    server-only environment-profile stamps, so the subsequent API read/PATCH
+    graph model accepts them."""
+    from farna.api.routes.pipelines import PipelineGraphNode
+
+    pipeline = _RecordingPipeline()
+    session = _FakeSession(pipeline)
+    restored_node = {
+        "id": "00000000-0000-0000-0000-0000000000af",
+        "node_type": "sandbox_agent",
+        "position": {"x": 0, "y": 0},
+        "template_id": "opencode",
+        "agent_prompt": "do work",
+        "agent_commands": ["opencode run -- restored"],
+        "_resolved_environment_profile_id": "11111111-1111-1111-1111-111111111111",
+        "_environment_profile_scope_source": "node",
+    }
+    target = SimpleNamespace(
+        pipeline_id=_PIPELINE_ID,
+        snapshot_version=3,
+        graph_json={"nodes": [restored_node], "edges": []},
+    )
+    with patch(
+        "farna.db.crud.pipeline_snapshot_versioning.get_snapshot",
+        new=AsyncMock(return_value=target),
+    ):
+        await rollback_to_snapshot(
+            session,
+            _PIPELINE_ID,
+            _SNAPSHOT_ID,
+            account_id=_ACCOUNT_ID,
+            is_privileged=True,
+            caller_type="rest",
+        )
+
+    live_nodes = pipeline.graph_nodes_json
+    assert len(live_nodes) == 1
+    assert "_resolved_environment_profile_id" not in live_nodes[0]
+    assert "_environment_profile_scope_source" not in live_nodes[0]
+    # The reserved snapshot stamp is not mutated in the stored snapshot target.
+    assert restored_node["_resolved_environment_profile_id"] == "11111111-1111-1111-1111-111111111111"
+    # The restored live node passes the same Pydantic model used by graph reads/PATCH.
+    parsed = PipelineGraphNode.model_validate(live_nodes[0])
+    assert str(parsed.id) == "00000000-0000-0000-0000-0000000000af"
+
+
+def test_strip_snapshot_internal_node_fields_handles_non_list_and_non_dict() -> None:
+    from farna.db.crud.pipeline_snapshot_versioning import _strip_snapshot_internal_node_fields
+
+    assert not _strip_snapshot_internal_node_fields("not-a-list")
+    stripped = _strip_snapshot_internal_node_fields(
+        [
+            None,
+            {
+                "id": "n1",
+                "_resolved_environment_profile_id": "profile",
+                "_environment_profile_scope_source": "node",
+            },
+        ]
+    )
+    assert stripped == [{"id": "n1"}]

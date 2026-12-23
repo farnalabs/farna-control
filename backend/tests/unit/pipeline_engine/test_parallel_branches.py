@@ -528,7 +528,7 @@ class TestExecutorParallelNodeOutput:
             guard=guard,
         )
         assert final_status == "failed"
-        assert error_code == "runaway"
+        assert error_code == "node.runaway"
 
 
 # ---------------------------------------------------------------------------

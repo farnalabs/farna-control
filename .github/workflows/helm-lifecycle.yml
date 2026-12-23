@@ -21,9 +21,15 @@ name: "Helm chart lifecycle (kind)"
 #   * node drain: evacuating a node completes (no one-replica PDB can block it)
 #     and the workloads recover.
 #
+# It then runs scripts/helm-snapshot-rehearsal.sh against a real Postgres 16
+# fixture and the backend image, proving the migration Job writes a verified
+# pre-upgrade snapshot before Alembic and that a one-off restore pod can
+# restore it (FAR-2675).
+#
 # Path-filtered so unrelated changes do not pay for a cluster. The migration
 # Job and the skip env also live in the backend/supervisor entrypoints and the
-# Fly release path, so a change there re-runs it too.
+# Fly release path, so a change there re-runs it too. The Helm snapshot path
+# invokes the shared launcher snapshot helper, so a change there re-runs it.
 on:
   pull_request:
     branches: [main]
@@ -33,7 +39,19 @@ on:
       - "deploy/fly/**"
       - "backend/entrypoint.sh"
       - "backend/src/farna/launcher/evidence_key.py"
+      - "backend/src/farna/launcher/upgrade.py"
+      - "backend/src/farna/db/plain_dump.py"
+      - "backend/src/farna/db/alignment.py"
+      - "backend/src/farna/db/bootstrap_role.py"
+      - "backend/src/farna/db/health_checks.py"
+      - "backend/src/farna/db/url_utils.py"
+      - "backend/src/farna/db/migrations/**"
+      - "backend/src/farna/cli/backup.py"
+      - "backend/src/farna/settings.py"
+      - "backend/alembic.ini"
+      - "backend/Dockerfile"
       - "scripts/helm-lifecycle-test.sh"
+      - "scripts/helm-snapshot-rehearsal.sh"
       - ".github/workflows/helm-lifecycle.yml"
   push:
     branches: [main]
@@ -43,7 +61,19 @@ on:
       - "deploy/fly/**"
       - "backend/entrypoint.sh"
       - "backend/src/farna/launcher/evidence_key.py"
+      - "backend/src/farna/launcher/upgrade.py"
+      - "backend/src/farna/db/plain_dump.py"
+      - "backend/src/farna/db/alignment.py"
+      - "backend/src/farna/db/bootstrap_role.py"
+      - "backend/src/farna/db/health_checks.py"
+      - "backend/src/farna/db/url_utils.py"
+      - "backend/src/farna/db/migrations/**"
+      - "backend/src/farna/cli/backup.py"
+      - "backend/src/farna/settings.py"
+      - "backend/alembic.ini"
+      - "backend/Dockerfile"
       - "scripts/helm-lifecycle-test.sh"
+      - "scripts/helm-snapshot-rehearsal.sh"
       - ".github/workflows/helm-lifecycle.yml"
   workflow_dispatch:
 
@@ -65,7 +95,7 @@ jobs:
   lifecycle:
     name: chart install / upgrade / rollback / drain
     runs-on: ubicloud-standard-2
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,6 +171,15 @@ jobs:
         # The script creates and deletes its own kind cluster (trap on EXIT), so
         # a failure still cleans up on the runner.
         run: bash scripts/helm-lifecycle-test.sh
+
+      - name: Run the real snapshot + restore rehearsal (FAR-2675)
+        shell: bash
+        timeout-minutes: 20
+        # Builds the backend image, seeds a Postgres 16 database at the previous
+        # migration revision, upgrades through the real migration Job (snapshot
+        # before Alembic), then restores the snapshot with a one-off pod. Uses
+        # its own temporary KUBECONFIG and kind cluster (trap cleanup).
+        run: bash scripts/helm-snapshot-rehearsal.sh
 
       - name: Cluster diagnostics (evidence dump, on failure)
         if: failure()
