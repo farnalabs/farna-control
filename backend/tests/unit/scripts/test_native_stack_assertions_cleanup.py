@@ -90,7 +90,7 @@ def test_with_timeout_python_fallback_times_out_and_kills_the_child(tmp_path: Pa
     assert python is not None
     (bin_dir / "python3").symlink_to(python)
     pid_file = tmp_path / "child.pid"
-    child_code = 'import os, sys, time; open(sys.argv[1], "w").write(str(os.getpid())); time.sleep(30)'
+    child_code = 'import os, sys, time; open(sys.argv[1], "w").write(str(os.getpid()) + "\\n"); time.sleep(30)'
     body = (
         "start=$SECONDS\n"
         "rc=0\n"
