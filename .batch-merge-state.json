@@ -1,5 +1,264 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-23T09:07:07Z",
+  "attempt": 0,
+  "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
+  "batch_head_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
+  "batch_id": "1798017326-aa412dd0",
+  "branch": "batch/1798017326-aa412dd0",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-23T09:15:26Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "01f02f31fd3e3fef3eaf36665751c60a5ddd9ef1",
+      "number": 4650,
+      "reason": "base is not main",
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_sha": "86caa88c56cc38d67adeb5455fa65b716cfd6d88",
+      "number": 4651,
+      "reason": "base is not main",
+      "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
+    },
+    {
+      "head_sha": "a052f3602b3d8a77917deb76e1467f4781620c03",
+      "number": 4652,
+      "reason": "base is not main",
+      "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
+    },
+    {
+      "head_sha": "7a08a71fda870f68a60bffae65c0b7bb7a229c5d",
+      "number": 4653,
+      "reason": "base is not main",
+      "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
+    },
+    {
+      "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
+      "number": 4654,
+      "reason": "base is not main",
+      "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
+    },
+    {
+      "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "e0bb6baec16b7837d8badd00086beb8c752d9487",
+      "number": 4659,
+      "reason": "not approved",
+      "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
+    },
+    {
+      "head_sha": "f93d93b22556a4f6581fbacdf2888cd038ee49c5",
+      "number": 4643,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3125): gate release on a green signing canary and verify the embedded signer"
+    },
+    {
+      "head_sha": "ebaec77e997c76cc291019ae217742bcefecd3cd",
+      "number": 4645,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3553): add the python-scim conformance gate to CI"
+    },
+    {
+      "head_sha": "1445a51bf6ec96cfdee1da59e613ae14e3aec7e9",
+      "number": 4646,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-2675): Helm pre-upgrade snapshot on a separate volume, with disk guard and Kubernetes recovery"
+    },
+    {
+      "head_sha": "a62984077e91b1ba918d11a75d6f657139888abe",
+      "number": 4647,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3556): prove Helm runner replicas across nodes and orphan recovery"
+    },
+    {
+      "head_sha": "cb06b45f6e5cfa5e5d515b65c1d09c172c4e30ad",
+      "number": 4648,
+      "reason": "batch size limit reached",
+      "title": "chore(deps): update dependency @lucide/vue to v1.95.0"
+    },
+    {
+      "head_sha": "e03ffd44f7a23e964cbda99517baa06c5bf98308",
+      "number": 4657,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3400): expose runtime capability manifest and pin execution snapshot"
+    },
+    {
+      "head_sha": "eaefb10806b2ee531306e4c562c890340e3dbd7b",
+      "number": 4658,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3241-product-map",
+      "head_sha": "6448acfe81c93a5713ea09de8e1419fc95feb9f6",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4554,
+      "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
+    },
+    {
+      "head_ref": "dist/far-3420-key-rotation-revocation",
+      "head_sha": "94e05838c999218e70872534c69bc52a2bd822d0",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs",
+        "batch-carry-forward"
+      ],
+      "number": 4629,
+      "title": "feat(FAR-3420): enforce key rotation and revocation without altering snapshots"
+    },
+    {
+      "head_ref": "deliver/far-3494-native-multi-runner-fixes3",
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "labels": [
+        "agent-generated",
+        "cant-autofix",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4532,
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "head_ref": "real-roll-3339",
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "labels": [
+        "agent-generated",
+        "cant-autofix",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4547,
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "head_ref": "dist/far-3512-node-runner-binding",
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "cant-autofix",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4583,
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
+    },
+    {
+      "head_ref": "deliver/far-2343-multi-arch-images",
+      "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4639,
+      "title": "feat(FAR-2343): publish multi-arch linux/amd64 and linux/arm64 images"
+    },
+    {
+      "head_ref": "deliver/far-3496-brute-force-auth",
+      "head_sha": "0529fa13d0a8f5bd1ef0d313bf6720b4365b4a99",
+      "labels": [
+        "agent-generated",
+        "needs-review",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4640,
+      "title": "feat(FAR-3496): add per-account brute-force lockout and cool-down"
+    },
+    {
+      "head_ref": "deliver/far-3057-error-taxonomy",
+      "head_sha": "7d066613ccb432615244ec990c092ef910390dd8",
+      "labels": [
+        "agent-generated",
+        "needs-review",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4641,
+      "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-23T09:15:26Z",
   "version": 1
 }
