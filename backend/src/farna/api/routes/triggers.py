@@ -461,8 +461,6 @@ async def _validate_connector_instance_team_scope(
         try:
             bindings.append({"node_id": None, "connector_instance_id": str(uuid.UUID(str(raw)))})
         except ValueError:
-            # Not a UUID: it can never resolve to a connector row, so it can never
-            # read one's credentials — the fire job's own parse fails loudly.
             _log.warning(
                 "triggers.connector_instance_id_not_a_uuid",
                 extra={"value": str(raw)[:100]},

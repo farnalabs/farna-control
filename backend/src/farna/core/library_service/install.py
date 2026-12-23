@@ -561,6 +561,12 @@ async def _validate_trigger_connector_scope(
         raw_ids.append(top_level)
     if selector is not None:
         raw_ids.append(selector.connector_instance_id)
+    ticket_to_pr = (config_json or {}).get("ticket_to_pr")
+    if isinstance(ticket_to_pr, dict):
+        for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+            nested = ticket_to_pr.get(field)
+            if nested:
+                raw_ids.append(nested)
     bindings: list[dict[str, Any]] = []
     for raw in raw_ids:
         try:
