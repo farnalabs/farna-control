@@ -659,7 +659,10 @@ async def list_runner_workspace_folders_route(
 async def get_runner_workspace_capability(
     _principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_READ_PERMISSION)],
 ) -> RunnerWorkspaceCapabilityResponse:
-    """Runner readiness + default workspace path for onboarding/capability checks."""
+    """Runner readiness, default-folder existence and mount support for onboarding.
+
+    Non-sensitive only: never returns an absolute host path.
+    """
     return await _runner_workspace_capability()
 
 
