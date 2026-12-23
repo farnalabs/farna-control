@@ -81,9 +81,9 @@ def _script_directory() -> ScriptDirectory:
 
 
 def _head_revision() -> str:
-    head = _script_directory().get_current_head()
-    assert head is not None, "the revision graph has no head"
-    return head
+    heads = _script_directory().get_heads()
+    assert len(heads) == 1, f"the migration chain must have exactly one head, found {sorted(heads)}"
+    return heads[0]
 
 
 def _migration_block() -> list[str]:
