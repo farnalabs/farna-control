@@ -1,3 +1,3 @@
 """Shared workspace-naming prefix for runtime providers."""
 
-WORKSPACE_DIR_PREFIX = "modulo-workspace-"
+WORKSPACE_DIR_PREFIX = "farna-workspace-"
