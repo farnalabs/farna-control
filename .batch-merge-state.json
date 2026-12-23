@@ -10,16 +10,16 @@
   "conflict_retries": {
     "1797992125-7ec50457::4547": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797992125-7ec50457",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": ":0.000251166}}\n{\"type\":\"step_start\",\"timestamp\":1797995785820,\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"part\":{\"id\":\"prt_2a0e66e44001QgsMn2MZNWKkKc\",\"messageID\":\"msg_2a0e6664b0013mHX3rn5dOZCCK\",\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797995787020,\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"part\":{\"id\":\"prt_2a0e670510016WO8UMxBfpgodJ\",\"messageID\":\"msg_2a0e6664b0013mHX3rn5dOZCCK\",\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"type\":\"text\",\"text\":\"Resolved `.github/pipeline-heartbeat.json` by retaining both the current branch entries and the incoming PR entries (`real-roll-rehearsal.yml`, `merge-queue.yml`). JSON parses with 35 pipelines; `git diff --check` passes and no conflict markers remain.\",\"time\":{\"start\":1797995786321,\"end\":1797995786951}}}\n{\"type\":\"step_finish\",\"timestamp\":1797995787021,\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"part\":{\"id\":\"prt_2a0e672cc001iN1JrWh40nrhO5\",\"reason\":\"stop\",\"messageID\":\"msg_2a0e6664b0013mHX3rn5dOZCCK\",\"sessionID\":\"ses_d5f1a187cffe7BgqbdZdIRulGm\",\"type\":\"step-finish\",\"tokens\":{\"total\":29336,\"input\":292,\"output\":62,\"reasoning\":54,\"cache\":{\"write\":0,\"read\":28928}},\"cost\":0.000200184}}\n"
+        "agent_stdout": "696,\"output\":80,\"reasoning\":238,\"cache\":{\"write\":0,\"read\":24084}},\"cost\":0.000367452}}\n{\"type\":\"step_start\",\"timestamp\":1797996074105,\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"part\":{\"id\":\"prt_2a0ead471001NlD4mSp0Vmbuho\",\"messageID\":\"msg_2a0ea9ab6001eXFHPPmO20dn80\",\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797996074709,\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"part\":{\"id\":\"prt_2a0ead475001rwmD1Tg7BYHXwL\",\"messageID\":\"msg_2a0ea9ab6001eXFHPPmO20dn80\",\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"type\":\"text\",\"text\":\"Cannot resolve safely: the only conflicted path is `.github/pipeline-heartbeat.json`, which is on the forbidden-path list. I left the conflict markers untouched and made no changes.\",\"time\":{\"start\":1797996074102,\"end\":1797996074665}}}\n{\"type\":\"step_finish\",\"timestamp\":1797996074709,\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"part\":{\"id\":\"prt_2a0ead6ae001w396Wtsihxb6b1\",\"reason\":\"stop\",\"messageID\":\"msg_2a0ea9ab6001eXFHPPmO20dn80\",\"sessionID\":\"ses_d5f15a5b5ffeqKRZbFmrjWaTpB\",\"type\":\"step-finish\",\"tokens\":{\"total\":25195,\"input\":570,\"output\":39,\"reasoning\":0,\"cache\":{\"write\":0,\"read\":24586}},\"cost\":0.000182658}}\n"
       },
       "forbidden_paths": [
         ".github/pipeline-heartbeat.json"
       ],
-      "last_failure_at": "2026-12-23T03:16:27Z",
+      "last_failure_at": "2026-12-23T03:21:14Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4547,
       "timed_out": false,
@@ -239,6 +239,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T03:17:20Z",
+  "updated_at": "2026-12-23T03:21:14Z",
   "version": 1
 }
