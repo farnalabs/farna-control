@@ -367,7 +367,6 @@
     "post /api/v1/notifications/in-app/{notification_id}/dismiss",
     "post /api/v1/notifications/in-app/{notification_id}/review-later",
     "post /api/v1/notifications/{endpoint_id}/restore",
-    "post /api/v1/onboarding/starter-pipeline",
     "post /api/v1/org/product-analytics/consent",
     "post /api/v1/parameter-schemas",
     "post /api/v1/parameter-schemas/{schema_id}/restore",

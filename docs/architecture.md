@@ -837,7 +837,7 @@ The posture for bound values (distinguish from the FAR-296 per-run minted key): 
 
 ### API keys
 
-Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
+Format: `mk_<lookup_prefix>_<random_secret>`. Stored as SHA-256 hash. The role ceiling is split by credential **provenance**, not transport: an **org-scoped** key (org-wide, team-scoped, service-owned or per-run; such a key is an unattributed machine identity) is capped at `operator` (trigger runs, approve HITL) and `runner` (trigger runs, read-only); a **user-scoped** key is human-linked and carries its owner's **live** org role, including `admin` (ADR 047 re-reads the role on every call, so a demotion or removal degrades/revokes the key). An admin action taken with a user-scoped key is audited against the human owner, not a generic `api_key` principal. Keys shown once at creation. Listing API keys requires an operator or admin role because the response includes account attribution (`account_kind` and `account_display_name`) and the account email for human owners only; service-account email is always `null`. List and MCP responses never include the raw key value, hashed secret, or any other secret material. Internal per-run sandbox keys (`run:<run_id>:node:<node_id>`, role `runner`, org scope, short TTL, linked to the run by `run_id`) are lifecycle credentials minted by `core/credential_issuer.py` for every sandbox dispatch, validated only until expiry, revoked at run finalization and by the compensating sweep (`auth/api_key.py::revoke_run_api_key_sweep`), and excluded from the user-facing API key listing on both REST and MCP (`auth/api_key.py::list_api_keys` filters by `run_id` and the internal name shape, so an expired or orphaned key stays hidden). Lifecycle changes to a user-scoped key are owner-bound: a key owner at or above the runner permission floor (update requires `api_key.update`, revoke requires `api_key.revoke`) may update or revoke their own key, the admin override is the dedicated admin-only `api_key.manage_any` permission key, and a different non-admin caller is denied before the mutation (HTTP 403 on REST update/revoke, `insufficient_scope` on MCP revoke); missing or partial actor context fails closed. Org-scoped and service-account keys retain their existing management behaviour, and all successful lifecycle changes keep the existing audit attribution.
 
 Every key carries a **caller scope** (`scope` column, immutable post-mint):
 `org` (org-level machine identity, the historical default; includes
@@ -1275,7 +1275,12 @@ record page and first-run receipt) and the signed evidence-pack run record — r
 frozen slot values from the immutable `run_binding_snapshots` rows only, never from a live
 adapter, binding or configuration row, and never mint a snapshot on a read path; a legacy run
 with no minted snapshot renders a null snapshot on the run record and omits the field from
-the signed record.
+the signed record. The rendered snapshot also carries its snapshot-level identity (owning
+run id, mint timestamp and a derived canonical snapshot digest) and per-field provenance for
+those identity facts; the run record, first-run receipt and signed evidence-pack record
+render the same identity and provenance, the digest is sealed over the masked rendered
+snapshot bytes (and resealed after evidence redaction), and offline verification confirms
+the signed snapshot identity and provenance match the run record (SNAP-05).
 
 Operator controls remain live and fail closed: model-backend deactivation
 (`status != "active"`) and recorded health errors block a minted run at graph validation,
@@ -1298,9 +1303,19 @@ canonical governance-envelope diff, per-field provenance table, fault battery,
 edge battery, wire fixtures (the kit's captured-wire component; the low-risk
 tracker/source-host bindings supply explicitly synthetic reference wire fixtures
 with provenance, not recorded live captures), redaction and credential checks and
-negative controls. The redaction and credential component rejects a credential leaked into an
+negative controls. The canonical governance-envelope diff asserts in every
+adapter run that the adapter's envelope equals the port's contract-reference
+envelope (the base-cell envelope for that port) field by field: schema, event
+identifiers, names, types and causal identifiers, policy decisions, audit
+events, provenance labels, identifiers, causal order and redaction markers.
+The only normalization is applied when an envelope is built: supplied event names
+are sorted into canonical contract order with deterministic
+`<port>:event:<ordinal>` identifiers and causal links; the diff itself does not
+sort, deduplicate or omit anything, so any real difference is reported as a
+path-qualified diagnostic. The redaction and credential component rejects a credential leaked into an
 event field or error message; negative controls inject each CONF-02 violation,
-require a named diagnostic for each and are themselves mutation-tested so a kit
+including a renamed event, a dropped causal identifier and reordered causal
+records, require a named diagnostic for each and are themselves mutation-tested so a kit
 component that cannot fail is detected. Each result records
 the kit contract version, port contract version, adapter digest and manifest
 digest. The execution-environment conformance projection derives its manifest,
@@ -1413,18 +1428,48 @@ captured-wire fixture, and it reuses the reference capability set, governance
 events, provenance table, fault battery and edge battery. The alternate binding
 is validated by the versioned conformance kit before use, and each node is
 resolved through its selected binding's capability probe and binding decision;
-the contract-reference bindings do not invoke a live adapter. The generated
-block in `docs/ci-cell-matrix.md` records both cells with their binding
-assignment, the unchanged pipeline definition digest, the governance-envelope
-digest computed from the selected bindings' governance envelopes and whether the
-definition matches the base cell. The execution proof rejects a swap cell whose
-pipeline definition or governance-envelope digest does not match the base cell
-or its assigned bindings, whose binding swap moves no binding or a non-swapped
-port, whose pipeline node outcomes do not match the executed definition and
-bindings, or whose cell is missing. The proof covers a reference-derived
-alternate contract-reference fixture and does not claim an independently
-implemented alternate adapter. The pairwise, live parity and negative-control
-cell executions remain separate deliveries.
+the contract-reference bindings do not invoke a live adapter. Each cell's
+canonical governance envelope preserves every used port's canonical envelope
+exactly, keyed by port in closed-port order, with no sorting, deduplication,
+field merging or omission; the cell composition wrapper carries the schema
+`farna.cell-governance-envelope/1.0` while each used port's envelope keeps the
+canonical `farna.governance-envelope/1.0` schema. The generated block in `docs/ci-cell-matrix.md`
+records both cells with their binding assignment, the unchanged pipeline
+definition digest, the cell governance-envelope digest and the canonical
+governance-envelope diff between the base cell and each single-seam-swap cell
+(empty when identical), and whether the definition matches the base cell. The
+execution proof rejects a swap cell whose pipeline definition, canonical
+governance-envelope diff or governance-envelope digest does not match the base
+cell or its assigned bindings (reporting the path-qualified diff diagnostics),
+whose binding swap moves no binding or a non-swapped port, whose pipeline node
+outcomes do not match the executed definition and bindings, or whose cell is
+missing. The proof covers a reference-derived alternate contract-reference
+fixture and does not claim an independently implemented alternate adapter. The
+pairwise, live parity and negative-control cell executions remain separate
+deliveries.
+
+### Repository probe for named stack tuples
+
+`backend/src/farna/core/repository_probe/` probes a repository for a named stack
+tuple declared in the pinned version manifest. The Beta proof tuple
+`python-uv-pytest` inspects only fixed root-level configuration files
+(`pyproject.toml`, `uv.lock`, `pytest.ini`, `ruff.toml`, `.ruff.toml`) and
+either passes with the toolchain, test and lint commands discovered from
+observed repository facts or declines with a named reason (`unknown_stack`,
+`stack_not_supported`, `repository_unrecognised`, `toolchain_not_uv`,
+`test_tooling_not_pytest`, `lint_tooling_not_found`, `pyproject_invalid`,
+`repository_not_found`, `repository_path_not_allowed`). Each discovered command
+carries a derived provenance record naming the probe method and observed
+evidence records; a command is never labelled observed or estimated, and a
+missing tool is a decline rather than an empty command. No generic fallback
+probe exists, so a repository outside the named tuple is declined rather than
+claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
+`pipeline.create`) exposes the probe to the first-run wizard, which shows the
+named decline reason and stops without creating a run; an optional
+`FARNA_CONTROL_REPOSITORY_PROBE_ROOT` confines probed paths to a configured
+root. An architecture copy check
+(`backend/tests/architecture/test_repository_probe_copy.py`) rejects arbitrary
+repository support wording in buyer-facing copy and templates.
 
 ### Detection-only hooks and projected rules
 

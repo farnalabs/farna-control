@@ -71,6 +71,13 @@ def _reset_schema_alignment_counter() -> Any:
     health_mod._START_TIME = previous_start
 
 
+@pytest.fixture(autouse=True)
+def _api_contract_warm_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3492: readiness waits on a background OpenAPI build; these route
+    tests exercise the schema-alignment sub-check, not that unrelated build."""
+    monkeypatch.setattr(health_mod, "_api_contract_warm_ready", lambda _app: True)
+
+
 async def _run_check(
     *,
     database_release: str | None,

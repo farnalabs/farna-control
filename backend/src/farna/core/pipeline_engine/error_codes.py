@@ -650,7 +650,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         error_class="config",
         retryable=False,
         alert_severity="warning",
-        guidance=("An egress broker token was denied for run scope, audience or expiry. Mint a fresh token for the intended run and audience."),
+        guidance=("An egress broker token was denied (run scope, audience or expiry) or a new token could not be minted because the run's key was revoked. Use a valid per-run token, or a live key, for the intended run and audience."),
     ),
     _CODE_EGRESS_BINDING_UNSUPPORTED: ErrorCodeSpec(
         error_class="config",
@@ -1198,6 +1198,11 @@ LEGACY_ALIASES: dict[str, str] = {
     "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
     "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
     "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,
+    # KEYS-04: a new broker token was refused before mint because the run's
+    # key state (revoked key / revoked owner state / revoked grant) denies it.
+    # Shares the token-denied code so analytics buckets the refusal with the
+    # other broker-token denials rather than as harness.unknown.
+    "EgressTokenMintDeniedError": _CODE_EGRESS_TOKEN_DENIED,
     "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound

@@ -200,6 +200,16 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/onboarding/repository-probe",
+        "method": "post",
+        "operation_id": "probe_repository_endpoint_api_v1_onboarding_repository_probe_post",
+        "request_json": {
+            "stack_id": "python-uv-pytest",
+            "repository_path": "/nonexistent-repository-probe-path-00000000",
+        },
+        "expected_status": 200,
+    },
+    {
         "path": "/api/v1/admin/audit/evidence-pack",
         "method": "get",
         "operation_id": "evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get",
@@ -462,6 +472,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: the ratchet and is NOT live coverage, so it declares no live-call key (see
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        "path": "/api/v1/onboarding/starter-pipeline",
+        "method": "post",
+        "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
     {
         # FAR-3497 added ``pipeline_count`` to the model backend read responses.
         # The list route is only live-callable against an org with a seeded
@@ -1513,6 +1528,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    "/api/v1/onboarding/repository-probe": {
+        "outcome": "decline",
+        "stack_id": "python-uv-pytest",
+        "stack_name": "Python with uv and pytest",
+        "reason_code": "repository_not_found",
+        "reason": "The repository path does not exist or is not a directory.",
+        "commands": [],
+        "evidence": [],
+    },
+    "/api/v1/onboarding/starter-pipeline": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000024",
+        "name": "SDLC Starter Pipeline",
+    },
     # FAR-3288 ``seed_examples`` returns the three created primitive ids.
     "/api/v1/onboarding/seed-examples": {
         "agent_id": "00000000-0000-0000-0000-000000000021",

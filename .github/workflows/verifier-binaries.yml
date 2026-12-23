@@ -146,7 +146,7 @@ jobs:
             os_name: linux
             arch: arm64
             timeout_minutes: 60
-          - runner: macos-14
+          - runner: macos-15
             os_name: macos
             arch: arm64
             timeout_minutes: 180

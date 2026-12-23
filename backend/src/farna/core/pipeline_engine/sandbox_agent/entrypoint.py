@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     )
 
 from farna.core.capability_scope import filter_run_context_scope
+from farna.core.egress_broker import EgressTokenMintDeniedError
 from farna.core.guardrails.loop_intercept import (
     LoopInterceptConfig,
 )
@@ -1624,7 +1625,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             _resolved_provider=_resolved_provider,
         )
         raise
-    except (SupersededNodeError, SandboxNodeFailedError, ScriptModeError):
+    except (SupersededNodeError, EgressTokenMintDeniedError, SandboxNodeFailedError, ScriptModeError):
         # A6: the retryable/superseded node-failure classes propagate to the
         # executor — they must NOT be swallowed into a failed-node output
         # dict (a superseded dispatch must never look like a completed/failed
@@ -1633,6 +1634,10 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # script-mode faults) also propagate so the executor maps them to the
         # never-retryable ``script.*`` codes — never to a silent failed-node
         # output dict that would let the run land 'complete'.
+        # KEYS-04: the typed fail-closed broker token-mint denial propagates so
+        # the executor maps it to ``egress.broker_token_denied`` — never hides
+        # it in a synthetic failed-node envelope (which would surface as
+        # ``sandbox.agent_failed``) or misclassifies it as retryable.
         raise
     except Exception as _exc:
         # FAR-310: refresh this arm's locals from ``_state`` (see the

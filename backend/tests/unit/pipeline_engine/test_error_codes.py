@@ -1218,3 +1218,21 @@ def test_resolve_known_error_code_does_not_collapse_unknown_spellings():
     assert resolve_known_error_code("SomeMysteryError") == "SomeMysteryError"
     assert not resolve_known_error_code("  ")
     assert resolve_known_error_code(None) is None
+
+
+def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_denied():
+    """KEYS-04: ``EgressTokenMintDeniedError`` publishes its class name via
+    ``type(exc).__name__`` on the terminal failure path. It must resolve to
+    ``egress.broker_token_denied`` — never ``harness.unknown`` — and the alias
+    stays pinned to the real exception class."""
+    from farna.core.egress_broker import EgressTokenMintDeniedError
+
+    raw_name = "EgressTokenMintDeniedError"
+    assert EgressTokenMintDeniedError.__name__ == raw_name
+    assert EgressTokenMintDeniedError.error_code == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) == "egress.broker_token_denied"
+    assert map_legacy_code(raw_name) != "harness.unknown"
+    assert LEGACY_ALIASES[raw_name] == "egress.broker_token_denied"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    assert is_retryable("egress.broker_token_denied") is False
