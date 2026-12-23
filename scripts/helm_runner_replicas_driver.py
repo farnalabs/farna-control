@@ -6,12 +6,15 @@ import asyncio
 import contextlib
 import json
 import os
+import ssl
 import sys
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 RUNS_QUEUE = "runs"
 PROOF_WORKSPACE_NETWORK = "farna-runner-proof-workspace"
@@ -26,15 +29,22 @@ NODE_ID = "capacity-node"
 SCRIPT_COMMAND = "printf '%s' '{\"status\":\"completed\"}' > /home/user/output.json; sleep 8"
 EVIDENCE_PREFIX = "HELM_RUNNER_REPLICA_EVIDENCE "
 ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_ORPHAN_EVIDENCE "
+CRASH_EVIDENCE_PREFIX = "HELM_RUNNER_CRASH_EVIDENCE "
 POSTGRESQL_URL = "postgresql://"
 POSTGRESQL_ASYNCPG_URL = "postgresql+asyncpg://"
 RECONCILER_STATS_KEY = "saq:cron:stats:runner_workspace_reconcile"
 ORPHAN_AGE_SECONDS = 600
+ORPHAN_GRACE_SECONDS = 300
 FOREIGN_MACHINE_ID = "foreign-deployment-machine"
 ORPHAN_CONTAINER_PREFIX = "helm-runner-orphan-"
 FOREIGN_CONTAINER_PREFIX = "helm-runner-foreign-"
 PROXY_DENIED_PROBE_PATH = "/networks"
 PROXY_DENIED_EXPECTED_STATUS = 403
+CRASH_NODE_ID = "crash-node"
+CRASH_ORG_CAP = 1
+CRASH_NODE_TIMEOUT_SECONDS = 300
+CRASH_SCRIPT_COMMAND = "sleep 180; printf '%s' '{\"status\":\"completed\"}' > /home/user/output.json"
+TLS_ENDPOINT_MODE = "mtls"
 
 
 class EvidenceError(AssertionError):
@@ -46,7 +56,7 @@ def _require(condition: bool, message: str) -> None:
         raise EvidenceError(message)
 
 
-def validate_evidence(evidence: dict[str, Any]) -> None:
+def _validate_common_evidence(evidence: dict[str, Any]) -> None:
     cap = int(evidence["cap"])
     _require(cap == ORG_CAP, f"evidence cap {cap} does not match the proof cap {ORG_CAP}")
     run_ids = list(evidence["run_ids"])
@@ -93,10 +103,34 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _require(isinstance(inspect_errors, list), f"workspace_inspection_errors is not a list: {inspect_errors!r}")
     _require(not inspect_errors, f"workspace container inspect errors occurred: {inspect_errors}")
     _require(int(evidence["remaining_workspace_containers"]) == 0, f"workspace containers remained after completion: {evidence['remaining_workspace_containers']}")
+
+
+def validate_evidence(evidence: dict[str, Any]) -> None:
+    _validate_common_evidence(evidence)
     denied_path = evidence.get("socket_proxy_denied_path")
     _require(denied_path == PROXY_DENIED_PROBE_PATH, f"denied proxy probe path was {denied_path!r}, expected {PROXY_DENIED_PROBE_PATH!r}")
     denied_status = evidence.get("socket_proxy_denied_status")
     _require(denied_status == PROXY_DENIED_EXPECTED_STATUS, f"denied proxy probe GET {PROXY_DENIED_PROBE_PATH} returned {denied_status!r}, expected {PROXY_DENIED_EXPECTED_STATUS}")
+
+
+def validate_tls_evidence(evidence: dict[str, Any]) -> None:
+    _validate_common_evidence(evidence)
+    _require(evidence.get("endpoint_mode") == "tls", f"evidence endpoint_mode was {evidence.get('endpoint_mode')!r}, expected 'tls'")
+    tls = evidence.get("tls")
+    _require(isinstance(tls, dict), f"TLS evidence is missing: {tls!r}")
+    _require(tls.get("endpoint_mode") == TLS_ENDPOINT_MODE, f"TLS endpoint mode was {tls.get('endpoint_mode')!r}, expected {TLS_ENDPOINT_MODE!r}")
+    _require(bool(tls.get("docker_host")), "TLS evidence is missing docker_host")
+    _require(tls.get("verified_status") == 200, f"verified TLS Docker /version returned {tls.get('verified_status')!r}")
+    _require(bool(tls.get("verified_version")), "verified TLS Docker /version returned no Version")
+    _require(tls.get("no_client_cert_rejected") is True, "TLS endpoint accepted a client without the chart-mounted client certificate")
+    _require(tls.get("untrusted_ca_rejected") is True, "TLS endpoint accepted a client that does not trust the proof CA")
+    _require(tls.get("cleartext_rejected") is True, "TLS endpoint accepted a cleartext HTTP request")
+    _require(tls.get("tls_verify_env") == "1", f"DOCKER_TLS_VERIFY was {tls.get('tls_verify_env')!r}, expected '1'")
+    _require(bool(tls.get("cert_path")), "TLS evidence is missing DOCKER_CERT_PATH")
+    cert_files = tls.get("cert_files")
+    _require(isinstance(cert_files, dict), f"TLS cert_files is not an object: {cert_files!r}")
+    _require(all(cert_files.get(name) is True for name in ("ca.pem", "cert.pem", "key.pem")), f"chart-mounted TLS client files were not all present: {cert_files!r}")
+    _require(tls.get("insecure_endpoint_escape_hatch_set") is False, "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT was set on the TLS proof path")
 
 
 def validate_orphan_evidence(evidence: dict[str, Any]) -> None:
@@ -125,6 +159,49 @@ def validate_orphan_evidence(evidence: dict[str, Any]) -> None:
     remaining = evidence.get("injected_remaining_after_cleanup")
     _require(isinstance(remaining, int) and not isinstance(remaining, bool), f"injected_remaining_after_cleanup is not an int: {remaining!r}")
     _require(remaining == 0, f"injected containers remained after cleanup: {remaining}")
+
+
+def validate_crash_evidence(evidence: dict[str, Any]) -> None:
+    for key in (
+        "crash_run_id",
+        "crash_org_id",
+        "crash_workspace_container_id",
+        "crash_machine_id",
+        "crash_expected_machine_id",
+        "crash_foreign_container_id",
+        "crash_foreign_run_id",
+        "crash_foreign_machine_id",
+        "crash_worker_id",
+        "crash_worker_hostname",
+        "crash_killed_pod",
+    ):
+        _require(bool(evidence.get(key)), f"crash evidence is missing {key}")
+    _require(evidence.get("crash_machine_id") == evidence.get("crash_expected_machine_id"), f"crash workspace machine-id label was {evidence.get('crash_machine_id')!r}, expected {evidence.get('crash_expected_machine_id')!r}")
+    _require(evidence.get("crash_foreign_machine_id") != evidence.get("crash_expected_machine_id"), "crash foreign container carries the deployment machine id")
+    _require(evidence.get("crash_worker_hostname") == evidence.get("crash_killed_pod"), f"killed pod {evidence.get('crash_killed_pod')!r} is not the job worker hostname {evidence.get('crash_worker_hostname')!r}")
+    _require(evidence.get("crash_pod_deleted") is True, "the runner pod hosting the in-flight workspace was not deleted")
+    _require(evidence.get("crash_orphan_initial_exists") is True, "the in-flight workspace was not observed before the runner was killed")
+    _require(evidence.get("crash_abandoned_after_kill") is True, "the workspace did not survive the runner crash as an abandoned container")
+    revoked_count = evidence.get("crash_run_api_keys_revoked_by_harness")
+    _require(isinstance(revoked_count, int) and not isinstance(revoked_count, bool), f"crash_run_api_keys_revoked_by_harness is not an int: {revoked_count!r}")
+    _require(revoked_count >= 0, f"crash_run_api_keys_revoked_by_harness is negative: {revoked_count}")
+    _require(evidence.get("crash_foreign_initial_exists") is True, "the foreign machine-id container was not observed after creation")
+    _require(evidence.get("crash_orphan_destroyed") is True, "the deployment reconciler did not destroy the crash-abandoned workspace")
+    _require(evidence.get("crash_foreign_survived") is True, "the foreign machine-id container was destroyed during crash reclamation")
+    _require(evidence.get("crash_reconciler_stats_after_terminalize") is True, "reconciler stats did not record a sweep after the crash run was terminalized")
+    stats = evidence.get("crash_reconciler_stats")
+    _require(isinstance(stats, dict), f"crash reconciler stats are missing: {stats!r}")
+    _require(int(stats.get("orphans_destroyed") or 0) >= 1, f"crash reconciler stats reported no destroyed orphan: {stats}")
+    _require(int(stats.get("scanned") or 0) >= 1, f"crash reconciler stats reported no scanned workspaces: {stats}")
+    age = evidence.get("crash_orphan_age_at_reclamation_seconds")
+    _require(isinstance(age, (int, float)) and not isinstance(age, bool), f"crash_orphan_age_at_reclamation_seconds is not numeric: {age!r}")
+    _require(float(age) >= ORPHAN_GRACE_SECONDS, f"crash-abandoned workspace was reclaimed before the configured {ORPHAN_GRACE_SECONDS}s grace age: {age}")
+    errors = evidence.get("crash_cleanup_errors")
+    _require(isinstance(errors, list), f"crash_cleanup_errors is not a list: {errors!r}")
+    _require(not errors, f"crash-proof container cleanup errors occurred: {errors}")
+    remaining = evidence.get("crash_injected_remaining_after_cleanup")
+    _require(isinstance(remaining, int) and not isinstance(remaining, bool), f"crash_injected_remaining_after_cleanup is not an int: {remaining!r}")
+    _require(remaining == 0, f"crash-proof containers remained after cleanup: {remaining}")
 
 
 def _normalize_db_url(raw: str) -> str:
@@ -179,7 +256,16 @@ class SeededTopology:
     cap: int
 
 
-async def seed_topology(conn: Any, *, cap: int, run_count: int, workspace_network: str) -> SeededTopology:
+async def seed_topology(
+    conn: Any,
+    *,
+    cap: int,
+    run_count: int,
+    workspace_network: str,
+    script_command: str = SCRIPT_COMMAND,
+    node_id: str = NODE_ID,
+    node_timeout_seconds: int = 120,
+) -> SeededTopology:
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     profile_id = uuid.uuid4()
@@ -190,11 +276,11 @@ async def seed_topology(conn: Any, *, cap: int, run_count: int, workspace_networ
     graph = {
         "nodes": [
             {
-                "id": NODE_ID,
+                "id": node_id,
                 "node_type": "sandbox_agent",
                 "mode": "script",
-                "script_command": SCRIPT_COMMAND,
-                "timeout_seconds": 120,
+                "script_command": script_command,
+                "timeout_seconds": node_timeout_seconds,
             }
         ],
         "edges": [],
@@ -647,6 +733,89 @@ async def probe_denied_proxy_path(docker_host: str, path: str = PROXY_DENIED_PRO
         raise EvidenceError(f"denied proxy probe GET {path} failed: {type(exc).__name__}: {exc}") from exc
 
 
+def _env_truthy(value: str | None) -> bool:
+    return bool(value and value.strip() and value.strip() not in ("0", "false", "False"))
+
+
+def _tcp_endpoint(docker_host: str) -> tuple[str, int]:
+    parsed = urlparse(docker_host)
+    if parsed.scheme != "tcp" or not parsed.hostname or parsed.port is None:
+        raise EvidenceError(f"TLS Docker endpoint must be a tcp://host:port endpoint, got {docker_host!r}")
+    return parsed.hostname, parsed.port
+
+
+async def _tls_request_status(url: str, *, ssl_context: ssl.SSLContext | None, plain_http: bool, timeout_seconds: float = 10.0) -> tuple[int | None, str]:
+    import aiohttp
+
+    try:
+        if plain_http:
+            async with (
+                aiohttp.ClientSession() as session,
+                session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as response,
+            ):
+                await response.read()
+                return int(response.status), "response"
+        if ssl_context is None:
+            raise EvidenceError("TLS probe requires an SSL context")
+        async with (
+            aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=ssl_context)) as session,
+            session.get(url, timeout=aiohttp.ClientTimeout(total=timeout_seconds)) as response,
+        ):
+            await response.read()
+            return int(response.status), "response"
+    except (aiohttp.ClientError, ssl.SSLError, OSError, TimeoutError) as exc:
+        return None, f"{type(exc).__name__}: {str(exc)[:300]}"
+
+
+async def probe_tls_endpoint(docker_host: str, cert_path: str) -> dict[str, Any]:
+    host, port = _tcp_endpoint(docker_host)
+    cert_dir = Path(cert_path)
+    cert_files = {name: (cert_dir / name).is_file() for name in ("ca.pem", "cert.pem", "key.pem")}
+    if not all(cert_files.values()):
+        raise EvidenceError(f"chart-mounted TLS client files are incomplete in {cert_path}: {cert_files}")
+    verified_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / "ca.pem"))
+    verified_ctx.load_cert_chain(certfile=str(cert_dir / "cert.pem"), keyfile=str(cert_dir / "key.pem"))
+    https_url = f"https://{host}:{port}/version"
+    verified_status, verified_reason = await _tls_request_status(https_url, ssl_context=verified_ctx, plain_http=False)
+    if verified_status != 200:
+        raise EvidenceError(f"verified TLS Docker request {https_url} failed: status={verified_status} reason={verified_reason}")
+    import aiohttp
+
+    async with (
+        aiohttp.ClientSession(connector=aiohttp.TCPConnector(ssl=verified_ctx)) as session,
+        session.get(https_url, timeout=aiohttp.ClientTimeout(total=10.0)) as response,
+    ):
+        version_payload = await response.json(content_type=None)
+    verified_version = str(version_payload.get("Version") or "") if isinstance(version_payload, dict) else ""
+    if not verified_version:
+        raise EvidenceError("verified TLS Docker /version returned no Version field")
+
+    no_client_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH, cafile=str(cert_dir / "ca.pem"))
+    no_client_status, no_client_reason = await _tls_request_status(https_url, ssl_context=no_client_ctx, plain_http=False)
+    untrusted_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+    untrusted_ctx.load_cert_chain(certfile=str(cert_dir / "cert.pem"), keyfile=str(cert_dir / "key.pem"))
+    untrusted_status, untrusted_reason = await _tls_request_status(https_url, ssl_context=untrusted_ctx, plain_http=False)
+    cleartext_status, cleartext_reason = await _tls_request_status(f"http://{host}:{port}/version", ssl_context=None, plain_http=True)
+    return {
+        "endpoint_mode": TLS_ENDPOINT_MODE,
+        "docker_host": docker_host,
+        "server_host": host,
+        "server_port": port,
+        "tls_verify_env": os.environ.get("DOCKER_TLS_VERIFY", ""),
+        "cert_path": cert_path,
+        "cert_files": cert_files,
+        "verified_status": verified_status,
+        "verified_version": verified_version,
+        "no_client_cert_rejected": no_client_status != 200,
+        "no_client_cert_reason": no_client_reason if no_client_status is None else f"status {no_client_status}",
+        "untrusted_ca_rejected": untrusted_status != 200,
+        "untrusted_ca_reason": untrusted_reason if untrusted_status is None else f"status {untrusted_status}",
+        "cleartext_rejected": cleartext_status != 200,
+        "cleartext_reason": cleartext_reason if cleartext_status is None else f"status {cleartext_status}",
+        "insecure_endpoint_escape_hatch_set": _env_truthy(os.environ.get("FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT")),
+    }
+
+
 async def _count_labelled_containers(docker: Any, run_ids: list[str]) -> int:
     total = 0
     for run_id in run_ids:
@@ -679,6 +848,30 @@ async def cleanup_injected_containers(docker: Any, *, container_ids: list[str], 
     return {"injected_remaining_after_cleanup": remaining, "cleanup_errors": errors}
 
 
+async def create_labelled_workspace_container(
+    docker: Any,
+    *,
+    run_id: str,
+    machine_id: str,
+    created_at_epoch: int,
+    name_prefix: str,
+    image: str = SANDBOX_IMAGE,
+) -> dict[str, Any]:
+    created_label = str(created_at_epoch)
+    labels = {RUN_LABEL: run_id, MACHINE_LABEL: machine_id, CREATED_AT_LABEL: created_label}
+    container = await docker.containers.create(
+        config={"Image": image, "Cmd": ["sleep", "3600"], "Labels": labels},
+        name=f"{name_prefix}{run_id[:12]}",
+    )
+    await container.start()
+    return {
+        "container": container,
+        "container_id": container.id,
+        "labels": labels,
+        "created_at_label": created_label,
+    }
+
+
 async def inject_orphan_containers(
     docker: Any,
     *,
@@ -690,21 +883,27 @@ async def inject_orphan_containers(
     image: str = SANDBOX_IMAGE,
 ) -> dict[str, Any]:
     created_label = str(created_at_epoch)
-    orphan_labels = {RUN_LABEL: orphan_run_id, MACHINE_LABEL: machine_id, CREATED_AT_LABEL: created_label}
-    foreign_labels = {RUN_LABEL: foreign_run_id, MACHINE_LABEL: foreign_machine_id, CREATED_AT_LABEL: created_label}
     orphan: Any = None
     foreign: Any = None
     try:
-        orphan = await docker.containers.create(
-            config={"Image": image, "Cmd": ["sleep", "3600"], "Labels": orphan_labels},
-            name=f"{ORPHAN_CONTAINER_PREFIX}{orphan_run_id[:12]}",
+        orphan_result = await create_labelled_workspace_container(
+            docker,
+            run_id=orphan_run_id,
+            machine_id=machine_id,
+            created_at_epoch=created_at_epoch,
+            name_prefix=ORPHAN_CONTAINER_PREFIX,
+            image=image,
         )
-        foreign = await docker.containers.create(
-            config={"Image": image, "Cmd": ["sleep", "3600"], "Labels": foreign_labels},
-            name=f"{FOREIGN_CONTAINER_PREFIX}{foreign_run_id[:12]}",
+        orphan = orphan_result["container"]
+        foreign_result = await create_labelled_workspace_container(
+            docker,
+            run_id=foreign_run_id,
+            machine_id=foreign_machine_id,
+            created_at_epoch=created_at_epoch,
+            name_prefix=FOREIGN_CONTAINER_PREFIX,
+            image=image,
         )
-        await orphan.start()
-        await foreign.start()
+        foreign = foreign_result["container"]
     except Exception:
         ids = [getattr(container, "id", "") for container in (orphan, foreign) if container is not None]
         with contextlib.suppress(Exception):
@@ -800,7 +999,251 @@ async def observe_and_cleanup_orphans(
     return evidence
 
 
-async def run_proof() -> dict[str, Any]:
+async def wait_for_crash_workspace(
+    docker: Any,
+    *,
+    run_id: str,
+    expected_machine_id: str,
+    deadline_seconds: float = 120.0,
+) -> tuple[str, dict[str, str], float]:
+    deadline = time.monotonic() + deadline_seconds
+    while time.monotonic() < deadline:
+        containers = await docker.containers.list(filters=json.dumps({"label": [f"{RUN_LABEL}={run_id}"]}))
+        for container in containers:
+            raw = getattr(container, "_container", None)
+            labels = (raw or {}).get("Labels") or {}
+            if labels.get(RUN_LABEL) != run_id:
+                continue
+            if labels.get(MACHINE_LABEL) != expected_machine_id:
+                raise EvidenceError(f"crash workspace container {container.id} carried machine-id {labels.get(MACHINE_LABEL)!r}, expected {expected_machine_id!r}")
+            if not labels.get(CREATED_AT_LABEL):
+                raise EvidenceError(f"crash workspace container {container.id} carried no creation marker")
+            return str(container.id), {str(k): str(v) for k, v in labels.items()}, time.time()
+        await asyncio.sleep(0.25)
+    raise EvidenceError(f"crash run {run_id} did not create a workspace container within {deadline_seconds:.0f}s")
+
+
+async def resolve_job_worker_hostname(redis_client: Any, run_id: str, *, deadline_seconds: float = 45.0) -> tuple[str, str]:
+    from saq.queue.redis import RedisQueue
+
+    queue = RedisQueue(redis_client, name=RUNS_QUEUE)
+    deadline = time.monotonic() + deadline_seconds
+    worker_id = ""
+    hostname = ""
+    while time.monotonic() < deadline:
+        job = await queue.job(f"run:{run_id}")
+        if job is not None and getattr(job, "worker_id", None):
+            worker_id = str(job.worker_id)
+            raw = await redis_client.get(f"saq:{RUNS_QUEUE}:worker_info:{worker_id}")
+            if raw:
+                text = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                try:
+                    payload = json.loads(text)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict):
+                    metadata = payload.get("metadata")
+                    if isinstance(metadata, dict) and metadata.get("hostname"):
+                        hostname = str(metadata["hostname"])
+            if worker_id and hostname:
+                return worker_id, hostname
+        await asyncio.sleep(0.5)
+    raise EvidenceError(f"could not resolve the job worker hostname for crash run {run_id}: worker_id={worker_id!r} hostname={hostname!r}")
+
+
+async def crash_begin(payload: dict[str, Any]) -> dict[str, Any]:
+    import aiodocker
+
+    expected_machine_id = _expected_machine_id()
+    redis_client = await open_redis(_redis_url())
+    conn = await open_database(_database_url())
+    docker = aiodocker.Docker(url=_docker_host())
+    orphan_id = ""
+    run_id = ""
+    try:
+        topology = await seed_topology(
+            conn,
+            cap=CRASH_ORG_CAP,
+            run_count=1,
+            workspace_network=_workspace_network(),
+            script_command=str(payload.get("script_command") or CRASH_SCRIPT_COMMAND),
+            node_id=CRASH_NODE_ID,
+            node_timeout_seconds=CRASH_NODE_TIMEOUT_SECONDS,
+        )
+        run_id = str(topology.run_ids[0])
+        await seed_policy_decisions(_sqlalchemy_database_url(), topology)
+        await enqueue_runs(redis_client, topology)
+        orphan_id, labels, observed_at = await wait_for_crash_workspace(
+            docker,
+            run_id=run_id,
+            expected_machine_id=expected_machine_id,
+            deadline_seconds=float(payload.get("workspace_deadline_seconds") or 120.0),
+        )
+        worker_id, hostname = await resolve_job_worker_hostname(redis_client, run_id)
+        return {
+            "crash_run_id": run_id,
+            "crash_org_id": str(topology.org_id),
+            "crash_workspace_container_id": orphan_id,
+            "crash_machine_id": labels.get(MACHINE_LABEL, ""),
+            "crash_expected_machine_id": expected_machine_id,
+            "crash_created_at_label": labels.get(CREATED_AT_LABEL, ""),
+            "crash_created_at_epoch": int(labels.get(CREATED_AT_LABEL) or 0),
+            "crash_observed_at_epoch": observed_at,
+            "crash_worker_id": worker_id,
+            "crash_worker_hostname": hostname,
+            "crash_workspace_labels": labels,
+            "crash_orphan_initial_exists": True,
+        }
+    except Exception:
+        if orphan_id and run_id:
+            with contextlib.suppress(Exception):
+                await cleanup_injected_containers(docker, container_ids=[orphan_id], run_ids=[run_id])
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            await docker.close()
+        with contextlib.suppress(Exception):
+            await conn.close()
+        with contextlib.suppress(Exception):
+            await redis_client.aclose()
+
+
+async def crash_terminalize(payload: dict[str, Any]) -> dict[str, Any]:
+    import aiodocker
+
+    expected_machine_id = _expected_machine_id()
+    orphan_id = str(payload["crash_workspace_container_id"])
+    crash_run_id = str(payload["crash_run_id"])
+    org_id = uuid.UUID(str(payload["crash_org_id"]))
+    docker = aiodocker.Docker(url=_docker_host())
+    conn = await open_database(_database_url())
+    foreign_id = ""
+    try:
+        try:
+            container = await docker.containers.get(orphan_id)
+        except Exception as exc:
+            raise EvidenceError(f"crash workspace container {orphan_id} disappeared before terminalization: {type(exc).__name__}: {exc}") from exc
+        details = await container.show()
+        labels = (details.get("Config") or {}).get("Labels") or {}
+        if labels.get(MACHINE_LABEL) != expected_machine_id:
+            raise EvidenceError(f"crash workspace container carried machine-id {labels.get(MACHINE_LABEL)!r}, expected {expected_machine_id!r}")
+        terminalized_at = time.time()
+        result = await conn.execute(
+            "UPDATE runs SET status = 'failed', error_code = $3, error_detail = $4, completed_at = now(), updated_at = now() WHERE id = $1 AND organisation_id = $2 AND status = 'running'",
+            crash_run_id,
+            org_id,
+            "harness.worker_lost",
+            "FAR-3559 Helm crash proof: runner pod killed mid-run; workspace abandoned for the deployed reconciler",
+        )
+        if result != "UPDATE 1":
+            raise EvidenceError(f"crash run {crash_run_id} was not terminalized from running ({result})")
+        revoked_result = await conn.execute(
+            "UPDATE org_api_keys SET revoked_at = now(), revocation_reason = 'run_teardown' WHERE organisation_id = $1 AND run_id = $2 AND revoked_at IS NULL",
+            org_id,
+            crash_run_id,
+        )
+        revoked_count = int(revoked_result.split()[-1]) if isinstance(revoked_result, str) and revoked_result.startswith("UPDATE ") else 0
+        foreign_run_id = str(uuid.uuid4())
+        foreign_created_at = int(time.time()) - ORPHAN_AGE_SECONDS
+        foreign_result = await create_labelled_workspace_container(
+            docker,
+            run_id=foreign_run_id,
+            machine_id=FOREIGN_MACHINE_ID,
+            created_at_epoch=foreign_created_at,
+            name_prefix=FOREIGN_CONTAINER_PREFIX,
+        )
+        foreign_id = str(foreign_result["container_id"])
+        created_at_epoch = int(labels.get(CREATED_AT_LABEL) or 0)
+        return {
+            "crash_workspace_container_id": orphan_id,
+            "crash_run_id": crash_run_id,
+            "crash_org_id": str(org_id),
+            "crash_machine_id": labels.get(MACHINE_LABEL, ""),
+            "crash_expected_machine_id": expected_machine_id,
+            "crash_created_at_label": labels.get(CREATED_AT_LABEL, ""),
+            "crash_created_at_epoch": created_at_epoch,
+            "crash_abandoned_after_kill": True,
+            "crash_run_api_keys_revoked_by_harness": revoked_count,
+            "crash_orphan_age_at_terminalize_seconds": round(terminalized_at - created_at_epoch, 3),
+            "crash_terminalized_at_epoch": terminalized_at,
+            "crash_foreign_container_id": foreign_id,
+            "crash_foreign_run_id": foreign_run_id,
+            "crash_foreign_machine_id": FOREIGN_MACHINE_ID,
+            "crash_foreign_initial_exists": True,
+            "crash_foreign_created_at_label": str(foreign_created_at),
+        }
+    except Exception:
+        if foreign_id:
+            with contextlib.suppress(Exception):
+                await cleanup_injected_containers(docker, container_ids=[foreign_id], run_ids=[str(payload.get("crash_foreign_run_id") or "")])
+        raise
+    finally:
+        with contextlib.suppress(Exception):
+            await docker.close()
+        with contextlib.suppress(Exception):
+            await conn.close()
+
+
+async def crash_observe(payload: dict[str, Any]) -> dict[str, Any]:
+    import aiodocker
+
+    orphan_id = str(payload["crash_workspace_container_id"])
+    foreign_id = str(payload["crash_foreign_container_id"])
+    crash_run_id = str(payload["crash_run_id"])
+    foreign_run_id = str(payload["crash_foreign_run_id"])
+    created_at_epoch = float(payload["crash_created_at_epoch"])
+    terminalized_at_epoch = float(payload["crash_terminalized_at_epoch"])
+    deadline_seconds = float(payload.get("deadline_seconds") or 720.0)
+    docker = aiodocker.Docker(url=_docker_host())
+    redis_client = await open_redis(_redis_url())
+    evidence: dict[str, Any] = {
+        "crash_orphan_destroyed": False,
+        "crash_orphan_destroy_elapsed_seconds": None,
+        "crash_orphan_age_at_reclamation_seconds": None,
+        "crash_foreign_survived": False,
+        "crash_reconciler_stats": None,
+        "crash_reconciler_stats_after_terminalize": False,
+    }
+    try:
+        deadline = time.monotonic() + deadline_seconds
+        while True:
+            if not await container_exists(docker, orphan_id):
+                evidence["crash_orphan_destroyed"] = True
+                evidence["crash_orphan_destroy_elapsed_seconds"] = round(time.time() - terminalized_at_epoch, 3)
+                evidence["crash_orphan_age_at_reclamation_seconds"] = round(time.time() - created_at_epoch, 3)
+                break
+            if time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(2.0)
+        stats_deadline = time.monotonic() + min(30.0, deadline_seconds)
+        while True:
+            stats = await _read_reconciler_stats(redis_client)
+            if stats is not None:
+                evidence["crash_reconciler_stats"] = stats
+                last_epoch = _epoch_from_iso(stats.get("last_run_at"))
+                if last_epoch is not None and last_epoch >= terminalized_at_epoch - 1.0 and int(stats.get("orphans_destroyed") or 0) >= 1:
+                    evidence["crash_reconciler_stats_after_terminalize"] = True
+                    break
+            if time.monotonic() >= stats_deadline:
+                break
+            await asyncio.sleep(1.0)
+        evidence["crash_foreign_survived"] = await container_exists(docker, foreign_id)
+    finally:
+        cleanup = await cleanup_injected_containers(
+            docker,
+            container_ids=[orphan_id, foreign_id],
+            run_ids=[crash_run_id, foreign_run_id],
+        )
+        evidence["crash_injected_remaining_after_cleanup"] = cleanup["injected_remaining_after_cleanup"]
+        evidence["crash_cleanup_errors"] = cleanup["cleanup_errors"]
+        with contextlib.suppress(Exception):
+            await docker.close()
+        with contextlib.suppress(Exception):
+            await redis_client.aclose()
+    return evidence
+
+
+async def run_proof(*, tls_mode: bool = False) -> dict[str, Any]:
     import aiodocker
 
     dsn = _database_url()
@@ -808,7 +1251,12 @@ async def run_proof() -> dict[str, Any]:
     docker_host = _docker_host()
     workspace_network = _workspace_network()
     expected_machine_id = _expected_machine_id()
-    denied_proxy_status = await probe_denied_proxy_path(docker_host)
+    tls_probe: dict[str, Any] | None = None
+    denied_proxy_status: int | None = None
+    if tls_mode:
+        tls_probe = await probe_tls_endpoint(docker_host, os.environ.get("DOCKER_CERT_PATH") or "")
+    else:
+        denied_proxy_status = await probe_denied_proxy_path(docker_host)
 
     redis_client = await open_redis(redis_url)
     initial_ids, initial_raw = await worker_ids_from_stats(redis_client)
@@ -894,11 +1342,19 @@ async def run_proof() -> dict[str, Any]:
         "job_worker_ids": sorted(attribution.job_worker_ids),
         "job_attributed_runs": sorted(attribution.runs_attributed),
         "attribution_samples": attribution.samples,
+        "endpoint_mode": "tls" if tls_mode else "socket_proxy",
         "socket_proxy_denied_path": PROXY_DENIED_PROBE_PATH,
         "socket_proxy_denied_status": denied_proxy_status,
     }
+    if tls_probe is not None:
+        evidence["tls"] = tls_probe
+        evidence.pop("socket_proxy_denied_path", None)
+        evidence.pop("socket_proxy_denied_status", None)
     try:
-        validate_evidence(evidence)
+        if tls_mode:
+            validate_tls_evidence(evidence)
+        else:
+            validate_evidence(evidence)
     except EvidenceError:
         summary = {
             key: evidence.get(key)
@@ -915,8 +1371,10 @@ async def run_proof() -> dict[str, Any]:
                 "peak_concurrent_workspace_containers",
                 "reset_capacity_attempts",
                 "reset_error_codes",
+                "endpoint_mode",
                 "socket_proxy_denied_path",
                 "socket_proxy_denied_status",
+                "tls",
             )
         }
         print(f"evidence summary: {json.dumps(summary, sort_keys=True, default=list)}", file=sys.stderr)
@@ -992,16 +1450,34 @@ def _orphan_observe_main(payload: dict[str, Any]) -> int:
     return 0 if ok else 1
 
 
+def _crash_main(command: str, payload: dict[str, Any]) -> int:
+    runners = {
+        "crash-begin": crash_begin,
+        "crash-terminalize": crash_terminalize,
+        "crash-observe": crash_observe,
+    }
+    try:
+        evidence = asyncio.run(runners[command](payload))
+    except Exception as exc:
+        print(f"{CRASH_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+        return 1
+    print(f"{CRASH_EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True, default=list)}", flush=True)
+    return 0
+
+
 def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] in ("orphan-inject", "orphan-observe"):
+    if len(sys.argv) > 1 and sys.argv[1] in ("orphan-inject", "orphan-observe", "crash-begin", "crash-terminalize", "crash-observe"):
         try:
             payload = _parse_payload(sys.argv[2])
         except Exception as exc:
-            print(f"{ORPHAN_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+            prefix = CRASH_EVIDENCE_PREFIX if sys.argv[1].startswith("crash-") else ORPHAN_EVIDENCE_PREFIX
+            print(f"{prefix}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
             return 1
         if sys.argv[1] == "orphan-inject":
             return _orphan_inject_main(payload)
-        return _orphan_observe_main(payload)
+        if sys.argv[1] == "orphan-observe":
+            return _orphan_observe_main(payload)
+        return _crash_main(sys.argv[1], payload)
     os.environ.setdefault("SAQ_REENQUEUE_WINDOW", "2")
     os.environ.setdefault("RUNNER_CAPACITY_GATE_ENABLED", "true")
     os.environ.setdefault("SAQ_RUNS_QUEUE", RUNS_QUEUE)
@@ -1011,8 +1487,9 @@ def main() -> int:
     os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "3")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    tls_mode = len(sys.argv) > 1 and sys.argv[1] == "proof-tls"
     try:
-        evidence = asyncio.run(run_proof())
+        evidence = asyncio.run(run_proof(tls_mode=tls_mode))
     except EvidenceError as exc:
         print(f"Helm runner replica proof failed: {exc}", file=sys.stderr)
         return 1
