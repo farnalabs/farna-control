@@ -476,6 +476,68 @@ least 1, so a total below the worker count yields one per worker — lower
   own inputs (`test_two_runners_capacity_e2e.py`, `_two_worker_harness.py` or the
   shared `_backend_stack.py`). It is not run on an ordinary runner-surface PR,
   because it is minutes of real Docker work.
+- **A native Linux install runs two local MXC profiles plus a Docker runner under
+  one org cap** (`scripts/linux/native-runner-matrix.sh`,
+  `backend/tests/native/test_native_runner_matrix.py`). The proof installs the
+  real built bundle through the trusted checked-out `scripts/install.sh
+  --from-file` (never an installer extracted from the tarball, so the signed
+  manifest is verified against the repo's trusted key), boots it, and drives the
+  installed app over its API, database and Docker engine. It separates sampled
+  observations from deterministic assertions:
+  - with an org `sandbox_concurrency_limit` of 2 and four `sandbox_agent` nodes
+    across two local MXC environment profiles, triggered in two stages: an
+    admission batch of exactly `cap` (2) runs is triggered concurrently first
+    (it cannot all-park: each claim-time admission snapshot excludes its own row
+    and counts at most `cap - 1` other claimed runs, below the cap); once its
+    live dispatch markers are read from the database holding the cap, the
+    remaining runs are triggered into the held cap. *Sampled maxima* (0.2s DB
+    poll, 0.2s `/proc` poll): the live dispatch-marker population reached 2 and
+    was never sampled above 2, and at most 2 real bundled-executor processes
+    (`<install_root>/mxc/lxc-exec`) were seen overlapping. *Read from product
+    records (deterministic):* the overflow runs were waited into the sustained
+    parked state `runs.status='pending'` with
+    `runs.error_code='org_capacity_limited'` (held for the ~300s re-dispatch
+    TTL); after completion every parked run had `claim_count >= 2` and the
+    admission batch had `claim_count == 1`, so the parked set is exactly the
+    re-claimed set; every run recorded exactly one execution-attempt row (the
+    completed one), so no run started while the cap was full; all four completed,
+    each executed once in its own workspace, both profiles were used, and no
+    marker leaked after terminal or after the shipped reconciliation sweep
+    cleared a seeded stale terminal marker;
+  - the capacity-parked runs completed after roughly 300s; the shipped
+    `dispatcher_reconcile` cron owns re-dispatch and its per-row job gate waits
+    for the denied attempt's finished SAQ job record to expire (`SAQ_RUN_TTL`
+    300s, finish-origin) plus the 60s tick. The test asserts the parked and
+    re-claimed records and the completed end state, not the cron invocation;
+  - with the org cap absent (explicit `null`; the default flag
+    `RUNNER_CAPACITY_GATE_ENABLED=false`) the org gate is OFF - the sampled live
+    dispatch-marker population reached 4 with no capacity denial or park, and
+    every run's `claim_count` stayed 1 (no re-claim) - while the local provider's
+    semaphore bounded observed executions at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`
+    (default 2; sampled `/proc` peak 2);
+  - on the same install the launcher discovered the local Docker engine at boot
+    and set `FARNA_CONTROL_DOCKER_HOST`; the seeded Bundled Runner (Docker)
+    profile executed a `sandbox_agent` node in a real workspace container
+    (engine-recorded create, start, in-container exec, then teardown); one
+    local MXC node and one Docker node ran under cap 2 (both claimed once), and
+    under cap 1 the local run was admitted first, the Docker run was triggered
+    while the local live marker held the cap, waited into the parked state
+    (`pending` + `org_capacity_limited`), re-claimed after the TTL, and the two
+    executions never overlapped - the shared cap counts both `local` and
+    `runner_docker` dispatches;
+  - the atomic `acquire_runner_dispatch_slot` gate itself is asserted
+    provider-agnostically in
+    `backend/tests/integration/test_runner_capacity_gate.py`, including an
+    over-cap `local` dispatch denial that commits no marker.
+
+  It runs in `.github/workflows/native-runner-matrix.yml` **post-merge only**:
+  on push to `main` touching the workflow, proof scripts/tests or product inputs
+  (local provider, capacity gate, process sandbox, launcher, installer, MXC pin,
+  runner Dockerfile, bundle-release), on the weekly schedule, and on manual
+  `workflow_dispatch` on `main`. It never runs on `pull_request`; the bundle job
+  receiving the signing secret is gated to `refs/heads/main`. The native
+  supervisor still runs one `saq-runs` worker set; multiple executor workers on
+  native remain out of scope.
 - The capacity gate admits at most `sandbox_concurrency_limit` concurrent
   sandbox dispatches even when independent database sessions race it, with
   per-org isolation (`backend/tests/integration/test_runner_capacity_gate.py`).
@@ -549,7 +611,12 @@ scoped to that endpoint by the deployment-identity label, so two deployments
 sharing one engine never destroy each other's workspaces. Running two independent
 Docker engines behind one deployment is **not** a supported model: it would split
 the capacity count and the orphan reconciler across engines that cannot see each
-other. Do not attempt to scale the runner by adding engines.
+other. Do not attempt to scale the runner by adding engines. On a native install
+the launcher discovers a LOCAL Docker endpoint at boot (unix socket, loopback
+TCP, named pipe or a local Docker context) and sets `FARNA_CONTROL_DOCKER_HOST`
+for the API and both SAQ children, so the seeded Bundled Runner (Docker) profile
+is dispatchable without operator configuration; a REMOTE endpoint is never
+auto-established and still requires explicit configuration with TLS.
 
 **A capacity denial is not terminal while budget remains.** A fresh
 `execute_run` that is denied at dispatch because the org is at capacity raises
