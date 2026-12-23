@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "f4e9f600bbcaafc9af4a223fb51df0d0c6dc5459",
+  "batch_head_sha": "1fd2a8e4cd2ad1eb80845f7f62e4f50c816fbd71",
   "batch_id": "1798038027-87935e9e",
   "branch": "batch/1798038027-87935e9e",
   "checkpointed_at": "2026-12-23T15:00:40Z",
@@ -201,13 +201,7 @@
       ],
       "number": 4532,
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2343-multi-arch-images",
       "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
@@ -252,8 +246,43 @@
       "title": "fix(FAR-3057): canonicalise run error codes across write paths and consumers"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0390_login_lockouts.py",
+        "backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0390_login_lockouts (backend/src/farna/db/migrations/versions/0390_login_lockouts.py), 0391_scim_deleted_at (backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py); reconcile down_revision so exactly one head remains"
+    },
+    {
+      "files": [
+        "backend/src/farna/_types.py",
+        "backend/src/farna/api/db_error_handling.py",
+        "backend/src/farna/api/mcp_server.py",
+        "backend/src/farna/api/routes/agents.py",
+        "backend/src/farna/api/routes/runs.py",
+        "backend/src/farna/auth/dependencies.py",
+        "backend/src/farna/core/events/event_bus.py",
+        "backend/src/farna/core/library_service/__init__.py",
+        "backend/src/farna/core/license.py",
+        "backend/src/farna/core/pipeline_engine/retry_compensation.py",
+        "backend/src/farna/core/team_visibility.py",
+        "backend/src/farna/db/crud/_gate_advisory_lock.py",
+        "backend/src/farna/db/crud/base.py",
+        "backend/src/farna/db/soft_delete.py"
+      ],
+      "job": "lock_inventory",
+      "message": "could not AST-scan row-lock sites: backend/src/farna/_types.py: SyntaxError: invalid syntax (_types.py, line 13); backend/src/farna/api/db_error_handling.py: SyntaxError: expected '(' (db_error_handling.py, line 400); backend/src/farna/api/mcp_server.py: SyntaxError: expected '(' (mcp_server.py, line 2491); backend/src/farna/api/routes/agents.py: SyntaxError: expected '(' (agents.py, line 608); backend/src/farna/api/routes/runs.py: SyntaxError: expected '(' (runs.py, line 247); backend/src/farna/auth/dependencies.py: SyntaxError: expected '(' (dependencies.py, line 83); backend/src/farna/core/events/event_bus.py: SyntaxError: invalid syntax (event_bus.py, line 17); backend/src/farna/core/library_service/__init__.py: SyntaxError: expected '(' (__init__.py, line 127); backend/src/farna/core/license.py: SyntaxError: expected '(' (license.py, line 726); backend/src/farna/core/pipeline_engine/retry_compensation.py: SyntaxError: expected '(' (retry_compensation.py, line 515)"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-23T16:11:57Z",
+  "updated_at": "2026-12-23T16:13:38Z",
   "version": 1
 }
