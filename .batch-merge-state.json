@@ -7,6 +7,23 @@
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798067009-5d5ecf97::4659": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798067009-5d5ecf97",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "illing.\\n \\n-Node: 479  Feature: 152  Module (weak): 227\\n+Node: 482  Feature: 152  Module (weak): 227\\n \\n ### Weak (module-only) bindings\\n \\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-owthdv82/repo && MB=7ac5b435a152421ce5b63706e8447d42e3e0b1b8 && echo '=== HEAD diff of file ===' && git diff $MB HEAD -- docs/product-map/unbound-behaviours.md backend/tests/architecture/behaviour_bindings_baseline.json && echo '=== PR diff of file ===' && git diff $MB f27cf59b7618acc2be388598e71c43c32074c704 -- docs/product-map/unbound-behaviours.md backend/tests/architecture/behaviour_bindings_baseline.json\",\"time\":{\"start\":1798067236687,\"end\":1798067236716}},\"id\":\"prt_2a528ac7a001HsTKvzzRyna24B\",\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"messageID\":\"msg_2a528a559001ryLRq14sAIF6wN\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798067236758,\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"part\":{\"id\":\"prt_2a528af84001qVcejvsfT9EkeY\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2a528a559001ryLRq14sAIF6wN\",\"sessionID\":\"ses_d5ad7d266ffeiFug5TwD75yI3D\",\"type\":\"step-finish\",\"tokens\":{\"total\":29770,\"input\":2145,\"output\":185,\"reasoning\":48,\"cache\":{\"write\":0,\"read\":27392}},\"cost\":0.000543726}}\n"
+      },
+      "forbidden_paths": [],
+      "last_failure_at": "2026-12-23T23:07:17Z",
+      "last_reason": "conflict_unresolved",
+      "pr_number": 4659,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-23T23:03:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -233,6 +250,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T23:03:44Z",
+  "updated_at": "2026-12-23T23:07:17Z",
   "version": 1
 }
