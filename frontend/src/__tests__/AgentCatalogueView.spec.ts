@@ -138,10 +138,11 @@ describe('AgentCatalogueView', () => {
     postMock.mockResolvedValue({})
   })
 
-  it('renders the Agents catalogue bundles with no marketplace chrome', async () => {
+  it('loads and renders the Agents catalogue bundles with no marketplace chrome', async () => {
     const wrapper = mountView()
     await settle()
 
+    expect(getMock).toHaveBeenCalledWith('/api/v1/agents/catalogue')
     expect(wrapper.text()).toContain('Agents')
     expect(wrapper.text()).toContain('Pull Request Reviewer')
     expect(wrapper.text()).toContain('Repository Runtime')

@@ -27,7 +27,7 @@ export function useAgentCatalogue() {
       if (err) return { data: undefined, error: err }
       return { data: data as AgentCatalogueListResponse, error: undefined }
     },
-    { initialValue: { items: [] as AgentCatalogueBundle[], total: 0 } },
+    { initialValue: { items: [] as AgentCatalogueBundle[], total: 0 }, immediate: false },
   )
 
   const bundles = computed<AgentCatalogueBundle[]>(() => catalogueData.value.items)
@@ -210,6 +210,7 @@ export function useAgentCatalogue() {
   }
 
   onMounted(() => {
+    void loadCatalogue()
     void loadCopies()
   })
 
