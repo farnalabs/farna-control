@@ -1,10 +1,3 @@
-"""Unit tests for the bounded model-backend health failure classifier.
-
-The onboarding model step branches on the stable ``reason_code``; these tests
-pin every classification class plus the safe fallback so a wording change in a
-provider error cannot silently collapse to the wrong recovery copy.
-"""
-
 from __future__ import annotations
 
 import pytest

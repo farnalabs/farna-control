@@ -13,6 +13,7 @@ vi.mock('@/lib/api/client', () => ({
 }))
 
 import OnboardingModelStep from '../../components/onboarding/OnboardingModelStep.vue'
+import ModelBackendFormFields from '../../components/model-backends/ModelBackendFormFields.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
 
 const presets = {
@@ -59,14 +60,21 @@ const healthy = { status: 'healthy', detail: null, reason_code: null, checked_at
 function mockApi(options: {
   backends?: Array<Record<string, unknown>>
   listError?: unknown
-  health?: Record<string, unknown> | (() => unknown)
+  listThrows?: unknown
+  listBody?: unknown
+  health?: Record<string, unknown> | (() => unknown) | undefined
+  healthError?: unknown
+  healthThrows?: unknown
   create?: unknown
   createError?: unknown
+  presets?: unknown
 } = {}) {
   getMock.mockImplementation(async (url: string) => {
-    if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
+    if (url === '/api/v1/model-backends/presets') return { data: options.presets ?? presets, error: undefined }
     if (url === '/api/v1/model-backends') {
+      if (options.listThrows) throw options.listThrows
       if (options.listError) return { data: undefined, error: options.listError }
+      if (options.listBody !== undefined) return { data: options.listBody, error: undefined }
       return { data: { items: options.backends ?? [], total: (options.backends ?? []).length, page: 1, page_size: 100 }, error: undefined }
     }
     return { data: null, error: undefined }
@@ -77,6 +85,8 @@ function mockApi(options: {
       return { data: options.create ?? backend({ id: 'backend-created', name: 'created', display_name: 'Created Model' }), error: undefined }
     }
     if (url.includes('/health-check')) {
+      if (options.healthThrows) throw options.healthThrows
+      if (options.healthError) return { data: undefined, error: options.healthError }
       const health = typeof options.health === 'function' ? options.health() : options.health ?? healthy
       return { data: health, error: undefined }
     }
@@ -166,6 +176,11 @@ describe('OnboardingModelStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-model-health-pass"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Created Model — OpenAI · gpt-4o')
     expect(JSON.stringify(wrapper.emitted())).not.toContain('sk-secret-value')
+
+    const fields = wrapper.findComponent(ModelBackendFormFields)
+    const reactiveForm = fields.props('formData') as { api_key: string }
+    wrapper.unmount()
+    expect(reactiveForm.api_key).toBe('')
   })
 
   it('shows a loading state while the backend list loads', async () => {
@@ -342,5 +357,119 @@ describe('OnboardingModelStep', () => {
     await change.trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+  })
+
+  it('shows the recoverable error when the health check request throws', async () => {
+    mockApi({ backends: [backend()], healthThrows: new Error('socket hang up') })
+    const wrapper = mountStep()
+    await settle()
+
+    const error = wrapper.find('[data-testid="first-run-wizard-model-health-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('could not be run')
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
+  it('shows the recoverable error when the health check returns no payload', async () => {
+    mockApi({ backends: [backend()], health: undefined })
+    postMock.mockResolvedValue({ data: undefined, error: undefined })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-error"]').exists()).toBe(true)
+  })
+
+  it('shows an error and does not become ready when a created backend fails its health check', async () => {
+    mockApi({
+      backends: [],
+      health: { status: 'unhealthy', detail: '401', reason_code: 'invalid_credentials', checked_at: null },
+    })
+    const wrapper = mountStep()
+    await settle()
+    await wrapper.find('[data-testid="first-run-wizard-model-name"]').setValue('created')
+    await wrapper.find('[data-testid="first-run-wizard-model-api-key"]').setValue('sk-secret')
+    await nextTick()
+    await wrapper.find('[data-testid="first-run-wizard-model-submit"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-health-error"]').text()).toContain('rejected these credentials')
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
+  it('shows a list error when the backend list request throws', async () => {
+    mockApi({ listThrows: new Error('network down') })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
+  it('treats a list response with no items array as no configured backends', async () => {
+    mockApi({ listBody: {} })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+  })
+
+  it('ignores an unknown backend choice and checks the selected backend only', async () => {
+    mockApi({ backends: [backend(), backend({ id: 'backend-2', display_name: 'Second Model' })] })
+    const wrapper = mountStep()
+    await settle()
+    const callsBefore = postMock.mock.calls.length
+    const select = wrapper.findComponent(AppSelect)
+
+    select.vm.$emit('update:modelValue', 'missing-id')
+    await settle()
+    expect(postMock.mock.calls.length).toBe(callsBefore)
+  })
+
+  it('resets the backend selection to the chooser after Choose another with several configured models', async () => {
+    mockApi({
+      backends: [backend(), backend({ id: 'backend-2', display_name: 'Second Model' })],
+      health: { status: 'unhealthy', detail: '429', reason_code: 'rate_limited', checked_at: null },
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    await wrapper.find('[data-testid="first-run-wizard-model-health-change"]').trigger('click')
+    await settle()
+    const select = wrapper.findComponent(AppSelect)
+    expect(select.props('modelValue')).toBe('')
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+  })
+
+  it('deduplicates provider choices and falls back to the raw provider id when no preset matches', async () => {
+    mockApi({
+      backends: [backend({ provider: 'anthropic', model_id: 'claude' })],
+      presets: {
+        items: [
+          presets.items[0],
+          { ...presets.items[0], id: 'openai-fast', display_name: 'OpenAI fast', default_model_id: 'gpt-4o-mini' },
+        ],
+        base_url_providers: [],
+      },
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.text()).toContain('My OpenAI — anthropic · claude')
+  })
+
+  it('renders the add form when presets are empty', async () => {
+    mockApi({ backends: [], presets: { items: [], base_url_providers: [] } })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+  })
+
+  it('falls back to the backend name when the display name is blank in the ready payload', async () => {
+    mockApi({ backends: [backend({ display_name: '', name: 'fallback-name' })] })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.emitted('ready')?.at(-1)).toEqual([{ backendId: 'backend-1', backendName: 'fallback-name' }])
   })
 })

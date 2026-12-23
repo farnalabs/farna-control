@@ -1,11 +1,3 @@
-"""The health-check route returns a classified, sanitized result.
-
-The onboarding model step runs the existing bounded health-check endpoint
-(``POST /api/v1/model-backends/{id}/health-check``) before enabling the next
-step. It branches on the stable ``reason_code`` for an unhealthy result and
-never treats a saved credential as proof the model works.
-"""
-
 from __future__ import annotations
 
 import uuid

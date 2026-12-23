@@ -1,12 +1,7 @@
 <template>
   <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading" data-testid="first-run-wizard-model-step">
-    <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">
-      {{ $t('components.onboarding.OnboardingModelStep.heading') }}
-    </h3>
-
-    <output aria-live="polite" class="sr-only" data-testid="first-run-wizard-model-health-announcer">
-      {{ healthAnnouncement }}
-    </output>
+    <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.OnboardingModelStep.heading') }}</h3>
+    <output aria-live="polite" class="sr-only" data-testid="first-run-wizard-model-health-announcer">{{ healthAnnouncement }}</output>
 
     <ErrorAlert
       v-if="listError"
@@ -17,12 +12,7 @@
       data-testid="first-run-wizard-model-list-error"
     />
 
-    <p
-      v-else-if="loadingBackends"
-      role="status"
-      class="text-sm text-muted-foreground"
-      data-testid="first-run-wizard-model-loading"
-    >
+    <p v-else-if="loadingBackends" role="status" class="text-sm text-muted-foreground" data-testid="first-run-wizard-model-loading">
       {{ $t('components.onboarding.OnboardingModelStep.loading') }}
     </p>
 
@@ -67,9 +57,7 @@
         @update="patchForm"
       />
 
-      <p v-if="formError" class="text-sm text-destructive" data-testid="first-run-wizard-model-error">
-        {{ formError }}
-      </p>
+      <p v-if="formError" class="text-sm text-destructive" data-testid="first-run-wizard-model-error">{{ formError }}</p>
 
       <div v-if="isCreating" class="flex flex-wrap items-center gap-2">
         <Button
@@ -77,7 +65,7 @@
           :loading="saving || healthState === 'checking'"
           :disabled="!canSubmitCreate || saving || healthState === 'checking'"
           data-testid="first-run-wizard-model-submit"
-          @click="submitNewBackend"
+          @click="createAndCheck"
         >
           {{ saving ? $t('components.onboarding.OnboardingModelStep.saving') : $t('components.onboarding.OnboardingModelStep.save_and_test') }}
         </Button>
@@ -137,13 +125,6 @@
         data-testid="first-run-wizard-model-health-checking"
       >
         {{ $t('components.onboarding.OnboardingModelStep.health_checking') }}
-      </p>
-      <p
-        v-else-if="selectedBackend && !isCreating"
-        class="text-sm text-muted-foreground"
-        data-testid="first-run-wizard-model-health-idle"
-      >
-        {{ $t('components.onboarding.OnboardingModelStep.health_required') }}
       </p>
     </template>
   </section>
@@ -225,10 +206,9 @@ watch(
   () => emit('update:error', healthMessage.value ?? formError.value),
   { immediate: true },
 )
-function applyFirstPresetIfEmpty(): void {
+function applyFirstPreset(): void {
   const first = presets.value[0]
   if (!first) return
-  if (formData.model_id || formData.display_name) return
   patchForm({
     provider: first.provider,
     model_id: first.default_model_id,
@@ -245,13 +225,13 @@ watch(presets, (list) => {
     choices.push({ value: preset.provider, label: preset.display_name })
   }
   presetProviderChoices.value = choices
-  applyFirstPresetIfEmpty()
+  applyFirstPreset()
 }, { immediate: true })
 
 watch(collapsed, (value) => {
   if (!value && mode.value === null) {
     openAddForm()
-    applyFirstPresetIfEmpty()
+    applyFirstPreset()
   }
 })
 
@@ -315,17 +295,13 @@ async function loadBackends(): Promise<void> {
   loadingBackends.value = true
   listError.value = null
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
+    const { data, error } = await api.GET('/api/v1/model-backends', { params: { query: { page_size: 100 } } })
     if (error || !data) {
-      listError.value = formatApiError(error) || t('components.onboarding.OnboardingModelStep.list_error')
+      listError.value = formatApiError(error)
       emit('update:ready', false)
       return
     }
     backends.value = data.items ?? []
-    // The list is rendered before the bounded health check starts, so the
-    // summary and the checking state are visible while the provider responds.
     loadingBackends.value = false
     const preferred = eligibleBackends.value[0] ?? null
     if (preferred) {
@@ -337,10 +313,10 @@ async function loadBackends(): Promise<void> {
     selectedBackendId.value = null
     collapsed.value = false
     openAddForm()
-    applyFirstPresetIfEmpty()
+    applyFirstPreset()
     clearHealth()
   } catch (error: unknown) {
-    listError.value = formatApiError(error) || t('components.onboarding.OnboardingModelStep.list_error')
+    listError.value = formatApiError(error)
     emit('update:ready', false)
   } finally {
     loadingBackends.value = false
@@ -357,7 +333,6 @@ async function chooseBackend(value: unknown): Promise<void> {
 }
 
 async function createAndCheck(): Promise<ModelBackendItem | null> {
-  if (!canSubmitCreate.value) return null
   const created = await createBackend()
   if (!created) return null
   backends.value = [...backends.value.filter(backend => backend.id !== created.id), created]
@@ -367,14 +342,8 @@ async function createAndCheck(): Promise<ModelBackendItem | null> {
   return (await checkHealth(created)) ? created : null
 }
 
-async function submitNewBackend(): Promise<void> {
-  await createAndCheck()
-}
-
 async function retryHealth(): Promise<void> {
-  const backend = checkedBackend.value ?? selectedBackend.value
-  if (!backend) return
-  await checkHealth(backend)
+  await checkHealth(checkedBackend.value as ModelBackendItem)
 }
 
 function chooseAnother(): void {
@@ -383,26 +352,8 @@ function chooseAnother(): void {
   collapsed.value = false
   clearHealth()
   openAddForm()
-  applyFirstPresetIfEmpty()
+  applyFirstPreset()
 }
-
-/**
- * Parent seam: validate the current model before the next onboarding step.
- * Returns the backend that passed the bounded health check (healthy or an
- * explicitly unverifiable provider), or null when the step is not ready.
- */
-async function prepare(): Promise<ModelBackendItem | null> {
-  if (saving.value || healthState.value === 'checking') return null
-  if (healthState.value === 'healthy' || healthState.value === 'not_applicable') {
-    return checkedBackend.value ?? selectedBackend.value
-  }
-  if (isCreating.value) return createAndCheck()
-  const candidate = checkedBackend.value ?? selectedBackend.value
-  if (!candidate) return null
-  return (await checkHealth(candidate)) ? candidate : null
-}
-
-defineExpose({ prepare, loadBackends })
 
 void loadPresets()
 void loadBackends()

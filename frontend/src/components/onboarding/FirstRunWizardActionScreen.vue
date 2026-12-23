@@ -49,8 +49,8 @@
     </section>
     <OnboardingModelStep
       v-else
-      ref="modelStepRef"
-      @update:ready="modelStepReady = $event"
+      @update:ready="handleModelStepReady"
+      @ready="handleModelBackendReady"
       @update:saving="modelStepSaving = $event"
       @update:error="modelStepError = $event"
     />
@@ -160,7 +160,7 @@ import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
-import { useModelBackendForm, type ModelBackendItem, type ProviderOption } from '../../composables/useModelBackendForm'
+import { useModelBackendForm, type ProviderOption } from '../../composables/useModelBackendForm'
 
 const props = withDefaults(defineProps<{
   modelBackendConfigured: boolean
@@ -190,8 +190,8 @@ const { t } = useI18n()
 const createdLocally = ref(false)
 const configured = computed(() => props.modelBackendConfigured || createdLocally.value)
 const collapsed = ref(props.modelBackendConfigured)
-const modelStepRef = ref<{ prepare: () => Promise<ModelBackendItem | null> } | null>(null)
 const modelStepReady = ref(false)
+const modelStepBackendName = ref<string | null>(null)
 const modelStepSaving = ref(false)
 const modelStepError = ref<string | null>(null)
 const modelStepAvailable = computed(() => props.modelStepEnabled)
@@ -340,16 +340,22 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
   }
 }
 
+function handleModelStepReady(value: boolean): void {
+  modelStepReady.value = value
+  if (!value) modelStepBackendName.value = null
+}
+
+function handleModelBackendReady(payload: { backendId: string; backendName: string }): void {
+  modelStepBackendName.value = payload.backendName
+}
+
 async function handleRun(): Promise<void> {
   if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
     const result = await checkRepository()
     if (result?.outcome !== 'pass') return
   }
   if (modelStepAvailable.value) {
-    if (!modelStepReady.value) return
-    const backend = await modelStepRef.value?.prepare()
-    if (!backend) return
-    emit('run', { modelBackendName: backend.display_name || backend.name })
+    emit('run', { modelBackendName: modelStepBackendName.value })
     return
   }
   if (configured.value) {

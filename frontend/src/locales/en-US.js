@@ -5748,7 +5748,6 @@ export default {
         "retry": "Retry",
         "choose_another": "Choose another",
         "health_checking": "Checking the model...",
-        "health_required": "Run the model check to continue.",
         "health_passed": "Model check passed. The provider responded.",
         "health_not_applicable": "This provider cannot be checked automatically. You can continue, but the model has not been verified.",
         "health_invalid_credentials": "The provider rejected these credentials. Check the API key and try again.",
