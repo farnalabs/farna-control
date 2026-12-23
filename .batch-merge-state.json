@@ -136,6 +136,12 @@
       "number": 4664,
       "reason": "batch size limit reached",
       "title": "improve: validate product map feature identifiers"
+    },
+    {
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "PR head changed before compose",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
     }
   ],
   "included": [
@@ -190,21 +196,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "real-roll-3339",
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4547,
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
-    },
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -268,6 +259,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T15:44:55Z",
+  "updated_at": "2026-12-23T15:45:25Z",
   "version": 1
 }
