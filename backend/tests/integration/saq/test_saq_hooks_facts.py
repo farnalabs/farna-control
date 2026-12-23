@@ -229,7 +229,7 @@ class TestAfterProcessTaskFailureFacts:
             ).first()
         assert row is not None
         assert row[0] == "failed"
-        assert row[1] == "task_failure"
+        assert row[1] == "harness.worker_failed"
         assert row[2] is not None
         # error_detail was widened String(5000) -> Text by migration 0199 and the
         # write site uses limit=None, so the full 7000-char payload is stored.
@@ -245,7 +245,7 @@ class TestAfterProcessTaskFailureFacts:
             ).first()
         assert fact is not None, "after_process must write a compensating RunDailyFact row"
         assert fact[0] == "failed"
-        assert fact[1] == "task_failure"
+        assert fact[1] == "harness.worker_failed"
         assert fact[2] is not None, "the fact's completed_at is terminal"
 
     async def test_separate_session_rls_invoked(

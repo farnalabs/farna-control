@@ -12,27 +12,32 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.execution_environment_capabilities import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
+    EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
+)
 from farna.ports.bindings import (
     SLOT_EXECUTION_ENVIRONMENT,
     SlotRequirement,
     UnboundSlotError,
 )
-from farna.ports.execution_environment import (
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_TEARDOWN,
-)
 
 EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT = SlotRequirement(
     slot=SLOT_EXECUTION_ENVIRONMENT,
-    requirement=("an execution-environment binding providing required capabilities " + ", ".join(sorted({CAPABILITY_WORKSPACE_CREATE, CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN}))),
+    requirement=("an execution-environment binding providing required capabilities " + ", ".join(sorted(EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES))),
 )
 
 REQUIRED_INSTALLATION_SLOTS: tuple[SlotRequirement, ...] = (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
 
-#: The default-route execution-environment provider for a pipeline/snapshot
-#: with no bound environment profile (the pre-FAR-1558 legacy E2B route).
-DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER = "e2b"
+__all__ = [
+    "DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER",
+    "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",
+    "REQUIRED_INSTALLATION_SLOTS",
+    "is_runtime_provider_registered",
+    "select_default_execution_environment_provider",
+    "select_execution_environment_provider",
+    "select_registered_execution_environment_provider",
+]
 
 
 def select_execution_environment_provider(

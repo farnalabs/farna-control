@@ -6,13 +6,18 @@ against a live server. It is part of the acceptance contract in
 [`docs/scim/acceptance-contract.md`](../../docs/scim/acceptance-contract.md)
 (FAR-3218).
 
-It is deliberately **not** a pytest module. It has no live server in CI, so it
-must never auto-collect.
+The record/replay capture CLI is deliberately **not** a pytest module and must
+never auto-collect. The separate CI runner is `gate.py` (see
+[Conformance gate](#conformance-gate-far-3553) below); it is a CLI too, never a
+collected test.
 
 ## Requirements
 
-Python 3.12, standard library only. No project dependencies, no network unless
-you run it.
+Python 3.12. The capture/replay harness is standard library only: no project
+dependencies, no network unless you run it. `gate.py` imports
+`scim2-tester==0.6.6`, `scim2-client==0.14.1` (with the `httpx2` extra) and
+`scim2-models==0.12.7`; CI supplies them with `uv run --with` and they are not
+backend lockfile dependencies.
 
 ## Run it
 
@@ -155,3 +160,39 @@ A full-cycle capture creates, mutates and deletes a uniquely-suffixed user and
 group on the target install. It never targets a break-glass account by name. Run
 it only against an install you are willing to mutate, and never against
 production without the operator's agreement.
+
+## Conformance gate (FAR-3553)
+
+`gate.py` runs the pinned python-scim checks against a SCIM 2.0 endpoint:
+
+```bash
+# From backend/ (Docker required): boots the shipped-front-door compose stack,
+# generates an ephemeral test token and cleans up in a finally.
+uv run --no-build --no-sync \
+  --with scim2-tester==0.6.6 \
+  --with "scim2-client[httpx2]==0.14.1" \
+  --with scim2-models==0.12.7 \
+  python ../scripts/scim_conformance/gate.py --compose
+
+# Against a live install; the token comes from the named environment variable.
+uv run --no-build --no-sync \
+  --with scim2-tester==0.6.6 \
+  --with "scim2-client[httpx2]==0.14.1" \
+  --with scim2-models==0.12.7 \
+  python ../scripts/scim_conformance/gate.py \
+  --base-url https://control.example.test --token-env FARNA_CONTROL_SCIM_TOKEN
+```
+
+It runs `scim2-tester` discovery (must pass) then the CRUD/PATCH/misc tags and
+a hard-pass `scim2-client` synthetic IdP full cycle. `ServiceProviderConfig`
+declares `bulk`, `sort`, `etag` and `changePassword` unsupported and the gate
+never counts them as failures. Known gaps are per-ticket expected-failure
+markers in `KNOWN_FAILURE_MARKERS` in `gate_core.py` (currently FAR-3549,
+FAR-3550, FAR-3551 and FAR-3552); delete each ticket's marker when the fix
+lands so the check must pass. Any failure not matching a marker fails the gate.
+The hermetic classifier self-test lives at
+`backend/tests/e2e/scim_conformance/test_gate_classifier.py`.
+
+Exit codes: `0` pass, `1` conformance failure, `2` usage error (including a
+missing token), `3` environment or stack failure. The bearer token is never
+printed or written to the optional `--report` JSON.

@@ -1153,3 +1153,21 @@ async def test_verify_slack_delivery_legacy_plaintext_accepted_with_dated_warnin
     assert org_id == _ORG_ID
     assert "trigger_secret.legacy_plaintext" in caplog.text
     assert "signing_secret" in caplog.text
+
+
+async def test_create_slack_snapshot_maps_environment_profile_binding_error_to_422() -> None:
+    from farna.api.routes.slack import _create_slack_snapshot
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    trigger = MagicMock()
+    trigger.active = False
+    trigger.pipeline_id = uuid.uuid4()
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock, side_effect=error),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_slack_snapshot(session=AsyncMock(), trigger=trigger, trigger_id=_TRIGGER_ID, org_id=_ORG_ID)
+
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

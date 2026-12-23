@@ -5,7 +5,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeVar, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from langchain_core.messages import BaseMessage
@@ -82,6 +82,7 @@ _CODE_AGENTS_REPLACE_BINDINGS_ENDPOINT = "agents.replace_bindings_endpoint"
 
 
 _log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -605,14 +606,14 @@ async def get_agent_endpoint(
     return AgentResponse.model_validate(agent)
 
 
-async def _run_org_scoped_query[T](
+async def _run_org_scoped_query(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     principal: TenantPrincipal,
-    op: Callable[[], Awaitable[T]],
+    op: Callable[[], Awaitable[_T]],
     *,
     code: str,
     with_user_context: bool = False,
-) -> T:
+) -> _T:
     """Run ``op`` inside an org-scoped transaction, mapping DB failures."""
     try:
         async with session.begin():

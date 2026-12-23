@@ -889,7 +889,7 @@ _CLEAR_MARKER_SQL = text("UPDATE runs SET sandbox_dispatch_state = NULL WHERE id
 # for idempotency: a run that terminated between the candidate select and this
 # UPDATE is left alone. CAS-guarded on the classified marker text.
 _TRANSITION_STALE_RUNNING_SQL = text(
-    "UPDATE runs SET status = 'failed', error_code = 'worker_lost', "
+    "UPDATE runs SET status = 'failed', error_code = 'harness.dispatch_failed', "
     "error_detail = :detail, completed_at = now(), "
     "sandbox_dispatch_state = NULL, sandbox_id = NULL "
     "WHERE id = :rid AND organisation_id = :oid AND status = 'running' "

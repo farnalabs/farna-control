@@ -15,6 +15,7 @@ from here, and a future edit to the key/timeout can only happen in one place.
 
 import uuid
 from collections.abc import Awaitable, Callable
+from typing import TypeVar
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +24,7 @@ _GATE_LOCK_TIMEOUT_SQL = "SET LOCAL statement_timeout = '5s'"
 _GATE_ADVISORY_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext(:key))"
 GATE_LOCK_KEY_PREFIX = "policy_gate:"
 DEPLOYMENT_DRAIN_LOCK_KEY = "deployment_drain"
+_T = TypeVar("_T")
 
 
 def policy_gate_lock_key(check_id: uuid.UUID) -> str:
@@ -64,11 +66,11 @@ async def acquire_gate_advisory_lock(check_id: uuid.UUID, session: AsyncSession)
     await session.execute(text(_GATE_ADVISORY_LOCK_SQL), {"key": policy_gate_lock_key(check_id)})
 
 
-async def with_gate_advisory_lock[T](
+async def with_gate_advisory_lock(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     check_id: uuid.UUID,
     session: AsyncSession,
-    fn: Callable[..., Awaitable[T]],
-) -> T:
+    fn: Callable[..., Awaitable[_T]],
+) -> _T:
     """Run *fn* while holding the transaction-scoped per-check advisory lock.
 
     Acquisition (``statement_timeout`` + ``pg_advisory_xact_lock``) is
