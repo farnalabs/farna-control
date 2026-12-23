@@ -223,7 +223,7 @@ def test_setgid_directory_and_umask_0002_yield_group_writable_files(tmp_path: Pa
 def test_windows_installer_creates_persistent_workspace_dir() -> None:
     source = _WINDOWS_ISS.read_text(encoding="utf-8")
     assert "[Dirs]" in source
-    assert r'Name: "{userprofile}\.farna-control\workspace"' in source
+    assert r'Name: "{userpf}\.farna-control\workspace"' in source
     assert "uninsneveruninstall" in source
 
 

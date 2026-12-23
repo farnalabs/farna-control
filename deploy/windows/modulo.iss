@@ -183,7 +183,7 @@ Source: "{#BUNDLE_DIR}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 ; FAR-3546: default host workspace folder for the built-in runner. Created
 ; per-user (per-user install, ADR 031 D9) and kept across uninstall; the
 ; launcher's Python default resolves the same ~/.farna-control/workspace path.
-Name: "{userprofile}\.farna-control\workspace"; Flags: uninsneveruninstall
+Name: "{userpf}\.farna-control\workspace"; Flags: uninsneveruninstall
 
 [Icons]
 Name: "{group}\Farna Control"; Filename: "{app}\bin\modulo.exe"; Parameters: "start"; WorkingDir: "{app}"
