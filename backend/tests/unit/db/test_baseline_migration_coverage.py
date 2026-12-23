@@ -65,20 +65,10 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 _EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
 
 
-#: Org-scoped tables whose RLS was enabled AFTER the frozen 0351 baseline, so
-#: ``0351_baseline_rls`` legitimately does not name them. Each later migration
-#: enables and forces RLS itself and the policy shape is pinned by
-#: ``tests/integration/test_rls_policy_gate.py``.
 _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset({"invitations", "onboarding_dismissal", "policy_decisions", "ticket_to_pr_deliveries"})
 
 
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). Tables created
-    # after the frozen 0351 baseline are excluded because their RLS ships in
-    # their own migration: ``invitations`` (0368), ``onboarding_dismissal``
-    # (0382), ``policy_decisions`` (0389) and ``ticket_to_pr_deliveries`` (0393)
-    # each enable and force RLS in that migration, and their policy shape is
-    # pinned by ``tests/integration/test_rls_policy_gate.py``.
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
