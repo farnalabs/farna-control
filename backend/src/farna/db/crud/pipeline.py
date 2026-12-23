@@ -1334,6 +1334,10 @@ async def _clone_snapshots(
             snapshot_version=snap["snapshot_version"],
             account_id=snap["account_id"],
             environment_profile_id=snap["environment_profile_id"],
+            # FAR-3512: per-node profile pins are part of the frozen snapshot
+            # contract; a clone carrying them verbatim stays independently
+            # reproducible (deep-copied so the two rows share no mutable state).
+            environment_profile_pins_json=copy.deepcopy(snap.get("environment_profile_pins_json")),
             graph_json=graph_json,
             connector_bindings_json=copy.deepcopy(snap["connector_bindings_json"]),
             schema_pins_json=copy.deepcopy(snap["schema_pins_json"]),
@@ -1420,6 +1424,7 @@ def _snapshot_to_dict(snap: PipelineSnapshot, pins: list[dict[str, Any]]) -> dic
         "snapshot_version": snap.snapshot_version,
         "account_id": snap.account_id,
         "environment_profile_id": snap.environment_profile_id,
+        "environment_profile_pins_json": copy.deepcopy(getattr(snap, "environment_profile_pins_json", None)),
         "graph_json": copy.deepcopy(snap.graph_json),
         "connector_bindings_json": copy.deepcopy(snap.connector_bindings_json),
         "schema_pins_json": copy.deepcopy(snap.schema_pins_json),

@@ -180,6 +180,10 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
         name="environment_profiles",
         description="Sandbox environment profiles for code execution",
     ),
+    FeatureFlag(
+        name="node_environment_profile_binding",
+        description="Per-node environment-profile binding and composite runner scope (rollout flag; default off - turning it off stops new node/composite bindings, but roll back only after draining runs with non-default pinned runners)",
+    ),
     # FAR-2663: schema versioning is provenance, not organisation-scale
     # capability — the audit boundary principle puts it in Community. It was
     # gated on the write path as well as the reads, so a Community author could
@@ -400,6 +404,7 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         # "fix" the default by removing the flag — remove it and authoring
         # loses its opt-in gate.
         "library_collection",
+        "node_environment_profile_binding",
         "sso_unrestricted_provisioning",
         "api_key_grants",
         "autonomy_gating",
@@ -1974,6 +1979,46 @@ class FeatureFlagRegistry:
         resolution = await self.resolve_flag_resolution(flag_name, org_id=org_id, raise_on_error=raise_on_error)
         return resolution.active
 
+    def _compose_flag_resolution(self, flag_name: str, org_override: bool | None) -> FlagResolution:
+        """Compose the canonical instance/system/org layers for one flag.
+
+        Assumes the durable catalog availability has already been refreshed so
+        every caller shares one layering rule (:func:`resolve_flag_layers`).
+        """
+        system_override = self._overrides.get(flag_name)
+        hard_disabled = flag_name in HARD_DISABLED_FLAGS
+        org_overridable = flag_name not in NON_ORG_OVERRIDABLE_FLAGS
+        instance_killed = not self.is_instance_available(flag_name)
+        flag = next((f for f in self._flags if f.name == flag_name), None)
+        instance_active = flag.currently_active if flag is not None else False
+        return resolve_flag_layers(
+            instance_active=instance_active,
+            system_override=system_override,
+            org_override=org_override,
+            hard_disabled=hard_disabled,
+            org_overridable=org_overridable,
+            instance_killed=instance_killed,
+        )
+
+    async def resolve_flag_resolution_with_org_override(
+        self,
+        flag_name: str,
+        org_override: bool | None,
+        *,
+        raise_on_error: bool = False,
+    ) -> FlagResolution:
+        """Resolve a flag with an ORG OVERRIDE already read by the caller.
+
+        FAR-3512: callers that hold their own request session (and must not
+        open a second DB connection for the org layer) still get the canonical
+        resolver — durable catalog kill switch, system test override, hard
+        disable and org-overridable gating all compose through the same
+        :meth:`_compose_flag_resolution`. No layer short-circuits another.
+        """
+        if self._catalog_backed:
+            await self.refresh_catalog_availability(raise_on_error=raise_on_error)
+        return self._compose_flag_resolution(flag_name, org_override)
+
     async def resolve_flag_resolution(
         self,
         flag_name: str,
@@ -2013,17 +2058,7 @@ class FeatureFlagRegistry:
         instance_gate_closed = system_override is False or (instance_killed and system_override is not True)
         if org_id is not None and org_overridable and not hard_disabled and not instance_gate_closed:
             org_override = await self._get_org_override(flag_name, org_id, raise_on_error=raise_on_error)
-
-        flag = next((f for f in self._flags if f.name == flag_name), None)
-        instance_active = flag.currently_active if flag is not None else False
-        return resolve_flag_layers(
-            instance_active=instance_active,
-            system_override=system_override,
-            org_override=org_override,
-            hard_disabled=hard_disabled,
-            org_overridable=org_overridable,
-            instance_killed=instance_killed,
-        )
+        return self._compose_flag_resolution(flag_name, org_override)
 
     async def _override_from_entity(
         self,
@@ -2116,6 +2151,40 @@ def get_registry() -> FeatureFlagRegistry:
         _registry = FeatureFlagRegistry(current_tier="community")
         _registry._catalog_backed = True
     return _registry
+
+
+NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
+
+
+async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
+    """Resolve the per-node environment-profile binding rollout flag for an organisation.
+
+    FAR-3512 review MAJOR 8: always go through the canonical registry resolver
+    (durable catalog kill switch + system/org/hard-disable layering). When the
+    caller already holds a request session, read the org override from THAT
+    session and pass it to the registry's layering helper so no second DB
+    connection is opened — but never short-circuit the catalog kill switch or
+    the other layers on a test ``_overrides`` entry.
+    """
+    try:
+        registry = get_registry()
+        flag_name = NODE_ENVIRONMENT_PROFILE_BINDING_FLAG
+        if session is not None and org_id is not None:
+            from sqlalchemy import select
+
+            from farna.db.models.organisation import Organisation
+
+            row = await session.execute(select(Organisation.settings_json).where(Organisation.id == org_id))
+            settings_json = row.scalar_one_or_none()
+            org_override = feature_overrides_from_settings(settings_json).get(flag_name)
+            resolution = await registry.resolve_flag_resolution_with_org_override(flag_name, org_override)
+            return bool(resolution.active)
+        return bool(await registry.resolve_flag(flag_name, org_id=org_id))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("node_environment_profile_binding flag read failed; failing closed")
+        return False
 
 
 SSO_UNRESTRICTED_PROVISIONING_FLAG = "sso_unrestricted_provisioning"

@@ -62,6 +62,7 @@ from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -1940,6 +1941,16 @@ async def trigger_run(
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
+
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: snapshot mint refuses an unresolvable / deleted / team-mismatched
+        # node environment profile. A client-fixable binding fault is 422 and the
+        # enclosing transaction has already rolled back any snapshot insert.
+        _log.warning("runs.trigger_run environment_profile_binding_invalid: %s", exc.error_code)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
 
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the pipeline declares work_item_refs_required and

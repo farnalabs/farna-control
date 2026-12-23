@@ -5,6 +5,7 @@ import copy
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1386,10 +1387,30 @@ def _binding_snapshot_setup(bound_profile_id: uuid.UUID | None) -> tuple[AsyncMo
     edge.hitl_review_config = None
     edge.condition_expression = None
 
+    profile = (
+        SimpleNamespace(
+            id=bound_profile_id,
+            organisation_id=pipeline.organisation_id,
+            visibility="org",
+            owner_team_id=None,
+            provider_type="e2b",
+            image_ref=None,
+            capabilities_json=[],
+            config_json={},
+            network_policy="outbound",
+            max_node_seconds=3300,
+            secret_refs_json=[],
+            persistence_policy="ephemeral",
+            initialisation_strategy="git_clone",
+        )
+        if bound_profile_id is not None
+        else None
+    )
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
         _scalar_result(pipeline),  # _load_pipeline_and_edges -> Pipeline
         _scalars_result([edge]),  # _load_pipeline_and_edges -> PipelineEdge
+        *([_scalars_result([profile])] if profile is not None else []),  # environment profile pin lookup
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),  # snapshot_version max -> version 2
         _scalars_result([]),  # guardrail rows (none bound)
@@ -1459,6 +1480,7 @@ def _model_class_mint_setup(
     session.execute.side_effect = [
         _scalar_result(pipeline),  # _load_pipeline_and_edges -> Pipeline
         _scalars_result([]),  # _load_pipeline_and_edges -> PipelineEdge
+        _scalar_result(None),  # node_environment_profile_binding org override
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(0),  # snapshot_version max -> version 1
         _scalars_result([]),  # guardrail rows (none bound)

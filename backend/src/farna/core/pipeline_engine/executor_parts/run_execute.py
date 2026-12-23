@@ -51,6 +51,7 @@ from farna.binding_snapshot import (
     ensure_run_binding_snapshot_in_session,
     set_run_binding_snapshot,
 )
+from farna.core.environment_profile_pinning import set_run_environment_profile_pins
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
@@ -497,6 +498,7 @@ class RunExecuteMixin(_ExecutorHost):
             claims_load_failed,
             run_id,
         )
+        set_run_environment_profile_pins(getattr(snapshot, "environment_profile_pins_json", None))
         # FAR-3134: the broker owns the run's durable event write-behind.
         event_store, start_seq = await self._open_event_store(run_id)
         broker = _ref("get_registry")().get_or_create(run_id, event_store=event_store, start_seq=start_seq)
@@ -802,6 +804,14 @@ class RunExecuteMixin(_ExecutorHost):
         )
         final_status = "failed"
         error_code = exception_error_code(exc)
+        # FAR-3512: the dispatch-time profile-pin refusal is a deterministic
+        # config fault. Persist its canonical code and skip the retry policy
+        # rather than letting a generic catch publish the class name.
+        from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+        if isinstance(exc, EnvironmentProfilePinMismatchError):
+            error_code = exc.error_code
+            retry_policy_eligible = False
         _provider_refusal = _ref("non_retryable_provider_code")(str(exc)) or _ref("non_retryable_provider_code")(error_detail)
         if _provider_refusal is not None:
             error_code = _provider_refusal
@@ -2293,6 +2303,7 @@ class RunExecuteMixin(_ExecutorHost):
             claims_load_failed,
             scope.run_id,
         )
+        set_run_environment_profile_pins(getattr(config.snapshot, "environment_profile_pins_json", None))
 
         async with self._session_factory() as session, session.begin():
             await _ref("set_rls_org")(session, scope.org_id)

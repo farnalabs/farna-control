@@ -81,6 +81,7 @@ from farna.api.middleware.sensitive_mask import mask_pipeline_graph_node
 from farna.api.team_scope import TeamBoundaryViolationError
 from farna.auth.permissions import grants_permit
 from farna.auth.team_rbac import org_role_level
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
@@ -845,6 +846,7 @@ async def _typed_team_boundary_refusal() -> AsyncIterator[None]:
 async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_id: uuid.UUID, new_team: uuid.UUID | None, org_id: uuid.UUID) -> tuple[uuid.UUID | None, uuid.UUID | None] | None:
     """Move a pipeline to *new_team* through the REST PATCH gates; None when not found."""
     from farna.api.routes.pipelines import (
+        _assert_environment_profile_binding_valid,
         _assert_team_transition_allowed,
         _enforce_stored_bindings_on_team_change,
         _reapply_team_gate_inside_mutation_txn,
@@ -871,6 +873,7 @@ async def _apply_owner_team_pipeline(s: AsyncSession, principal: Any, resource_i
             await validate_owner_team_for_create(s, principal, new_team)
     async with _typed_team_boundary_refusal():
         await _assert_team_transition_allowed(s, principal, locked, updates)
+    await _assert_environment_profile_binding_valid(s, principal, locked, updates, graph_replaced=False)
     await _enforce_stored_bindings_on_team_change(s, principal, locked, updates, ownership_changed=new_team != previous, graph_replaced=False)
     pipeline = await update_pipeline_row(s, resource_id, updates, org_id=org_id, account_id=principal.account_id)
     if pipeline is None:
@@ -1674,6 +1677,22 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        # FAR-3512: the MCP full-graph write must run the same node
+        # environment-profile validation (feature flag, node type, same-org
+        # existence, team visibility) as the REST graph writer before persist.
+        # The shared helper raises HTTP 422; translate to the MCP envelope
+        # before any Agent-row sync or graph write, so the transaction stays clean.
+        from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+        try:
+            await _validate_node_environment_profile_bindings(
+                s,
+                nodes,
+                org_id,
+                locked_pipeline.owner_team_id,
+            )
+        except FastAPIHTTPException as exc:
+            return {"error": "validation_failed", "detail": str(exc.detail)}
         # FAR-2888: a full-graph replacement must keep the pipeline's
         # terminal-verdict opt-in resolvable against the graph it persists. The
         # MCP surface is a graph-write path like REST's PUT /graph, so it runs
@@ -1790,7 +1809,7 @@ async def _replace_pipeline_graph_txn(
     return updated_nodes, updated_edges
 
 
-async def _update_pipeline_graph_impl(
+async def _update_pipeline_graph_impl(  # NOSONAR S3776 - orchestration endpoint delegates validation/persistence helpers
     pipeline_id: str,
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
@@ -1906,6 +1925,9 @@ async def _update_pipeline_graph_impl(
             "field": exc.field,
             "detail": exc.detail,
         }
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("update_pipeline_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except SQLAlchemyError as exc:
         # FAR-1361: the bounded lock above turns a contended graph write into
         # SQLSTATE 55P03 (``lock_not_available``) instead of an unbounded park.
@@ -2571,6 +2593,9 @@ async def bind_connector_to_node(  # NOSONAR S3776 - orchestration endpoint dele
         # server_error (the transaction rolls the bind back with it).
         _log.warning("bind_connector_to_node snapshot_lock_busy pipeline_id=%s", pipeline_id)
         return _snapshot_lock_busy_error(pipeline_id)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("bind_connector_to_node environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except ProgrammingError:
         _log.exception("bind_connector_to_node failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

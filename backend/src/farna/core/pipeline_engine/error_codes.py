@@ -137,6 +137,11 @@ _CODE_SANDBOX_WORKSPACE_INPUTS_DISABLED = "sandbox.workspace_inputs_disabled"
 # raw class name, so without this code the run resolved through
 # ``harness.unknown`` ("Unknown error") with the cause only in the detail.
 _CODE_SANDBOX_DISPATCH_UNBOUND = "sandbox.dispatch_unbound"
+# FAR-3512: a per-node EnvironmentProfile pin no longer matches the live profile
+# runtime digest at dispatch. The executor writes the dotted code directly for
+# this refusal; the raw exception class name is aliased for already-persisted
+# rows and any generic catch that publishes ``type(exc).__name__``.
+_CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH = "environment_profile_pin_mismatch"
 # FAR-2977: air-gap mode refused an E2B sandbox probe (log tail, file
 # read/write/stat/list) for a retained sandbox. A deterministic config/mode
 # refusal raised by node_runner's probe entrypoints as the typed
@@ -622,6 +627,15 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("Environment profile is not dispatch-relevant (inert provider or missing dispatch binding); re-bind the pipeline to a dispatch-capable profile."),
+    ),
+    # FAR-3512: a node-pinned EnvironmentProfile changed after the run snapshot
+    # was minted, so dispatch refuses the stale pin. Deterministic config fault:
+    # terminal, never retried; start a new run to re-pin.
+    _CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance=("Environment profile runtime configuration changed after the snapshot was minted; start a new run to re-pin the profile, or restore the pinned configuration."),
     ),
     # FAR-2977: air-gap mode refused an E2B sandbox probe for a retained
     # sandbox. A deterministic config/mode refusal — the operator either
@@ -1195,6 +1209,10 @@ LEGACY_ALIASES: dict[str, str] = {
     # cause confined to ``error_detail``. Canonicalizes to its own registered
     # code so analytics buckets it apart from genuinely unclassified failures.
     "SandboxDispatchUnboundError": _CODE_SANDBOX_DISPATCH_UNBOUND,
+    # FAR-3512: dispatch-time profile-pin refusal (a SandboxDispatchUnboundError
+    # subclass). Both the canonical dotted code and the raw class name resolve to
+    # the registered code, never harness.unknown.
+    "EnvironmentProfilePinMismatchError": _CODE_ENVIRONMENT_PROFILE_PIN_MISMATCH,
     "ProviderCredentialLeakError": _CODE_EGRESS_PROVIDER_CREDENTIAL,
     "EgressBrokerUnavailableError": _CODE_EGRESS_BROKER_UNAVAILABLE,
     "EgressTokenDeniedError": _CODE_EGRESS_TOKEN_DENIED,

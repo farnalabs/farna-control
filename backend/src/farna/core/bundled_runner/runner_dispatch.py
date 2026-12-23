@@ -144,6 +144,19 @@ class SandboxDispatchTimeoutValidationError(ValueError):
     """Loud validation error for an out-of-range legacy timeout at dispatch."""
 
 
+class EnvironmentProfilePinMismatchError(SandboxDispatchUnboundError):
+    """The effective profile runtime digest no longer matches the snapshot pin."""
+
+    error_code = "environment_profile_pin_mismatch"
+
+    def __init__(self, *, node_id: str | None, profile_id: str | None, pinned_digest: str | None, current_digest: str | None) -> None:
+        self.node_id = node_id
+        self.profile_id = profile_id
+        self.pinned_digest = pinned_digest
+        self.current_digest = current_digest
+        super().__init__(f"environment_profile_pin_mismatch: environment profile '{profile_id}' for node '{node_id or 'unknown'}' changed after the snapshot was minted (pinned runtime digest {pinned_digest!r}, current {current_digest!r}); start a new run to re-pin the profile")
+
+
 _UNSET_PROFILE = object()
 
 
@@ -481,7 +494,7 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
     )
 
 
-async def resolve_sandbox_dispatch_route(
+async def resolve_sandbox_dispatch_route(  # NOSONAR S3776 - ordered per-node binding resolution contract
     session_factory: Callable[..., Any] | None,
     org_id_raw: Any,
     environment_profile_id_raw: Any,
@@ -530,11 +543,50 @@ async def resolve_sandbox_dispatch_route(
     to ``None`` and a team-private profile is refused (fail closed).
     Org-visible profiles and NULL bindings are unaffected.
     """
+    from farna.core.environment_profile_pinning import (
+        NODE_ENV_PROFILE_INVALID,
+        PIPELINE_ENV_PROFILE_INVALID,
+        canonical_profile_runtime_digest,
+        get_node_profile_binding_context,
+    )
+
+    node_ctx = get_node_profile_binding_context()
+    if node_ctx is not None:
+        effective_raw = node_ctx.effective_profile_id
+        if effective_raw is None:
+            return RunnerDispatchRoute(provider_type="none", profile=None)
+        effective_uuid = _parse_uuid(effective_raw)
+        if effective_uuid is None:
+            raise SandboxDispatchUnboundError(f"{NODE_ENV_PROFILE_INVALID}: node '{node_ctx.node_id}' declares an invalid environment_profile_id '{effective_raw}'.")
+        org_uuid = _parse_uuid(org_id_raw)
+        profile = await load_environment_profile(session_factory, org_uuid, effective_uuid)
+        if profile is None:
+            code = PIPELINE_ENV_PROFILE_INVALID if node_ctx.scope_source == "pipeline_default" else NODE_ENV_PROFILE_INVALID
+            raise SandboxDispatchUnboundError(f"{code}: environment profile '{effective_uuid}' for node '{node_ctx.node_id}' (scope {node_ctx.scope_source or 'node'}) does not resolve to a usable same-organisation environment profile; refusing dispatch.")
+        if node_ctx.has_pin:
+            current_digest = canonical_profile_runtime_digest(profile)
+            if node_ctx.pinned_digest is None or current_digest != node_ctx.pinned_digest:
+                raise EnvironmentProfilePinMismatchError(
+                    node_id=node_ctx.node_id,
+                    profile_id=str(effective_uuid),
+                    pinned_digest=node_ctx.pinned_digest,
+                    current_digest=current_digest,
+                )
+        await _assert_team_scope_backstop(session_factory, org_uuid, pipeline_id, profile)
+        return await _resolve_route_for_profile(profile)
+
     org_uuid = _parse_uuid(org_id_raw)
     profile_uuid = _parse_uuid(environment_profile_id_raw)
-    profile = await load_environment_profile(session_factory, org_uuid, profile_uuid) if frozen_profile is _UNSET_PROFILE else frozen_profile
+    if environment_profile_id_raw is not None and profile_uuid is None:
+        raise SandboxDispatchUnboundError(f"{PIPELINE_ENV_PROFILE_INVALID}: environment_profile_id '{environment_profile_id_raw}' is not a valid profile identifier; refusing dispatch.")
+    if frozen_profile is _UNSET_PROFILE:
+        profile = await load_environment_profile(session_factory, org_uuid, profile_uuid)
+    else:
+        profile = frozen_profile
     if profile is None:
-        return RunnerDispatchRoute(provider_type="none", profile=None)
+        if environment_profile_id_raw is None:
+            return RunnerDispatchRoute(provider_type="none", profile=None)
+        raise SandboxDispatchUnboundError(f"{PIPELINE_ENV_PROFILE_INVALID}: environment profile '{environment_profile_id_raw}' does not resolve to a usable same-organisation environment profile; refusing the default route.")
     # FAR-1598: the backstop runs FIRST, before any provider branch, so a
     # drifted/forged cross-team binding can never select a provider or reach
     # the default route. The owner-team read is skipped unless the profile is
@@ -542,6 +594,10 @@ async def resolve_sandbox_dispatch_route(
     # org-visible one, so the org/NULL path issues no extra query and behaves
     # exactly as before.
     await _assert_team_scope_backstop(session_factory, org_uuid, pipeline_id, profile)
+    return await _resolve_route_for_profile(profile)
+
+
+async def _resolve_route_for_profile(profile: Any) -> RunnerDispatchRoute:
     provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
     if provider_type == "local_docker":
         raise SandboxDispatchUnboundError(f"Pipeline-level environment profile '{getattr(profile, 'name', profile)}' is bound to provider 'local_docker' which is not dispatch-relevant — re-bind the pipeline to a Runner provider (runner_docker or e2b), or unbind it.")
@@ -557,20 +613,8 @@ async def resolve_sandbox_dispatch_route(
             hub=hub,
         )
     if provider_type == "local":
-        # A Docker-less native install dispatches on an OS-sandboxed
-        # local runner. Guarded: requires an explicit sandbox setting and a
-        # discovered, usable executor; refuses unsupported controls. No
-        # unsandboxed fallback exists.
         return await _resolve_local_dispatch_route(profile)
     if provider_type == "runner_docker":
-        # Fail-loud (and documented) when the profile still carries the release-
-        # advanced placeholder digest: such a profile cannot provision a
-        # workspace (the pinned image does not exist in any registry), so a
-        # pipeline re-pointed onto the Bundled Runner — e.g. the legacy
-        # modulo-dev row — would otherwise fail at container-create with an
-        # opaque pull error. This is a known GA follow-up (the GHCR publish job
-        # bumps the real digest); surface it explicitly rather than silently
-        # breaking the dispatch. See docs/security/bundled-runner-operator-guide.md.
         _assert_bundled_runner_image_provisionable(profile)
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
@@ -580,42 +624,13 @@ async def resolve_sandbox_dispatch_route(
             hub=hub,
         )
     if provider_type == "kubernetes":
-        # FAR-1051: mirrors the runner_docker branch's hub resolution EXACTLY
-        # (fresh hub -> composition-root binding selection -> typed config
-        # error on failure), because route resolution is where an unregistered
-        # provider must fail LOUD — naming the unbound execution-environment
-        # slot and requirement plus the remediation env var — rather than deep
-        # inside node_runner's provisioning path. Deliberately NOT mirrored from
-        # docker: no placeholder-digest check (that pins the Bundled Runner's
-        # own image ref), and no E2B timeout validation (Kubernetes
-        # provisioning is provider-managed, ADR 029).
-        #
-        # Error family: selection wraps the hub's ProviderNotConfiguredError /
-        # UnknownProviderTypeError into UnboundSlotError, and this handler maps
-        # that to the typed dispatch-unbound error; the ADR 040 new-family
-        # errors (RateLimitedError and friends, RuntimeProviderError) are not
-        # caught and propagate unwrapped (error-family site map A).
-        #
-        # FAR-1051 review: the Kubernetes tier requires an explicit pod image.
-        # ``node_runner`` falls back to the node's E2B ``template_id`` when the
-        # route carries no image_ref, and a template_id is not a container
-        # image — the pod then ImagePullBackOffs mid-run. Fail LOUD here,
-        # BEFORE building the hub (mirroring the runner_docker
-        # placeholder-digest check above), so the operator is told to set the
-        # profile's image_ref rather than discovering it from a stuck pod.
         _assert_kubernetes_image_ref(profile)
-        # The returned provider + hub are consumed by ``node_runner``: the
-        # provider becomes the dispatch's provider (one client per dispatch)
-        # and the hub is aclosed in the dispatch's finally.
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
             provider_type="kubernetes",
             profile=profile,
             provider=provider,
             hub=hub,
-            # FAR-1051 review: the operator's declared image_ref governs the pod
-            # image, matching the bundled-runner mapper — so the sandbox route
-            # never silently substitutes the node's E2B template_id.
             image_ref_override=getattr(profile, "image_ref", None),
         )
     raise SandboxDispatchUnboundError(f"Environment profile provider_type '{provider_type}' is not dispatchable.")

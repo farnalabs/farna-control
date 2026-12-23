@@ -777,6 +777,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
     },
     {
+        # FAR-3512 re-validated the environment-profile binding on pipeline and
+        # composite writes. These routes need seeded rows, so their wire shapes
+        # are pinned deterministically against the named response models.
+        "path": "/api/v1/pipelines/{pipeline_id}",
+        "method": "patch",
+        "operation_id": "update_pipeline_endpoint_api_v1_pipelines__pipeline_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph",
+        "method": "put",
+        "operation_id": "replace_pipeline_graph_endpoint_api_v1_pipelines__pipeline_id__graph_put",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}",
+        "method": "patch",
+        "operation_id": "patch_pipeline_graph_node_endpoint_api_v1_pipelines__pipeline_id__graph_nodes__node_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/save-as-composite",
+        "method": "post",
+        "operation_id": "save_as_composite_endpoint_api_v1_pipelines__pipeline_id__save_as_composite_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots",
+        "method": "post",
+        "operation_id": "save_edit_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback",
+        "method": "post",
+        "operation_id": "rollback_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots__snapshot_id__rollback_post",
+    },
+    {
+        "path": "/api/v1/composite-templates",
+        "method": "post",
+        "operation_id": "create_composite_template_endpoint_api_v1_composite_templates_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "put",
+        "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
+    },
+    {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
         # boundary). A live call needs a seeded connector with an encrypted
         # field and a working Redis, which a fixed-sample harness cannot seed
@@ -1521,6 +1564,76 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    "/api/v1/pipelines/{pipeline_id}": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
+        "id": "00000000-0000-0000-0000-000000000031",
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "edit",
+        "created_kind": "edit",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 2,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "rollback",
+        "created_kind": "rollback",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/composite-templates": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
     # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
     # honest ``not_ready`` runner answer and no completed step.
@@ -5172,6 +5285,17 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "node_category",
     },
+    {
+        # FAR-3512 extended the reference scan to graph nodes, composite
+        # templates and snapshot pins; the handler still answers 204 with no
+        # body, so it is a shaped ``empty`` case seeded through the same API.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "request_path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "delete",
+        "operation_id": "delete_profile_api_v1_environment_profiles__profile_id__delete",
+        "response_shape": "empty",
+        "seed": "environment_profile",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -5703,6 +5827,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{category_id}", seeded.json()["id"])
+    elif sample.get("seed") == "environment_profile":
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-profile-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

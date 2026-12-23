@@ -59,6 +59,7 @@ from farna.connectors.base import ConnectorPermissionError
 from farna.core.agent_event_evidence import heartbeat_liveness_seconds as _shared_heartbeat_liveness_seconds
 from farna.core.dispatch import SAQ_QUEUED_JOB_TTL, SAQ_RUN_TIMEOUT, _apply_queued_ttl
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
 
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
@@ -2103,6 +2104,14 @@ async def _fire_cron_trigger_in_session(
     except PipelineNotRunnableError as exc:
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: a mint-time node environment-profile refusal is a typed,
+        # audited skip (never a raw job failure); the nested savepoint rolled back
+        # the snapshot so no snapshot/run row persists.
+        _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
@@ -2258,6 +2267,11 @@ async def _fire_cron_work_selector(
         except PipelineNotRunnableError as exc:
             _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
             return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("cron work-selector trigger %s refused — environment profile binding invalid: %s", trigger.id, exc.error_code)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
@@ -2791,7 +2805,19 @@ async def _ongoing_topup(
     # no_pipeline event + skip, NEVER silent auto-create) > latest_snapshot_id
     # (pre-resolved by the scan) > auto-create once.
     config = trigger.config_json or {}
-    snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    try:
+        snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: mint-time node environment-profile refusal is an audited,
+        # typed skip — no snapshot/run row (mint raised before insert), and the
+        # ongoing failure counter still applies so a persistent bad binding
+        # eventually deactivates the trigger.
+        _log.warning("ongoing trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
+        if outcome is not None:
+            outcome.update({"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code})
+        return []
     if snapshot_skip is not None:
         if outcome is not None:
             outcome.update(snapshot_skip)
@@ -3167,6 +3193,8 @@ async def fire_ongoing_trigger(
                 "in_flight": outcome.get("in_flight"),
                 "target": outcome.get("target"),
             }
+            if outcome.get("error_code"):
+                summary["error_code"] = outcome["error_code"]
         # Per-item outcome persistence (debug-only — NOT wired to /healthz/ready;
         # self-expiring TTL, see _ONGOING_STATS_TTL_SECONDS). Best-effort: a
         # stats write failure must never fail the fire job.
