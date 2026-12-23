@@ -64,8 +64,8 @@ normalised to a shared item shape. `next_cursor` carries the upstream next-page
 cursor when the provider supplies one (GitHub Link URL, GitLab `X-Next-Page`,
 Gitea page number, Bitbucket `next` URL) and is `null` when there is no next
 page or the provider has no next-page token; pass a returned cursor back
-unchanged to fetch the next page. Azure Repos listings are bounded by `limit`
-and return `null` for `next_cursor` in this release.
+unchanged to fetch the next page. Azure Repos listings are sliced client-side
+to the requested `limit` and return a numeric offset cursor for the remainder.
 
 The REST surface is exposed under the existing connector routes:
 
