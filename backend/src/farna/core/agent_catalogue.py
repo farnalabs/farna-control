@@ -185,7 +185,7 @@ def agent_catalogue_bundle_payload(bundle: AgentCatalogueBundle) -> dict[str, An
 
 
 def agent_content_diverged(**content: Any) -> bool:
-    source_digest = content.pop("source_digest")
+    source_digest = str(content.pop("source_digest"))
     current = _normalised_content(**content)
     return content_digest(current) != source_digest
 
