@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from farna.connectors.azure_repos import AzureReposConnector
-from farna.connectors.base import ConnectorQuery
+from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.connectors.bitbucket import BitbucketConnector
 from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider
 from farna.connectors.filesystem import FilesystemConnector
@@ -592,6 +592,94 @@ async def test_azure_repos_branch_edge_cases() -> None:
     )
     result = await adapter.create_branch("feature", from_ref="main")
     assert result["value"][0]["name"] == "refs/heads/feature"
+
+
+@respx.mock
+async def test_github_cursor_and_branch_write_edges() -> None:
+    connector = GitHubConnector(token="ghp_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+
+    def _repos_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"id": 11, "full_name": "owner/page-two"}])
+        return httpx.Response(200, json=[{"id": 10, "full_name": "owner/page-one"}])
+
+    respx.get(f"{_GH}/user/repos").mock(side_effect=_repos_response)
+    first = await adapter.list_repositories(limit=2)
+    assert first.items[0]["name"] == "owner/page-one"
+    second = await adapter.list_repositories(limit=2, cursor="2")
+    assert second.items[0]["name"] == "owner/page-two"
+
+    def _pulls_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"number": 13, "title": "Next", "state": "open"}])
+        return httpx.Response(200, json=[{"number": 12, "title": "Fix", "state": "open"}])
+
+    respx.get(f"{_GH}/repos/owner/repo/pulls").mock(side_effect=_pulls_response)
+    await adapter.list_open_pull_requests(limit=2)
+    sorted_pulls = await connector.query(
+        ConnectorQuery(
+            resource="pulls",
+            filters={"repo": "owner/repo", "sort": "updated", "direction": "desc"},
+            limit=2,
+            cursor="2",
+        ),
+    )
+    assert sorted_pulls.records[0]["number"] == 13
+
+    with pytest.raises(ValueError, match="non-empty 'branch' name"):
+        await connector.write(ConnectorPayload(resource="branch", data={"repo": "owner/repo", "branch": " "}))
+
+
+@respx.mock
+async def test_gitea_listing_cursors() -> None:
+    connector = GiteaConnector(token="gitea_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITEA, owner="owner", repository="repo")
+
+    def _repos_page(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"id": 2, "name": "repo-two"}])
+        return httpx.Response(200, json=[{"id": 1, "name": "repo"}])
+
+    respx.get(f"{_GT}/user/repos").mock(side_effect=_repos_page)
+    await adapter.list_repositories(limit=1)
+    second = await adapter.list_repositories(limit=1, cursor="2")
+    assert second.items[0]["name"] == "repo-two"
+
+    def _pulls_page(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"number": 6, "title": "Next PR", "state": "open"}])
+        return httpx.Response(200, json=[{"number": 5, "title": "PR", "state": "open"}])
+
+    respx.get(f"{_GT}/repos/owner/repo/pulls").mock(side_effect=_pulls_page)
+    await adapter.list_open_pull_requests(limit=2)
+    next_pulls = await adapter.list_open_pull_requests(limit=2, cursor="2")
+    assert next_pulls.items[0]["number"] == 6
+
+    def _issues_page(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"id": 4, "title": "Next issue"}])
+        return httpx.Response(200, json=[{"id": 3, "title": "Bug"}])
+
+    respx.get(f"{_GT}/repos/owner/repo/issues").mock(side_effect=_issues_page)
+    await adapter.tracker_read(limit=2)
+    next_issues = await adapter.tracker_read(limit=2, cursor="2")
+    assert next_issues.items[0]["id"] == 4
+
+
+@respx.mock
+async def test_bitbucket_cursor_edges_and_filter_guard() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+
+    respx.get(f"{_BB}/repositories/team/repo/refs/branches").mock(
+        return_value=httpx.Response(200, json={"values": [{"name": "main", "target": {"hash": "bb-sha"}}], "size": 1}),
+    )
+    branches = await adapter.list_branches(limit=2, cursor="https://example.invalid/branches")
+    assert branches.items[0]["name"] == "main"
+
+    with pytest.raises(ValueError, match="requires 'workspace' filter"):
+        await connector.query(ConnectorQuery(resource="branches", filters={"repo": "repo"}))
 
 
 async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None:
