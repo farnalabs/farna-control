@@ -264,8 +264,8 @@
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T19:59:39Z",
+  "updated_at": "2026-12-23T19:59:43Z",
   "version": 1
 }
