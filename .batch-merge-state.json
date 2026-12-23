@@ -10,16 +10,16 @@
   "conflict_retries": {
     "1797992125-7ec50457::4532": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "batch_id": "1797992125-7ec50457",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "nt | None = None)` default resolution/doc.\\n- `backend/src/farna/core/runtime_provider/local.py`: adopted PR's `resolve_max_local_concurrency()` entrypoint and applied HEAD's `effective_local_concurrency()` worker split inside the resolver, preserving both behaviours.\\n- `backend/tests/architecture/test_workflow_structure.py`: took HEAD's deletion of the obsolete merge-queue/batch-promotion test block (PR's one-line edit was inside that removed block; matching file is byte-identical to HEAD).\\n- `docs/configuration-reference.md`: merged both the deployment-wide worker-splitting description and the shared-semaphore contract.\\n\\nQuick gates: `git diff --check` passed, `py_compile` passed, JSON parses, no conflict markers remain. Ruff was unavailable.\",\"time\":{\"start\":1797994369902,\"end\":1797994370903}}}\n{\"type\":\"step_finish\",\"timestamp\":1797994370964,\"sessionID\":\"ses_d5f34576effehKtrCzJPlXJvZb\",\"part\":{\"id\":\"prt_2a0d0d75a001dY7R7ZZU5THbkW\",\"reason\":\"stop\",\"messageID\":\"msg_2a0cfc476001j3904K6Cin52X8\",\"sessionID\":\"ses_d5f34576effehKtrCzJPlXJvZb\",\"type\":\"step-finish\",\"tokens\":{\"total\":94797,\"input\":2027,\"output\":255,\"reasoning\":317,\"cache\":{\"write\":0,\"read\":92198}},\"cost\":0.000923844}}\n"
+        "agent_stdout": "e = None` `build_hub` signature/default resolution.\\n- `backend/src/farna/core/runtime_provider/local.py`: kept the PR's `resolve_max_local_concurrency()` entrypoint and applied HEAD's `effective_local_concurrency()` worker split inside it.\\n- `backend/tests/architecture/test_workflow_structure.py`: kept HEAD's deletion of the obsolete merge-queue test block.\\n- `docs/configuration-reference.md`: combined the deployment-wide worker-splitting description with the shared-semaphore contract.\\n\\nLeft `.github/pipeline-heartbeat.json` untouched as required by the forbidden-path rule.\\n\\nQuick gates: `py_compile` passed on all changed Python files; `git diff --check` passed; conflict markers remain only in the untouched forbidden file. Ruff unavailable.\",\"time\":{\"start\":1797995001429,\"end\":1797995002736}}}\n{\"type\":\"step_finish\",\"timestamp\":1797995002824,\"sessionID\":\"ses_d5f2bb967ffeKFk6YlNPzpfu1V\",\"part\":{\"id\":\"prt_2a0da7b74001pFK53IJg1oFPRU\",\"reason\":\"stop\",\"messageID\":\"msg_2a0da54df001xisYt0bMizOpKB\",\"sessionID\":\"ses_d5f2bb967ffeKFk6YlNPzpfu1V\",\"type\":\"step-finish\",\"tokens\":{\"total\":135281,\"input\":596,\"output\":208,\"reasoning\":589,\"cache\":{\"write\":0,\"read\":133888}},\"cost\":0.000969264}}\n"
       },
       "forbidden_paths": [
         ".github/pipeline-heartbeat.json"
       ],
-      "last_failure_at": "2026-12-23T02:52:51Z",
+      "last_failure_at": "2026-12-23T03:03:22Z",
       "last_reason": "conflict_forbidden_paths",
       "pr_number": 4532,
       "timed_out": false,
@@ -239,6 +239,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T02:53:41Z",
+  "updated_at": "2026-12-23T03:03:22Z",
   "version": 1
 }
