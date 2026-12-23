@@ -105,7 +105,7 @@ afterEach(() => {
 
 describe('FirstRunWizardModal goal-step seam', () => {
   it('keeps the existing action screen by default when the gate is off', async () => {
-    mountModal()
+    mountModal({ runnableGoals: ['find_bug'], sourceRunnable: true })
     await settle()
 
     expect(document.body.querySelector('[data-testid="first-run-wizard-action-screen"]')).not.toBeNull()
