@@ -219,3 +219,19 @@ def test_unreadable_release_head_tree_falls_back_to_unknown_head(monkeypatch: py
     result = _invoke(db, "--target-release", "0.4.0")
     assert result.exit_code == 0
     assert "Verdict:" in result.output
+
+
+def test_bundled_migration_tree_presents_a_single_head_to_preflight() -> None:
+    """Guard the regression where two sibling migrations shared a parent: the
+    preflight's ScriptDirectory then raised CommandError on multiple heads
+    instead of reporting the unknown-database verdict."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    from farna.db.health_checks import resolve_alembic_ini, resolve_migration_script_location
+
+    ini = resolve_alembic_ini()
+    config = Config(str(ini))
+    config.set_main_option("script_location", str(resolve_migration_script_location(ini)))
+    heads = ScriptDirectory.from_config(config).get_heads()
+    assert len(heads) == 1, f"expected exactly one migration head, got {heads!r}"
