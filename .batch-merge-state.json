@@ -453,15 +453,15 @@
   "repair_retries": {
     "51399421824::job:Validation: backend unit (shard 2/6)": {
       "agent_returncode": 0,
-      "attempts": 1,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "UDEg\",\"part\":{\"id\":\"prt_2a4229032001PDLVbIsg3Wl2u5\",\"messageID\":\"msg_2a4220289001nPkPfr88xXxCuw\",\"sessionID\":\"ses_d5be17318ffeujsyEkBtzuUDEg\",\"type\":\"text\",\"text\":\"I could not safely repair this group within the allowed paths.\\n\\n- Failure: `backend/tests/unit/scripts/test_check_pipeline_heartbeat.py::test_the_manifest_declares_every_scheduled_workflow`\\n- Cause: PR #4532 added `.github/workflows/native-runner-matrix.yml` with a weekly `schedule`, and its `.github/pipeline-heartbeat.json` entry was lost in the batch merge (`7147df334`). The test requires that entry to be present.\\n- The only correct fix is restoring that entry in `.github/pipeline-heartbeat.json`, which is under the forbidden `.github/**` path, so I left the working tree unchanged.\",\"time\":{\"start\":1798050058290,\"end\":1798050059256}}}\n{\"type\":\"step_finish\",\"timestamp\":1798050059353,\"sessionID\":\"ses_d5be17318ffeujsyEkBtzuUDEg\",\"part\":{\"id\":\"prt_2a42293fd0012p2orCXCTgUrZA\",\"reason\":\"stop\",\"messageID\":\"msg_2a4220289001nPkPfr88xXxCuw\",\"sessionID\":\"ses_d5be17318ffeujsyEkBtzuUDEg\",\"type\":\"step-finish\",\"tokens\":{\"total\":91382,\"input\":1534,\"output\":147,\"reasoning\":3941,\"cache\":{\"write\":0,\"read\":85760}},\"cost\":0.00294018}}\n"
+        "agent_stdout": "the manifest/workflow consistency contract, and weakening or shadowing the test/checker would violate the preserve-tests-and-gates rule.\\n\\nThe working tree is left unchanged. Required entry (from PR #4532):\\n\\n```json\\n{\\n  \\\"workflow\\\": \\\"native-runner-matrix.yml\\\",\\n  \\\"expected_max_silence_minutes\\\": 11520,\\n  \\\"note\\\": \\\"Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only) and on push to main touching the proof or its product inputs (local provider, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert.\\\"\\n}\\n```\",\"time\":{\"start\":1798052066808,\"end\":1798052069035}}}\n{\"type\":\"step_finish\",\"timestamp\":1798052069121,\"sessionID\":\"ses_d5bc336faffekKoSVceBajQsIE\",\"part\":{\"id\":\"prt_2a4413eb1001iWq0Qa9GJPF5n6\",\"reason\":\"stop\",\"messageID\":\"msg_2a440f36e001GcS69jgoQ29pNe\",\"sessionID\":\"ses_d5bc336faffekKoSVceBajQsIE\",\"type\":\"step-finish\",\"tokens\":{\"total\":97155,\"input\":1217,\"output\":351,\"reasoning\":1891,\"cache\":{\"write\":0,\"read\":93696}},\"cost\":0.001808838}}\n"
       },
       "forbidden_paths": [],
       "group_key": "job:Validation: backend unit (shard 2/6)",
-      "last_failure_at": "2026-12-23T18:20:59Z",
+      "last_failure_at": "2026-12-23T18:54:29Z",
       "last_reason": "repair_failed_empty_diff",
       "run_id": 51399421824,
       "timed_out": false,
@@ -469,7 +469,7 @@
     }
   },
   "run_id": 51399421824,
-  "updated_at": "2026-12-23T18:21:01Z",
+  "updated_at": "2026-12-23T18:54:29Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4673,
   "version": 1
