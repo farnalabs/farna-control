@@ -16,6 +16,7 @@ on:
       - "backend/src/farna/core/saq_worker.py"
       - "backend/src/farna/core/bundled_runner/**"
       - "backend/src/farna/core/workspace_labels.py"
+      - "backend/src/farna/core/runtime_provider/**"
       - "frontend/Dockerfile.prod"
       - ".github/workflows/helm-runner-replicas.yml"
   push:
@@ -30,6 +31,7 @@ on:
       - "backend/src/farna/core/saq_worker.py"
       - "backend/src/farna/core/bundled_runner/**"
       - "backend/src/farna/core/workspace_labels.py"
+      - "backend/src/farna/core/runtime_provider/**"
       - "frontend/Dockerfile.prod"
       - ".github/workflows/helm-runner-replicas.yml"
 

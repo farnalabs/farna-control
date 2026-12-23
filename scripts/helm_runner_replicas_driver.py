@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 RUNS_QUEUE = "runs"
 PROOF_WORKSPACE_NETWORK = "farna-runner-proof-workspace"
@@ -113,6 +113,12 @@ def validate_evidence(evidence: dict[str, Any]) -> None:
     _require(denied_status == PROXY_DENIED_EXPECTED_STATUS, f"denied proxy probe GET {PROXY_DENIED_PROBE_PATH} returned {denied_status!r}, expected {PROXY_DENIED_EXPECTED_STATUS}")
 
 
+def _require_tls_reason(tls: dict[str, Any], key: str, expected: str) -> None:
+    reason = tls.get(key)
+    _require(isinstance(reason, str), f"TLS {key} is not a string: {reason!r}")
+    _require(expected in reason, f"TLS {key} was {reason!r}, expected {expected!r}")
+
+
 def validate_tls_evidence(evidence: dict[str, Any]) -> None:
     _validate_common_evidence(evidence)
     _require(evidence.get("endpoint_mode") == "tls", f"evidence endpoint_mode was {evidence.get('endpoint_mode')!r}, expected 'tls'")
@@ -123,8 +129,13 @@ def validate_tls_evidence(evidence: dict[str, Any]) -> None:
     _require(tls.get("verified_status") == 200, f"verified TLS Docker /version returned {tls.get('verified_status')!r}")
     _require(bool(tls.get("verified_version")), "verified TLS Docker /version returned no Version")
     _require(tls.get("no_client_cert_rejected") is True, "TLS endpoint accepted a client without the chart-mounted client certificate")
+    _require_tls_reason(tls, "no_client_cert_reason", "TLSV13_ALERT_CERTIFICATE_REQUIRED")
     _require(tls.get("untrusted_ca_rejected") is True, "TLS endpoint accepted a client that does not trust the proof CA")
+    _require_tls_reason(tls, "untrusted_ca_reason", "CERTIFICATE_VERIFY_FAILED")
     _require(tls.get("cleartext_rejected") is True, "TLS endpoint accepted a cleartext HTTP request")
+    cleartext_reason = tls.get("cleartext_reason")
+    _require(isinstance(cleartext_reason, str), f"TLS cleartext_reason is not a string: {cleartext_reason!r}")
+    _require(cleartext_reason == "status 400", f"TLS cleartext_reason was {cleartext_reason!r}, expected 'status 400'")
     _require(tls.get("tls_verify_env") == "1", f"DOCKER_TLS_VERIFY was {tls.get('tls_verify_env')!r}, expected '1'")
     _require(bool(tls.get("cert_path")), "TLS evidence is missing DOCKER_CERT_PATH")
     cert_files = tls.get("cert_files")
@@ -184,7 +195,7 @@ def validate_crash_evidence(evidence: dict[str, Any]) -> None:
     _require(evidence.get("crash_abandoned_after_kill") is True, "the workspace did not survive the runner crash as an abandoned container")
     revoked_count = evidence.get("crash_run_api_keys_revoked_by_harness")
     _require(isinstance(revoked_count, int) and not isinstance(revoked_count, bool), f"crash_run_api_keys_revoked_by_harness is not an int: {revoked_count!r}")
-    _require(revoked_count >= 0, f"crash_run_api_keys_revoked_by_harness is negative: {revoked_count}")
+    _require(revoked_count >= 1, f"crash_run_api_keys_revoked_by_harness must be at least 1: {revoked_count}")
     _require(evidence.get("crash_foreign_initial_exists") is True, "the foreign machine-id container was not observed after creation")
     _require(evidence.get("crash_orphan_destroyed") is True, "the deployment reconciler did not destroy the crash-abandoned workspace")
     _require(evidence.get("crash_foreign_survived") is True, "the foreign machine-id container was destroyed during crash reclamation")
@@ -715,7 +726,8 @@ async def container_exists(docker: Any, container_id: str) -> bool:
 def _proxy_http_base(docker_host: str) -> str:
     if not docker_host.startswith("tcp://"):
         raise EvidenceError(f"denied proxy probe requires a tcp:// Docker endpoint, got {docker_host!r}")
-    return "http://" + docker_host[len("tcp://") :]  # NOSONAR python:S5332 - the kind socket-proxy Docker endpoint is a local plaintext TCP service by construction (no TLS configured), and this probe targets only its denied-path status
+    parsed = urlparse(docker_host)
+    return urlunparse(("http", parsed.netloc, parsed.path, parsed.params, parsed.query, parsed.fragment))
 
 
 async def probe_denied_proxy_path(docker_host: str, path: str = PROXY_DENIED_PROBE_PATH, *, timeout_seconds: float = 10.0) -> int:

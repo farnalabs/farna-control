@@ -873,6 +873,7 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
         assert "backend/src/farna/core/saq_worker.py" in paths
         assert "backend/src/farna/core/bundled_runner/**" in paths
         assert "backend/src/farna/core/workspace_labels.py" in paths
+        assert "backend/src/farna/core/runtime_provider/**" in paths
         assert "frontend/Dockerfile.prod" in paths
         assert ".github/workflows/helm-runner-replicas.yml" in paths
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
@@ -1262,8 +1263,11 @@ def _valid_tls_evidence() -> dict[str, Any]:
         "verified_status": 200,
         "verified_version": "29.9.0",
         "no_client_cert_rejected": True,
+        "no_client_cert_reason": "ClientOSError: [SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required",
         "untrusted_ca_rejected": True,
+        "untrusted_ca_reason": "ClientConnectorCertificateError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
         "cleartext_rejected": True,
+        "cleartext_reason": "status 400",
         "insecure_endpoint_escape_hatch_set": False,
     }
     return evidence
@@ -1299,6 +1303,25 @@ def test_tls_evidence_rejects_missing_client_cert_or_insecure_escape_hatch() -> 
     insecure["tls"] = {**insecure["tls"], "insecure_endpoint_escape_hatch_set": True}
     with pytest.raises(EvidenceError, match="ALLOW_INSECURE_ENDPOINT"):
         validate_tls_evidence(insecure)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("no_client_cert_reason", None, "not a string"),
+        ("no_client_cert_reason", "client certificate required", "TLSV13_ALERT_CERTIFICATE_REQUIRED"),
+        ("untrusted_ca_reason", None, "not a string"),
+        ("untrusted_ca_reason", "certificate verify failed", "CERTIFICATE_VERIFY_FAILED"),
+        ("cleartext_reason", None, "not a string"),
+        ("cleartext_reason", "status 200", "status 400"),
+        ("cleartext_reason", "status 401", "status 400"),
+    ],
+)
+def test_tls_evidence_rejects_wrong_failure_reasons(field: str, value: Any, match: str) -> None:
+    broken = _valid_tls_evidence()
+    broken["tls"] = {**broken["tls"], field: value}
+    with pytest.raises(EvidenceError, match=match):
+        validate_tls_evidence(broken)
 
 
 def test_render_dind_tls_manifest_is_tls_only_and_mounts_the_server_secret() -> None:
@@ -1520,6 +1543,12 @@ def test_valid_crash_evidence_passes() -> None:
 def test_broken_crash_evidence_dimension_is_rejected(key: str, value: Any) -> None:
     broken = _mutate(_valid_crash_evidence(), key, value)
     with pytest.raises(EvidenceError):
+        validate_crash_evidence(broken)
+
+
+def test_crash_evidence_rejects_zero_revoked_api_keys() -> None:
+    broken = _mutate(_valid_crash_evidence(), "crash_run_api_keys_revoked_by_harness", 0)
+    with pytest.raises(EvidenceError, match="at least 1"):
         validate_crash_evidence(broken)
 
 
