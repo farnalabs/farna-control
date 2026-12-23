@@ -1736,7 +1736,7 @@ def _read_state_mac(state_path: Path) -> str | None:  # NOSONAR S2083 - path is 
     not change). Two machines' instances can never share it.
     """
     try:
-        envelope = json.loads(state_path.read_text(encoding="utf-8"))
+        envelope = json.loads(state_path.read_text(encoding="utf-8"))  # NOSONAR S2083 - archive-local validated state file
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"state.json at {state_path} is unreadable: {exc}") from exc
     if not isinstance(envelope, dict):
@@ -2039,11 +2039,11 @@ def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:  # N
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in (_LAUNCHER_STATE_FILE, _LAUNCHER_SECRETS_FILE, _LAUNCHER_CONF_FILE):
         source = backup_dir / name
-        if source.exists():
+        if source.exists():  # NOSONAR S6549 - fixed archive artefact name
             shutil.copy2(source, data_dir / name)
             copied.append(name)
     tls_dir = backup_dir / _TLS_DIRNAME
-    if tls_dir.is_dir():
+    if tls_dir.is_dir():  # NOSONAR S6549 - fixed archive TLS directory
         target_tls = data_dir / _TLS_DIRNAME
         target_tls.mkdir(exist_ok=True)
         for tls_file in sorted(tls_dir.iterdir()):
@@ -2076,10 +2076,10 @@ def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:  # NOSONAR 
     the right type. Folds in the version gate (manifest_version).
     """
     manifest_path = backup_dir / _BACKUP_INFO_FILE
-    if not manifest_path.exists():
+    if not manifest_path.exists():  # NOSONAR S6549 - fixed archive manifest filename
         raise click.ClickException(f"{_BACKUP_INFO_FILE} not found in {backup_dir}")
     try:
-        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed archive manifest filename
     except (OSError, ValueError) as exc:
         raise click.ClickException(f"The backup manifest {manifest_path} is unreadable: {exc}") from exc
     if not isinstance(manifest, dict):
@@ -2338,9 +2338,9 @@ def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]
         return
     recorded_mac = identity.get("state_mac")
     archived_state = backup_dir / _LAUNCHER_STATE_FILE
-    if identity.get("state_json_included") and not archived_state.exists():
+    if identity.get("state_json_included") and not archived_state.exists():  # NOSONAR S6549 - fixed archive state filename
         raise click.ClickException("The archive's manifest claims a launcher state.json was backed up, but the file is NOT in the archive — refusing to adopt launcher artefacts from an incomplete archive.")
-    if not archived_state.exists() or recorded_mac is None:
+    if not archived_state.exists() or recorded_mac is None:  # NOSONAR S6549 - fixed archive state filename
         return
     try:
         archived_mac = _read_state_mac(archived_state)
@@ -3151,27 +3151,27 @@ def _restore_checkpoint_json_exports(backup_dir: Path, raw_url: str) -> None:  #
     replayed after a TRUNCATE of each table.
     """
     blobs_json = backup_dir / _BLOBS_JSON_FILE
-    if blobs_json.exists():
+    if blobs_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoint_blobs from JSON export...")
-        blobs: list[dict[str, Any]] = json.loads(blobs_json.read_text(encoding="utf-8"))
+        blobs: list[dict[str, Any]] = json.loads(blobs_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored = _restore_checkpoint_blobs_sync(raw_url, blobs)
         click.echo(f"  {restored} checkpoint blob records restored")
     else:
         click.echo("  No checkpoint_blobs.json found — skipping")
 
     checkpoints_json = backup_dir / _CHECKPOINTS_JSON_FILE
-    if checkpoints_json.exists():
+    if checkpoints_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoints from JSON export...")
-        checkpoints_data: list[dict[str, Any]] = json.loads(checkpoints_json.read_text(encoding="utf-8"))
+        checkpoints_data: list[dict[str, Any]] = json.loads(checkpoints_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored_cp = _restore_checkpoints_sync(raw_url, checkpoints_data)
         click.echo(f"  {restored_cp} checkpoint records restored")
     else:
         click.echo("  No checkpoints.json found — skipping")
 
     cwrites_json = backup_dir / _WRITES_JSON_FILE
-    if cwrites_json.exists():
+    if cwrites_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoint_writes from JSON export...")
-        cwrites_data: list[dict[str, Any]] = json.loads(cwrites_json.read_text(encoding="utf-8"))
+        cwrites_data: list[dict[str, Any]] = json.loads(cwrites_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored_cw = _restore_checkpoint_writes_sync(raw_url, cwrites_data)
         click.echo(f"  {restored_cw} checkpoint write records restored")
     else:
@@ -3320,14 +3320,14 @@ def _resume_credential_reencryption(  # NOSONAR S2083 - fixed credentials archiv
             "--previous-fernet-key <old-key>` to finish the restore."
         )
     creds_json = backup_dir / _CREDS_JSON_FILE
-    if not (creds_json.exists() and _fernet_key_hash(current_key) != manifest.get("fernet_key_hash", "")):
+    if not (creds_json.exists() and _fernet_key_hash(current_key) != manifest.get("fernet_key_hash", "")):  # NOSONAR S6549 - fixed credentials archive filename
         click.echo("FERNET_KEY unchanged — no credential re-encryption needed")
         return
     previous_key = marker.get("previous_fernet_key")
     if not previous_key:
         raise click.ClickException("Cannot complete the pending restore: credential re-encryption is pending but the previous FERNET_KEY was not recorded. Re-run `farna-control restore <backup-dir> --data-dir <data-dir> --previous-fernet-key <old-key>` to finish the restore.")
     click.echo("Re-encrypting credentials with current FERNET_KEY...")
-    creds_data: dict[str, list[dict[str, Any]]] = json.loads(creds_json.read_text(encoding="utf-8"))
+    creds_data: dict[str, list[dict[str, Any]]] = json.loads(creds_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed credentials archive filename
     counts = _re_encrypt_credentials_sync(raw_url, creds_data, previous_key, current_key)
     for table, cnt in counts.items():
         click.echo(f"  {cnt} {table} re-encrypted")
@@ -3382,7 +3382,7 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
     if marker is None or marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED:
         return False
     backup_dir = Path(marker["backup_dir"])
-    if not backup_dir.is_dir():
+    if not backup_dir.is_dir():  # NOSONAR S6549 - backup dir comes from the local 0600 restore marker
         raise click.ClickException(f"Cannot complete the pending restore recorded in {restore_protocol.marker_path(data_dir)}: its archive directory {backup_dir} is not present. Restore the archive directory and run `farna-control start` again, or re-run `farna-control restore`.")
     manifest = _read_and_validate_manifest(backup_dir)
     raw_url: str = marker["db_url"]
@@ -3392,7 +3392,7 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
         # commit sentinel the replay wrote INSIDE its transaction decides.
         if not _restore_commit_recorded(raw_url, marker["marker_id"]):
             restore_protocol.discard_restore_marker(data_dir)
-            _log.warning("restore.replay_not_committed_discarded path=%s marker_id=%s", restore_protocol.marker_path(data_dir), marker["marker_id"])
+            _log.warning("restore.replay_not_committed_discarded path=%s marker_id=%s", restore_protocol.marker_path(data_dir), marker["marker_id"])  # NOSONAR S5145 - marker_id comes from the validated local marker
             click.echo("An interrupted restore was found whose database replay never committed; the database is unchanged and the restore record is discarded.")
             return False
         try:

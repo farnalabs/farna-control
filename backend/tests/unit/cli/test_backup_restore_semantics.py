@@ -664,7 +664,7 @@ def test_restore_reruns_promoted_posture_bootstrap(tmp_path: Path) -> None:
 
 def test_restore_drops_sentinel_from_raw_restore_url_not_admin_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The sentinel lives in the restored database, not DATABASE_ADMIN_URL."""
-    monkeypatch.setenv("DATABASE_ADMIN_URL", "postgresql://modulo_admin:adminpw@127.0.0.1:5432/farna_control")
+    monkeypatch.setenv("DATABASE_ADMIN_URL", "postgresql://farna_admin:adminpw@127.0.0.1:5432/farna_control")
     archive = _make_archive(tmp_path, MANIFEST_VERSION, None)
     posture_mock = MagicMock()
     raw_url = "postgresql://restore_admin:restorepw@127.0.0.1:5432/farna_control"
@@ -675,7 +675,7 @@ def test_restore_drops_sentinel_from_raw_restore_url_not_admin_url(tmp_path: Pat
         result = CliRunner().invoke(cli, args)
     assert result.exit_code == 0, result.output
     assert posture_mock.call_args.kwargs["restore_url"] == raw_url
-    assert posture_mock.call_args.args[0].startswith("postgresql://modulo_admin")
+    assert posture_mock.call_args.args[0].startswith("postgresql://farna_admin")
 
 
 def test_restore_resolves_app_role_from_configuration_not_db_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
