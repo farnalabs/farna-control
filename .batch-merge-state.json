@@ -165,6 +165,57 @@
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
     }
   ],
+  "failed_at": "2026-12-23T21:00:34Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 158933198733,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158933198820,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158933198852,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158943701190,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 158933198733,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158933198820,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158933198852,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158943701190,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51433661688
+  },
   "included": [
     {
       "head_ref": "dist/far-3512-node-runner-binding",
@@ -266,7 +317,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -282,7 +333,8 @@
   ],
   "repair_commit": "dd36aa6aea7d7b0cad56cb0c8f302a102488a92f",
   "run_id": 51433661688,
-  "updated_at": "2026-12-23T20:43:25Z",
+  "updated_at": "2026-12-23T21:00:34Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4678,
   "version": 1
 }
