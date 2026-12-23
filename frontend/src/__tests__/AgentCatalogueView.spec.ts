@@ -154,7 +154,9 @@ describe('AgentCatalogueView', () => {
 
     const copy = wrapper.text().toLowerCase()
     expect(copy).not.toMatch(/\bratings?\b/)
-    expect(copy).not.toMatch(/\bpurchas(e|ing)\b/)
+    expect(copy).not.toMatch(/\bpurchas(?:e|es|ed|ing)\b/)
+    expect(copy).not.toMatch(/\blistings?\b/)
+    expect(copy).not.toMatch(/\bcommerce\b/)
     expect(copy).not.toMatch(/\bcheckout\b/)
     expect(copy).not.toMatch(/\bcart\b/)
     expect(copy).not.toMatch(/\bmarketplace\b/)

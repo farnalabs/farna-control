@@ -5381,7 +5381,7 @@ export default {
       "level_mcp_note": "What Farna Control serves over MCP. An inventory of upstream MCP servers and a pinned tool-definition allowlist is not yet governed - planned for Beta.",
       "level_mcp_link": "Configure MCP",
       "level_agents_title": "Agent definitions",
-      "level_agents_primitive": "Agent definitions - reusable prompt templates and runner bindings Farna Control dispatches",
+      "level_agents_primitive": "Agent definitions - reusable prompt templates and runner configuration Farna Control dispatches",
       "level_agents_count": "{count} agent definition | {count} agent definitions",
       "level_agents_note": "Agent definitions Farna Control dispatches. Agent definitions Farna Control did not dispatch - for example local coding assistants - are not yet governed, planned for Beta.",
       "level_agents_link": "Browse the library",

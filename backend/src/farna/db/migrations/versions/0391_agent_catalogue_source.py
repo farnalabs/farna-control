@@ -19,11 +19,11 @@ Nullable with no server default, so ``ADD COLUMN`` is metadata-only on Postgres
 
 Downgrade
 ---------
-Drops ``catalogue_source``, restoring the exact pre-0390 shape. **DATA LOSS**
+Drops ``catalogue_source``, restoring the exact pre-0391 shape. **DATA LOSS**
 for every catalogue provenance recorded after this migration.
 
-Revision ID: 0390_agent_catalogue_source
-Revises: 0389_policy_decisions
+Revision ID: 0391_agent_catalogue_source
+Revises: 0390_org_api_keys_revocation_reason
 Create Date: 2026-12-22
 """
 
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0390_agent_catalogue_source"
-down_revision: str | None = "0389_policy_decisions"
+revision: str = "0391_agent_catalogue_source"
+down_revision: str | None = "0390_org_api_keys_revocation_reason"
 branch_labels = None
 depends_on = None
 

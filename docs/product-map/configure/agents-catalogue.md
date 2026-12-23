@@ -7,7 +7,7 @@ code:
   - backend/src/farna/api/routes/agent_catalogue.py
   - backend/src/farna/api/routes/agents.py
   - backend/src/farna/db/models/agent.py
-  - backend/src/farna/db/migrations/versions/0390_agent_catalogue_source.py
+  - backend/src/farna/db/migrations/versions/0391_agent_catalogue_source.py
   - frontend/src/views/AgentCatalogueView.vue
   - frontend/src/views/AgentEditorView.vue
   - frontend/src/config/navigation.ts
@@ -85,7 +85,7 @@ existing-agent node to the pipeline graph through the shared graph write path.
 
 - 2026-12-22: Delivered AGT-01, AGT-02 and AGT-03. The catalogue is backed by
   in-code bundles with canonical content digests; copy-to-edit stores immutable
-  provenance in `agents.catalogue_source` (migration 0390) and derives
+  provenance in `agents.catalogue_source` (migration 0391) and derives
   `diverged_from_source` by re-hashing the live configuration; add-to-pipeline
   creates the existing Agent entity and appends an agent node through the shared
   graph write and snapshot path. Covered by backend unit/route/real-SQLite

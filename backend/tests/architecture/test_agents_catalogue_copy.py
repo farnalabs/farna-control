@@ -46,14 +46,41 @@ COMMERCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\baverage_rating\b", re.IGNORECASE),
     re.compile(r"\breview_count\b", re.IGNORECASE),
     re.compile(r"\bdownload_count\b", re.IGNORECASE),
-    re.compile(r"\bpurchas(?:e|ing)\b", re.IGNORECASE),
+    re.compile(r"\bpurchas(?:e|es|ed|ing)\b", re.IGNORECASE),
     re.compile(r"\bbuy\b", re.IGNORECASE),
     re.compile(r"\bcheckout\b", re.IGNORECASE),
     re.compile(r"\bcart\b", re.IGNORECASE),
     re.compile(r"\bmarketplace\b", re.IGNORECASE),
+    re.compile(r"\blistings?\b", re.IGNORECASE),
+    re.compile(r"\bcommerce\b", re.IGNORECASE),
     re.compile(r"\bseller\b", re.IGNORECASE),
     re.compile(r"\bprice(?:d|s|ing)?\b", re.IGNORECASE),
 )
+
+# Locale blocks this feature changes (the Agents catalogue, its editor, the
+# Governance Stack agents card rename, and the other reworded Agent copy).
+AFFECTED_LOCALE_BLOCKS: tuple[str, ...] = (
+    "AgentCatalogueView",
+    "AgentEditorView",
+    "GovernanceStackView",
+    "LibraryPipelineWizard",
+    "LibraryView",
+    "ParameterSchemasView",
+    "SchemaListView",
+    "SidebarNav",
+)
+
+
+def _term_forms(term: str) -> tuple[str, ...]:
+    lower = term.lower()
+    if lower.endswith("y"):
+        return (lower, lower[:-1] + "ies")
+    if lower.endswith("s"):
+        return (lower, lower)
+    return (lower, lower + "s")
+
+
+EXCLUDED_TERM_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = tuple((term, re.compile(r"\b(?:" + "|".join(re.escape(form) for form in _term_forms(term)) + r")\b")) for term in EXCLUDED_BUYER_TERMS)
 
 _PLURAL_AGENTS = re.compile(r"\bAgents\b")
 _ALLOWED_PLURAL_AGENTS_KEYS = frozenset(
@@ -121,11 +148,11 @@ def _template(vue_path: Path) -> str:
 
 
 def find_excluded_terms(text: str) -> list[str]:
-    """Return every excluded buyer-facing term present in *text*."""
+    """Return every excluded buyer-facing term (singular or plural) in *text*."""
     lowered = text.lower()
     found: list[str] = []
-    for term in EXCLUDED_BUYER_TERMS:
-        if re.search(rf"\b{re.escape(term)}\b", lowered):
+    for term, pattern in EXCLUDED_TERM_PATTERNS:
+        if pattern.search(lowered):
             found.append(term)
     return found
 
@@ -149,33 +176,45 @@ def ambiguous_plural_agents_keys(strings: dict[str, str]) -> list[str]:
     return offenders
 
 
-def test_catalogue_and_editor_copy_carry_no_excluded_buyer_terms() -> None:
-    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
-    catalogue_copy = _locale_block(locale_text, "AgentCatalogueView")
-    editor_copy = _locale_block(locale_text, "AgentEditorView")
+def _copy_surfaces(locale_text: str) -> dict[str, str]:
     surfaces = {
-        "locale:AgentCatalogueView": catalogue_copy,
-        "locale:AgentEditorView": editor_copy,
         "view:AgentCatalogueView": _template(CATALOGUE_VIEW),
         "view:AgentEditorView": _template(EDITOR_VIEW),
     }
+    for block in AFFECTED_LOCALE_BLOCKS:
+        surfaces[f"locale:{block}"] = _locale_block(locale_text, block)
+    return surfaces
+
+
+def _excluded_term_offenders(locale_text: str) -> list[str]:
     offenders: list[str] = []
-    for name, text in surfaces.items():
+    for name, text in _copy_surfaces(locale_text).items():
         terms = find_excluded_terms(text)
         if terms:
             offenders.append(f"  {name}: {', '.join(terms)}")
-    assert not offenders, "excluded buyer-facing terminology appears in the Agents catalogue/editor copy:\n" + "\n".join(offenders)
+    return offenders
 
 
-def test_catalogue_has_no_marketplace_chrome() -> None:
-    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+def _catalogue_commerce_offenders(locale_text: str, template: str) -> list[str]:
     catalogue_copy = _locale_block(locale_text, "AgentCatalogueView")
-    template = _template(CATALOGUE_VIEW)
     offenders: list[str] = []
     for name, text in (("locale:AgentCatalogueView", catalogue_copy), ("view:AgentCatalogueView", template)):
         matches = find_commerce_affordances(text)
         if matches:
             offenders.append(f"  {name}: {', '.join(matches)}")
+    return offenders
+
+
+def test_catalogue_and_editor_copy_carry_no_excluded_buyer_terms() -> None:
+    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+    offenders = _excluded_term_offenders(locale_text)
+    assert not offenders, "excluded buyer-facing terminology appears in the Agents catalogue/editor copy:\n" + "\n".join(offenders)
+
+
+def test_catalogue_has_no_marketplace_chrome() -> None:
+    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+    template = _template(CATALOGUE_VIEW)
+    offenders = _catalogue_commerce_offenders(locale_text, template)
     assert not offenders, "the Agents catalogue carries marketplace chrome:\n" + "\n".join(offenders)
 
 
@@ -193,8 +232,35 @@ def test_agents_label_is_used_only_for_the_catalogue() -> None:
 def test_negative_controls_flag_injected_copy_defects() -> None:
     assert find_excluded_terms("Start with the software factory stack")
     assert find_excluded_terms("The adapter binds this port")
+    for term in EXCLUDED_BUYER_TERMS:
+        singular, plural = _term_forms(term)
+        injected = f"Copy mentions {singular} and {plural} together."
+        found = find_excluded_terms(injected)
+        assert term in found, f"plural/variant copy for {term!r} escaped the gate: {injected!r}"
     assert find_commerce_affordances("Buy now - 5 stars and ratings")
-    strings = _locale_strings(LOCALE_PATH.read_text(encoding="utf-8"))
+    assert find_commerce_affordances("Browse community listings")
+    assert find_commerce_affordances("Our commerce hub")
+    assert find_commerce_affordances("Purchasing and purchased bundles")
+
+    locale_text = LOCALE_PATH.read_text(encoding="utf-8")
+    template = _template(CATALOGUE_VIEW)
+    injected_template = template.replace(
+        "</template>",
+        '<button type="button">Browse listings in the commerce hub</button></template>',
+    )
+    assert injected_template != template
+    marketplace_offenders = _catalogue_commerce_offenders(locale_text, injected_template)
+    assert any("view:AgentCatalogueView" in entry for entry in marketplace_offenders)
+
+    mutated_locale = locale_text.replace(
+        "runner configuration Farna Control dispatches",
+        "runner bindings Farna Control dispatches",
+    )
+    assert mutated_locale != locale_text
+    scope_offenders = _excluded_term_offenders(mutated_locale)
+    assert any("locale:GovernanceStackView" in entry for entry in scope_offenders)
+
+    strings = _locale_strings(locale_text)
     mutated = dict(strings)
     mutated["views.LibraryView.type_agents"] = "Agents"
     offenders = ambiguous_plural_agents_keys(mutated)
