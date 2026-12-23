@@ -1,13 +1,3 @@
-"""Production adapter resolution for the governed ticket-to-PR loop.
-
-A tracker intake delivery whose trigger carries ``config_json.ticket_to_pr``
-schedules this service after the run is accepted. It resolves the two named
-connector instances through the existing ``ConnectorHub`` (credentials decrypted
-once for this delivery, then discarded), wraps the real connectors in the
-composition-root tracker and source-host adapters, and executes the governed
-loop with its own transaction boundaries.
-"""
-
 from __future__ import annotations
 
 import uuid

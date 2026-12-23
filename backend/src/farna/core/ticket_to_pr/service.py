@@ -1,29 +1,3 @@
-"""Governed ticket-to-PR loop with policy-gated writes and idempotent triggers.
-
-The loop runs against a real run record (created by the tracker event intake
-path), uses the bound tracker and source-host ports, records each write's policy
-decision through the control-plane policy decision point and enforces it through
-the thin enforcement point before executing the write, and records ticket
-linkage and pull-request evidence with per-field provenance.
-
-Idempotency is keyed by ``(organisation, ticket_ref, repository)``: the first
-delivery durably claims one ``ticket_to_pr_deliveries`` row in its own committed
-transaction before any external write and creates one branch and one pull
-request; a repeated trigger for the same ticket finds an existing completed row
-and records a ``deduplicated`` outcome without performing another external write.
-
-A partial delivery is resumed only under an explicit policy gate. Resume
-verifies that the recorded policy decisions exist in the organisation and allow
-every write action, then evaluates the supplied gate freshly for the resuming
-run before touching any external system; a missing, fabricated or denying
-decision refuses the resume. Each external write records a durable intent on the
-delivery row before it executes, and the row carries a short-lived write lease so
-concurrent triggers cannot both execute a write. When a write's completion
-marker was not recorded, the resume looks up the existing branch, pull request or
-tracker link before creating anything, so the failed write is reconciled rather
-than duplicated.
-"""
-
 from __future__ import annotations
 
 import asyncio

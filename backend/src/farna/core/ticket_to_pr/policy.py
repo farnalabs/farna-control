@@ -1,15 +1,3 @@
-"""Policy decision and enforcement for governed ticket-to-PR writes (TRK-02).
-
-The control-plane policy decision point authors a closed write-policy bundle
-for the governed ticket-to-PR loop. Every external write the loop performs
-(create the branch, open the pull request, link the ticket) passes through
-:class:`TicketToPrPolicyGate`: the decision point evaluates the action against
-the authored bundle, records the decision and its evidence, and the thin
-enforcement point verifies the recorded outcome is bound to the exact baked
-bundle version and digest. Only an ``allow`` outcome authorises the write; no
-matching rule fails closed to deny.
-"""
-
 from __future__ import annotations
 
 import uuid

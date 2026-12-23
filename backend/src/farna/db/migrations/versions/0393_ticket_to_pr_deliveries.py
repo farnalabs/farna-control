@@ -1,38 +1,3 @@
-"""TRK-03 - ticket-to-PR idempotency and provenance evidence.
-
-Adds ``ticket_to_pr_deliveries``: one row per
-``(organisation_id, ticket_ref, repository)`` recording the single branch and
-pull request the governed ticket-to-PR loop created, the per-field provenance
-evidence for the ticket linkage and pull request, the policy decisions that
-authorised the writes, the durable per-step write intents and the delivery
-lease. The per-trigger dedupe outcome is derived and recorded in the run
-evidence store, not on this row. The unique constraint on
-``(organisation_id, ticket_ref, repository)`` is the idempotency backstop for a
-repeated trigger for the same ticket; the per-step intent flags let a resume
-reconcile a write whose completion marker was not recorded before retrying.
-
-Tenancy
--------
-``ticket_to_pr_deliveries`` carries ``organisation_id`` and an org-isolation RLS
-policy (the plain two-argument NULLIF equality shape). Delivery and linkage
-evidence are org-wide governance evidence read by operators, auditors and export
-paths, so the table is declared ``org_global`` in ``farna.db.tenant_scope``.
-
-Cost / safety
--------------
-One new table and its indexes. No existing table is touched, no row rewrite and
-no backfill.
-
-Downgrade
----------
-Drops ``ticket_to_pr_deliveries``. **DATA LOSS** for every delivery record
-written after this migration.
-
-Revision ID: 0393_ticket_to_pr_deliveries
-Revises: 0392_node_environment_profile_pins
-Create Date: 2026-12-23
-"""
-
 from __future__ import annotations
 
 import sqlalchemy as sa

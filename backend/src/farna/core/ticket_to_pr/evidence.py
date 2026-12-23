@@ -1,13 +1,3 @@
-"""Provenance-labelled ticket-linkage and pull-request evidence (TRK-02).
-
-Every field recorded for the governed ticket-to-PR loop carries one closed
-provenance class: ``observed`` (read directly from the bound tracker or source
-host response), ``derived`` (computed by Modulo with a named method) or
-``unavailable`` (with a named reason, never zero-filled). The classes never
-collapse: the record shape is validated by the shared ``ProvenanceRecord``
-contract as each record is built.
-"""
-
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
