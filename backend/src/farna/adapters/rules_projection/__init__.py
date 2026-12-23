@@ -83,7 +83,7 @@ _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
-_PLURAL_SENSITIVE_KEY_SUFFIXES: Final[tuple[str, ...]] = ("_keys", "_credentials", "_secrets", "_tokens", "_passwords")
+_LOOSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keywords"})
 _NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~", "true", "false"})
 _FLOW_LIST_IDENTIFIER_PATTERNS: Final[tuple[re.Pattern[str], ...]] = (
     re.compile(r"^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$"),
@@ -177,10 +177,8 @@ def _is_plural_sensitive_key(normalized_key: str) -> bool:
     return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith("s")
 
 
-def _is_strict_plural_sensitive_key(normalized_key: str, key: str) -> bool:
-    if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith(_PLURAL_SENSITIVE_KEY_SUFFIXES):
-        return True
-    return normalized_key.endswith("s") and bool(set(_key_words(key)) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
+def _is_strict_plural_sensitive_key(normalized_key: str) -> bool:
+    return normalized_key not in _LOOSE_PLURAL_SENSITIVE_KEYS
 
 
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
@@ -534,11 +532,7 @@ def _has_sensitive_assignment(text: str) -> bool:
         if _is_placeholder_assignment_value(value) or _is_placeholder_assignment_value(_normalise_escaped_text(value)):
             continue
         if _is_plural_sensitive_key(normalized_key):
-            if _plural_assignment_is_secret(
-                text,
-                match,
-                strict=_is_strict_plural_sensitive_key(normalized_key, key),
-            ):
+            if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
                 return True
             continue
         return True
