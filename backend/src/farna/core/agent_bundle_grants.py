@@ -51,7 +51,9 @@ AGENT_BUNDLE_TOKEN_ENV = "FARNA_CONTROL_AGENT_BUNDLE_TOKEN"
 AGENT_BUNDLE_VERSION_ENV = "FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID"
 AGENT_BUNDLE_DIGEST_ENV = "FARNA_CONTROL_AGENT_BUNDLE_DIGEST"
 AGENT_BUNDLE_PATH_ENV = "FARNA_CONTROL_AGENT_BUNDLE_PATH"
+AGENT_BUNDLE_ERROR_ENV = "FARNA_BOOTSTRAP_ERROR_PATH"
 AGENT_BUNDLE_STAGED_PATH = "/home/user/.farna/agent-bundle.json"
+AGENT_BUNDLE_ERROR_PATH = "/home/user/.farna/bootstrap-error.json"
 AGENT_BUNDLE_MAX_BYTES = 2 * 1024 * 1024
 AGENT_BUNDLE_GRANT_NODE_MARGIN_SECONDS = 60
 AGENT_BUNDLE_GRANT_MAX_TTL_SECONDS = 86400
@@ -62,6 +64,7 @@ _CONTAINER_PROVIDERS = frozenset({"e2b", "kubernetes", ""})
 
 BOOTSTRAP_FETCH_SCRIPT = """
 import hashlib
+import json
 import os
 import sys
 import urllib.request
@@ -75,9 +78,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fail(code):
+def _fail(code, detail=""):
+    payload = {"schema_version": 1, "stage": "fetch", "error_code": "bootstrap." + code, "detail": detail}
+    error_path = Path(os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH", "/home/user/.farna/bootstrap-error.json"))
+    error_path.parent.mkdir(parents=True, exist_ok=True)
+    error_path.write_text(json.dumps(payload, sort_keys=True) + "\\n", encoding="utf-8")
     sys.stderr.write("agent_bundle_bootstrap: " + code + "\\n")
-    sys.exit(2)
+    sys.exit(78)
 
 
 base = os.environ.get("FARNA_CONTROL_URL", "").rstrip("/")
@@ -86,7 +93,7 @@ version_id = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID", "")
 expected_digest = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_DIGEST", "")
 bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH", "/home/user/.farna/agent-bundle.json")
 if not base or not token or not version_id or len(expected_digest) != 64:
-    _fail("missing_config")
+    _fail("missing_config", "bundle fetch configuration is incomplete")
 request = urllib.request.Request(
     base + "/api/v1/agent-versions/" + version_id + "/bundle",
     headers={"Authorization": "Bearer " + token},
@@ -95,14 +102,14 @@ request = urllib.request.Request(
 try:
     with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30) as response:
         if response.status != 200:
-            _fail("http_status")
+            _fail("http_status", str(response.status))
         data = response.read(MAX_BYTES + 1)
-except Exception:
-    _fail("fetch_failed")
+except Exception as exc:
+    _fail("fetch_failed", type(exc).__name__)
 if len(data) > MAX_BYTES:
-    _fail("too_large")
+    _fail("too_large", str(len(data)))
 if hashlib.sha256(data).hexdigest() != expected_digest:
-    _fail("digest_mismatch")
+    _fail("digest_mismatch", "raw bundle bytes did not match expected digest")
 target = Path(bundle_path)
 target.parent.mkdir(parents=True, exist_ok=True)
 tmp = target.with_suffix(target.suffix + ".tmp")
@@ -791,6 +798,7 @@ async def prepare_agent_bundle_bootstrap(
         AGENT_BUNDLE_VERSION_ENV: str(issued.agent_version_id),
         AGENT_BUNDLE_DIGEST_ENV: issued.bundle_digest,
         AGENT_BUNDLE_PATH_ENV: AGENT_BUNDLE_STAGED_PATH,
+        AGENT_BUNDLE_ERROR_ENV: AGENT_BUNDLE_ERROR_PATH,
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "HOME": "/home/user",
     }
@@ -859,4 +867,7 @@ async def run_agent_bundle_bootstrap_fetch(
         token = bootstrap.fetch_env.get(AGENT_BUNDLE_TOKEN_ENV, "")
         if token:
             tail = tail.replace(token, "[redacted]")
-        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", f"exit {exit_code}: {tail}")
+        code = "agent_bundle_bootstrap_failed"
+        if isinstance(tail, str) and "digest_mismatch" in tail:
+            code = "agent_bundle_digest_mismatch"
+        raise AgentBundleGrantError(code, f"exit {exit_code}: {tail}")

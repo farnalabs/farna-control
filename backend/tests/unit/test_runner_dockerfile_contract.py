@@ -66,3 +66,20 @@ def test_runner_image_cmd_is_the_keepalive_command():
     cmd = _exec_form_directives("CMD")[0]
 
     assert cmd == ["sleep", "infinity"]
+
+
+def test_runner_image_pins_runtime_and_bootstrapper_integrity():
+    dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
+
+    assert "ARG NODE_VERSION=22.22.0" in dockerfile
+    assert "ARG BOOTSTRAPPER_VERSION=0.5.1" in dockerfile
+    assert "ARG BOOTSTRAPPER_INTEGRITY=sha512-" in dockerfile
+    assert "npm install" in dockerfile
+    assert "farna-bootstrapper" in dockerfile
+
+
+def test_runner_image_does_not_install_bootstrapper_at_runtime():
+    dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
+
+    assert "npx" not in dockerfile
+    assert "BOOTSTRAPPER_TARBALL" in dockerfile

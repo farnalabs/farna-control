@@ -532,6 +532,36 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Sandbox network failure.",
     ),
+    "bootstrap.manifest_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bootstrap manifest is invalid.",
+    ),
+    "bootstrap.token_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch token is missing.",
+    ),
+    "bootstrap.control_url_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Runner bundle-fetch control URL is missing.",
+    ),
+    "bootstrap.bootstrapper_failed": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=True,
+        alert_severity="warning",
+        guidance="Pinned runner bootstrapper failed before harness execution.",
+    ),
+    "bootstrap.digest_mismatch": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="Runner bundle bytes did not match the pinned digest.",
+    ),
     _CODE_SANDBOX_RATE_LIMITED: ErrorCodeSpec(
         error_class="sandbox",
         retryable=True,
@@ -1141,6 +1171,7 @@ LEGACY_ALIASES: dict[str, str] = {
     "TypeError": "harness.state_serialization",
     "NodeCancelledError": "harness.sdk_task_cancelled",
     "SandboxNodeFailedError": _CODE_SANDBOX_NO_OUTPUT_JSON,
+    "AgentBundleGrantError": "bootstrap.bootstrapper_failed",
     # FAR-296 Phase 4a: E2B concurrent-sandbox rate limits (429 / resource
     # exhausted) are transient. The executor's generic catch publishes the raw
     # exception class name (``SandboxRateLimitedError`` — our retryable wrapper,
