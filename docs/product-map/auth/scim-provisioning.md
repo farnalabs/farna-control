@@ -8,6 +8,7 @@ code:
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
   - backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py
+  - backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py
   - backend/src/farna/scim/schema.py
   - backend/src/farna/core/feature_flags.py
 unit-tests:
@@ -102,40 +103,55 @@ resolution strictly org-scoped and truthful.
       (`totalResults` / `itemsPerPage` / `startIndex` / `Resources`), paginated
       by `startIndex` (>= 1) and `count` (1-100, default 20), with an optional
       SCIM `filter`; `GET /scim/v2/Groups` mirrors it for teams. Exclusion of
-      tombstoned memberships, service principals and break-glass accounts is
+      SCIM-deleted memberships, service principals and break-glass accounts is
       applied in the same SQL predicate as the count, page and filter BEFORE
-      paging, so `totalResults` is the exact live count, `itemsPerPage` is the
-      number actually returned and the list reports membership-scoped `active`
-      (never the operator-only global `accounts.active` ban). An out-of-range
-      `count` is 400 `invalidValue`
+      paging, so `totalResults` is the exact count, `itemsPerPage` is the
+      number actually returned and the list reports effective `active` (the
+      global `accounts.active` flag AND a live membership, never the global ban
+      alone); a deactivated (`active=false`) membership stays listed. An
+      out-of-range `count` is 400 `invalidValue`
       <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_exceeds_max_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
 - [x] `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new
       account is created with `auth_provider="scim"`, a NULL `password_hash` (a
       password login on a SCIM account is 401 by design) and an org membership
       at the default `runner` role; an existing account without a membership is
-      attached, and a tombstoned (soft-deleted) membership is REVIVED (tombstone
-      cleared, account re-activated) so an IdP delete-then-recreate is reversible
-      rather than a permanent 409; a duplicate LIVE membership or a collision
-      with a break-glass/service account is 409 with the same generic message;
-      `active=false` on create tombstones the membership and echoes `active:
-      false` without writing `accounts.active` (`backend/src/farna/db/crud/scim.py`;
-      `test_scim_provisioning.py`, `test_scim_postgres_conformance.py`)
+      attached, and a SCIM-deleted membership is REVIVED (both
+      `deactivated_at` and `scim_deleted_at` cleared, membership reactivated —
+      the global `accounts.active` flag is untouched) so
+      an IdP delete-then-recreate is reversible rather than a permanent 409; a
+      duplicate visible membership (live OR deactivated `active=false`) or a
+      collision with a break-glass/service account is 409 with the same generic
+      message; `active=false` on create deactivates the membership and echoes
+      `active: false` without writing `accounts.active`
+      (`backend/src/farna/db/crud/scim.py`; `test_scim_provisioning.py`,
+      `test_scim_postgres_conformance.py`)
       <!-- behaviour: scim-provisioning-04 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_returns_201, backend/tests/unit/scim/test_scim_provisioning.py::test_create_with_active_false_echoes_active_false, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_uses_the_formatted_name, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_without_a_name_uses_the_user_name, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_of_undisclosable_account_is_conflict, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_on_a_tombstoned_membership_revives_it, backend/tests/unit/scim/test_scim_provisioning.py::test_duplicate_returns_409, backend/tests/unit/scim/test_scim_provisioning.py::test_create_over_a_non_live_membership_proceeds, backend/tests/unit/scim/test_scim_provisioning.py::test_rejects_external_id_longer_than_the_column_bound, backend/tests/unit/scim/test_scim_break_glass.py::test_create_email_collision_returns_a_generic_conflict, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_active_false_leaves_accounts_active_true, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_with_break_glass_email_is_a_generic_conflict, backend/tests/bdd/features/scim/scim_provisioning.feature -->
-- [x] `GET` / `PUT` / `PATCH` / `DELETE /scim/v2/Users/{user_id}` lifecycle: a
-      SCIM User exists only while its org membership is live. `GET` returns 200
-      for a live membership and 404 `noTarget` for an unknown, tombstoned,
-      service-principal or break-glass id; `PUT` replaces writable attributes;
-      `PATCH` applies add/replace/remove operations; `DELETE` tombstones the
-      membership and returns 204, and a repeat `DELETE` is an idempotent 204
-      with no second mutation. Deactivation (`PUT`/`PATCH active=false`) is
-      membership-scoped: the membership is tombstoned (`deactivated_at`) and
-      `accounts.active` (the operator-only global ban) is never written; a
-      tombstoned membership is excluded from `GET` (404) and `LIST`; `PUT`/`PATCH
-      active=true` revives the tombstone without lifting an operator ban; a
+- [x] `GET` / `PUT` / `PATCH` / `DELETE /scim/v2/Users/{user_id}` lifecycle
+      (FAR-3228/FAR-3549): deactivation (`active=false` through PUT/PATCH) and
+      SCIM deletion (`DELETE`) are distinct. `active=false` revokes membership
+      access (`deactivated_at`) only: the resource stays VISIBLE - GET 200 with
+      `active=false`, LIST includes it, `active eq false` matches and
+      `active eq true` excludes it, and userName/externalId lookups still find
+      it; `active=true` reactivates a deactivated membership. `DELETE` stamps
+      BOTH `deactivated_at` and `scim_deleted_at` and returns 204: GET is 404
+      `noTarget`, LIST and filters exclude it, PUT/PATCH by id are 404, and a
+      repeat DELETE on the still-deactivated membership is an idempotent 204
+      with no second mutation (a membership is SCIM-deleted only while BOTH
+      markers are set, so an external non-SCIM reactivation that clears
+      `deactivated_at` makes the resource visible again and a later DELETE
+      re-runs the guarded deactivation instead of short-circuiting; a SCIM
+      `active=false` on such a row clears the stale delete marker so it stays
+      readable as `active=false`); POST with the
+      same `externalId`/`userName` revives the membership clearing both
+      markers (a deactivated visible user stays an existing resource and POST
+      answers 200 unchanged). The rendered `active` is the global
+      `accounts.active` flag AND a live membership, never the global flag
+      alone, so an operator ban keeps `active=false` and is never lifted; a
       break-glass account is 404 to reads and every lifecycle operation and is
-      never mutated (`test_scim_lifecycle.py`, `test_scim_active_real_session.py`,
-      `test_scim_break_glass.py`, `scim_provisioning.feature`)
-      <!-- behaviour: scim-provisioning-05 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_tombstoned_membership_get_is_404_no_target, backend/tests/unit/scim/test_scim_provisioning.py::test_live_get_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_active_true_revives_via_membership_update, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_active_true_revives_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes, backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_unknown_id_is_404, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_marks_the_user_gone_from_get_and_list, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_revive_never_lifts_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_break_glass_stays_404_for_every_lifecycle_operation, backend/tests/unit/scim/test_scim_active_real_session.py::test_put_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_patch_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_deactivation_echo_reports_inactive_and_following_get_is_404, backend/tests/unit/scim/test_scim_active_real_session.py::test_revive_does_not_lift_an_operator_ban, backend/tests/unit/scim/test_scim_active_real_session.py::test_break_glass_user_is_still_404, backend/tests/unit/scim/test_scim_break_glass.py::test_get_returns_404_like_an_unknown_id, backend/tests/unit/scim/test_scim_break_glass.py::test_put_returns_404_and_never_updates, backend/tests/unit/scim/test_scim_break_glass.py::test_put_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_patch_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_delete_returns_404_and_never_deletes, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_404, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_patch_active_false_echoes_false_and_get_is_404, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_revive_does_not_lift_an_operator_ban, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_cycle_leaves_accounts_active_unchanged, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_operator_ban_survives_a_full_cycle, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_sweep_leaves_break_glass_row_unchanged, backend/tests/bdd/features/scim/scim_provisioning.feature -->
+      never mutated (`test_scim_lifecycle.py`,
+      `test_scim_active_real_session.py`, `test_scim_break_glass.py`,
+      `scim_provisioning.feature`)
+      <!-- behaviour: scim-provisioning-05 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_deactivated_membership_get_is_200_with_active_false, backend/tests/unit/scim/test_scim_provisioning.py::test_scim_deleted_membership_get_is_404_no_target, backend/tests/unit/scim/test_scim_provisioning.py::test_live_get_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_active_true_revives_via_membership_update, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_active_true_revives_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes, backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_deactivated_user_stamps_scim_deleted_and_hides_it, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_after_external_reactivation_re_runs_the_guarded_delete, backend/tests/unit/scim/test_scim_lifecycle.py::test_deactivation_after_external_reactivation_keeps_the_user_visible, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_on_externally_reactivated_deleted_user_returns_visible_resource, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_banned_user_after_delete_keeps_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_migration_0391_backfill_hides_only_pre_existing_tombstones, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_unknown_id_is_404, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_keeps_the_user_visible_and_inactive, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_external_id_lookup_still_finds_the_visible_user, backend/tests/unit/scim/test_scim_lifecycle.py::test_scim_deleted_user_is_absent_for_put_and_patch_by_id, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_user_name_without_external_id_clears_both_markers, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_on_deactivated_visible_user_does_not_change_state, backend/tests/unit/scim/test_scim_lifecycle.py::test_group_add_rejects_a_deactivated_member, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_deactivated_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_revive_never_lifts_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_break_glass_stays_404_for_every_lifecycle_operation, backend/tests/unit/scim/test_scim_active_real_session.py::test_put_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_patch_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_deactivation_echo_reports_inactive_and_following_get_is_200_inactive, backend/tests/unit/scim/test_scim_active_real_session.py::test_revive_does_not_lift_an_operator_ban, backend/tests/unit/scim/test_scim_active_real_session.py::test_break_glass_user_is_still_404, backend/tests/unit/scim/test_scim_break_glass.py::test_get_returns_404_like_an_unknown_id, backend/tests/unit/scim/test_scim_break_glass.py::test_put_returns_404_and_never_updates, backend/tests/unit/scim/test_scim_break_glass.py::test_put_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_patch_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_delete_returns_404_and_never_deletes, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_200_inactive, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_patch_active_false_echoes_false_and_get_is_200_inactive, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_scim_deleted_user_is_404_for_put_and_patch, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_recreate_with_external_id_clears_both_markers, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_revive_does_not_lift_an_operator_ban, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_cycle_leaves_accounts_active_unchanged, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_operator_ban_survives_a_full_cycle, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_sweep_leaves_break_glass_row_unchanged, backend/tests/bdd/features/scim/scim_provisioning.feature -->
 - [x] Deprovisioning fails closed around the last-admin invariant: SCIM
       authenticates with a shared token and has no per-user identity, so the
       SECURITY DEFINER caller is resolved to the org's first active
@@ -150,7 +166,8 @@ resolution strictly org-scoped and truthful.
       members and renames the group; `GET` reads a group (404 for unknown);
       `DELETE` removes the team (404 for unknown). Group member refs are
       STRICTLY resolved against the caller's org before any mutation: a non-UUID,
-      unknown, out-of-org, tombstoned, service-principal or break-glass ref is
+      unknown, out-of-org, deactivated or SCIM-deleted, service-principal or
+      break-glass ref is
       400 `invalidValue` (generic detail naming only the supplied value), a
       mixed valid/invalid request adds none, duplicates collapse preserving
       first-seen order, the assigned role is the deterministic `viewer`, and a
@@ -233,11 +250,14 @@ resolution strictly org-scoped and truthful.
       (Users) or team (Groups), is echoed when present and omitted when NULL,
       is writable through POST/PUT/PATCH, is filterable, and is unique within
       an organisation (partial unique indexes). It is the create-idempotency
-      key: a repeat POST carrying a live resource's externalId returns that
-      resource with 200 and no state change; a new externalId creates a
-      distinct resource with 201; a tombstoned membership carrying the same
-      externalId is revived in place (201), never duplicated; the same
-      externalId in a different organisation does not collide
+      key: a repeat POST carrying a visible resource's externalId (live, or
+      deactivated active=false) returns that resource with 200 and no state
+      change; a new externalId creates a
+      distinct resource with 201; a SCIM-deleted membership carrying the same
+      externalId is revived in place (201), never duplicated; a deactivated
+      (`active=false`) visible membership stays an existing resource (200
+      unchanged); the same externalId in a different organisation does not
+      collide
       (`test_scim_postgres_conformance.py`, `test_scim_provisioning.py`)
       <!-- behaviour: scim-provisioning-14 | tests: backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_external_id_is_persisted_echoed_filtered_and_patchable, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_recreate_with_external_id_and_new_user_name_revives_membership, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_external_id_persists_is_idempotent_filtered_and_patchable, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_same_external_id_in_a_different_org_does_not_collide, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_partial_unique_indexes_enforce_per_org_external_id, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_persists_and_echoes_it, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_existing_external_id_returns_existing_resource, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_new_external_id_creates_a_distinct_resource, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_on_a_tombstoned_membership_revives_it, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_persists_and_echoes_external_id, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_without_external_id_clears_it, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_external_id_persists_and_echoes_it, backend/tests/unit/scim/test_scim_provisioning.py::test_external_id_filter_is_accepted, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_external_id_only_updates_meta_timestamp -->
 - [x] User attributes, EnterpriseUser extension, read-only groups and `meta`:
@@ -348,6 +368,15 @@ resolution strictly org-scoped and truthful.
 
 ## QA History
 
+- 2026-12-22: **FAR-3549 SCIM active=false vs DELETE distinction** - separated
+  deactivation (`deactivated_at`) from SCIM deletion (`scim_deleted_at`,
+  migration 0391) so `active=false` stays a visible inactive resource while
+  DELETE hides (404/list-excluded); effective `active` is the global account
+  flag AND a live membership; POST revives a SCIM-deleted membership clearing
+  both markers. Updated behaviour 05 and its proving tests.
+  DELETE on a membership that an external non-SCIM reactivation made live
+  again re-runs the guarded deactivation instead of short-circuiting as an
+  idempotent no-op.
 - 2026-12-22: **FAR-3241 merge reconciliation** - merged the FAR-3241 SCIM
   product-map rewrite with the Improve Architecture walk (#4625). Kept #4625's
   schema-registry single-source, discovery, user-attribute, lifecycle and

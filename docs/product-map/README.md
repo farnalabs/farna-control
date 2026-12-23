@@ -1325,9 +1325,9 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 > described by NEITHER product-map layer - invisible to the feature graph and
 > to Assistant's `search_documentation` indexer. Corrected the stale `feat-sso`
 > deferral that still claimed "SCIM deprovisioning [is] not implemented yet"
-> (it is: `DELETE /scim/v2/Users/{id}` and `PATCH active=false` tombstone the
-> membership); the deferral now names only the genuinely-unshipped SAML single
-> logout. `_ORPHANED_BDD_FEATURES` stays empty.
+> (it is: `DELETE /scim/v2/Users/{id}` removes the SCIM resource while `PATCH
+> active=false` keeps the deactivated membership readable); the deferral now
+> names only the genuinely-unshipped SAML single logout. `_ORPHANED_BDD_FEATURES` stays empty.
 >
 > **Closed this walk (2026-10-09):** reconciled the two product-map layers for
 > `feat-environments` after the FAR-1614 post-merge polish sweep (PR #1455)
