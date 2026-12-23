@@ -36,7 +36,7 @@ change**, so `pnpm run generate:api` is not required.
 | 1 | Models | Model Backends | `GET /api/v1/model-backends` | `/admin/model-backends` |
 | 2 | Tools | Connectors | `GET /api/v1/connectors` | `/admin/connectors` |
 | 3 | MCP | MCP access surface: OAuth clients + API keys | `GET /api/v1/mcp/oauth/clients`, `GET /api/v1/api-keys` | `/settings/mcp` |
-| 4 | Agent definitions | Agent definitions (prompt templates, runner bindings) | `GET /api/v1/agents` | `/library` (no dedicated page) |
+| 4 | Agent definitions | Agent definitions (prompt templates, runner configuration) | `GET /api/v1/agents` | `/library` (no dedicated page) |
 | 5 | Commands | Composite templates + library primitives | `GET /api/v1/composite-templates`, `GET /api/v1/libraries` | `/library` |
 | 6 | Autonomy | Earned-autonomy ladder per pipeline | `GET /api/v1/pipelines` | `/pipelines` |
 | 7 | Telemetry | Observability: OTel export + error dashboard + notification endpoints | `GET /api/v1/settings/observability`, `GET /api/v1/errors`, `GET /api/v1/notifications` | `/settings/observability`, `/admin/errors`, `/admin/notification-delivery` |

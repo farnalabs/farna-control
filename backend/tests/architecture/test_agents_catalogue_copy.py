@@ -42,19 +42,19 @@ EXCLUDED_BUYER_TERMS: tuple[str, ...] = (
 )
 
 COMMERCE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bratings?\b", re.IGNORECASE),
+    re.compile(r"\brat(?:ed|ings?)\b", re.IGNORECASE),
     re.compile(r"\baverage_rating\b", re.IGNORECASE),
     re.compile(r"\breview_count\b", re.IGNORECASE),
     re.compile(r"\bdownload_count\b", re.IGNORECASE),
-    re.compile(r"\bpurchas(?:e|es|ed|ing)\b", re.IGNORECASE),
-    re.compile(r"\bbuy\b", re.IGNORECASE),
-    re.compile(r"\bcheckout\b", re.IGNORECASE),
-    re.compile(r"\bcart\b", re.IGNORECASE),
-    re.compile(r"\bmarketplace\b", re.IGNORECASE),
+    re.compile(r"\bpurchas(?:e|es|ed|ing|able)\b", re.IGNORECASE),
+    re.compile(r"\bbuy(?:s|ing)?\b", re.IGNORECASE),
+    re.compile(r"\bcheckouts?\b", re.IGNORECASE),
+    re.compile(r"\bcarts?\b", re.IGNORECASE),
+    re.compile(r"\bmarketplaces?\b", re.IGNORECASE),
     re.compile(r"\blistings?\b", re.IGNORECASE),
     re.compile(r"\bcommerce\b", re.IGNORECASE),
-    re.compile(r"\bseller\b", re.IGNORECASE),
-    re.compile(r"\bprice(?:d|s|ing)?\b", re.IGNORECASE),
+    re.compile(r"\bsell(?:er|ers|ing)?\b", re.IGNORECASE),
+    re.compile(r"\bpric(?:e|es|ed|ing)\b", re.IGNORECASE),
 )
 
 # Locale blocks this feature changes (the Agents catalogue, its editor, the
@@ -140,11 +140,25 @@ def _locale_block(text: str, block_name: str) -> str:
     raise AssertionError(f"unbalanced locale block {block_name!r}")
 
 
+_TEMPLATE_TAG = re.compile(r"<template\b[^>]*>|</template\s*>")
+
+
 def _template(vue_path: Path) -> str:
+    """Return the whole Vue SFC template, including nested ``<template>`` slots."""
     text = vue_path.read_text(encoding="utf-8")
-    start = text.index("<template>")
-    end = text.index("</template>", start) + len("</template>")
-    return text[start:end]
+    depth = 0
+    start: int | None = None
+    for tag in _TEMPLATE_TAG.finditer(text):
+        token = tag.group(0)
+        if token.startswith("</"):
+            depth -= 1
+            if depth == 0 and start is not None:
+                return text[start : tag.end()]
+            continue
+        if depth == 0:
+            start = tag.start()
+        depth += 1
+    raise AssertionError(f"unbalanced template block in {vue_path}")
 
 
 def find_excluded_terms(text: str) -> list[str]:
@@ -176,19 +190,34 @@ def ambiguous_plural_agents_keys(strings: dict[str, str]) -> list[str]:
     return offenders
 
 
-def _copy_surfaces(locale_text: str) -> dict[str, str]:
+def _copy_surfaces(
+    locale_text: str,
+    *,
+    catalogue_template: str | None = None,
+    editor_template: str | None = None,
+) -> dict[str, str]:
     surfaces = {
-        "view:AgentCatalogueView": _template(CATALOGUE_VIEW),
-        "view:AgentEditorView": _template(EDITOR_VIEW),
+        "view:AgentCatalogueView": catalogue_template if catalogue_template is not None else _template(CATALOGUE_VIEW),
+        "view:AgentEditorView": editor_template if editor_template is not None else _template(EDITOR_VIEW),
     }
     for block in AFFECTED_LOCALE_BLOCKS:
         surfaces[f"locale:{block}"] = _locale_block(locale_text, block)
     return surfaces
 
 
-def _excluded_term_offenders(locale_text: str) -> list[str]:
+def _excluded_term_offenders(
+    locale_text: str,
+    *,
+    catalogue_template: str | None = None,
+    editor_template: str | None = None,
+) -> list[str]:
     offenders: list[str] = []
-    for name, text in _copy_surfaces(locale_text).items():
+    surfaces = _copy_surfaces(
+        locale_text,
+        catalogue_template=catalogue_template,
+        editor_template=editor_template,
+    )
+    for name, text in surfaces.items():
         terms = find_excluded_terms(text)
         if terms:
             offenders.append(f"  {name}: {', '.join(terms)}")
@@ -241,6 +270,8 @@ def test_negative_controls_flag_injected_copy_defects() -> None:
     assert find_commerce_affordances("Browse community listings")
     assert find_commerce_affordances("Our commerce hub")
     assert find_commerce_affordances("Purchasing and purchased bundles")
+    assert find_commerce_affordances("Pricing plans and a top rated bundle")
+    assert find_commerce_affordances("Buying bundles or selling them")
 
     locale_text = LOCALE_PATH.read_text(encoding="utf-8")
     template = _template(CATALOGUE_VIEW)
@@ -251,6 +282,15 @@ def test_negative_controls_flag_injected_copy_defects() -> None:
     assert injected_template != template
     marketplace_offenders = _catalogue_commerce_offenders(locale_text, injected_template)
     assert any("view:AgentCatalogueView" in entry for entry in marketplace_offenders)
+
+    editor_template = _template(EDITOR_VIEW)
+    assert 'data-testid="agent-editor-template-id"' in editor_template
+    editor_close = editor_template.rfind("</template>")
+    assert editor_close > 0
+    injected_editor = editor_template[:editor_close] + "<span>tool adapters</span>" + editor_template[editor_close:]
+    assert injected_editor != editor_template
+    editor_offenders = _excluded_term_offenders(locale_text, editor_template=injected_editor)
+    assert any("view:AgentEditorView" in entry for entry in editor_offenders)
 
     mutated_locale = locale_text.replace(
         "runner configuration Farna Control dispatches",

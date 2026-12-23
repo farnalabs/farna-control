@@ -153,15 +153,16 @@ describe('AgentCatalogueView', () => {
     expect(wrapper.findAll('[data-testid="agent-catalogue-add-button"]')).toHaveLength(2)
 
     const copy = wrapper.text().toLowerCase()
-    expect(copy).not.toMatch(/\bratings?\b/)
-    expect(copy).not.toMatch(/\bpurchas(?:e|es|ed|ing)\b/)
+    expect(copy).not.toMatch(/\brat(?:ed|ings?)\b/)
+    expect(copy).not.toMatch(/\bpurchas(?:e|es|ed|ing|able)\b/)
     expect(copy).not.toMatch(/\blistings?\b/)
     expect(copy).not.toMatch(/\bcommerce\b/)
-    expect(copy).not.toMatch(/\bcheckout\b/)
-    expect(copy).not.toMatch(/\bcart\b/)
-    expect(copy).not.toMatch(/\bmarketplace\b/)
-    expect(copy).not.toMatch(/\bprice\b/)
-    expect(copy).not.toMatch(/\bbuy\b/)
+    expect(copy).not.toMatch(/\bcheckouts?\b/)
+    expect(copy).not.toMatch(/\bcarts?\b/)
+    expect(copy).not.toMatch(/\bmarketplaces?\b/)
+    expect(copy).not.toMatch(/\bpric(?:e|es|ed|ing)\b/)
+    expect(copy).not.toMatch(/\bbuy(?:s|ing)?\b/)
+    expect(copy).not.toMatch(/\bsell(?:er|ers|ing)?\b/)
   })
 
   it('shows persistent based-on provenance and divergence for an existing copy', async () => {
