@@ -65,7 +65,8 @@ the SYSTEM sidebar group (system-admin-only) and its API routes require
 flag.
 
 _Two settings pages remain hidden from the MVP nav via `visibility: unreleased`
-(the router redirects them to the dashboard unless dev mode is on).
+(a system administrator with dev mode off is redirected to the dashboard; other
+roles hit the SYSTEM sidebar-group gate first).
 `/settings/observability` ships with its behavior detail below; Error
 Forwarders (`/settings/error-forwarders`) is deferred from the MVP cut - its
 route, view and API surface ship but stay hidden behind `unreleased`, and its
