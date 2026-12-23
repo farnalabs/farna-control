@@ -188,18 +188,6 @@ spec:
              {{- include "farna-control.dockerTlsMount" . | nindent 12 }}
              {{- end }}
              {{- if .Values.evidenceSigningKey.mint }}
-
-
-             # FAR-3133: the Ed25519 evidence signing key, shared through a
-
-            # Kubernetes Secret (NOT a per-node RWO PVC). A Secret is readable by
-            # every backend pod through the API server, so a maxSurge 1 rollout
-            # can start a second pod - possibly on another node - reading the SAME
-            # identity while the first still serves. Mounted read-only: the pod
-            # never writes the key. defaultMode 0440 denies "other" access; the
-            # pod's fsGroup 1000 makes it readable to the non-root process. The
-            # entrypoint's --key-dir default is /var/lib/farna/evidence, so it
-            # finds the file and validates it through farna.launcher.evidence_key.
             - name: evidence-key
               mountPath: /var/lib/farna/evidence
               readOnly: true

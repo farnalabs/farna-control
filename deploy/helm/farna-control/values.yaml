@@ -341,10 +341,6 @@ backend:
   affinity: {}
   podAnnotations: {}
 
-# -- Remote Docker TLS -------------------------------------------------------
-# Optional operator-managed client certificates for a remote Docker endpoint.
-# No certificate material is stored in chart values. When enabled, the named
-# Secret is mounted read-only into backend, saq-runner and saq-system.
 docker:
   tls:
     enabled: false
