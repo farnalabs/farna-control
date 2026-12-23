@@ -92,6 +92,7 @@ _log = logging.getLogger(__name__)
 # Repeated error message and backup-artifact filenames (S1192). Constants are
 # pure aliases — the exported file names are part of the on-disk backup layout.
 _ERR_PSYCOPG_UNAVAILABLE = "psycopg library is not available"
+_ERR_FERNET_KEY_CHANGED = "FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials."
 _ALEMBIC_INI = "alembic.ini"
 _DB_SQL_FILE = "database.sql"
 _BLOBS_JSON_FILE = "checkpoint_blobs.json"
@@ -1050,6 +1051,63 @@ def _restore_checkpoint_writes_sync(raw_url: str, writes: list[dict[str, Any]]) 
     return len(writes)
 
 
+def _parse_credentials_row_id(row: dict[str, Any]) -> uuid.UUID | None:
+    """Parse a credentials row's UUID, warning on a malformed id."""
+    try:
+        return uuid.UUID(row["id"])
+    except (ValueError, TypeError):
+        _log.warning("Invalid UUID in credentials row: %s", row.get("id", "?"))
+        return None
+
+
+def _current_credentials_ciphertext(cur: Any, table: str, row_id: uuid.UUID) -> bytes:
+    """Load the row's CURRENT database ciphertext (empty when absent)."""
+    cur.execute(
+        f"SELECT credentials_ciphertext FROM {table} WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
+        (row_id,),
+    )
+    current = cur.fetchone()
+    if current is None or current[0] is None:
+        return b""
+    return bytes(current[0])
+
+
+def _re_encrypt_credentials_row(
+    cur: Any,
+    table: str,
+    row: dict[str, Any],
+    old_fernet: Fernet,
+    new_fernet: Fernet,
+) -> bool:
+    """Re-encrypt one restored credentials row in place; True when updated.
+
+    Idempotent: a row already decryptable under the new key is left untouched.
+    """
+    if not row.get("credentials_ciphertext"):
+        return False
+    row_id = _parse_credentials_row_id(row)
+    if row_id is None:
+        return False
+    current_ct = _current_credentials_ciphertext(cur, table, row_id)
+    if not current_ct:
+        return False
+    try:
+        new_fernet.decrypt(current_ct)
+    except InvalidToken:
+        pass
+    else:
+        return False  # already re-encrypted by an earlier run
+    try:
+        plaintext = old_fernet.decrypt(current_ct)
+    except InvalidToken as exc:
+        raise RuntimeError(f"Failed to decrypt {table} row {row_id}: --previous-fernet-key may be wrong") from exc
+    cur.execute(
+        f"UPDATE {table} SET credentials_ciphertext = %s WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
+        (new_fernet.encrypt(plaintext), row_id),
+    )
+    return True
+
+
 def _re_encrypt_credentials_sync(
     raw_url: str,
     creds: dict[str, list[dict[str, Any]]],
@@ -1086,41 +1144,7 @@ def _re_encrypt_credentials_sync(
                 if table not in _CREDENTIALS_TABLES:
                     _log.warning("Skipping unknown credentials table: %s", table)
                     continue
-                rekeyed = 0
-                for row in rows:
-                    if not row.get("credentials_ciphertext"):
-                        continue
-                    try:
-                        row_id = uuid.UUID(row["id"])
-                    except (ValueError, TypeError):
-                        _log.warning("Invalid UUID in credentials row: %s", row.get("id", "?"))
-                        continue
-                    cur.execute(
-                        f"SELECT credentials_ciphertext FROM {table} WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
-                        (row_id,),
-                    )
-                    current = cur.fetchone()
-                    if current is None:
-                        continue  # row absent from the restored table: nothing to re-encrypt
-                    current_ct = bytes(current[0]) if current[0] is not None else b""
-                    if not current_ct:
-                        continue
-                    try:
-                        new_fernet.decrypt(current_ct)
-                    except InvalidToken:
-                        pass
-                    else:
-                        continue  # already re-encrypted by an earlier run
-                    try:
-                        plaintext = old_fernet.decrypt(current_ct)
-                    except InvalidToken as exc:
-                        raise RuntimeError(f"Failed to decrypt {table} row {row_id}: --previous-fernet-key may be wrong") from exc
-                    new_ct = new_fernet.encrypt(plaintext)
-                    cur.execute(
-                        f"UPDATE {table} SET credentials_ciphertext = %s WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
-                        (new_ct, row_id),
-                    )
-                    rekeyed += 1
+                rekeyed = sum(1 for row in rows if _re_encrypt_credentials_row(cur, table, row, old_fernet, new_fernet))
                 counts[table] = rekeyed
         conn.commit()
     return counts
@@ -1308,8 +1332,10 @@ def _target_is_bundled_cluster(raw_url: str, launcher_admin_url: str | None) -> 
 
 def _port_accepting(host: str, port: int, *, timeout: float = 2.0) -> bool:
     """True when something accepts a TCP connection on ``host:port``."""
+    # The endpoint is derived from the validated launcher database URL and is
+    # restricted to the loopback hosts before this probe is called.
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=timeout):  # NOSONAR S5144
             return True
     except OSError:
         return False
@@ -1328,9 +1354,9 @@ def _bundled_cluster_ready(host: str, port: int, bin_dir: Path) -> bool:
     probe = _binary(bin_dir, "pg_isready")
     if Path(probe).is_file():
         try:
-            result = subprocess.run([probe, "-h", host, "-p", str(port)], capture_output=True, check=False, timeout=30)  # noqa: S603 -- fixed argv from the launcher's own builder
+            result = subprocess.run([probe, "-h", host, "-p", str(port)], capture_output=True, check=False, timeout=30)  # noqa: S603 -- fixed argv from the launcher's own builder  # NOSONAR S6350
         except (OSError, subprocess.TimeoutExpired) as exc:
-            _log.warning("restore.pg_isready_failed host=%s port=%s error=%s", host, port, exc)
+            _log.warning("restore.pg_isready_failed host=%s port=%s error=%s", host, port, str(exc).replace("\n", "\\n"))  # NOSONAR S5145
             return False
         return result.returncode == 0
     return _port_accepting(host, port)
@@ -1620,7 +1646,7 @@ def _bundled_cluster_for_restore(data_dir: Path, raw_url: str, *, bin_dir: Path 
     child_env = _bundled_service_env(dict(os.environ))
     with log_path.open("ab") as server_log:
         try:
-            process = subprocess.Popen(  # nosec B603 -- argv comes from the launcher's own builder, never shell=True  # noqa: S603
+            process = subprocess.Popen(  # nosec B603 -- argv comes from the launcher's own builder, never shell=True  # noqa: S603  # NOSONAR S6350
                 argv,
                 stdout=server_log,
                 stderr=subprocess.STDOUT,
@@ -1701,7 +1727,7 @@ def _print_start_guidance(opts: _RestoreOptions, *, stopped: bool, failed: bool 
     click.echo("No automatic restart was performed.", file=stream)
 
 
-def _read_state_mac(state_path: Path) -> str | None:
+def _read_state_mac(state_path: Path) -> str | None:  # NOSONAR S2083 - path is an archive-local validated artifact
     """Read the HMAC identity fingerprint recorded in a state.json envelope.
 
     The envelope's ``mac`` is an HMAC over the (credential-free) state
@@ -2000,7 +2026,7 @@ def _is_interactive_stdin() -> bool:
         return False
 
 
-def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:
+def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:  # NOSONAR S6549 - names are fixed archive artefacts and TLS children are regular files
     """Install the archive's launcher artefacts into the target data dir.
 
     Present only in archives written with --data-dir (and with
@@ -2040,7 +2066,7 @@ def _check_manifest_version(manifest: dict[str, Any]) -> None:
         raise click.ClickException(f"Refusing to restore: invalid manifest_version {raw_version!r}.")
 
 
-def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:
+def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:  # NOSONAR S2083 - fixed archive manifest filename under the validated backup dir
     """Read + shape-validate the archive manifest BEFORE anything is echoed.
 
     A hostile/corrupt manifest must never reach the echo path (an echoed
@@ -2297,7 +2323,7 @@ def _db_has_modulo_tables(raw_url: str) -> bool:
     return bool(row and row[0])
 
 
-def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]) -> None:
+def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]) -> None:  # NOSONAR S6549 - fixed archive state filename under the validated backup dir
     """Verify the ARCHIVED state.json matches the manifest's recorded MAC.
 
     Adoption copies the archive's launcher files over the target's. Before
@@ -2715,7 +2741,7 @@ def _preview_credential_restore(
         click.echo("  FERNET_KEY unchanged — WOULD skip credential re-encryption")
         return
     if not previous_fernet_key:
-        raise click.ClickException("FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials.")
+        raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
     _preview_credential_reencryption(creds)
 
 
@@ -2934,7 +2960,7 @@ def _validate_targets(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: 
     # resumable protocol from ever recording a pending re-encryption it could
     # not complete.
     if _restore_reencryption_required(opts.backup_dir, manifest, keys.fernet_key) and not opts.previous_fernet_key:
-        raise click.ClickException("FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials.")
+        raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
 
     _check_schema_downgrade(manifest)
 
@@ -3115,7 +3141,7 @@ def _restore_cluster(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: s
         _check_collation_versions_sync(raw_url)
 
 
-def _restore_checkpoint_json_exports(backup_dir: Path, raw_url: str) -> None:
+def _restore_checkpoint_json_exports(backup_dir: Path, raw_url: str) -> None:  # NOSONAR S2083 - fixed checkpoint JSON export filenames under the validated backup dir
     """Re-insert the three checkpoint JSON exports (IDEMPOTENT: truncate+insert).
 
     Same result on every run because the rows come from the archive's export,
@@ -3168,7 +3194,7 @@ def _re_encrypt_credentials_if_needed(
 
     if creds_json.exists() and current_key_hash != backup_key_hash:
         if not opts.previous_fernet_key:
-            raise click.ClickException("FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials.")
+            raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
         click.echo("Re-encrypting credentials with current FERNET_KEY...")
         creds_data: dict[str, list[dict[str, Any]]] = json.loads(creds_json.read_text(encoding="utf-8"))
         counts = _re_encrypt_credentials_sync(raw_url, creds_data, opts.previous_fernet_key, keys.fernet_key)
@@ -3269,7 +3295,7 @@ def _mark_restore_step(data_dir: Path | None, step: str) -> None:
         raise click.ClickException(str(exc)) from exc
 
 
-def _resume_credential_reencryption(
+def _resume_credential_reencryption(  # NOSONAR S2083 - fixed credentials archive filename under the validated backup dir
     *,
     data_dir: Path,
     backup_dir: Path,
@@ -3330,7 +3356,7 @@ def _run_restore_protocol_step(
     raise click.ClickException(f"unknown restore protocol step {step!r}")
 
 
-def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> bool:
+def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> bool:  # NOSONAR S6549 - backup dir comes from the local 0600 restore marker
     """Complete a data-dir restore the CLI committed but did not finish.
 
     Called by the launcher's ``start`` BEFORE it loads or creates launcher

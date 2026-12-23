@@ -148,7 +148,7 @@ def _validate_phase_fields(payload: dict[str, Any], path: Path) -> None:
         raise RestoreProtocolError(f"restore marker {path}: a completed marker needs committed_at, completed_at and every post-commit step")
 
 
-def _validate_marker(payload: Any, path: Path) -> dict[str, Any]:
+def _validate_marker(payload: Any, path: Path) -> dict[str, Any]:  # NOSONAR S3776 - ordered marker validation is one fail-closed protocol contract
     """Validate a decoded marker; fail closed with a reason naming no secret."""
     if not isinstance(payload, dict):
         raise RestoreProtocolError(f"restore marker {path} is not a JSON object")
