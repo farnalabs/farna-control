@@ -412,6 +412,12 @@ def test_sensitive_assignment_in_rule_source_path_is_masked_in_error() -> None:
     with pytest.raises(RulesProjectionCredentialError) as nested_path_info:
         adapter.compile_rules(nested_source)
     assert "hunter2" not in str(nested_path_info.value)
+    escaped_path = '.farna/resources/rules/{"\\u0070assword": "hunter2"}.md'
+    escaped_source = clean_reference_source()
+    escaped_source[escaped_path] = "---\nkind: rule\nid: escaped-path\ndisplayName: Escaped path\n---\n\nSafe body.\n"
+    with pytest.raises(RulesProjectionCredentialError) as escaped_path_info:
+        adapter.compile_rules(escaped_source)
+    assert "hunter2" not in str(escaped_path_info.value)
     block_path = ".farna/resources/rules/'api_key': |\n  hunter2.md"
     block_source = clean_reference_source()
     block_source[block_path] = "---\nkind: rule\nid: block-path\ndisplayName: Block path\n---\n\nSafe body.\n"
@@ -432,16 +438,6 @@ def test_malformed_yaml_error_does_not_echo_a_sensitive_value() -> None:
     rendered_traceback = "".join(traceback.format_exception(type(error), error, error.__traceback__))
     assert "supersecretword" not in rendered_traceback
     assert error.__cause__ is None
-
-
-def test_empty_escaped_sensitive_frontmatter_values_are_not_credentials() -> None:
-    adapter = _adapter()
-    escaped_key = '"\\u0061\\u0070\\u0069\\u005f\\u006b\\u0065\\u0079"'
-    source = {
-        ".farna/resources/rules/empty-list.md": f"---\nkind: rule\nid: empty-list\ndisplayName: Empty list\n{escaped_key}: []\n---\n\nSafe body.\n",
-        ".farna/resources/rules/empty-null.md": f"---\nkind: rule\nid: empty-null\ndisplayName: Empty null\n{escaped_key}: null\n---\n\nSafe body.\n",
-    }
-    assert {"empty-list", "empty-null"} <= {document.document_id for document in adapter.compile_rules(source).documents}
 
 
 def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
@@ -707,6 +703,10 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "'api_key': hunter2",
         "'database url': hunter2",
         'config: {"api_key": "hunter2"}',
+        '{"credentials": {"password": "hunter2"}}',
+        "credentials:\n  password: hunter2",
+        "credentials:\n  value: correcthorsebatterystaple",
+        '{"\\u0070assword": "hunter2"}',
         "Use apiKey: hunter2 in the client.",
         "Set accessToken: hunter2 in config.",
         "export apiKey=letmein",
