@@ -1458,3 +1458,73 @@ class TestUpgradeCollectionBranches:
             new_manifest_pins=[{"slug": "s1", "version": "1.1"}],
         )
         assert ("s1", "schema") in {(r["slug"], r["entity_type"]) for r in result["reconciled"]}
+
+
+class TestReconcileAgentVersion:
+    async def test_invalid_version_warns_and_skips(self) -> None:
+        from farna.core.library_service.upgrade import _reconcile_agent_version
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+        warnings: list[str] = []
+        ok = await _reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 0}, None, warnings)
+        assert ok is False
+        assert any("invalid agent_version" in warning for warning in warnings)
+
+    async def test_existing_version_is_preserved(self) -> None:
+        from farna.core.library_service.upgrade import _reconcile_agent_version
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+        existing = SimpleNamespace(id=uuid.uuid4(), version_no=1)
+        warnings: list[str] = []
+        ok = await _reconcile_agent_version(
+            _session(execute_rows=[existing]),
+            agent.organisation_id,
+            agent,
+            {"agent_version": 1},
+            None,
+            warnings,
+        )
+        assert ok is True
+        assert any("already exists" in warning for warning in warnings)
+
+    async def test_new_version_materialised_with_resolved_fields(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(
+            id=uuid.uuid4(),
+            organisation_id=uuid.uuid4(),
+            input_schema_id=uuid.uuid4(),
+            input_schema_version="1.0",
+            output_schema_id=uuid.uuid4(),
+            output_schema_version="1.0",
+            prompt_template="pt",
+            agent_commands=["opencode run"],
+            token_budget=10,
+            schema_profile="verbatim",
+            required_environment_capabilities=["harness:opencodev1"],
+            model_backend_id=uuid.uuid4(),
+        )
+        mock = AsyncMock(return_value=None)
+        monkeypatch.setattr(upgrade, "materialize_agent_version", mock)
+        warnings: list[str] = []
+        created_by = uuid.uuid4()
+        content = {"agent_version": 2, "kind": "harness", "harness": "opencodev1", "model_class": "builder"}
+        ok = await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, content, created_by, warnings)
+        assert ok is True
+        mock.assert_awaited_once()
+        kwargs = mock.await_args.kwargs
+        assert kwargs["created_by"] == created_by
+        assert kwargs["ad"] is content
+        assert kwargs["resolved_agent_fields"]["input_schema_id"] == agent.input_schema_id
+        assert kwargs["resolved_agent_fields"]["required_environment_capabilities"] == ["harness:opencodev1"]
+        assert not warnings
+
+    async def test_materialize_value_error_warns_and_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.library_service import upgrade
+
+        agent = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+        monkeypatch.setattr(upgrade, "materialize_agent_version", AsyncMock(side_effect=ValueError("bad")))
+        warnings: list[str] = []
+        ok = await upgrade._reconcile_agent_version(_session(), agent.organisation_id, agent, {"agent_version": 2}, None, warnings)
+        assert ok is False
+        assert any("could not be reconciled" in warning for warning in warnings)

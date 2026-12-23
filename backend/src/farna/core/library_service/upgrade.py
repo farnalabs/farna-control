@@ -41,6 +41,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.agent_version_transfer import materialize_agent_version
 from farna.core.check_engine.check_definition_write import _apply_check_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
@@ -52,6 +53,7 @@ from farna.core.library_service.install import (
     create_check_from_pin,
 )
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -846,6 +848,66 @@ async def _reconcile_schema_entity(
     return True
 
 
+async def _reconcile_agent_version(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent: Agent,
+    content: dict[str, Any],
+    created_by: uuid.UUID | None,
+    warnings: list[str],
+) -> bool:
+    """Materialise a newly-versioned pin definition onto the installed agent.
+
+    Published agent versions are immutable, so an existing version number is
+    never rewritten: a pin change must declare a new version number. Inline
+    versions materialise as drafts (the API has no inline publish path).
+    """
+    raw_version = content.get("agent_version")
+    if raw_version is None:
+        return True
+    if not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1:
+        warnings.append(f"Agent entity {agent.id} declares an invalid agent_version; skipped.")
+        return False
+    existing = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.version_no == raw_version,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} already exists and was preserved.")
+        return True
+    resolved_fields = {
+        "input_schema_id": getattr(agent, "input_schema_id", None),
+        "input_schema_version": getattr(agent, "input_schema_version", None),
+        "output_schema_id": getattr(agent, "output_schema_id", None),
+        "output_schema_version": getattr(agent, "output_schema_version", None),
+        "prompt_template": getattr(agent, "prompt_template", None),
+        "agent_commands": getattr(agent, "agent_commands", None),
+        "token_budget": getattr(agent, "token_budget", None),
+        "schema_profile": getattr(agent, "schema_profile", None),
+        "required_environment_capabilities": list(getattr(agent, "required_environment_capabilities", None) or []),
+        "model_backend_id": getattr(agent, "model_backend_id", None),
+    }
+    try:
+        await materialize_agent_version(
+            session,
+            org_id=org_id,
+            created_by=created_by,
+            agent=agent,
+            ad=content,
+            resolved_agent_fields=resolved_fields,
+            warnings=warnings,
+        )
+    except ValueError as exc:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} could not be reconciled; skipped: {exc}")
+        return False
+    return True
+
+
 async def _reconcile_agent_entity(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -853,6 +915,8 @@ async def _reconcile_agent_entity(
     content: dict[str, Any],
     schema_slug_map: dict[str, uuid.UUID],
     warnings: list[str],
+    *,
+    created_by: uuid.UUID | None = None,
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
 
@@ -889,7 +953,7 @@ async def _reconcile_agent_entity(
     output_slug = fields["output_schema_slug"]
     if isinstance(output_slug, str) and output_slug in schema_slug_map:
         agent.output_schema_id = schema_slug_map[output_slug]
-    return True
+    return await _reconcile_agent_version(session, org_id, agent, content, created_by, warnings)
 
 
 def _schema_slug_map(pin_entity_ids: dict[str, dict[str, list[str]]]) -> dict[str, uuid.UUID]:
@@ -1083,6 +1147,7 @@ class _CollectionReconciler:
                 new_prim.content_json or {},
                 self._schema_map,
                 self.warnings,
+                created_by=self._created_by,
             )
             if ok:
                 await self._fingerprint_and_record("agent", ent["entity_id"], slug)
@@ -1123,7 +1188,15 @@ class _CollectionReconciler:
         if idx < 0:
             self.warnings.append(f"Embedded agent {ent['entity_id']} of pin '{slug}' not aligned; skipped.")
             return False
-        return await _reconcile_agent_entity(self._session, self._org_id, eid, embedded[idx], self._schema_map, self.warnings)
+        return await _reconcile_agent_entity(
+            self._session,
+            self._org_id,
+            eid,
+            embedded[idx],
+            self._schema_map,
+            self.warnings,
+            created_by=self._created_by,
+        )
 
     async def _reconcile_embedded_schema(self, ent: dict[str, Any], slug: str, eid: uuid.UUID, new_prim: LibraryPrimitive) -> bool:
         embedded_schemas = _embedded_schema_contents(new_prim)

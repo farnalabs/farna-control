@@ -627,3 +627,69 @@ class TestLoadInstall:
         session.get = AsyncMock(return_value=SimpleNamespace(deleted_at=None, organisation_id=uuid.uuid4()))
 
         assert await load_install(session, _ORG_ID, uuid.uuid4()) is None
+
+
+class TestPreflightAgentDefinitionAndEnvironmentProfile:
+    async def test_versioned_agent_plan_failure_blocks_install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "agent"}]},
+            "agents": [{"name": "Broken", "agent_version": 1}],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(preflight_mod, "plan_agent_version_import", AsyncMock(side_effect=ValueError("bad snippet")))
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert not report.installable
+        assert any(issue.code == "agent_definition_invalid" and "bad snippet" in issue.detail for issue in report.issues)
+
+    async def test_versioned_agent_plan_non_dict_entries_are_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {"pipeline": {"graph_nodes_json": [{"node_type": "manual"}]}, "agents": ["not-a-dict"], "triggers": []}
+        _patch_preflight(monkeypatch, bundle=bundle)
+        plan_mock = AsyncMock()
+        monkeypatch.setattr(preflight_mod, "plan_agent_version_import", plan_mock)
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert report.installable
+        plan_mock.assert_not_awaited()
+
+    async def test_agent_definition_issues_non_list_agents_returns_empty(self) -> None:
+        issues = await preflight_mod._agent_definition_issues(MagicMock(), _ORG_ID, {"agents": "bad"})
+        assert issues == []
+
+    async def test_environment_profile_binding_failure_blocks_install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "agent", "environment_profile_id": str(uuid.uuid4())}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(
+            preflight_mod,
+            "validate_node_environment_profile_bindings",
+            AsyncMock(side_effect=EnvironmentProfileBindingError("profile not found")),
+        )
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert not report.installable
+        assert any(issue.code == "environment_profile_unresolved" for issue in report.issues)
+
+    async def test_environment_profile_binding_valid_passes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "composite", "composite_ref": str(uuid.uuid4())}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        validate = AsyncMock()
+        monkeypatch.setattr(preflight_mod, "validate_node_environment_profile_bindings", validate)
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert report.installable
+        validate.assert_awaited_once()

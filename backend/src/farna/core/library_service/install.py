@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -1635,7 +1636,7 @@ async def _resolve_legacy_workflow_schemas(
 
 
 def _agent_bundle_entry(
-    pin: LibraryPrimitive,
+    pin: LibraryPrimitive | SimpleNamespace,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
     """Build one bundle ``agents`` entry from an ``agent`` primitive.
@@ -1651,8 +1652,11 @@ def _agent_bundle_entry(
         "id": str(pin.id),
         "name": pin.name,
         "description": pin.description,
+        "slug": content.get("slug"),
         "input_schema_id": content.get("input_schema_id", ""),
+        "input_schema_version": content.get("input_schema_version"),
         "output_schema_id": content.get("output_schema_id", ""),
+        "output_schema_version": content.get("output_schema_version"),
         "prompt_template": content.get("prompt_template", ""),
         "connector_type_refs": content.get("connector_type_refs", []),
         "checks": content.get("checks"),
@@ -1661,14 +1665,31 @@ def _agent_bundle_entry(
         "kind": content.get("kind", "inline_llm"),
         "agent_version_id": content.get("agent_version_id"),
         "agent_version": content.get("agent_version"),
-        "agent_version_source": content.get("agent_version_source", pin.source),
-        "snippet_refs": list(content.get("snippet_refs") or []),
-        "snippets": list(content.get("snippets") or []),
+        "agent_version_source": content.get(
+            "agent_version_source",
+            pin.source if content.get("agent_version") is not None else None,
+        ),
+        "agent_version_status": content.get("agent_version_status"),
+        "harness": content.get("harness"),
+        "model_class": content.get("model_class"),
+        "agent_commands": copy.deepcopy(content.get("agent_commands")),
+        "schema_profile": content.get("schema_profile"),
+        "required_environment_capabilities": copy.deepcopy(content.get("required_environment_capabilities")),
+        "permissions_json": copy.deepcopy(content.get("permissions_json")),
+        "snippet_refs": copy.deepcopy(list(content.get("snippet_refs") or [])),
+        "snippets": copy.deepcopy(list(content.get("snippets") or [])),
+        "files": copy.deepcopy(list(content.get("files") or [])),
+        "mcp_servers": copy.deepcopy(list(content.get("mcp_servers") or [])),
+        "secret_refs": copy.deepcopy(list(content.get("secret_refs") or [])),
     }
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
+    # A versioned library agent needs an explicit positive version number when
+    # it declares snippet/file/secret composition; legacy entries simply omit it.
+    if entry["agent_version"] is not None and not isinstance(entry["agent_version"], int):
+        raise CollectionInstallError(f"Agent library primitive '{pin.slug}' declares an invalid agent_version")
     return entry
 
 
@@ -1738,17 +1759,48 @@ def _template_agent_entry(
     export_id: str,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
-    """Build one bundle agent entry from a template's embedded agent."""
-    entry: dict[str, Any] = {
-        "id": export_id,
-        "name": tmpl_agent.get("name", ""),
-        "description": tmpl_agent.get("description"),
-        "prompt_template": tmpl_agent.get("prompt_template", ""),
-        "connector_type_refs": tmpl_agent.get("connector_type_refs", []),
-        "checks": tmpl_agent.get("checks"),
-        "retry_policy": tmpl_agent.get("retry_policy"),
-        "token_budget": tmpl_agent.get("token_budget"),
-    }
+    """Build one bundle agent entry using the canonical agent projection shape."""
+    entry = _agent_bundle_entry(
+        SimpleNamespace(
+            content_json=tmpl_agent,
+            source="library",
+            id=export_id,
+            name=tmpl_agent.get("name", ""),
+            description=tmpl_agent.get("description"),
+            input_schema_id=None,
+            input_schema_version=None,
+            output_schema_id=None,
+            output_schema_version=None,
+            prompt_template=tmpl_agent.get("prompt_template", ""),
+            model_backend_id=None,
+            connector_type_refs=tmpl_agent.get("connector_type_refs", []),
+            checks=tmpl_agent.get("checks"),
+            retry_policy=tmpl_agent.get("retry_policy"),
+            token_budget=tmpl_agent.get("token_budget"),
+        ),
+        schema_ids_by_slug,
+    )
+    for key in (
+        "kind",
+        "agent_version_id",
+        "agent_version",
+        "agent_version_source",
+        "agent_version_status",
+        "harness",
+        "model_class",
+        "agent_commands",
+        "schema_profile",
+        "required_environment_capabilities",
+        "permissions_json",
+        "snippet_refs",
+        "snippets",
+        "files",
+        "mcp_servers",
+        "secret_refs",
+        "slug",
+    ):
+        if key in tmpl_agent:
+            entry[key] = copy.deepcopy(tmpl_agent[key])
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = tmpl_agent.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:

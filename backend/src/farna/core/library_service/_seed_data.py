@@ -340,6 +340,63 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
         tags=["test_fixture", "example", "prd"],
     ),
     # -----------------------------------------------------------------------
+    # Harness example (Farna Agents versioned agent + snippets)
+    # -----------------------------------------------------------------------
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000A1",
+        primitive_type="agent",
+        name="Harness Agent Starter",
+        slug="harness-agent-starter",
+        description=("A minimal harness-agent definition showing versioned role and guidance snippets plus a skill file. Imports as draft version 1 so an operator can review and publish it after configuring a model-class registry."),
+        content_json={
+            "kind": "harness",
+            "agent_version": 1,
+            "agent_version_source": "library",
+            "agent_version_status": "draft",
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "prompt_template": "Use the role and guidance snippets to review the change, then report findings.",
+            "agent_commands": ["opencode run --model {{ model }}"],
+            "permissions_json": {"read": "allow", "edit": "ask"},
+            "required_environment_capabilities": ["harness:opencodev1"],
+            "connector_type_refs": [],
+            "retry_policy": {},
+            "token_budget": None,
+            "snippets": [
+                {
+                    "slug": "harness-role",
+                    "kind": "role",
+                    "version": 1,
+                    "name": "Harness Role",
+                    "body": "You are a careful engineering agent. Read before editing and report what you verified.\n",
+                    "config_json": {},
+                },
+                {
+                    "slug": "harness-guidance",
+                    "kind": "guidance",
+                    "version": 1,
+                    "name": "Harness Guidance",
+                    "body": "Prefer small, reversible changes and state any unresolved risk.\n",
+                    "config_json": {},
+                },
+            ],
+            "snippet_refs": [
+                {"slug": "harness-role", "version": 1, "mode": "include", "target_key": "harness-role", "ordinal": 0},
+                {"slug": "harness-guidance", "version": 1, "mode": "include", "target_key": "harness-guidance", "ordinal": 1},
+            ],
+            "files": [
+                {
+                    "path": "skill/harness-starter/SKILL.md",
+                    "mode": "include",
+                    "content": "---\nkind: skill\nid: harness-starter\ndescription: Review the requested change.\n---\n\nCheck the diff and report findings.\n",
+                }
+            ],
+            "mcp_servers": [],
+            "secret_refs": [],
+        },
+        tags=["agent", "harness", "starter", "snippets"],
+    ),
+    # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
     # -----------------------------------------------------------------------
     _make_native(

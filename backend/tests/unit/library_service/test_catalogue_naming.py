@@ -22,7 +22,7 @@ from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG
 
 _COLLECTION_TYPE = "library_collection"
 _EXPECTED_COLLECTIONS = 12
-_EXPECTED_PRIMITIVES = 57
+_EXPECTED_PRIMITIVES = 58
 
 # Buyer-visible copy lives in these four places: the row name/description and
 # the copies the collection's content carries for the card/detail/API readers.

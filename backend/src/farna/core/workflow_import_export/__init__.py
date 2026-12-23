@@ -26,6 +26,8 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
+from farna.core.agent_version_transfer import export_agent_version_fields as _export_agent_version_fields
+from farna.core.agent_version_transfer import materialize_agent_version
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
@@ -682,7 +684,12 @@ async def _build_agents_list(
         return agents_list
     agent_result = await session.execute(select(Agent).where(Agent.id.in_(agent_ids)))
     for a in agent_result.scalars():
-        agents_list.append(_agent_export_dict(a, await _current_agent_version(session, a)))
+        version_data = await _current_agent_version(session, a)
+        entry = _agent_export_dict(a, version_data)
+        if version_data is not None:
+            version, refs, snippets = version_data
+            entry.update(await _export_agent_version_fields(session, a, version, refs, snippets))
+        agents_list.append(entry)
         if a.input_schema_id:
             schema_ids.add(a.input_schema_id)
         if a.output_schema_id:
@@ -749,6 +756,7 @@ async def _current_agent_version(
     snippets = [
         {
             "id": str(snippet.id),
+            "snippet_version_id": str(snippet_version.id),
             "slug": snippet.slug,
             "kind": snippet.kind,
             "version": snippet_version.version_no,
@@ -778,7 +786,20 @@ def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVer
         "checks": list(a.checks or []),
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
+        "kind": getattr(a, "kind", "inline_llm") or "inline_llm",
     }
+    slug = getattr(a, "slug", None)
+    if isinstance(slug, str) and slug:
+        payload["slug"] = slug
+    schema_profile = getattr(a, "schema_profile", None)
+    if isinstance(schema_profile, str) and schema_profile:
+        payload["schema_profile"] = schema_profile
+    capabilities = getattr(a, "required_environment_capabilities", None)
+    if isinstance(capabilities, list) and capabilities:
+        payload["required_environment_capabilities"] = [item for item in capabilities if isinstance(item, str)]
+    agent_commands = getattr(a, "agent_commands", None)
+    if isinstance(agent_commands, list) and agent_commands and not any(not isinstance(item, str) or not item for item in agent_commands):
+        payload["agent_commands"] = list(agent_commands)
     if version is not None:
         payload.update(
             {
@@ -786,6 +807,8 @@ def _agent_export_dict(a: Agent, version_data: tuple[AgentVersion, list[AgentVer
                 "agent_version_id": str(version.id),
                 "agent_version": version.version_no,
                 "agent_version_source": version.source,
+                "agent_version_status": getattr(version, "status", "published"),
+                "slug": getattr(a, "slug", None),
                 "snippet_refs": [
                     {
                         "snippet_version_id": str(ref.snippet_version_id),
@@ -1012,13 +1035,17 @@ async def _build_v2_agents_list(
             "checks": list(a.checks or []),
             "retry_policy": dict(a.retry_policy or {}),
             "token_budget": a.token_budget,
-            "kind": getattr(a, "kind", "inline_llm") if version is None else version.kind,
+            "kind": getattr(a, "kind", "inline_llm") or "inline_llm" if version is None else version.kind,
             "agent_version_id": None if version is None else str(version.id),
             "agent_version": None if version is None else version.version_no,
             "agent_version_source": None if version is None else version.source,
+            "agent_version_status": None if version is None else version.status,
             "snippet_refs": [{"snippet_version_id": str(ref.snippet_version_id), "mode": ref.mode, "target_key": ref.target_key, "ordinal": ref.ordinal} for ref in refs],
             "snippets": snippets,
         }
+        if version_data is not None:
+            version, refs, snippets = version_data
+            agent_entry.update(await _export_agent_version_fields(session, a, version, refs, snippets))
         agents_list.append(agent_entry)
         if a.input_schema_id:
             schema_ids.add(a.input_schema_id)
@@ -2206,6 +2233,43 @@ async def _create_schema_with_retry(
             raise
 
 
+async def _materialize_agent_version(
+    ctx: _ImportContext,
+    agent: Agent,
+    ad: dict[str, Any],
+    resolved_agent_fields: dict[str, Any] | None = None,
+) -> None:
+    """Materialise an imported portable agent version via the shared transfer module."""
+    await materialize_agent_version(
+        ctx.session,
+        org_id=ctx.org_id,
+        created_by=ctx.created_by,
+        agent=agent,
+        ad=ad,
+        resolved_agent_fields=resolved_agent_fields or _resolved_agent_version_fields(agent, ad),
+        warnings=ctx.warnings,
+    )
+
+
+def _resolved_agent_version_fields(agent: Agent, ad: dict[str, Any]) -> dict[str, Any]:
+    """Build the fallback version fields from the created Agent row and bundle entry."""
+    return {
+        "harness": getattr(agent, "harness", None) or ad.get("harness"),
+        "model_class": ad.get("model_class"),
+        "prompt_template": getattr(agent, "prompt_template", None) or ad.get("prompt_template"),
+        "agent_commands": getattr(agent, "agent_commands", None),
+        "token_budget": getattr(agent, "token_budget", None),
+        "parameter_schema_id": getattr(agent, "parameter_schema_id", None),
+        "input_schema_id": getattr(agent, "input_schema_id", None),
+        "input_schema_version": getattr(agent, "input_schema_version", None),
+        "output_schema_id": getattr(agent, "output_schema_id", None),
+        "output_schema_version": getattr(agent, "output_schema_version", None),
+        "schema_profile": getattr(agent, "schema_profile", None),
+        "required_environment_capabilities": list(getattr(agent, "required_environment_capabilities", None) or []),
+        "model_backend_id": getattr(agent, "model_backend_id", None),
+    }
+
+
 async def _materialize_agents(
     ctx: _ImportContext,
     agents_data: list[dict[str, Any]],
@@ -2251,6 +2315,7 @@ async def _materialize_agents(
         )
 
         agent = await _create_agent_with_retry(ctx, agent_args, existing_agent_names, ad.get("name", "Imported Agent"))
+        await _materialize_agent_version(ctx, agent, ad, agent_args)
 
         agent_id_map[export_agent_id] = str(agent.id)
 
@@ -2309,6 +2374,14 @@ def _base_agent_args(
             ctx.warnings.append(f"Agent '{aname}' declares malformed agent_commands (expected a non-empty list of non-empty strings). The commands will be omitted.")
         else:
             resolved_commands = list(agent_commands)
+    schema_profile = ad.get("schema_profile")
+    if schema_profile is not None and schema_profile not in ("verbatim", "provider-strict", "runtime-sdk"):
+        ctx.warnings.append(f"Agent '{aname}' declares malformed schema_profile (expected verbatim, provider-strict or runtime-sdk). The profile will be omitted.")
+        schema_profile = None
+    capabilities = ad.get("required_environment_capabilities")
+    if capabilities is not None and (not isinstance(capabilities, list) or any(not isinstance(item, str) for item in capabilities)):
+        ctx.warnings.append(f"Agent '{aname}' declares malformed required_environment_capabilities (expected a list of strings). The capabilities will be omitted.")
+        capabilities = None
     return {
         "session": ctx.session,
         "org_id": ctx.org_id,
@@ -2322,6 +2395,8 @@ def _base_agent_args(
         "token_budget": ad.get("token_budget"),
         "agent_commands": resolved_commands,
         "kind": ad.get("kind", "inline_llm"),
+        "schema_profile": schema_profile,
+        "required_environment_capabilities": capabilities,
     }
 
 
