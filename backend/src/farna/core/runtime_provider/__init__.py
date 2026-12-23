@@ -837,7 +837,7 @@ class RuntimeProvider(ABC):
 
         - **Identity-scoped, fail-closed**: a workspace whose identity
           marker does not EXACTLY match *identity* is never returned — two
-          Modulo deployments sharing one substrate (one E2B account, one
+          Farna Control deployments sharing one substrate (one E2B account, one
           Docker engine, one namespace) must never see, and therefore never
           destroy, each other's workspaces. A caller-supplied empty or
           whitespace identity returns no entries at all rather than
