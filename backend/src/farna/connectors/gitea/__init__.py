@@ -3,6 +3,7 @@
 import base64
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -16,6 +17,8 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.core.ssrf import pinned_async_client_sync
 
@@ -162,8 +165,8 @@ class GiteaConnector(ConnectorBase):
                     return ConnectorResult(records=[r.json()])
                 case "ref" | "branch":
                     owner_repo = q.filters["repo"]
-                    ref = q.filters.get("ref") or q.filters.get("name")
-                    r = await client.get(f"/repos/{owner_repo}/branches/{ref}")
+                    ref = validate_code_source_ref(q.filters.get("ref") or q.filters.get("name") or "")
+                    r = await client.get(f"/repos/{owner_repo}/branches/{quote(ref, safe='/')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
@@ -193,7 +196,7 @@ class GiteaConnector(ConnectorBase):
                     return ConnectorResult(records=entries, total=len(entries))
                 case "pull":
                     owner_repo = q.filters["repo"]
-                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(f"/repos/{owner_repo}/pulls/{number}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
@@ -304,7 +307,7 @@ class GiteaConnector(ConnectorBase):
                     return result if isinstance(result, dict) else {"result": result}
                 case "review":
                     owner_repo = payload.data["repo"]
-                    number = payload.data.get("pull_number") or payload.data.get("index")
+                    number = validate_code_source_number(payload.data.get("pull_number") or payload.data.get("index"))
                     body = {
                         "event": payload.data["event"],
                         "body": payload.data.get("body", ""),

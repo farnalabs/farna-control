@@ -38,6 +38,8 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
@@ -697,7 +699,8 @@ class GitHubConnector(ConnectorBase):
 
     async def _resolve_commit_sha(self, owner_repo: str, ref: str, resource: str) -> str:
         """Resolve a ref (branch/tag/SHA) to a commit SHA via the commits API."""
-        commit_r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{ref}")
+        safe_ref = validate_code_source_ref(ref)
+        commit_r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(safe_ref, safe='/')}")
         commit_body = self._parse_json_object(commit_r)
         commit_sha = commit_body.get("sha")
         if not isinstance(commit_sha, str) or not commit_sha:
@@ -1281,8 +1284,8 @@ class GitHubConnector(ConnectorBase):
 
     async def _query_ref(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "ref"), "ref")
-        ref = self._require_filter(q.filters, "ref", "ref")
-        r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{ref}")
+        ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
+        r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(ref, safe='/')}")
         info = self._parse_json_object(r)
         return self._result([{"ref": ref, "sha": info.get("sha")}], r)
 
@@ -1343,7 +1346,7 @@ class GitHubConnector(ConnectorBase):
     async def _query_pull(self, q: ConnectorQuery) -> ConnectorResult:
         """Fetch a single PR object (title/state/merged/html_url — FAR-737 badge enrichment)."""
         owner_repo = self._require_filter(q.filters, "repo", "pull")
-        pull_number = self._require_filter(q.filters, "pull_number", "pull")
+        pull_number = validate_code_source_number(self._require_filter(q.filters, "pull_number", "pull"))
         r = await self._call_api("GET", f"/repos/{owner_repo}/pulls/{pull_number}")
         return self._result([self._parse_json(r)], r)
 

@@ -8,7 +8,16 @@ from typing import Any
 
 import pytest
 
-from farna.connectors.base import ConnectorBase, ConnectorPayload, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
+from farna.connectors.base import (
+    ConnectorBase,
+    ConnectorPayload,
+    ConnectorQuery,
+    ConnectorResult,
+    ConnectorType,
+    HealthResult,
+    validate_code_source_number,
+    validate_code_source_ref,
+)
 from farna.connectors.code_source import (
     CODE_SOURCE_CAPABILITIES,
     CodeSource,
@@ -17,6 +26,7 @@ from farna.connectors.code_source import (
     CodeSourceError,
     CodeSourceNotFoundError,
     CodeSourceProvider,
+    CodeSourceValidationError,
     UnsupportedCodeSourceCapabilityError,
     capabilities_for_connector,
     list_query_resource,
@@ -106,6 +116,17 @@ def test_code_source_accepts_gitlab_namespace_without_owner() -> None:
     source = CodeSource(provider=CodeSourceProvider.GITLAB, repository="group/project")
     assert source.location == "group/project"
     assert source.ref == "main"
+
+
+def test_code_source_path_segment_validators() -> None:
+    assert validate_code_source_ref("feature/topic") == "feature/topic"
+    assert validate_code_source_number("42") == "42"
+    for bad_ref in ("", " ", "/absolute", "a?b", "a#b", "a\\b", "../x", "a/../b", "a\nb"):
+        with pytest.raises(ValueError, match="ref must"):
+            validate_code_source_ref(bad_ref)
+    for bad_number in ("abc", "", "1/2", "../../1"):
+        with pytest.raises(ValueError, match="number"):
+            validate_code_source_number(bad_number)
 
 
 def test_code_source_location_branches() -> None:
@@ -235,6 +256,23 @@ def test_normalise_item_keeps_unknown_kind_shape() -> None:
     from farna.connectors.code_source import _normalise_item
 
     assert _normalise_item(CodeSourceProvider.GITHUB, "other", {"a": 1}) == {"a": 1}
+
+
+async def test_adapter_rejects_traversal_refs_numbers_and_paths() -> None:
+    connector = _RecordingConnector(ConnectorType.GITHUB)
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.resolve_ref("../../user")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.get_pull_request("../../1")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.read_file("../secret.txt")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.create_branch("../evil")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.push_branch("feature", "../evil.py", "x")
+    assert connector.query_calls == 0
+    assert connector.write_calls == 0
 
 
 async def test_single_record_operations_fail_closed_when_connector_returns_nothing() -> None:

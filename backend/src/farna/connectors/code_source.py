@@ -11,7 +11,16 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from farna.connectors.base import ConnectorBase, ConnectorPayload, ConnectorPermissionError, ConnectorQuery, ConnectorResult, ConnectorType
+from farna.connectors.base import (
+    ConnectorBase,
+    ConnectorPayload,
+    ConnectorPermissionError,
+    ConnectorQuery,
+    ConnectorResult,
+    ConnectorType,
+    validate_code_source_number,
+    validate_code_source_ref,
+)
 
 MAX_LIST_LIMIT = 100
 
@@ -351,6 +360,20 @@ def _capability_for_method(method: str) -> CodeSourceCapability:
     return _OPERATION_CAPABILITIES[method]
 
 
+def _validated_ref(value: str, label: str = "ref") -> str:
+    try:
+        return validate_code_source_ref(value)
+    except ValueError as exc:
+        raise CodeSourceValidationError(f"invalid {label}: {exc}") from exc
+
+
+def _validated_number(value: str) -> str:
+    try:
+        return validate_code_source_number(value)
+    except ValueError as exc:
+        raise CodeSourceValidationError(str(exc)) from exc
+
+
 class CodeSourceAdapter:
     """Provider-neutral operations over one authenticated connector.
 
@@ -459,18 +482,19 @@ class CodeSourceAdapter:
 
     async def resolve_ref(self, ref: str | None = None, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         filters = self._repository_filters(repository, owner)
-        filters["ref"] = ref or "main"
+        filters["ref"] = _validated_ref(ref or "main")
         result = await self._query("resolve_ref", "ref", filters, 1)
         record = _single_record(self.provider, result.records, "ref")
         return _normalise_item(self.provider, "branches", record)
 
     async def read_file(self, path: str, *, ref: str | None = None, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+        safe_path = _validated_ref(path, "path")
         if self.provider is CodeSourceProvider.LOCAL:
-            result = await self._query("read_file", "file", {"path": path}, 1)
+            result = await self._query("read_file", "file", {"path": safe_path}, 1)
             return _single_record(self.provider, result.records, "file")
         filters = self._repository_filters(repository, owner)
-        filters["path"] = path
-        filters["ref"] = ref or "main"
+        filters["path"] = safe_path
+        filters["ref"] = _validated_ref(ref or "main")
         result = await self._query("read_file", "file", filters, 1)
         return _single_record(self.provider, result.records, "file")
 
@@ -479,72 +503,88 @@ class CodeSourceAdapter:
             result = await self._query("list_files", "directory", {"path": subfolder or "."}, limit)
             return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
         filters = self._repository_filters(repository, owner)
-        filters["ref"] = ref or "main"
+        filters["ref"] = _validated_ref(ref or "main")
         if subfolder:
-            filters["path"] = subfolder
+            filters["path"] = _validated_ref(subfolder, "subfolder")
         filters["recursive"] = True
         result = await self._query("list_files", "tree", filters, limit)
         return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
 
     async def get_pull_request(self, number: str, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+        safe_number = _validated_number(number)
         filters = self._repository_filters(repository, owner)
-        filters["pull_number"] = str(number)
-        filters["iid"] = str(number)
+        filters["pull_number"] = safe_number
+        filters["iid"] = safe_number
         resource = "merge_request" if self.provider is CodeSourceProvider.GITLAB else "pull"
         result = await self._query("get_pull_request", resource, filters, 1)
         record = _single_record(self.provider, result.records, "pull request")
         return _normalise_item(self.provider, "pull_requests", record)
 
     async def create_branch(self, branch: str, *, from_ref: str = "main", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+        safe_branch = _validated_ref(branch, "branch")
+        safe_from_ref = _validated_ref(from_ref or "main", "from_ref")
         filters = self._repository_filters(repository, owner)
-        data: dict[str, Any] = {**filters, "branch": branch, "from_ref": from_ref, "ref": from_ref}
+        data: dict[str, Any] = {**filters, "branch": safe_branch, "from_ref": safe_from_ref, "ref": safe_from_ref}
         return await self._write("create_branch", "branch", data)
 
     async def push_branch(self, branch: str, path: str, content: str, *, message: str = "Update via Farna Control", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         own, repo = self._location(repository, owner)
+        safe_branch = _validated_ref(branch, "branch")
+        safe_path = _validated_ref(path, "path")
         if self.provider is CodeSourceProvider.GITHUB:
             return await self._write(
                 "push_branch",
                 "commit",
                 {
                     "repo": f"{own}/{repo}",
-                    "ref": branch,
+                    "ref": safe_branch,
                     "message": message,
-                    "actions": [{"action": "create", "path": path, "content": content}],
+                    "actions": [{"action": "create", "path": safe_path, "content": content}],
                 },
             )
         filters = self._repository_filters(repository, owner)
-        data: dict[str, Any] = {**filters, "path": path, "content": content, "message": message, "branch": branch, "ref": branch}
+        data: dict[str, Any] = {**filters, "path": safe_path, "content": content, "message": message, "branch": safe_branch, "ref": safe_branch}
         return await self._write("push_branch", "file", data)
 
     async def create_pull_request(self, title: str, source_branch: str, target_branch: str = "main", *, description: str = "", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         self._require("create_pull_request")
+        safe_source = _validated_ref(source_branch, "source_branch")
+        safe_target = _validated_ref(target_branch or "main", "target_branch")
         filters = self._repository_filters(repository, owner)
         match self.provider:
             case CodeSourceProvider.GITHUB:
-                return await self._write("create_pull_request", "pr", {**filters, "title": title, "head": source_branch, "base": target_branch, "body": description})
+                return await self._write("create_pull_request", "pr", {**filters, "title": title, "head": safe_source, "base": safe_target, "body": description})
             case CodeSourceProvider.GITLAB:
-                return await self._write("create_pull_request", "merge_request", {**filters, "title": title, "source_branch": source_branch, "target_branch": target_branch, "description": description})
+                return await self._write("create_pull_request", "merge_request", {**filters, "title": title, "source_branch": safe_source, "target_branch": safe_target, "description": description})
             case CodeSourceProvider.GITEA:
-                return await self._write("create_pull_request", "pull", {**filters, "title": title, "head": source_branch, "base": target_branch, "body": description})
+                return await self._write("create_pull_request", "pull", {**filters, "title": title, "head": safe_source, "base": safe_target, "body": description})
             case _:
-                return await self._write("create_pull_request", "pull", {**filters, "title": title, "source_branch": source_branch, "target_branch": target_branch, "description": description})
+                return await self._write("create_pull_request", "pull", {**filters, "title": title, "source_branch": safe_source, "target_branch": safe_target, "description": description})
 
     async def post_pull_request_review(self, number: str, decision: str, *, body: str = "", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
+        safe_number = _validated_number(number)
+        decision_key = decision.strip().lower() if isinstance(decision, str) else ""
         filters = self._repository_filters(repository, owner)
         if self.provider is CodeSourceProvider.GITHUB:
-            event = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}.get(decision, decision)
-            return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": str(number), "event": event, "body": body})
+            events = {"approve": "APPROVE", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+            event = events.get(decision_key)
+            if event is None:
+                raise CodeSourceValidationError("github review decision must be one of approve, request_changes, comment")
+            return await self._write("post_pull_request_review", "pr_review", {**filters, "pull_number": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.GITLAB:
-            normalised = {"approve": "approve", "request_changes": "request_changes"}.get(decision, decision)
-            if normalised not in {"approve", "request_changes"}:
-                raise CodeSourceError("gitlab review decision must be 'approve' or 'request_changes'")
-            return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": str(number), "decision": normalised, "body": body})
+            if decision_key not in {"approve", "request_changes"}:
+                raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes")
+            return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
         if self.provider is CodeSourceProvider.GITEA:
-            event = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}.get(decision, decision)
-            return await self._write("post_pull_request_review", "review", {**filters, "pull_number": str(number), "index": str(number), "event": event, "body": body})
+            events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
+            event = events.get(decision_key)
+            if event is None:
+                raise CodeSourceValidationError("gitea review decision must be one of approve, request_changes, comment")
+            return await self._write("post_pull_request_review", "review", {**filters, "pull_number": safe_number, "index": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.BITBUCKET:
-            return await self._write("post_pull_request_review", "pull_review", {**filters, "pull_number": str(number), "decision": decision, "body": body})
+            if decision_key not in {"approve", "request_changes", "comment"}:
+                raise CodeSourceValidationError("bitbucket review decision must be one of approve, request_changes, comment")
+            return await self._write("post_pull_request_review", "pull_review", {**filters, "pull_number": safe_number, "decision": decision_key, "body": body})
         raise UnsupportedCodeSourceCapabilityError(self.provider, CodeSourceCapability.POST_PULL_REQUEST_REVIEW)
 
     async def tracker_read(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> CodeSourceList:

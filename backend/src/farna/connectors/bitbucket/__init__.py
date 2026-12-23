@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from typing import Any, cast
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -18,6 +18,8 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
@@ -157,8 +159,8 @@ class BitbucketConnector(ConnectorBase):
                 case "ref":
                     workspace = self._require_filter(q.filters, "workspace", "ref")
                     repo = self._require_filter(q.filters, "repo", "ref")
-                    ref = self._require_filter(q.filters, "ref", "ref")
-                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{ref}")
+                    ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(ref, safe='/')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
@@ -189,7 +191,7 @@ class BitbucketConnector(ConnectorBase):
                 case "pull":
                     workspace = self._require_filter(q.filters, "workspace", "pull")
                     repo = self._require_filter(q.filters, "repo", "pull")
-                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(f"/repositories/{workspace}/{repo}/pullrequests/{number}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
@@ -278,8 +280,8 @@ class BitbucketConnector(ConnectorBase):
                 case "branch":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]
-                    source_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
-                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{source_ref}")
+                    source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
+                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(source_ref, safe='/')}")
                     source_r.raise_for_status()
                     source_body = source_r.json()
                     target_hash = source_body.get("target", {}).get("hash", "")
@@ -293,16 +295,18 @@ class BitbucketConnector(ConnectorBase):
                 case "pull_review":
                     workspace = payload.data["workspace"]
                     repo = payload.data["repo"]
-                    number = payload.data["pull_number"]
+                    number = validate_code_source_number(payload.data["pull_number"])
                     decision = payload.data.get("decision")
                     if decision in {"approve", "request_changes"}:
                         action = "approve" if decision == "approve" else "request-changes"
                         r = await client.post(f"/repositories/{workspace}/{repo}/pullrequests/{number}/{action}")
-                    else:
+                    elif decision == "comment":
                         r = await client.post(
                             f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
                             json={"content": {"raw": payload.data.get("body", "")}},
                         )
+                    else:
+                        raise ValueError("Bitbucket review decision must be one of approve, request_changes, comment")
                     r.raise_for_status()
                     review_result: dict[str, Any] = r.json()
                     return review_result

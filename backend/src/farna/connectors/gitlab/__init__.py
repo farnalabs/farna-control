@@ -33,6 +33,8 @@ from farna.connectors.base import (
     ConnectorResult,
     ConnectorType,
     HealthResult,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
@@ -812,10 +814,10 @@ class GitLabConnector(ConnectorBase):
 
     async def _query_ref(self, q: ConnectorQuery) -> ConnectorResult:
         encoded = self._query_project_encoded(q)
-        ref = self._require_filter(q.filters, "ref", q.resource)
+        ref = validate_code_source_ref(self._require_filter(q.filters, "ref", q.resource))
         r = await self._call_api(
             "GET",
-            f"/projects/{encoded}/repository/branches/{quote(str(ref), safe='')}",
+            f"/projects/{encoded}/repository/branches/{quote(ref, safe='')}",
         )
         return _single_result(r)
 
@@ -873,7 +875,7 @@ class GitLabConnector(ConnectorBase):
     async def _query_merge_request(self, q: ConnectorQuery) -> ConnectorResult:
         """Get a single merge request by IID."""
         project = self._require_filter(q.filters, "project", q.resource)
-        mr_iid = self._require_filter(q.filters, "iid", q.resource)
+        mr_iid = validate_code_source_number(self._require_filter(q.filters, "iid", q.resource))
         encoded = _project_path(project)
         r = await self._call_api(
             "GET",
@@ -1241,8 +1243,8 @@ class GitLabConnector(ConnectorBase):
 
     async def _write_branch(self, payload: ConnectorPayload) -> dict[str, Any]:
         encoded = self._write_project_encoded(payload)
-        branch = self._require_filter(payload.data, "branch", payload.resource)
-        ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+        branch = validate_code_source_ref(self._require_filter(payload.data, "branch", payload.resource))
+        ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
         r = await self._call_api(
             "POST",
             f"/projects/{encoded}/repository/branches",
@@ -1323,7 +1325,7 @@ class GitLabConnector(ConnectorBase):
         posted review artefact (the approval id, or the note id).
         """
         encoded = self._write_project_encoded(payload)
-        mr_iid = self._require_filter(payload.data, "iid", payload.resource)
+        mr_iid = validate_code_source_number(self._require_filter(payload.data, "iid", payload.resource))
         decision = self._require_filter(payload.data, "decision", payload.resource)
         if decision not in _MR_REVIEW_DECISIONS:
             raise ValueError(

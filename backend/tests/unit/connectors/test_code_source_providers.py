@@ -12,7 +12,7 @@ import respx
 from farna.connectors.azure_repos import AzureReposConnector
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.connectors.bitbucket import BitbucketConnector
-from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider
+from farna.connectors.code_source import CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
@@ -133,6 +133,9 @@ async def test_github_operations_and_bounded_listing() -> None:
     review_route = respx.post(f"{_GH}/repos/owner/repo/pulls/13/reviews").mock(return_value=httpx.Response(200, json={"id": 1}))
     review = await adapter.post_pull_request_review("13", "approve", body="LGTM")
     assert review["id"] == 1
+
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.post_pull_request_review("13", "reject")
     assert json.loads(review_route.calls[0].request.content)["event"] == "APPROVE"
 
     respx.get(f"{_GH}/repos/owner/repo/issues", params={"per_page": 1, "state": "open"}).mock(
@@ -336,6 +339,9 @@ async def test_gitea_operations_and_bounded_listing() -> None:
     assert review["id"] == 7
     assert json.loads(review_route.calls[0].request.content)["event"] == "REQUEST_CHANGES"
 
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.post_pull_request_review("6", "reject")
+
     respx.get(f"{_GT}/repos/owner/repo/issues", params={"state": "open", "limit": 2}).mock(
         return_value=httpx.Response(200, json=[{"id": 3, "title": "Bug"}]),
     )
@@ -438,6 +444,16 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     respx.post(f"{_BB}/repositories/team/repo/pullrequests/11/comments").mock(return_value=httpx.Response(201, json={"id": 1}))
     comment_review = await adapter.post_pull_request_review("11", "comment", body="Please fix")
     assert comment_review["id"] == 1
+
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.post_pull_request_review("11", "reject")
+    with pytest.raises(ValueError, match="review decision"):
+        await connector.write(
+            ConnectorPayload(
+                resource="pull_review",
+                data={"workspace": "team", "repo": "repo", "pull_number": "11", "decision": "reject"},
+            ),
+        )
 
     respx.get(f"{_BB}/repositories/team/repo/issues", params={"pagelen": 2, "state": "open"}).mock(
         return_value=httpx.Response(200, json={"values": [{"id": 4, "title": "Bug"}], "size": 1}),
@@ -696,5 +712,5 @@ async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None
     files = await adapter.list_files(subfolder="src")
     assert files.items[0]["name"] == "app.py"
 
-    with pytest.raises(CodeSourceAccessDeniedError):
+    with pytest.raises(CodeSourceValidationError):
         await adapter.read_file("../outside.txt")

@@ -72,6 +72,25 @@ def unrestricted_allowed_operations(value: object) -> bool:
 #     ``qualified_capability`` and ``conformance._canonical_claim``).
 
 
+def validate_code_source_ref(ref: object) -> str:
+    """Validate a ref/branch path segment set before provider URL interpolation."""
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("ref must be a non-empty string")
+    if ref.startswith("/") or any(char in ref for char in "\\?#\r\n\t"):
+        raise ValueError("ref must not contain path traversal or query characters")
+    if any(part == ".." for part in ref.split("/")):
+        raise ValueError("ref must not contain path traversal segments")
+    return ref
+
+
+def validate_code_source_number(number: object) -> str:
+    """Validate a pull/merge request number as digits only."""
+    text = str(number).strip()
+    if not text.isdigit():
+        raise ValueError("pull request number must contain only digits")
+    return text
+
+
 def qualified_capability(value: str) -> tuple[str, str] | None:
     """Split a TYPE-QUALIFIED capability spelling into ``(type_id, capability)``.
 

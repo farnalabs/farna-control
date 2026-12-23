@@ -17,6 +17,8 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
@@ -167,7 +169,7 @@ class AzureReposConnector(ConnectorBase):
                 case "ref":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
-                    ref = q.filters.get("ref", "main")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
                         params={"filter": f"heads/{ref}", "api-version": "7.0"},
@@ -204,7 +206,7 @@ class AzureReposConnector(ConnectorBase):
                 case "pull":
                     project = q.filters["project"]
                     repo = q.filters["repo"]
-                    number = q.filters.get("pull_number") or q.filters.get("number")
+                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}",
                         params={"api-version": "7.0"},
@@ -273,7 +275,8 @@ class AzureReposConnector(ConnectorBase):
                 case "branch":
                     project = payload.data["project"]
                     repo = payload.data["repo"]
-                    source_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+                    source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
+                    branch_name = validate_code_source_ref(payload.data["branch"])
                     refs_r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
                         params={"filter": f"heads/{source_ref}", "api-version": "7.0"},
@@ -283,7 +286,7 @@ class AzureReposConnector(ConnectorBase):
                     if not refs:
                         raise ValueError("Azure Repos source ref not found")
                     source_sha = refs[0].get("objectId", "")
-                    target_ref = "refs/heads/" + str(payload.data["branch"])
+                    target_ref = "refs/heads/" + branch_name
                     ref_body = [{"name": target_ref, "oldObjectId": "0" * 40, "newObjectId": source_sha}]
                     r = await client.post(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
