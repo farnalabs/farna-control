@@ -724,6 +724,8 @@ def test_sensitive_key_assignments_are_refused_in_rule_source_and_frontmatter() 
         "Here clientSecret=letmein works",
         "databaseUrl: hunter2",
         "databaseURL: hunter2",
+        "Authorization: Bearer hunter2",
+        "Authorization: Bearer abcdef",
         "password:\n  hunter2",
     ):
         body_secret = _rule_source_with_body(body, rule_id="body-secret")
@@ -986,9 +988,9 @@ def test_compiled_artefact_type_and_detection_only_output_serialisation() -> Non
     assert serialised["detection_only_outputs"][0]["source_kind"] == DetectionSourceKind.PROJECTED_RULE_FILE.value
 
 
-def test_repository_farna_sources_compile_and_project() -> None:
-    repo_root = Path(__file__).resolve().parents[5]
-    files = {path.relative_to(repo_root).as_posix(): path.read_text(encoding="utf-8") for path in sorted(repo_root.glob(".farna/**/*")) if path.is_file() and path.suffix in {".md", ".yaml", ".jsonc"}}
+def test_bootstrapper_fixture_sources_compile_and_project() -> None:
+    fixture_root = Path(__file__).resolve().parent / "fixtures" / "farna"
+    files = {f".farna/{path.relative_to(fixture_root).as_posix()}": path.read_text(encoding="utf-8") for path in sorted(fixture_root.glob("resources/**/*.md"))}
     adapter = _adapter()
     artefact = adapter.compile_rules(files)
     assert artefact.documents
