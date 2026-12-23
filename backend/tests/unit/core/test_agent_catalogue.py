@@ -1,5 +1,3 @@
-"""Unit tests for the Agents catalogue bundle definitions and provenance helpers."""
-
 from __future__ import annotations
 
 import hashlib

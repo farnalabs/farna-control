@@ -1672,9 +1672,7 @@ export default {
       "based_on": "Based on {identifier}, version {version}, digest {digest}",
       "matches_source": "Matches source",
       "diverged_from_source": "Edited from source",
-      "edit_copy": "Edit copy",
-      "load_copies_failed": "Could not load your copies.",
-      "pipelines_failed": "Could not load your pipelines."
+      "edit_copy": "Edit copy"
     },
     "PipelineEditorView": {
       "pipeline_editor": "Pipeline Editor",

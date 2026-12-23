@@ -34102,6 +34102,7 @@ export interface operations {
             query?: {
                 page?: number;
                 page_size?: number;
+                catalogue_only?: boolean;
                 _fresh?: boolean;
             };
             header?: never;

@@ -64,7 +64,7 @@ change**, so `pnpm run generate:api` is not required.
 - [x] Levels deep-link to their existing management surfaces (the table above).
       <!-- behaviour: governance-stack-04 | tests: none -->
 - [x] Level 3 (MCP) today is what Farna Control *serves* to agents (OAuth clients,
-      API keys); Level 4 (Agent definitions) is the Agent definitions Farna Control dispatches; Level 5
+      API keys); Level 4 (Agent definitions) is what Farna Control dispatches; Level 5
       (Commands) is a rename over composite templates + library primitives.
       <!-- behaviour: governance-stack-05 | tests: none -->
 - [x] Level 6 (Autonomy) summarizes the pipeline list as total pipelines plus

@@ -225,14 +225,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
-        # AGT-01: the Agents catalogue read is in-code and needs no seeded row.
         "path": "/api/v1/agents/catalogue",
         "method": "get",
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
     },
     {
-        # AGT-02: copy-to-edit writes the fresh write_org's Agent row and echoes
-        # the immutable based-on provenance.
         "path": "/api/v1/agents/catalogue/{identifier}/copy",
         "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
         "method": "post",
@@ -962,8 +959,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
-        # AGT-03: add-to-pipeline needs a seeded pipeline row, so pin the
-        # response wire shape deterministically against the generated type.
         "path": "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}",
         "method": "post",
         "operation_id": "add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post",
@@ -2619,7 +2614,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "diverged_from_source": False,
     },
-    # AGT-01: the Agents catalogue list response.
     "/api/v1/agents/catalogue": {
         "items": [
             {
@@ -2638,7 +2632,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "total": 1,
     },
-    # AGT-02: copy-to-edit returns an AgentResponse carrying based-on provenance.
     "/api/v1/agents/catalogue/{identifier}/copy": {
         "id": "00000000-0000-0000-0000-000000000051",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -2673,7 +2666,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "diverged_from_source": False,
     },
-    # AGT-03: add-to-pipeline creates the existing Agent entity and agent node.
     "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000052",
         "node_id": "00000000-0000-0000-0000-000000000053",

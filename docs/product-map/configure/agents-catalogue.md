@@ -68,7 +68,7 @@ existing-agent node to the pipeline graph through the shared graph write path.
       <!-- behaviour: agents-catalogue-04 | tests: backend/tests/unit/api/test_agent_catalogue_routes.py::test_copy_unknown_bundle_returns_404, backend/tests/unit/api/test_agent_catalogue_routes.py::test_add_unknown_bundle_returns_404, backend/tests/unit/api/test_agent_catalogue_routes.py::test_add_to_pipeline_maps_snapshot_lock_busy_to_503, backend/tests/unit/api/test_agent_catalogue_routes.py::test_add_to_pipeline_maps_graph_write_error_through_finalizer, backend/tests/unit/api/test_agent_catalogue_routes.py::test_add_to_pipeline_saved_none_returns_404 -->
 - [x] The catalogue UI copies a bundle into the existing Agent editor and adds a
       selected bundle to a chosen pipeline, then opens that pipeline editor.
-      <!-- behaviour: agents-catalogue-05 | tests: frontend/src/__tests__/AgentCatalogueView.spec.ts::copies a bundle and opens the existing Agent editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::adds a catalogue bundle to a selected pipeline and opens the pipeline editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::reports a copy failure without navigating -->
+      <!-- behaviour: agents-catalogue-05 | tests: frontend/src/__tests__/AgentCatalogueView.spec.ts::copies a bundle and opens the existing Agent editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::adds a catalogue bundle to a selected pipeline and opens the pipeline editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::reports a copy failure without navigating and retries the failed bundle -->
 
 ## Known Gaps
 

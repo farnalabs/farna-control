@@ -216,7 +216,6 @@ class AgentResponse(BaseModel):
     @field_validator("catalogue_source", mode="before")
     @classmethod
     def _normalise_catalogue_source(cls, value: Any) -> Any:
-        """Accept only a mapping (or model); ORM stand-ins have no provenance."""
         if value is None or isinstance(value, (dict, CatalogueSourceResponse)):
             return value
         return None
@@ -228,13 +227,6 @@ class AgentResponse(BaseModel):
 
     @model_validator(mode="after")
     def _derive_diverged_from_source(self) -> "AgentResponse":
-        """Derive whether this copy's current configuration differs from its source.
-
-        Re-hashes the live Agent configuration with the same canonicalisation
-        used to compute the source digest. False for a fresh copy, flips True
-        on the first edit, and is always False for an agent not copied from the
-        catalogue.
-        """
         source = self.catalogue_source
         if source is None:
             return self.model_copy(update={"diverged_from_source": False})
@@ -496,6 +488,7 @@ def _validate_agent_git_content(
 async def list_agents_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    catalogue_only: bool = Query(default=False),
     session: AsyncSession = Depends(get_db_session),
     # FAR-681 QA: any-credential so declarative apply can resolve agent
     # name-refs with an mk_ org API key (the other five apply-moved list
@@ -509,7 +502,13 @@ async def list_agents_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            result = await list_agents(
+                session,
+                org_id=principal.organisation_id,
+                page=page,
+                page_size=page_size,
+                catalogue_only=catalogue_only,
+            )
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(

@@ -1,16 +1,3 @@
-"""AGT-01..AGT-03 - Agents catalogue round-trip through the real REST routes.
-
-Runs the real FastAPI routes against a real in-memory SQLite session (no CRUD
-mocking), so copy-to-edit, the existing Agent PATCH, persistent "based on"
-provenance and add-to-pipeline are exercised end to end on the API boundary.
-
-Two documented SQLite harness adaptations (not touching the code under test):
-1. The snapshot advisory lock is Postgres-only; patched no-op so the real edit
-   snapshot runs.
-2. Live-role re-read binds string UUIDs that SQLite's Uuid type rejects; pinned
-   to "admin" for this module (role gating is not what this module tests).
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -37,6 +24,7 @@ from farna.api.dependencies import (
 from farna.api.main import app
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.agent_catalogue import bundle_digest, get_agent_catalogue_bundle
+from farna.db.crud.agent import create_agent
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.base import Base
@@ -176,7 +164,6 @@ async def asgi_client(engine: AsyncEngine, seeded_db: None) -> AsyncGenerator[As
 
 
 def _sqlite_graph_save_patches():
-    """Patch the Postgres-only snapshot lock and string-UUID role re-read."""
     return (
         patch("farna.db.crud.pipeline_snapshot._acquire_snapshot_lock", AsyncMock(return_value=MagicMock())),
         patch("farna.db.crud.pipeline_snapshot._release_snapshot_lock", AsyncMock(return_value=None)),
@@ -318,3 +305,32 @@ async def test_add_to_pipeline_creates_existing_agent_entity_and_agent_node(
         pipeline = (await session.execute(select(Pipeline).where(Pipeline.id == _PIPELINE_ID))).scalar_one()
         persisted_ids = {str(n["id"]) for n in pipeline.graph_nodes_json}
         assert body["node_id"] in persisted_ids
+
+
+@pytest.mark.asyncio
+async def test_agent_list_catalogue_only_filters_to_catalogue_copies(
+    asgi_client: AsyncClient,
+    engine: AsyncEngine,
+) -> None:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as session, session.begin():
+        await create_agent(
+            session,
+            org_id=_ORG_ID,
+            account_id=_ACCOUNT_ID,
+            name="Plain Agent",
+            prompt_template="Plain prompt",
+        )
+    copy_response = await asgi_client.post("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy")
+    assert copy_response.status_code == 201, copy_response.text
+    copied_id = copy_response.json()["id"]
+
+    filtered = await asgi_client.get("/api/v1/agents", params={"catalogue_only": True})
+    assert filtered.status_code == 200, filtered.text
+    filtered_body = filtered.json()
+    assert filtered_body["total"] == 1
+    assert [item["id"] for item in filtered_body["items"]] == [copied_id]
+
+    unfiltered = await asgi_client.get("/api/v1/agents")
+    assert unfiltered.status_code == 200, unfiltered.text
+    assert unfiltered.json()["total"] == 2

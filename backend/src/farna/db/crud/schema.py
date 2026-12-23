@@ -28,7 +28,7 @@ class SchemaDeletionProtectedError(Exception):
 
     def __init__(self, schema_id: uuid.UUID, detail: str | None = None) -> None:
         if detail is None:
-            detail = f"Schema {schema_id} cannot be deleted: one or more Agents reference it. Reassign or delete those Agents first."
+            detail = f"Schema {schema_id} cannot be deleted: one or more Agent definitions reference it. Reassign or delete those Agent definitions first."
         super().__init__(detail)
         self.schema_id = schema_id
 
@@ -144,7 +144,7 @@ async def delete_schema(
 ) -> bool:
     """Delete a schema.
 
-    Raises SchemaDeletionProtectedError if references exist (Agents,
+    Raises SchemaDeletionProtectedError if references exist (Agent definitions,
     SnapshotSchemaPins, LibraryPrimitives) unless force=True.
     """
     schema = await get_schema(session, schema_id)
@@ -173,7 +173,7 @@ async def delete_schema(
             )
         ).scalar_one()
         if agent_count:
-            refs.append("Agents")
+            refs.append("Agent definitions")
 
         snap_pin_count = (await session.execute(select(func.count()).select_from(SnapshotSchemaPin).where(SnapshotSchemaPin.schema_id == schema_id).limit(1))).scalar_one()
         if snap_pin_count:

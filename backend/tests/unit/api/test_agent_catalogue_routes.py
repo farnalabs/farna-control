@@ -1,5 +1,3 @@
-"""Route-contract and error-mapping tests for the Agents catalogue API."""
-
 from __future__ import annotations
 
 import uuid
@@ -191,3 +189,27 @@ def test_add_to_pipeline_saved_none_returns_404(client: tuple[TestClient, AsyncM
         response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
     assert response.status_code == 404
     assert response.json()["detail"] == "Pipeline not found"
+
+
+@pytest.mark.parametrize(
+    ("path", "method"),
+    [
+        ("/api/v1/agents/catalogue/persona-pull-request-reviewer/copy", "post"),
+        (f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer", "post"),
+    ],
+)
+def test_catalogue_mutations_require_operator_role(
+    client: tuple[TestClient, AsyncMock],
+    path: str,
+    method: str,
+) -> None:
+    http, _session = client
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="viewer@test",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="viewer",
+    )
+    response = getattr(http, method)(path)
+    assert response.status_code == 403, response.text
+    assert "requires 'operator' role" in response.json()["detail"]

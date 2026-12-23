@@ -1,19 +1,3 @@
-"""Prebuilt runtime and persona bundles for the buyer-facing Agents catalogue.
-
-An **Agents** bundle is a shipped, read-only starting point for an existing
-``Agent`` definition. Copying a bundle creates an editable ``Agent`` row that
-records which bundle it came from (identifier, version and content digest) in
-``agents.catalogue_source``. The provenance is never editable through the Agent
-API, so it survives every later edit, and divergence is derived by re-hashing
-the copy's current configuration against the recorded source digest.
-
-The digest covers the bundle's materialised Agent configuration (name,
-description, prompt, commands, required capabilities and connector refs), so
-the same canonicalisation can hash both the shipped bundle and an edited copy.
-A bundle is read-only: the catalogue has no ratings, purchasing, listing or
-other commerce behaviour (AGT-01..AGT-03).
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -246,7 +230,6 @@ def agent_content_diverged(
     prompt_always_visible: bool,
     source_digest: str,
 ) -> bool:
-    """Hash shape used by ``AgentResponse``'s derived divergence field."""
     current = _normalised_content(
         name=name,
         description=description,
@@ -279,14 +262,6 @@ async def create_agent_from_catalogue_bundle(
     account_id: uuid.UUID,
     bundle: AgentCatalogueBundle,
 ) -> Agent:
-    """Create an editable Agent copy from a catalogue bundle.
-
-    The copy goes through the shared ``create_agent`` CRUD and carries the
-    immutable source provenance in ``catalogue_source``; nothing in the Agent
-    API can write that column later. The copy starts byte-identical to the
-    bundle's materialised configuration, so it reports as matching its source
-    until its first edit.
-    """
     content = bundle_content(bundle)
     return await create_agent(
         session,

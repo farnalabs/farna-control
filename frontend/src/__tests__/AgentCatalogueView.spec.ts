@@ -227,16 +227,29 @@ describe('AgentCatalogueView', () => {
     expect(routerMock.push).toHaveBeenCalledWith({ name: 'pipeline-editor', params: { id: 'pipe-1' } })
   })
 
-  it('reports a copy failure without navigating', async () => {
-    postMock.mockRejectedValue(new Error('copy failed'))
+  it('reports a copy failure without navigating and retries the failed bundle', async () => {
+    postMock.mockRejectedValueOnce(new Error('copy failed'))
+    postMock.mockResolvedValueOnce({ ...COPY_AGENT, diverged_from_source: false })
     const wrapper = mountView()
     await settle()
 
     await wrapper.findAll('[data-testid="agent-catalogue-copy-button"]')[0].trigger('click')
     await settle()
 
-    expect(wrapper.find('[data-testid="agent-catalogue-copy-error"]').exists()).toBe(true)
+    const error = wrapper.find('[data-testid="agent-catalogue-copy-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('copy failed')
     expect(routerMock.push).not.toHaveBeenCalled()
+
+    await error.find('[data-testid="error-alert-retry"]').trigger('click')
+    await settle()
+
+    expect(postMock).toHaveBeenCalledTimes(2)
+    expect(postMock).toHaveBeenLastCalledWith(
+      '/api/v1/agents/catalogue/{identifier}/copy',
+      { params: { path: { identifier: RUNTIME_BUNDLE.identifier } } },
+    )
+    expect(routerMock.push).toHaveBeenCalledWith({ name: 'agent-edit', params: { id: COPY_AGENT.id } })
   })
 
   it('shows the catalogue error state and retries the load', async () => {
@@ -340,7 +353,7 @@ describe('AgentCatalogueView', () => {
 
     const agentCalls = getMock.mock.calls.filter(([url]) => url === '/api/v1/agents')
     expect(agentCalls).toHaveLength(2)
-    expect(agentCalls[1][1]).toEqual({ params: { query: { page: 2, page_size: 100 } } })
+    expect(agentCalls[1][1]).toEqual({ params: { query: { page: 2, page_size: 100, catalogue_only: true } } })
     expect(wrapper.find('[data-testid="agent-catalogue-copy-agent-100"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="agent-catalogue-copy-copy-page-2"]').exists()).toBe(true)
   })
@@ -418,15 +431,17 @@ describe('AgentCatalogueView', () => {
     postMock.mockRejectedValueOnce(new Error('add rejected'))
     await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
     await settle()
-    expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('add rejected')
+    const addError = wrapper.find('[data-testid="agent-catalogue-add-error"]')
+    expect(addError.text()).toContain('add rejected')
+    expect(addError.find('[data-testid="error-alert-retry"]').exists()).toBe(true)
 
     postMock.mockResolvedValueOnce({ error: { detail: 'add refused' } })
-    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await addError.find('[data-testid="error-alert-retry"]').trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('add refused')
 
     postMock.mockResolvedValueOnce(undefined)
-    await wrapper.find('[data-testid="agent-catalogue-add-confirm"]').trigger('click')
+    await wrapper.find('[data-testid="agent-catalogue-add-error"] [data-testid="error-alert-retry"]').trigger('click')
     await settle()
     expect(wrapper.find('[data-testid="agent-catalogue-add-error"]').text()).toContain('Could not add this bundle to the pipeline.')
   })

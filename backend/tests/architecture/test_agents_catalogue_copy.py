@@ -1,24 +1,11 @@
-"""AGT-01/AGT-03 copy gate: Agents terminology and no marketplace chrome.
-
-The buyer-facing label **Agents** names the prebuilt runtime and persona
-bundle catalogue only. The existing ``Agent`` entity keeps its name; surfaces
-that describe it use "Agent definition(s)" so the two meanings never collide.
-This suite fails when:
-
-* an excluded buyer-facing term appears in the Agents catalogue copy or the
-  Agent editor copy;
-* the catalogue copy or template carries a ratings, purchasing, listing or
-  other commerce affordance; or
-* a locale value outside the catalogue uses the plural word ``Agents`` (which
-  would make that surface ambiguous about which meaning it describes).
-
-The negative controls prove each scanner catches an injected defect.
-"""
-
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
+
+from farna.core.agent_catalogue import agent_catalogue_bundle_payload, list_agent_catalogue_bundles
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
@@ -57,8 +44,6 @@ COMMERCE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bpric(?:e|es|ed|ing)\b", re.IGNORECASE),
 )
 
-# Locale blocks this feature changes (the Agents catalogue, its editor, the
-# Governance Stack agents card rename, and the other reworded Agent copy).
 AFFECTED_LOCALE_BLOCKS: tuple[str, ...] = (
     "AgentCatalogueView",
     "AgentEditorView",
@@ -92,7 +77,6 @@ _CATALOGUE_KEY_PREFIX = "views.AgentCatalogueView."
 
 
 def _locale_strings(text: str) -> dict[str, str]:
-    """Return ``full.key.path -> value`` for flat string entries in en-US.js."""
     strings: dict[str, str] = {}
     stack: list[str] = []
     block_re = re.compile(r'^(\s*)"([^"]+)": \{\s*$')
@@ -113,7 +97,6 @@ def _locale_strings(text: str) -> dict[str, str]:
 
 
 def _locale_block(text: str, block_name: str) -> str:
-    """Return the text of one nested locale object (e.g. ``AgentCatalogueView``)."""
     marker = f'"{block_name}": {{'
     start = text.index(marker)
     depth = 0
@@ -144,7 +127,6 @@ _TEMPLATE_TAG = re.compile(r"<template\b[^>]*>|</template\s*>")
 
 
 def _template(vue_path: Path) -> str:
-    """Return the whole Vue SFC template, including nested ``<template>`` slots."""
     text = vue_path.read_text(encoding="utf-8")
     depth = 0
     start: int | None = None
@@ -162,7 +144,6 @@ def _template(vue_path: Path) -> str:
 
 
 def find_excluded_terms(text: str) -> list[str]:
-    """Return every excluded buyer-facing term (singular or plural) in *text*."""
     lowered = text.lower()
     found: list[str] = []
     for term, pattern in EXCLUDED_TERM_PATTERNS:
@@ -172,12 +153,39 @@ def find_excluded_terms(text: str) -> list[str]:
 
 
 def find_commerce_affordances(text: str) -> list[str]:
-    """Return marketplace-chrome terms present in *text*."""
     return [pattern.pattern for pattern in COMMERCE_PATTERNS if pattern.search(text)]
 
 
+def _payload_strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for child in value.values():
+            yield from _payload_strings(child)
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _payload_strings(child)
+
+
+def _bundle_copy_offenders(payload: dict[str, Any]) -> list[str]:
+    text = "\n".join(_payload_strings(payload))
+    offenders = find_excluded_terms(text)
+    matches = find_commerce_affordances(text)
+    if matches:
+        offenders.extend(matches)
+    return offenders
+
+
+def test_catalogue_bundle_copy_has_no_excluded_terms_or_marketplace_chrome() -> None:
+    offenders: list[str] = []
+    for bundle in list_agent_catalogue_bundles():
+        bundle_offenders = _bundle_copy_offenders(agent_catalogue_bundle_payload(bundle))
+        if bundle_offenders:
+            offenders.append(f"  {bundle.identifier}: {', '.join(bundle_offenders)}")
+    assert not offenders, "excluded buyer-facing terminology or marketplace chrome appears in shipped catalogue bundles:\n" + "\n".join(offenders)
+
+
 def ambiguous_plural_agents_keys(strings: dict[str, str]) -> list[str]:
-    """Locale keys that use the plural word ``Agents`` outside the catalogue."""
     offenders: list[str] = []
     for key, value in sorted(strings.items()):
         if not _PLURAL_AGENTS.search(value):
@@ -272,6 +280,12 @@ def test_negative_controls_flag_injected_copy_defects() -> None:
     assert find_commerce_affordances("Purchasing and purchased bundles")
     assert find_commerce_affordances("Pricing plans and a top rated bundle")
     assert find_commerce_affordances("Buying bundles or selling them")
+    bundle_payload = agent_catalogue_bundle_payload(list_agent_catalogue_bundles()[0])
+    injected_bundle = {
+        **bundle_payload,
+        "description": "Buy now - rated 5 stars, browse listings in our commerce hub",
+    }
+    assert _bundle_copy_offenders(injected_bundle)
 
     locale_text = LOCALE_PATH.read_text(encoding="utf-8")
     template = _template(CATALOGUE_VIEW)

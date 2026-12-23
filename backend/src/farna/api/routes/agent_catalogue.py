@@ -1,19 +1,3 @@
-"""Agents catalogue API - prebuilt bundles, copy-to-edit and add-to-pipeline.
-
-This is the buyer-facing **Agents** surface: prebuilt runtime and persona
-bundles that an agent curator copies into an editable ``Agent`` or adds to a
-pipeline as the existing ``Agent`` entity and ``agent`` node. The catalogue has
-no ratings, purchasing, listing or other commerce surface.
-
-Copy-to-edit records the immutable "based on" source (bundle identifier,
-version and content digest) in ``agents.catalogue_source`` and returns the
-created ``AgentResponse``. Editing the copy through the existing Agent PATCH
-keeps that provenance and flips ``diverged_from_source`` on the first change.
-Adding a bundle to a pipeline reuses the existing project graph-write helpers
-so the new node is validated, audited and snapshotted exactly like any other
-graph edit.
-"""
-
 from __future__ import annotations
 
 import uuid
@@ -25,7 +9,12 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_permission, require_team_membership_or_admin
+from farna.api.dependencies import (
+    get_db_session,
+    require_permission,
+    require_permission_any_credential,
+    require_team_membership_or_admin,
+)
 from farna.api.routes.agents import AgentResponse
 from farna.api.routes.pipelines import (
     _finalize_locked_graph_save,
@@ -99,7 +88,7 @@ def _bundle_response(bundle: AgentCatalogueBundle) -> AgentCatalogueBundleRespon
 
 @router.get("/api/v1/agents/catalogue")
 async def list_agent_catalogue_bundles_endpoint(
-    principal: TenantPrincipal = require_permission("agent.list"),
+    principal: TenantPrincipal = require_permission_any_credential("agent.list"),
 ) -> AgentCatalogueListResponse:
     """List the prebuilt runtime and persona bundles (Agents catalogue)."""
     del principal
