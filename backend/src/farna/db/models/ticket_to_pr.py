@@ -52,11 +52,6 @@ class TicketToPrDelivery(OrgScoped):
         Index("ix_ticket_to_pr_deliveries_org_created", "organisation_id", "created_at"),
     )
 
-    #: The organisation FK is covered by the composite
-    #: ``ix_ticket_to_pr_deliveries_org_created`` index (and the unique
-    #: ``(organisation_id, ticket_ref, repository)`` constraint), so the model
-    #: overrides ``OrgScoped.organisation_id`` without the mixin's single-column
-    #: ``index=True`` -- matching migration 0392 exactly.
     organisation_id: Mapped[uuid.UUID] = mapped_column(
         Uuid(),
         ForeignKey("organisations.id", ondelete="CASCADE"),

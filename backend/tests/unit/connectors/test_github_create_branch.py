@@ -143,3 +143,17 @@ async def test_query_pulls_filters_by_head_and_base_and_rejects_unsafe_repo() ->
     for bad_filter in ({"repo": "owner/repo", "head": ""}, {"repo": "owner/repo", "base": 123}):
         with pytest.raises(ValueError, match="non-empty string"):
             await connector.query(ConnectorQuery(resource="pulls", filters=bad_filter))
+
+
+@respx.mock
+async def test_create_branch_accepts_a_commit_sha_ref_and_rejects_blank_resolution() -> None:
+    connector = GitHubConnector(token=TOKEN)
+    sha = "a" * 40
+    respx.get(f"{_BASE}/repos/owner/repo/commits/{sha}").mock(return_value=httpx.Response(200, json={"sha": sha}))
+    respx.post(f"{_BASE}/repos/owner/repo/git/refs").mock(
+        return_value=httpx.Response(201, json={"ref": "refs/heads/feature/test", "object": {"sha": sha}}),
+    )
+    result = await connector.create_branch("owner/repo", "feature/test", from_ref=sha)
+    assert result["ref"] == "refs/heads/feature/test"
+    with pytest.raises(ValueError, match="non-empty git ref"):
+        await connector._resolve_commit_sha("owner/repo", " ", "branch")

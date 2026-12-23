@@ -258,6 +258,13 @@ async def test_get_comments_paginates_until_has_next_page_is_false(connector):
 
 
 @respx.mock
+async def test_get_comments_raises_when_issue_is_missing(connector):
+    respx.post(_URL).mock(return_value=httpx.Response(200, json={"data": {"issue": None}}))
+    with pytest.raises(ValueError, match="not found"):
+        await connector.get_comments("ENG-404")
+
+
+@respx.mock
 async def test_get_comments_rejects_malformed_pagination_metadata(connector):
     malformed_page = {
         "data": {"issue": {"comments": {"nodes": [{"id": "c1", "body": "first"}], "pageInfo": "bad"}}},

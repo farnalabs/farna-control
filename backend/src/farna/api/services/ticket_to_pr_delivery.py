@@ -11,6 +11,7 @@ loop with its own transaction boundaries.
 from __future__ import annotations
 
 import uuid
+from contextlib import AsyncExitStack
 from typing import Any
 
 from sqlalchemy import select
@@ -100,41 +101,42 @@ async def execute_ticket_to_pr_trigger_delivery(
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     rows = await _load_connector_rows(factory, organisation_id=organisation_id, config=config)
     tracker_row, source_host_row = rows
-    async with background_session(organisation_id, engine=engine) as secret_session:
-        secrets_backend = create_secrets_backend(
-            fernet_key=get_settings().fernet_key,
-            session=secret_session,
-        )
-        async with ConnectorHub(secrets_backend=secrets_backend, org_id=str(organisation_id)) as hub:
+    async with AsyncExitStack() as stack:
+        async with background_session(organisation_id, engine=engine) as secret_session:
+            secrets_backend = create_secrets_backend(
+                fernet_key=get_settings().fernet_key,
+                session=secret_session,
+            )
+            hub = await stack.enter_async_context(ConnectorHub(secrets_backend=secrets_backend, org_id=str(organisation_id)))
             await hub.initialise(rows)
-            skipped = dict(getattr(hub, "skipped", {}) or {})
-            for row in rows:
-                if row.id in skipped:
-                    raise TicketToPrBindingError(
-                        f"ticket_to_pr connector {row.id} could not be initialised ({skipped[row.id]})",
-                    )
-            tracker_adapter = build_tracker_adapter(
-                hub.get(tracker_row.id),
-                allowed_operations=tracker_row.allowed_operations,
-                visibility=tracker_row.visibility,
-                connector_type_id=tracker_row.connector_type_id,
-            )
-            source_host_adapter = build_source_host_adapter(
-                hub.get(source_host_row.id),
-                allowed_operations=source_host_row.allowed_operations,
-                visibility=source_host_row.visibility,
-                connector_type_id=source_host_row.connector_type_id,
-            )
-            return await execute_governed_ticket_to_pr(
-                factory,
-                organisation_id=organisation_id,
-                run_id=run_id,
-                tracker=tracker_adapter,
-                source_host=source_host_adapter,
-                repository=config.repository,
-                base_branch=config.base_branch,
-                policy_gate=TicketToPrPolicyGate.default(),
-            )
+        skipped = dict(getattr(hub, "skipped", {}) or {})
+        for row in rows:
+            if row.id in skipped:
+                raise TicketToPrBindingError(
+                    f"ticket_to_pr connector {row.id} could not be initialised ({skipped[row.id]})",
+                )
+        tracker_adapter = build_tracker_adapter(
+            hub.get(tracker_row.id),
+            allowed_operations=tracker_row.allowed_operations,
+            visibility=tracker_row.visibility,
+            connector_type_id=tracker_row.connector_type_id,
+        )
+        source_host_adapter = build_source_host_adapter(
+            hub.get(source_host_row.id),
+            allowed_operations=source_host_row.allowed_operations,
+            visibility=source_host_row.visibility,
+            connector_type_id=source_host_row.connector_type_id,
+        )
+        return await execute_governed_ticket_to_pr(
+            factory,
+            organisation_id=organisation_id,
+            run_id=run_id,
+            tracker=tracker_adapter,
+            source_host=source_host_adapter,
+            repository=config.repository,
+            base_branch=config.base_branch,
+            policy_gate=TicketToPrPolicyGate.default(),
+        )
 
 
 __all__ = [

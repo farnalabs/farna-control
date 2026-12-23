@@ -815,6 +815,12 @@ async def test_source_host_adapter_finds_an_open_pull_request_by_head_and_base()
             "head": {"ref": "feature", "repo": {"full_name": "farnalabs/farna-control"}},
             "base": {"ref": "main", "repo": {"full_name": "farnalabs/farna-control"}},
         },
+        {
+            "number": 13,
+            "html_url": "https://example.test/pr/13",
+            "head": {"ref": "feature", "repo": {"full_name": "farnalabs/farna-control"}},
+            "base": {"ref": "main", "repo": {"full_name": "other/farna-control"}},
+        },
     ]
     connector = _FakeSourceHostConnector(records=records)
     adapter = build_source_host_adapter(connector)

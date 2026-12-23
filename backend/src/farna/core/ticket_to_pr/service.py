@@ -999,8 +999,6 @@ async def _ensure_pull_request_step(
     branch_response: Mapping[str, Any],
     source_host: SourceHostPort,
 ) -> tuple[_ClaimState, str, dict[str, Any]]:
-    if state.pull_request_url is not None:
-        return state, state.pull_request_url, dict(state.pull_request_evidence or {})
     if not state.pull_request_requested:
         await _record_step_intent(
             session_factory,
@@ -1050,8 +1048,6 @@ async def _ensure_ticket_link_step(
     pull_request_url: str,
     tracker: TrackerPort,
 ) -> tuple[_ClaimState, dict[str, Any]]:
-    if state.ticket_linked:
-        return state, dict(state.ticket_linkage_evidence or {})
     if not state.ticket_link_requested:
         await _record_step_intent(
             session_factory,
@@ -1103,8 +1099,7 @@ async def _complete_delivery(
         source_host=source_host,
     )
     if state.pull_request_url is None:
-        if ticket is None:
-            ticket = await tracker.read_ticket(state.ticket_ref)
+        ticket = await tracker.read_ticket(state.ticket_ref)
         state, pull_request_url, pull_request_evidence = await _ensure_pull_request_step(
             session_factory,
             organisation_id=organisation_id,

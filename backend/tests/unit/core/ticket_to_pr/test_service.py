@@ -1528,7 +1528,7 @@ async def test_write_lease_is_renewed_while_it_is_held(
     service_factory: SessionFactory,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(service, "_LEASE_RENEW_INTERVAL_SECONDS", 0.05)
+    monkeypatch.setattr(service, "_LEASE_RENEW_INTERVAL_SECONDS", 0.02)
     run_id = await _seed_run(service_factory)
     decision = await _seed_policy_decision(
         service_factory,
@@ -1550,7 +1550,7 @@ async def test_write_lease_is_renewed_while_it_is_held(
             lease_token="live-lease",
         ),
     )
-    await asyncio.sleep(0.07)
+    await asyncio.sleep(0.2)
     async with service_factory() as session, session.begin():
         delivery = await session.get(TicketToPrDelivery, delivery_id)
         assert delivery is not None
