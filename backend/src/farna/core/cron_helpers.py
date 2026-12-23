@@ -59,6 +59,7 @@ from farna.connectors.base import ConnectorPermissionError
 from farna.core.agent_event_evidence import heartbeat_liveness_seconds as _shared_heartbeat_liveness_seconds
 from farna.core.dispatch import SAQ_QUEUED_JOB_TTL, SAQ_RUN_TIMEOUT, _apply_queued_ttl
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
 
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
@@ -248,19 +249,21 @@ CAPACITY_REDISPATCH_SECONDS = 120
 # exhausted (_fail_nodeless_run). A
 # never-re-claimable zombie is ultimately bounded by the B4 mid-graph-wedge age
 # backstop.
-_NODELESS_ZOMBIE_ERROR_CODE = "executor_stalled"
+# canonical spelling written to ``runs.error_code`` (legacy executor_stalled
+# aliases the same registered code).
+_NODELESS_ZOMBIE_ERROR_CODE = "agent.stall"
 
 # FAR-1999: the durable node-deadline reaper's error code. A run whose first
 # node STARTED (``dispatch_phase='first_node_dispatched'``) but produced no node
 # envelope (no checkpoint, no finalised output, no token usage) is a
 # node-deadline kill, exactly like the in-process FAR-369 watchdog's
-# ``node_deadline_exceeded`` — so it writes the SAME registered code (aliased
-# ``node.deadline_exceeded``) and increments the same durable firing counter.
+# ``node.deadline_exceeded`` — so it writes the SAME canonical registered code
+# and increments the same durable firing counter.
 # Before this reaper the class was only collected by the mid-graph age gate
 # (~135 min, ``run.no_progress``), holding a concurrency slot for over two hours
 # for a run that had provably made no progress (FAR-1999 measurement: 70 such
 # runs averaged 135 minutes).
-_NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node_deadline_exceeded"
+_NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node.deadline_exceeded"
 _NODE_DEADLINE_REAP_STABLE_MESSAGE = "dispatcher_reconcile: node-deadline reaped (a node started but no node envelope — checkpoint/output/token usage — arrived by its durable deadline)"
 
 # FAR-714 root-cause note — how a run reaches this repair at all. The
@@ -369,7 +372,7 @@ _TERMINALIZE_UNLIMITED_ROWS = 2**31 - 1
 # reachable (lightweight ping). Redis down -> keep pending.
 ENQUEUE_FAILED_TTL_BACKSTOP_MINUTES = 60
 
-_DISPATCH_FAILED_ERROR_CODE = "dispatch_failed"
+_DISPATCH_FAILED_ERROR_CODE = "harness.dispatch_failed"
 
 # FAR-2076: the distinct, grep-able code the reconcile re-enqueue backstop
 # writes when it finds a pending run ALREADY beyond its pipeline's retry
@@ -471,9 +474,11 @@ def _saq_zero_progress_max_age_minutes(settings: Any | None = None) -> int:
     return _MID_GRAPH_WEDGE_MAX_AGE_MINUTES
 
 
-# Raw spelling written into ``runs.error_code``; registered (and aliased) in
-# ``pipeline_engine.error_codes`` as ``run.no_progress`` in the same change.
-_NO_PROGRESS_ERROR_CODE = "no_progress"
+# Canonical spelling written into ``runs.error_code`` (registered in
+# ``pipeline_engine.error_codes`` as ``run.no_progress``). ``_LEGACY_NO_PROGRESS_ERROR_CODE``
+# remains accepted when reading pre-canonicalisation rows for derived cost.
+_NO_PROGRESS_ERROR_CODE = "run.no_progress"
+_LEGACY_NO_PROGRESS_ERROR_CODE = "no_progress"
 # Constant prefix; the per-row ``node_attempts=`` / ``claims=`` /
 # ``dispatch_phase=`` values are concatenated onto it by the UPDATE itself
 # (one bind param for the prefix, N row shapes).
@@ -646,7 +651,7 @@ _MID_GRAPH_WEDGE_SQL = (
 # ``operator_or_hitl_cancelled`` for any other cancel) — excluded from delivery
 # streaks either way.
 # ---------------------------------------------------------------------------
-_HITL_REVIEW_EXPIRED_ERROR_CODE = "hitl_review_expired"
+_HITL_REVIEW_EXPIRED_ERROR_CODE = "hitl.review_expired"
 _HITL_REVIEW_EXPIRED_ERROR_DETAIL = "HITL review expired unanswered; run cancelled to release its concurrency slot."
 
 # ---------------------------------------------------------------------------
@@ -664,7 +669,7 @@ _HITL_REVIEW_EXPIRED_ERROR_DETAIL = "HITL review expired unanswered; run cancell
 # analytics buckets the class as operator_or_hitl_cancelled — the same
 # convention the FAR-648 terminalizer uses.
 # ---------------------------------------------------------------------------
-_HITL_REVIEW_MISSING_ERROR_CODE = "hitl_review_missing"
+_HITL_REVIEW_MISSING_ERROR_CODE = "hitl.review_missing"
 _HITL_REVIEW_MISSING_ERROR_DETAIL = "Run orphaned awaiting_human with no HITL gate/claim row; cancelled to release its concurrency slot."
 
 # Exported reconciliation stats for /healthz/ready (PR D — hitl-health-obs).
@@ -2099,6 +2104,14 @@ async def _fire_cron_trigger_in_session(
     except PipelineNotRunnableError as exc:
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: a mint-time node environment-profile refusal is a typed,
+        # audited skip (never a raw job failure); the nested savepoint rolled back
+        # the snapshot so no snapshot/run row persists.
+        _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
@@ -2254,6 +2267,11 @@ async def _fire_cron_work_selector(
         except PipelineNotRunnableError as exc:
             _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
             return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("cron work-selector trigger %s refused — environment profile binding invalid: %s", trigger.id, exc.error_code)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
@@ -2787,7 +2805,19 @@ async def _ongoing_topup(
     # no_pipeline event + skip, NEVER silent auto-create) > latest_snapshot_id
     # (pre-resolved by the scan) > auto-create once.
     config = trigger.config_json or {}
-    snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    try:
+        snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: mint-time node environment-profile refusal is an audited,
+        # typed skip — no snapshot/run row (mint raised before insert), and the
+        # ongoing failure counter still applies so a persistent bad binding
+        # eventually deactivates the trigger.
+        _log.warning("ongoing trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
+        if outcome is not None:
+            outcome.update({"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code})
+        return []
     if snapshot_skip is not None:
         if outcome is not None:
             outcome.update(snapshot_skip)
@@ -3163,6 +3193,8 @@ async def fire_ongoing_trigger(
                 "in_flight": outcome.get("in_flight"),
                 "target": outcome.get("target"),
             }
+            if outcome.get("error_code"):
+                summary["error_code"] = outcome["error_code"]
         # Per-item outcome persistence (debug-only — NOT wired to /healthz/ready;
         # self-expiring TTL, see _ONGOING_STATS_TTL_SECONDS). Best-effort: a
         # stats write failure must never fail the fire job.
@@ -8106,7 +8138,7 @@ async def _terminalize_claim_cap_exhausted(
     """
     result = await session.execute(
         text(
-            "UPDATE runs SET status='failed', error_code='claim_cap_exhausted', "
+            "UPDATE runs SET status='failed', error_code='capacity.claim', "
             "error_detail=:detail, completed_at=now() "
             "WHERE ctid IN ("
             "  SELECT ctid FROM runs "
@@ -8641,7 +8673,7 @@ _TERMINALIZERS: tuple[ReconcileTerminalizer, ...] = (
         blob_keys=("mid_graph_wedge_terminalized", "age_terminalized"),
         # FAR-1329: the stall reason tracks the truthful code this gate writes
         # (``no_progress``), never the supersede vocabulary.
-        stall_reason=_NO_PROGRESS_ERROR_CODE,
+        stall_reason="no_progress",
         coroutine_name="_terminalize_mid_graph_wedges",
         alias_key="age_terminalized",
         # FAR-1803: ``stale_seconds`` is the live-marker shield's liveness
@@ -8675,7 +8707,7 @@ _TERMINALIZERS: tuple[ReconcileTerminalizer, ...] = (
         blob_keys=("stranded_pending_terminalized",),
         # The truthful age-gate code (same registry entry the mid-graph wedge
         # gate writes): the run made no node progress within the bound.
-        stall_reason=_NO_PROGRESS_ERROR_CODE,
+        stall_reason="no_progress",
         coroutine_name="_terminalize_stranded_pending_runs",
         tuning_kwargs={"max_age_minutes": "max_age_minutes"},
     ),
@@ -8899,7 +8931,7 @@ async def _attribute_age_gate_derived_cost(run_id: uuid.UUID, org_id: uuid.UUID)
                 _log.info("cron_helpers.age_gate_derived_cost_run_missing run=%s", run_id)
                 return
             started_at, heartbeat_at, completed_at, stored_code, stored_detail = row
-            if stored_code != _NO_PROGRESS_ERROR_CODE or not stored_detail:
+            if stored_code not in {_NO_PROGRESS_ERROR_CODE, _LEGACY_NO_PROGRESS_ERROR_CODE} or not stored_detail:
                 # A later writer relabelled the run, or a manual/legacy row —
                 # never overwrite a run this gate did not label.
                 _log.info(

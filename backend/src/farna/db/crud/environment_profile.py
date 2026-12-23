@@ -5,15 +5,29 @@ from collections.abc import Collection
 from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.crud.team_scope import team_scope_clause
+from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.soft_delete import include_soft_deleted
 from farna.util import validate_workspace_network
+from farna.util.uuid import canonical_uuid_text
+
+
+class EnvironmentProfileInUseError(IntegrityError):
+    """A hard/soft delete was refused because the profile is still referenced."""
+
+    def __init__(self, profile_id: uuid.UUID, references: list[str]) -> None:
+        self.profile_id = profile_id
+        self.references = list(references)
+        detail = f"environment_profile_in_use: environment profile {profile_id} is referenced by {', '.join(references)}"
+        super().__init__("environment_profile_in_use", None, Exception(detail))
 
 
 def validate_runner_docker_persistence(provider_type: str, persistence_policy: str) -> None:
@@ -210,6 +224,12 @@ async def update_environment_profile(
 
 async def soft_delete_environment_profile(session: AsyncSession, profile_id: uuid.UUID) -> EnvironmentProfile | None:
     """Soft-delete: set deleted_at timestamp. Returns None if not found or already deleted."""
+    profile = (await session.execute(select(EnvironmentProfile).where(EnvironmentProfile.id == profile_id, EnvironmentProfile.deleted_at.is_(None)))).scalar_one_or_none()
+    if profile is None:
+        return None
+    references = await find_environment_profile_references(session, profile.organisation_id, profile_id)
+    if references:
+        raise EnvironmentProfileInUseError(profile_id, references)
     result = await session.execute(update(EnvironmentProfile).where(EnvironmentProfile.id == profile_id, EnvironmentProfile.deleted_at.is_(None)).values(deleted_at=func.now()).returning(EnvironmentProfile))
     await session.flush()
     return result.scalar_one_or_none()
@@ -227,6 +247,9 @@ async def delete_environment_profile(session: AsyncSession, profile_id: uuid.UUI
     profile = await get_environment_profile(session, profile_id, include_deleted=True)
     if profile is None:
         return False
+    references = await find_environment_profile_references(session, profile.organisation_id, profile_id)
+    if references:
+        raise EnvironmentProfileInUseError(profile_id, references)
     await session.delete(profile)
     await session.flush()
     return True
@@ -300,3 +323,117 @@ async def apply_bundled_runner_template(session: AsyncSession, profile_id: uuid.
     validate_runner_docker_persistence(profile.provider_type, profile.persistence_policy)
     await session.flush()
     return profile
+
+
+def _canonical_reference_id(value: Any) -> str:
+    """Canonical UUID spelling for reference keys; preserve unparseable text."""
+    return canonical_uuid_text(value) or ""
+
+
+def _node_environment_profile_ids(node: Any) -> set[str]:
+    if not isinstance(node, dict):
+        return set()
+    refs: set[str] = set()
+    for key in ("environment_profile_id", "_resolved_environment_profile_id"):
+        value = node.get(key)
+        if value is not None:
+            canonical = _canonical_reference_id(value)
+            if canonical:
+                refs.add(canonical)
+    return refs
+
+
+async def collect_environment_profile_references(  # NOSONAR S3776 - one documented reference scan across pipelines, templates and snapshots
+    session: AsyncSession,
+    org_id: uuid.UUID,
+) -> dict[str, list[str]]:
+    """Map referenced environment-profile ids to labels naming every reference."""
+    refs: dict[str, list[str]] = {}
+
+    def _add(profile_id: Any, label: str) -> None:
+        if profile_id is None:
+            return
+        key = _canonical_reference_id(profile_id)
+        if not key:
+            return
+        refs.setdefault(key, []).append(label)
+
+    pipeline_rows = (
+        await session.execute(
+            select(Pipeline.id, Pipeline.environment_profile_id, Pipeline.graph_nodes_json).where(
+                Pipeline.organisation_id == org_id,
+                Pipeline.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    for pipeline_row in pipeline_rows:
+        try:
+            pipeline_id, profile_id, graph_nodes = pipeline_row[0], pipeline_row[1], pipeline_row[2]
+        except (TypeError, KeyError, IndexError):
+            continue
+        _add(profile_id, f"pipeline:{pipeline_id}")
+        if isinstance(graph_nodes, list):
+            for node in graph_nodes:
+                if not isinstance(node, dict):
+                    continue
+                node_id = node.get("id")
+                for ref in _node_environment_profile_ids(node):
+                    _add(ref, f"pipeline_node:{pipeline_id}:{node_id}")
+
+    template_stmt = select(CompositeTemplate.id, CompositeTemplate.sub_pipeline_graph_json).where(CompositeTemplate.organisation_id == org_id).execution_options(include_deleted=True)
+    template_rows = (await session.execute(template_stmt)).all()
+    for template_row in template_rows:
+        try:
+            template_id = template_row[0]
+            graph = template_row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        nodes = graph.get("nodes") if isinstance(graph, dict) else None
+        if not isinstance(nodes, list):
+            continue
+        for node in nodes:
+            if not isinstance(node, dict):
+                continue
+            node_id = node.get("id")
+            for ref in _node_environment_profile_ids(node):
+                _add(ref, f"composite_template:{template_id}:{node_id}")
+
+    snapshot_rows = (
+        await session.execute(
+            select(
+                PipelineSnapshot.id,
+                PipelineSnapshot.environment_profile_id,
+                PipelineSnapshot.environment_profile_pins_json,
+                PipelineSnapshot.graph_json,
+            ).where(PipelineSnapshot.organisation_id == org_id)
+        )
+    ).all()
+    for snapshot_row in snapshot_rows:
+        try:
+            snapshot_id, profile_id, pins, graph_json = snapshot_row[0], snapshot_row[1], snapshot_row[2], snapshot_row[3]
+        except (TypeError, KeyError, IndexError):
+            continue
+        _add(profile_id, f"snapshot:{snapshot_id}")
+        leaves = pins.get("leaves") if isinstance(pins, dict) else None
+        if isinstance(leaves, dict):
+            for node_id, entry in leaves.items():
+                if isinstance(entry, dict):
+                    _add(entry.get("effective_profile_id"), f"snapshot_pin:{snapshot_id}:{node_id}")
+        nodes = graph_json.get("nodes") if isinstance(graph_json, dict) else None
+        if isinstance(nodes, list):
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                node_id = node.get("id")
+                for ref in _node_environment_profile_ids(node):
+                    _add(ref, f"snapshot_node:{snapshot_id}:{node_id}")
+    return refs
+
+
+async def find_environment_profile_references(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    profile_id: uuid.UUID,
+) -> list[str]:
+    refs = await collect_environment_profile_references(session, org_id)
+    return refs.get(str(profile_id), [])

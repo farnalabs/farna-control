@@ -2982,6 +2982,18 @@ async def create_pipeline_from_template_endpoint(
             # a foreign/unresolvable binding is never persisted.
             await materialise_connector_bindings(session, principal.organisation_id, graph_nodes, item_name=primitive.name)
 
+            # FAR-3512: the template materialiser persists graph_nodes_json
+            # directly, so it runs the same node environment-profile validation
+            # (flag, type, same-org existence, team visibility) BEFORE creating
+            # the pipeline row.
+            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+            await _validate_node_environment_profile_bindings(
+                session,
+                graph_nodes,
+                principal.organisation_id,
+                None,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,

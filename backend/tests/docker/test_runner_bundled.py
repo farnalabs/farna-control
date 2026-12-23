@@ -447,7 +447,7 @@ async def _start_socket_proxy() -> str | None:
                         "ALLOW_EXPORT=0",
                         "ALLOW_LOGS=0",
                         "ALLOW_TOP=0",
-                        "ALLOW_CHANGE=0",
+                        "ALLOW_CHANGES=0",
                         "LOG_LEVEL=info",
                     ],
                     "HostConfig": {

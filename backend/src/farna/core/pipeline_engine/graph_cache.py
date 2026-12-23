@@ -31,6 +31,14 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.environment_profile_pinning import (
+    RESOLVED_ENVIRONMENT_PROFILE_FIELD,
+    NodeProfileBindingContext,
+    get_run_environment_profile_pins,
+    leaf_pin_for_node,
+    reset_node_profile_binding_context,
+    set_node_profile_binding_context,
+)
 from farna.core.graph_validator._types import (
     _GRAPH_EDGE_FIELDS,
     _GRAPH_NODE_FIELDS,
@@ -50,6 +58,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_router_node_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.node_runner_common import _conformance_ctx_cv
 from farna.core.pipeline_engine.port_resolver import (
     synthesize_node_ports,
 )
@@ -109,8 +118,9 @@ def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
     unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
     if unknown_top:
         raise ValueError(f"graph_json contains unknown fields: {sorted(unknown_top)}")
+    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
     for kind, entries, allowed in (
-        ("node", graph_json.get("nodes", []), _GRAPH_NODE_FIELDS),
+        ("node", graph_json.get("nodes", []), node_fields),
         ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS),
     ):
         if not isinstance(entries, list):
@@ -812,6 +822,45 @@ def _compute_dag_ancestor_ids(
     return ancestry
 
 
+def _wrap_environment_profile_context(  # NOSONAR S3776 - per-node profile context wrapper contract
+    node_def: dict[str, Any],
+    node_fn: Any,
+) -> Any:
+    if node_def.get("node_type") != "sandbox_agent" or RESOLVED_ENVIRONMENT_PROFILE_FIELD not in node_def:
+        return node_fn
+    node_id = str(node_def.get("id"))
+
+    async def _scoped_node(state: dict[str, Any]) -> Any:
+        effective_raw = node_def.get(RESOLVED_ENVIRONMENT_PROFILE_FIELD)
+        effective_id = str(effective_raw) if effective_raw is not None else None
+        pins = get_run_environment_profile_pins()
+        entry = leaf_pin_for_node(pins, node_id) if pins is not None else None
+        scope_source = entry.get("scope_source") if isinstance(entry, dict) else None
+        pinned_digest = entry.get("profile_runtime_digest") if isinstance(entry, dict) else None
+        binding = NodeProfileBindingContext(
+            node_id=node_id,
+            effective_profile_id=effective_id,
+            scope_source=scope_source,
+            pinned_digest=pinned_digest,
+            has_pin=isinstance(entry, dict),
+        )
+        binding_token = set_node_profile_binding_context(binding)
+        conformance_token = None
+        current_ctx = _conformance_ctx_cv.get()
+        if current_ctx is not None and len(current_ctx) >= 3:
+            updated = list(current_ctx)
+            updated[2] = uuid.UUID(effective_id) if effective_id is not None else None
+            conformance_token = _conformance_ctx_cv.set(tuple(updated))
+        try:
+            return await node_fn(state)
+        finally:
+            if conformance_token is not None:
+                _conformance_ctx_cv.reset(conformance_token)
+            reset_node_profile_binding_context(binding_token)
+
+    return _scoped_node
+
+
 def _make_node_fn(
     node_def: dict[str, Any],
     *,
@@ -856,12 +905,13 @@ def _make_node_fn(
         raise ValueError(f"{node_type.capitalize()} node {node_id!r} has no connector_binding")
 
     if node_type == "sandbox_agent":
-        return make_sandbox_agent_fn(
+        sandbox_fn = make_sandbox_agent_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
+        return _wrap_environment_profile_context(node_def, sandbox_fn)
     if node_type == "licence_gate":
         # FAR-2935: a deterministic, model-free policy gate. It reads the run's
         # manifest snapshot, evaluates the versioned policy + baseline waivers

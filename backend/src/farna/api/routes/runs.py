@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -61,7 +61,9 @@ from farna.core.audit_coverage import audited
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
+from farna.core.cost_controller.finalize import finalize_cancelled_run
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -76,6 +78,7 @@ from farna.core.line_diff import iter_line_diffs
 from farna.core.node_output_split import node_return, node_stderr_artifact, node_stdout_artifact, node_telemetry
 from farna.core.pipeline_engine.classify import REASON_DELIVERED_EMAIL, _any_marker_delivery_done
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     map_legacy_code,
     match_known_fixes,
     present_error,
@@ -132,6 +135,7 @@ from farna.db.crud.run_node_outputs import (
 )
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.audit_event import AuditEvent
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -171,6 +175,7 @@ _CODE_RUN_STATUS = "run.status"
 
 
 _log = logging.getLogger(__name__)
+_R = TypeVar("_R")
 
 # Guardrail-override rate limit (FAR-223 PR C gap). The override re-runs the
 # guardrail pass and re-dispatches the run, so an operator must not be able to
@@ -243,9 +248,9 @@ class RunNotFoundError(KeyError):
 
 
 @_RETRY_TRANSIENT
-async def _run_with_retry[R](
-    fn: Callable[[], Awaitable[R]],
-) -> R:
+async def _run_with_retry(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    fn: Callable[[], Awaitable[_R]],
+) -> _R:
     """Execute fn with retry on transient connection errors."""
     return await fn()
 
@@ -1939,6 +1944,16 @@ async def trigger_run(
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
 
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: snapshot mint refuses an unresolvable / deleted / team-mismatched
+        # node environment profile. A client-fixable binding fault is 422 and the
+        # enclosing transaction has already rolled back any snapshot insert.
+        _log.warning("runs.trigger_run environment_profile_binding_invalid: %s", exc.error_code)
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the pipeline declares work_item_refs_required and
         # the delivery carried none. 422 (not 500): a client-fixable input
@@ -2311,8 +2326,6 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         actor=str(principal.account_id),
     )
     if not was_paused:
-        from farna.core.cost_controller.finalize import finalize_cancelled_run
-
         await finalize_cancelled_run(session, run_id=run_id, org_id=principal.organisation_id)
 
 
@@ -2460,9 +2473,7 @@ async def _load_snapshot_for_run(session: AsyncSession, run: Run | None) -> Pipe
     """Load the pipeline snapshot a run references (None when run/snapshot is absent)."""
     if run is None or not run.snapshot_id:
         return None
-    from farna.db.models.pipeline_snapshot import PipelineSnapshot as SnapModel
-
-    snap_result = await session.execute(select(SnapModel).where(SnapModel.id == run.snapshot_id))
+    snap_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))
     return snap_result.scalar_one_or_none()
 
 
@@ -2855,7 +2866,6 @@ async def get_run_workspace_events(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            from farna.db.models.audit_event import AuditEvent
 
             # Defence-in-depth org scoping (FAR-897 / #92): load the run through
             # the org-scoped CRUD helper first so a foreign-org run id 404s
@@ -2956,8 +2966,6 @@ async def _do_get_run_logs(
     its ``witnessed_via`` channel stamp). Runs inside the caller's transaction
     (RLS already set); a foreign-org run id raises 404 before any source read.
     """
-    from farna.db.models.audit_event import AuditEvent
-
     run = await _load_run_in_scope(session, principal, run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
@@ -3284,7 +3292,7 @@ async def list_run_attempts(
             ended_at=attempt.ended_at,
             terminal_reason=attempt.terminal_reason,
             model_used=attempt.model_used,
-            error_code=attempt.error_code,
+            error_code=canonicalize_error_code_for_write(attempt.error_code) if attempt.error_code else None,
         )
         for attempt in ordered[:_MAX_ATTEMPTS_PER_RUN]
     ]

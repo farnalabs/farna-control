@@ -20,6 +20,9 @@ Checks included:
  10. Helm chart artefact validation (files always required; ``helm lint`` only when
      a local ``helm`` binary is available, otherwise deferred to CI).
  11. Branch merge-conflict check against main.
+ 12. Signing canary precondition: the latest ``signing-canary.yml`` run on main
+     must be successful before a real signed release; ``dry-run`` is exempt
+     (contract-only rehearsal, publishes nothing).
 
 Windows native packaging is Beta scope: every Windows-only check is skipped with an
 explicit result unless ``include_windows`` is enabled (``--include-windows`` /
@@ -1346,10 +1349,123 @@ class ReleasePreflightChecker:
         return conflicts
 
     # -------------------------------------------------------------------------
+    # 12. Signing canary green on main (FAR-3125)
+    # -------------------------------------------------------------------------
+    def check_signing_canary(self) -> PreflightCheckResult:
+        """Refuse a real signed release unless the latest canary on main is green.
+
+        The signing canary is the nightly proof that Azure Artifact Signing works
+        from CI. A real signed release (cut/recut/promote) requires the latest
+        ``signing-canary.yml`` run on ``main`` to have completed successfully.
+        Fails closed on every unknown state: a missing token/repo, a failed
+        query, unparseable output, no run, an incomplete run or a non-success
+        conclusion all refuse the release. Dry-run/contract-only rehearsal is
+        exempt because it publishes and signs nothing.
+        """
+        name = "Signing canary green on main"
+        if self.mode == "dry-run":
+            return PreflightCheckResult(
+                name,
+                True,
+                "Dry-run mode: signing canary precondition exempt (contract-only rehearsal publishes and signs nothing)",
+            )
+
+        gh_token = self.env.get("GH_TOKEN") or self.env.get("GITHUB_TOKEN")
+        gh_repo = self.env.get("GITHUB_REPOSITORY")
+        if not (gh_token and gh_repo):
+            return PreflightCheckResult(
+                name,
+                False,
+                "Cannot verify the signing canary: GH_TOKEN/GITHUB_TOKEN and GITHUB_REPOSITORY are required to read the latest signing-canary.yml run on main; refusing a real signed release without a green signing self-test",
+            )
+
+        rc, stdout, stderr = self.run_cmd(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                gh_repo,
+                "--workflow",
+                "signing-canary.yml",
+                "--branch",
+                "main",
+                "--limit",
+                "1",
+                "--json",
+                "databaseId,status,conclusion",
+            ],
+            cwd=self.repo_root,
+            env=self.env,
+        )
+        if rc != 0:
+            reason = (stderr or stdout).strip() or f"exit code {rc}"
+            return PreflightCheckResult(
+                name,
+                False,
+                f"Could not query the latest signing-canary.yml run on main: {reason}; refusing a real signed release",
+            )
+
+        latest = self._parse_latest_canary_run(name, stdout)
+        if isinstance(latest, PreflightCheckResult):
+            return latest
+        return self._evaluate_canary_run(name, latest)
+
+    @staticmethod
+    def _parse_latest_canary_run(name: str, stdout: str) -> PreflightCheckResult | dict[str, object]:
+        try:
+            runs = json.loads(stdout) if stdout.strip() else []
+        except json.JSONDecodeError:
+            return PreflightCheckResult(
+                name,
+                False,
+                "Could not parse the latest signing-canary.yml run on main; refusing a real signed release",
+            )
+        if not isinstance(runs, list) or not runs:
+            return PreflightCheckResult(
+                name,
+                False,
+                "No signing-canary.yml run was found on main; refusing a real signed release without a green signing self-test",
+            )
+
+        latest = runs[0]
+        if not isinstance(latest, dict):
+            return PreflightCheckResult(
+                name,
+                False,
+                "Could not read the latest signing-canary.yml run on main; refusing a real signed release",
+            )
+        return latest
+
+    @staticmethod
+    def _evaluate_canary_run(name: str, latest: dict[str, object]) -> PreflightCheckResult:
+        run_id = str(latest.get("databaseId", "") or "")
+        status = str(latest.get("status") or "").lower()
+        conclusion = latest.get("conclusion")
+        label = f"run {run_id}" if run_id else "latest run"
+        if status == "completed" and conclusion == "success":
+            return PreflightCheckResult(
+                name,
+                True,
+                f"Latest signing-canary.yml run on main succeeded ({label})",
+            )
+        if status != "completed":
+            return PreflightCheckResult(
+                name,
+                False,
+                f"Latest signing-canary.yml run on main is not completed ({label}, status: {status or 'unknown'}, conclusion: {conclusion}); refusing a real signed release",
+            )
+        return PreflightCheckResult(
+            name,
+            False,
+            f"Latest signing-canary.yml run on main is not successful ({label}, conclusion: {conclusion}); refusing a real signed release",
+        )
+
+    # -------------------------------------------------------------------------
     # Orchestration & Summary
     # -------------------------------------------------------------------------
     def run_all_checks(self) -> list[PreflightCheckResult]:
-        """Execute all 11 preflight checks and report every result."""
+        """Execute all 12 preflight checks and report every result."""
         checks: list[Callable[[], PreflightCheckResult]] = [
             self.check_schema_freshness,
             self.check_macos_installer_inputs,
@@ -1362,6 +1478,7 @@ class ReleasePreflightChecker:
             self.check_azure_signing_secrets,
             self.check_helm_chart,
             self.check_merge_conflicts,
+            self.check_signing_canary,
         ]
 
         results: list[PreflightCheckResult] = []

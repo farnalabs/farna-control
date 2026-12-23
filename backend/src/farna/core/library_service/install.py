@@ -150,6 +150,7 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "composite_parameter_values",
         "composite_input_mapping",
         "composite_output_mapping",
+        "environment_profile_id",
         "parameter_set_id",
         "parameter_overrides",
         "template_id",

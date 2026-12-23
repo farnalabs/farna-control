@@ -36,6 +36,7 @@ WORKSPACE_DIR_PREFIX = "modulo-workspace-"
 
 # Re-export for callers that import from this module.
 __all__ = [
+    "WORKSPACE_DIR_PREFIX",
     "ArtifactTooLargeError",
     "BackendUnreachableError",
     "ExecProcess",
@@ -53,7 +54,6 @@ __all__ = [
     "UnknownProviderTypeError",
     "UnknownRefError",
     "WorkspaceFileInfo",
-    "WORKSPACE_DIR_PREFIX",
     "WorkspaceGoneError",
     "WorkspaceListEntry",
     "WorkspaceMetrics",
@@ -833,7 +833,7 @@ class RuntimeProvider(ABC):
 
         - **Identity-scoped, fail-closed**: a workspace whose identity
           marker does not EXACTLY match *identity* is never returned — two
-          Modulo deployments sharing one substrate (one E2B account, one
+          Farna Control deployments sharing one substrate (one E2B account, one
           Docker engine, one namespace) must never see, and therefore never
           destroy, each other's workspaces. A caller-supplied empty or
           whitespace identity returns no entries at all rather than
@@ -1020,12 +1020,21 @@ def _register_kubernetes_provider(hub: RuntimeProviderHub, configured: tuple[str
         _log.warning("Kubernetes dependency (kubernetes-asyncio) not installed; skipping Kubernetes provider")
 
 
-def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
+def build_hub(max_local_concurrency: int | None = None) -> RuntimeProviderHub:
     """Build a fresh RuntimeProviderHub from the process environment.
 
     A new factory instance is returned on every call — the hub holds no
     process-global state and provider-owned clients are released explicitly
     via :meth:`RuntimeProviderHub.aclose` (per-provision disposal, ADR 029).
+
+    ``max_local_concurrency`` defaults (``None``) to the configured limit
+    resolved by
+    :func:`farna.core.runtime_provider.local.resolve_max_local_concurrency`
+    (runtime override > ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY`` > Settings,
+    default 2). Every production builder leaves it unset so they all pass the
+    SAME limit to :class:`LocalRuntimeProvider` and thereby share one
+    local-sandbox semaphore per event loop (a provider built with a different
+    limit gets its own independent bound).
 
     Registration matrix (env-gated, operator opt-in = consent):
 
@@ -1057,6 +1066,10 @@ def build_hub(max_local_concurrency: int = 2) -> RuntimeProviderHub:
       warning is logged and the provider stays unregistered — boot never
       crashes.
     """
+    if max_local_concurrency is None:
+        from farna.core.runtime_provider.local import resolve_max_local_concurrency
+
+        max_local_concurrency = resolve_max_local_concurrency()
     if max_local_concurrency < 1:
         _log.warning(
             "max_local_concurrency=%d is invalid, falling back to 2",

@@ -66,6 +66,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
+        "login_lockouts",
     }
 )
 
@@ -87,6 +88,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "login_lockouts",
         "observation_captures",
         "organisation_cost_state",
         "organisations",
@@ -143,6 +145,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
+        "login_lockouts",
         "mcp_servers",
         "mcp_setup_tokens",
         "metrics_staging",
