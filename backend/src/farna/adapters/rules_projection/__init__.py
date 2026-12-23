@@ -205,6 +205,7 @@ def _is_strict_plural_sensitive_key(normalized_key: str) -> bool:
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
 _SAFE_GUIDANCE_TARGET_PREFIX: Final[str] = ".farna-guidance/"
 _AGENTS_TARGET_PATH: Final[str] = "AGENTS.md"
+_COMPILED_ARTEFACT_CONTEXT: Final[str] = "compiled rule artefact"
 
 _CAPABILITY_METHODS: Final[tuple[tuple[str, str], ...]] = (
     (CAPABILITY_RULES_COMPILE, "compile_rules"),
@@ -690,6 +691,25 @@ def _coerce_artefact(value: CompiledRuleArtefact | Mapping[str, Any]) -> Compile
     raise RulesProjectionInputError("rules projection requires a compiled rule artefact")
 
 
+def _drift_compiled_artefact(
+    compiled: CompiledRuleArtefact | Mapping[str, Any] | None,
+) -> CompiledRuleArtefact | None:
+    if compiled is None:
+        return None
+    resolved = _coerce_artefact(compiled)
+    credential_paths = _credential_paths_from_artefact(resolved)
+    if credential_paths:
+        raise RulesProjectionCredentialError(paths=credential_paths)
+    return resolved
+
+
+def _require_supported_drift_stack(artefact: CompiledRuleArtefact | None, resolved_stack: str) -> None:
+    if artefact is not None and artefact.stack_tuple != resolved_stack:
+        raise RulesProjectionUnsupportedStackError(
+            f"compiled rule artefact targets stack tuple {_masked_text(artefact.stack_tuple)!r}; this drift check supports {_masked_text(resolved_stack)!r}",
+        )
+
+
 def _artefact_integrity_problem(artefact: CompiledRuleArtefact) -> str | None:
     expected = compiled_artefact_digest(artefact)
     if artefact.digest != expected:
@@ -898,9 +918,9 @@ def compiled_artefact_from_dict(payload: Mapping[str, Any]) -> CompiledRuleArtef
         context = f"compiled rule artefact source digest #{index + 1}"
         source_digests.append((_require_str(entry, "path", context=context), _require_str(entry, "digest", context=context)))
     artefact = CompiledRuleArtefact(
-        stack_tuple=_require_str(payload, "stack_tuple", context="compiled rule artefact"),
-        source_digest=_require_str(payload, "source_digest", context="compiled rule artefact"),
-        digest=_require_str(payload, "digest", context="compiled rule artefact"),
+        stack_tuple=_require_str(payload, "stack_tuple", context=_COMPILED_ARTEFACT_CONTEXT),
+        source_digest=_require_str(payload, "source_digest", context=_COMPILED_ARTEFACT_CONTEXT),
+        digest=_require_str(payload, "digest", context=_COMPILED_ARTEFACT_CONTEXT),
         source_digests=tuple(source_digests),
         documents=tuple(_document_from_dict(raw, index) for index, raw in enumerate(raw_documents)),
     )
@@ -1103,16 +1123,9 @@ class RulesProjectionAdapter:
         pinned_digest: str | None = None,
     ) -> DriftReport:
         """Report the named drift state between repository source and compiled artefact."""
-        resolved_compiled: CompiledRuleArtefact | None = _coerce_artefact(compiled) if compiled is not None else None
-        if resolved_compiled is not None:
-            credential_paths = _credential_paths_from_artefact(resolved_compiled)
-            if credential_paths:
-                raise RulesProjectionCredentialError(paths=credential_paths)
+        resolved_compiled = _drift_compiled_artefact(compiled)
         resolved_stack = self._resolve_stack_tuple(None)
-        if resolved_compiled is not None and resolved_compiled.stack_tuple != resolved_stack:
-            raise RulesProjectionUnsupportedStackError(
-                f"compiled rule artefact targets stack tuple {_masked_text(resolved_compiled.stack_tuple)!r}; this drift check supports {_masked_text(resolved_stack)!r}",
-            )
+        _require_supported_drift_stack(resolved_compiled, resolved_stack)
         if source is None:
             return DriftReport(
                 state=DriftState.SOURCE_MISSING,
