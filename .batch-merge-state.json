@@ -7,19 +7,103 @@
   "checkpointed_at": "2026-12-22T23:46:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1797983189-5130951e::4583": {
+  "continuation_run_id": "749f4174-14a9-4354-a132-c18c30f703b6",
+  "created_at": "2026-12-22T23:46:29Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "3301092805ea2ed556cb133c0176c01550e6f2c1",
+      "number": 4646,
+      "reason": "not approved",
+      "title": "feat(FAR-2675): Helm pre-upgrade snapshot on a separate volume, with disk guard and Kubernetes recovery"
+    },
+    {
+      "head_sha": "f93d93b22556a4f6581fbacdf2888cd038ee49c5",
+      "number": 4643,
+      "reason": "batch size limit reached",
+      "title": "fix(FAR-3125): gate release on a green signing canary and verify the embedded signer"
+    },
+    {
+      "head_sha": "5ebb42ee2c73402f3d0a6f6bf0da7fa4cb61bacf",
+      "number": 4645,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3553): add the python-scim conformance gate to CI"
+    },
+    {
       "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1797983189-5130951e",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797986941066,\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"part\":{\"id\":\"prt_2a05f766a0012DyKbDEjqxSPwy\",\"messageID\":\"msg_2a05f6cdc001A2FoE0AgBv66WQ\",\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py`: merged the PR's broad `collect_environment_profile_references` scan (pipeline graphs, composite templates, snapshots) with HEAD's seeded-runner exemptions (`runner_docker` and the seeded `Kubernetes Runner` profile).\\n\\nQuick gates on the changed file: `git diff --check` clean, no conflict markers, `python3 -m py_compile` OK, `uvx ruff@0.15.18 check` and `format --check` passed. No git state changed.\",\"time\":{\"start\":1797986940522,\"end\":1797986941019}}}\n{\"type\":\"step_finish\",\"timestamp\":1797986941066,\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"part\":{\"id\":\"prt_2a05f785f001uQodZNODg2fUCF\",\"reason\":\"stop\",\"messageID\":\"msg_2a05f6cdc001A2FoE0AgBv66WQ\",\"sessionID\":\"ses_d5fa1495effeY85IUNmb7MVYqe\",\"type\":\"step-finish\",\"tokens\":{\"total\":36679,\"input\":381,\"output\":117,\"reasoning\":85,\"cache\":{\"write\":0,\"read\":36096}},\"cost\":0.000286638}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T00:49:02Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4583,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "ner-replicas, native-runner-matrix).\\n- `runtime_provider/__init__.py`: kept HEAD registration helpers and adopted nullable `build_hub(max_local_concurrency: int | None = None)` with resolver default.\\n- `runtime_provider/local.py`: use `resolve_max_local_concurrency()` in `create_local_provider_from_env` and apply worker split via `effective_local_concurrency` inside the resolver.\\n- `test_workflow_structure.py`: kept HEAD (legacy merge-queue tests intentionally removed; PR only changed a deleted test line).\\n- `docs/configuration-reference.md`: merged both concurrency documentation intents.\\n\\nQuick gates passed: `git diff --check`, `py_compile`, JSON parse, ruff check/format on changed Python files. No conflict markers remain; no git state changed.\",\"time\":{\"start\":1797985445991,\"end\":1797985447335}}}\n{\"type\":\"step_finish\",\"timestamp\":1797985447445,\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"part\":{\"id\":\"prt_2a048adab001Lsg1Ld7DxrkOKL\",\"reason\":\"stop\",\"messageID\":\"msg_2a0489f2c001VuzZV43WK5344i\",\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"type\":\"step-finish\",\"tokens\":{\"total\":89797,\"input\":233,\"output\":213,\"reasoning\":7,\"cache\":{\"write\":0,\"read\":89344}},\"cost\":0.000434982}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
+      "number": 4532,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "d\":23708}},\"cost\":0.000492924}}\n{\"type\":\"step_start\",\"timestamp\":1797986293885,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a0559873001EQQrSQAzzeZ20f\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797986294404,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a05599d5001y9scQz3xLluPdi\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"text\",\"text\":\"The only conflicted path, `.github/pipeline-heartbeat.json`, is listed as forbidden and must never be edited. Per the instructions, I left the conflict markers untouched and made no changes. The orchestrator should abort this PR merge.\",\"time\":{\"start\":1797986294229,\"end\":1797986294361}}}\n{\"type\":\"step_finish\",\"timestamp\":1797986294404,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a0559a5e001hEtAmvOyzVHe4f\",\"reason\":\"stop\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"step-finish\",\"tokens\":{\"total\":25667,\"input\":596,\"output\":50,\"reasoning\":58,\"cache\":{\"write\":0,\"read\":24963}},\"cost\":0.000229089}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/pipeline-heartbeat.json"
+      ],
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "\",\"messageID\":\"msg_2a0643156001BtbKm3jenwFEut\",\"sessionID\":\"ses_d5f9c594affeDklJ178OErZkRa\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797987253489,\"sessionID\":\"ses_d5f9c594affeDklJ178OErZkRa\",\"part\":{\"id\":\"prt_2a0643abc001ilSTLYu2s1hy69\",\"messageID\":\"msg_2a0643156001BtbKm3jenwFEut\",\"sessionID\":\"ses_d5f9c594affeDklJ178OErZkRa\",\"type\":\"text\",\"text\":\"Resolved `backend/src/farna/core/housekeeping.py`: combined the PR's broad `collect_environment_profile_references` scan (pipeline graphs, composite templates, snapshots) with HEAD's seeded-runner exemptions (`runner_docker` and seeded `Kubernetes Runner`).\\n\\nQuick gates on the changed file: no conflict markers, `git diff --check` clean, `py_compile` OK, Ruff lint/format passed. No git state changed.\",\"time\":{\"start\":1797987252924,\"end\":1797987253451}}}\n{\"type\":\"step_finish\",\"timestamp\":1797987253489,\"sessionID\":\"ses_d5f9c594affeDklJ178OErZkRa\",\"part\":{\"id\":\"prt_2a0643cce001hOIu14iF2Rw6of\",\"reason\":\"stop\",\"messageID\":\"msg_2a0643156001BtbKm3jenwFEut\",\"sessionID\":\"ses_d5f9c594affeDklJ178OErZkRa\",\"type\":\"step-finish\",\"tokens\":{\"total\":35024,\"input\":331,\"output\":97,\"reasoning\":36,\"cache\":{\"write\":0,\"read\":34560}},\"cost\":0.00023313}}\n",
+      "conflict_failure_reason": "conflict_failed_quick_gate",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
+      "number": 4583,
       "quick_gate": {
         "changed_paths": [
           "backend/pyproject.toml",
@@ -114,97 +198,8 @@
           }
         ]
       },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
-  "continuation_run_id": "749f4174-14a9-4354-a132-c18c30f703b6",
-  "created_at": "2026-12-22T23:46:29Z",
-  "dispatched_at": null,
-  "excluded": [
-    {
-      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
-      "number": 4584,
-      "reason": "base is not main",
-      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
-    },
-    {
-      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
-      "number": 4604,
-      "reason": "base is not main",
-      "title": "feat(FAR-3515): per-node and composite runner selector"
-    },
-    {
-      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
-      "number": 4605,
-      "reason": "base is not main",
-      "title": "feat(FAR-3516): backfill existing agents as published v1"
-    },
-    {
-      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
-      "number": 4606,
-      "reason": "base is not main",
-      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
-    },
-    {
-      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
-      "number": 4623,
-      "reason": "base is not main",
-      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
-    },
-    {
-      "head_sha": "18a368ef6f946eca9405bff4ce5ccd8ef6d22d73",
-      "number": 4624,
-      "reason": "base is not main",
-      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
-    },
-    {
-      "head_sha": "3301092805ea2ed556cb133c0176c01550e6f2c1",
-      "number": 4646,
-      "reason": "not approved",
-      "title": "feat(FAR-2675): Helm pre-upgrade snapshot on a separate volume, with disk guard and Kubernetes recovery"
-    },
-    {
-      "head_sha": "f93d93b22556a4f6581fbacdf2888cd038ee49c5",
-      "number": 4643,
-      "reason": "batch size limit reached",
-      "title": "fix(FAR-3125): gate release on a green signing canary and verify the embedded signer"
-    },
-    {
-      "head_sha": "5ebb42ee2c73402f3d0a6f6bf0da7fa4cb61bacf",
-      "number": 4645,
-      "reason": "batch size limit reached",
-      "title": "test(FAR-3553): add the python-scim conformance gate to CI"
-    },
-    {
-      "agent_returncode": 0,
-      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-      "agent_stdout": "ner-replicas, native-runner-matrix).\\n- `runtime_provider/__init__.py`: kept HEAD registration helpers and adopted nullable `build_hub(max_local_concurrency: int | None = None)` with resolver default.\\n- `runtime_provider/local.py`: use `resolve_max_local_concurrency()` in `create_local_provider_from_env` and apply worker split via `effective_local_concurrency` inside the resolver.\\n- `test_workflow_structure.py`: kept HEAD (legacy merge-queue tests intentionally removed; PR only changed a deleted test line).\\n- `docs/configuration-reference.md`: merged both concurrency documentation intents.\\n\\nQuick gates passed: `git diff --check`, `py_compile`, JSON parse, ruff check/format on changed Python files. No conflict markers remain; no git state changed.\",\"time\":{\"start\":1797985445991,\"end\":1797985447335}}}\n{\"type\":\"step_finish\",\"timestamp\":1797985447445,\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"part\":{\"id\":\"prt_2a048adab001Lsg1Ld7DxrkOKL\",\"reason\":\"stop\",\"messageID\":\"msg_2a0489f2c001VuzZV43WK5344i\",\"sessionID\":\"ses_d5fb968bbffeZy826nUG7U4qZM\",\"type\":\"step-finish\",\"tokens\":{\"total\":89797,\"input\":233,\"output\":213,\"reasoning\":7,\"cache\":{\"write\":0,\"read\":89344}},\"cost\":0.000434982}}\n",
-      "conflict_failure_reason": "conflict_forbidden_paths",
-      "conflict_retry_attempts": 3,
-      "conflict_retry_limit": 3,
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "head_sha": "b4daee003b0aba3dec4b2fd6746f63e449c5fbcb",
-      "number": 4532,
       "reason": "merge conflict unresolved",
-      "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
-    },
-    {
-      "agent_returncode": 0,
-      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-      "agent_stdout": "d\":23708}},\"cost\":0.000492924}}\n{\"type\":\"step_start\",\"timestamp\":1797986293885,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a0559873001EQQrSQAzzeZ20f\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1797986294404,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a05599d5001y9scQz3xLluPdi\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"text\",\"text\":\"The only conflicted path, `.github/pipeline-heartbeat.json`, is listed as forbidden and must never be edited. Per the instructions, I left the conflict markers untouched and made no changes. The orchestrator should abort this PR merge.\",\"time\":{\"start\":1797986294229,\"end\":1797986294361}}}\n{\"type\":\"step_finish\",\"timestamp\":1797986294404,\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"part\":{\"id\":\"prt_2a0559a5e001hEtAmvOyzVHe4f\",\"reason\":\"stop\",\"messageID\":\"msg_2a0558b04001mU50I0LHJ5OKSB\",\"sessionID\":\"ses_d5faaab43ffefZTk4j6jjRgO7C\",\"type\":\"step-finish\",\"tokens\":{\"total\":25667,\"input\":596,\"output\":50,\"reasoning\":58,\"cache\":{\"write\":0,\"read\":24963}},\"cost\":0.000229089}}\n",
-      "conflict_failure_reason": "conflict_forbidden_paths",
-      "conflict_retry_attempts": 3,
-      "conflict_retry_limit": 3,
-      "forbidden_paths": [
-        ".github/pipeline-heartbeat.json"
-      ],
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "number": 4547,
-      "reason": "merge conflict unresolved",
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
+      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
   "included": [
@@ -244,23 +239,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "dist/far-3512-node-runner-binding",
-      "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "cant-autofix",
-        "changelog: feature",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs"
-      ],
-      "number": 4583,
-      "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
-    },
     {
       "head_ref": "deliver/far-2343-multi-arch-images",
       "head_sha": "6c15863228c62ce53c05373dde9985072ff3c981",
@@ -307,6 +285,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T00:50:21Z",
+  "updated_at": "2026-12-23T00:54:14Z",
   "version": 1
 }
