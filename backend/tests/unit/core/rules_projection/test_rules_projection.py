@@ -64,11 +64,24 @@ _CREDENTIAL_SHAPES = [
 _ENCODED_CREDENTIAL_SHAPES = [
     (r"https:\/\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
     (r"https:\\/\\/user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
+    (r"https%3A%2F%2Fuser:supersecretpassword@example.invalid/repo", "supersecretpassword"),
+    (r"https&#58;&#47;&#47;user:supersecretpassword@example.invalid/repo", "supersecretpassword"),
     (r"ghp\_" + "A" * 36, "ghp_" + "A" * 36),
     (r"ghp\\_" + "A" * 36, "ghp_" + "A" * 36),
     (r"sk\_live\_" + "a1B2c3D4e5F6g7H8i9J0", "sk_live_" + "a1B2c3D4e5F6g7H8i9J0"),
     (r"\\u0067hp_" + "A" * 36, "ghp_" + "A" * 36),
     (r"\\\\u0067hp_" + "A" * 36, "ghp_" + "A" * 36),
+]
+_ENCODED_CREDENTIAL_IDS = [
+    "escaped-slashes",
+    "double-escaped-slashes",
+    "percent-encoded",
+    "html-entities",
+    "markdown-underscore",
+    "double-escaped-underscore",
+    "escaped-live-key",
+    "unicode-escape",
+    "double-unicode-escape",
 ]
 
 _ENFORCEMENT_IMAGE_REF = "ghcr.io/farnalabs/farna-control-runner@sha256:" + "a" * 64
@@ -381,7 +394,7 @@ def test_credential_seeded_rule_source_is_refused_and_never_projected(credential
 @pytest.mark.parametrize(
     ("encoded", "secret"),
     _ENCODED_CREDENTIAL_SHAPES,
-    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+    ids=_ENCODED_CREDENTIAL_IDS,
 )
 def test_encoded_credential_forms_are_refused_and_never_projected(encoded: str, secret: str) -> None:
     adapter = _adapter()
@@ -401,7 +414,7 @@ def test_encoded_credential_forms_are_refused_and_never_projected(encoded: str, 
 @pytest.mark.parametrize(
     ("encoded", "secret"),
     _ENCODED_CREDENTIAL_SHAPES,
-    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+    ids=_ENCODED_CREDENTIAL_IDS,
 )
 def test_encoded_credential_in_rule_source_path_is_masked_in_error(encoded: str, secret: str) -> None:
     adapter = _adapter()
@@ -419,7 +432,7 @@ def test_encoded_credential_in_rule_source_path_is_masked_in_error(encoded: str,
 @pytest.mark.parametrize(
     ("encoded", "secret"),
     _ENCODED_CREDENTIAL_SHAPES,
-    ids=["escaped-slashes", "double-escaped-slashes", "markdown-underscore", "double-escaped-underscore", "escaped-live-key", "unicode-escape", "double-unicode-escape"],
+    ids=_ENCODED_CREDENTIAL_IDS,
 )
 def test_encoded_credential_stack_tuple_probe_is_masked(encoded: str, secret: str) -> None:
     probe = build_rules_projection_adapter(stack_tuple=encoded).probe()
@@ -524,23 +537,41 @@ def test_plural_frontmatter_keys_are_not_treated_as_credentials() -> None:
         ("passwords: mysecretword", "mysecretword"),
         ("passwords: mysecretword # keep out of source", "mysecretword"),
         ('passwords: "mysecretword"', "mysecretword"),
+        ('passwords: "mysecretword".', "mysecretword"),
+        ("passwords: 'mysecretword',", "mysecretword"),
         ("tokens: abcdEFGH", "abcdEFGH"),
         ("api_keys: mysecretword", "mysecretword"),
         ("secrets: hunter", "hunter"),
         ("passwords:\n  mysecret", "mysecret"),
         ("api_keys:\n  abcdEFGH", "abcdEFGH"),
         ("secrets:\n  hunter", "hunter"),
+        ("passwords:\n  # rotated on 2026-12-01\n  mysecretword", "mysecretword"),
+        ("passwords:  # rotated on 2026-12-01\n  mysecretword", "mysecretword"),
+        ("passwords:\n  # items\n  - mysecretword", "mysecretword"),
+        ("passwords: [correcthorsebatterystaple]", "correcthorsebatterystaple"),
+        ("tokens: [123456789]", "123456789"),
+        ("passwords&#58; mysecretword", "mysecretword"),
+        ("passwords%3A mysecretword", "mysecretword"),
     ],
     ids=[
         "passwords-inline",
         "passwords-inline-comment",
         "passwords-quoted",
+        "passwords-quoted-period",
+        "passwords-single-quoted-comma",
         "tokens-inline",
         "api-keys-inline",
         "secrets-inline",
         "passwords-block",
         "api-keys-block",
         "secrets-block",
+        "passwords-comment-block",
+        "passwords-inline-comment-block",
+        "passwords-comment-list",
+        "passwords-flow-long",
+        "tokens-flow-digits",
+        "passwords-html-entity",
+        "passwords-percent-encoded",
     ],
 )
 def test_plural_sensitive_assignments_with_plain_letter_secrets_are_refused(assignment: str, secret: str) -> None:
@@ -560,12 +591,12 @@ def test_plural_sensitive_assignments_with_plain_letter_secrets_are_refused(assi
 def test_benign_plural_sensitive_assignments_remain_projectable() -> None:
     adapter = _adapter()
     benign_source = _rule_source_with_body(
-        'keys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\n',
+        'keys: [one, two]\ncredentials: none\ntokens: [alpha, beta]\npasswords: "two words"\nsecrets: null\ncredentials: false\nkeywords: security\n',
         rule_id="plural-benign",
     )
     assert ".farna-rules/plural-benign.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(benign_source)).files]
     prose_source = _rule_source_with_body(
-        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\npasswords: <placeholder>\ntokens: $GITHUB_TOKEN\n",
+        "Credentials: decrypted values never enter state. Permission keys: name a key carefully.\npasswords: <placeholder>\ntokens: $GITHUB_TOKEN\ntokens: \\$GITHUB_TOKEN\npasswords: \\<placeholder\\>\n",
         rule_id="plural-prose",
     )
     assert ".farna-rules/plural-prose.md" in [file.path for file in adapter.project_rules(adapter.compile_rules(prose_source)).files]
