@@ -7,23 +7,6 @@
   "checkpointed_at": "2026-12-23T04:30:37Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798000224-6fc4d4a1::4547": {
-      "agent_returncode": 1,
-      "attempts": 2,
-      "batch_id": "1798000224-6fc4d4a1",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 05:20:00 GMT\",\"fly-request-id\":\"01MAGNF3RSE5MBVHGHAMVK3GT8-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"12c48970-cb84-4ade-a33a-dee68628af3b\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/19cf6ab7-93ab-49ae-9d4b-c22994b5ee0b/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T05:20:00Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4547,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "13088a82-056f-4618-87e7-2b0b7afc44d8",
   "created_at": "2026-12-23T04:30:24Z",
   "dispatched_at": null,
@@ -147,6 +130,18 @@
       "number": 4532,
       "reason": "merge conflict unresolved",
       "title": "test(FAR-3494): prove a native install runs multiple runners under one cap"
+    },
+    {
+      "agent_returncode": 1,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests\",\"content-type\":\"application/json\",\"date\":\"Wed, 23 Dec 2026 05:38:25 GMT\",\"fly-request-id\":\"01MAGPGV1EN9FE2RZGSZGAGASJ-sjc\",\"permissions-policy\":\"camera=(), microphone=(), geolocation=()\",\"referrer-policy\":\"strict-origin-when-cross-origin\",\"server\":\"Fly/4477299af (2026-12-18)\",\"strict-transport-security\":\"max-age=31536000; includeSubDomains\",\"transfer-encoding\":\"chunked\",\"vary\":\"Origin\",\"via\":\"1.1 fly.io, 1.1 fly.io\",\"x-content-type-options\":\"nosniff\",\"x-frame-options\":\"DENY\",\"x-request-id\":\"436de120-5cf1-4ea6-b4ef-5a0807045eb2\"},\"responseBody\":\"{\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"Your OpenCode Go limit is used up. Use balance is on, but the workspace balance is empty. An owner or admin can add balance at https://opencode.ai/console/wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X/billing?credits=1, or wait until the limit resets.\\\"},\\\"metadata\\\":{\\\"workspace\\\":\\\"wrk_01KVQ1ABY4SH8CPJC1V7Z2AM2X\\\",\\\"source\\\":\\\"go_balance\\\"}}\",\"metadata\":{\"url\":\"https://control.farna.dev/api/v1/egress/broker/13088a82-056f-4618-87e7-2b0b7afc44d8/proxy/FARNA_CONTROL_OPENCODE_API_KEY/v1/chat/completions\"}}}}\n",
+      "conflict_failure_reason": "conflict_agent_exit",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
+      "number": 4547,
+      "reason": "merge conflict unresolved",
+      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
     }
   ],
   "included": [
@@ -172,21 +167,6 @@
     "max_batch_size": 8
   },
   "pending_prs": [
-    {
-      "head_ref": "real-roll-3339",
-      "head_sha": "64900d4ef3227daf61d7333a4d78a3d49fcc9387",
-      "labels": [
-        "agent-generated",
-        "cant-autofix",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4547,
-      "title": "test(FAR-3339): real-image two-replica roll rehearsal"
-    },
     {
       "head_ref": "dist/far-3512-node-runner-binding",
       "head_sha": "58b756617770c466fb2b6ba6610a4b66eb0080b6",
@@ -250,6 +230,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T05:35:21Z",
+  "updated_at": "2026-12-23T05:38:26Z",
   "version": 1
 }
