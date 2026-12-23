@@ -1,9 +1,28 @@
 {
   "attempt": 1,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "cc62916ac039d308f9c0788a9133fe5742108191",
+  "batch_head_sha": "c3ac822ed0d68e0572facbfcacdae8e0bcd4c17e",
   "batch_id": "1798007459-c7b09bfc",
   "branch": "batch/1798007459-c7b09bfc",
+  "branch_head_reconciliation": {
+    "actual": "c3ac822ed0d68e0572facbfcacdae8e0bcd4c17e",
+    "actual_head": "c3ac822ed0d68e0572facbfcacdae8e0bcd4c17e",
+    "count": 1,
+    "expected": "cc62916ac039d308f9c0788a9133fe5742108191",
+    "expected_head": "cc62916ac039d308f9c0788a9133fe5742108191",
+    "history": [
+      {
+        "actual": "c3ac822ed0d68e0572facbfcacdae8e0bcd4c17e",
+        "actual_head": "c3ac822ed0d68e0572facbfcacdae8e0bcd4c17e",
+        "expected": "cc62916ac039d308f9c0788a9133fe5742108191",
+        "expected_head": "cc62916ac039d308f9c0788a9133fe5742108191",
+        "reconciled": true,
+        "reconciled_at": "2026-12-23T08:55:39Z"
+      }
+    ],
+    "reconciled": true,
+    "reconciled_at": "2026-12-23T08:55:39Z"
+  },
   "checkpointed_at": "2026-12-23T06:31:43Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
@@ -347,7 +366,7 @@
   "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51282775093,
-  "updated_at": "2026-12-23T08:24:23Z",
+  "updated_at": "2026-12-23T08:55:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4661,
   "version": 1
