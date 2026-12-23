@@ -163,12 +163,12 @@ kubectl -n "$PG_NS" run postgres --image="$PG_IMAGE" --image-pull-policy=IfNotPr
 kubectl -n "$PG_NS" expose pod postgres --port=5432 --name=postgres >/dev/null
 kubectl -n "$PG_NS" wait --for=condition=Ready pod/postgres --timeout=120s
 for _ in $(seq 1 60); do
-  if kubectl -n "$PG_NS" exec postgres -- pg_isready -U farna_admin -d farna_control >/dev/null 2>&1; then
+  if kubectl -n "$PG_NS" exec postgres -- pg_isready -h 127.0.0.1 -p 5432 -U farna_admin -d farna_control >/dev/null 2>&1; then
     break
   fi
   sleep 1
 done
-kubectl -n "$PG_NS" exec postgres -- pg_isready -U farna_admin -d farna_control >/dev/null \
+kubectl -n "$PG_NS" exec postgres -- pg_isready -h 127.0.0.1 -p 5432 -U farna_admin -d farna_control >/dev/null \
   || fail "Postgres did not become ready"
 
 # ----------------------------------------------------------------------------
