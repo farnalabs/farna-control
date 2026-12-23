@@ -393,6 +393,7 @@ async def test_validate_graph_save_runs_after_the_write() -> None:
     save.assert_awaited_once()
     validate.assert_awaited_once()
     assert validate.await_args_list[0].args or validate.await_args_list[0].kwargs
+    assert validate.await_args_list[0].kwargs["pipeline_owner_team_id"] == _PIPELINE_TEAM
 
 
 async def test_validate_graph_save_receives_the_converted_nodes_connector_binding() -> None:

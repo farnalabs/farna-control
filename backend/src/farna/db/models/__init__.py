@@ -61,6 +61,7 @@ from farna.db.models.licence_gate import (
 )
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
+from farna.db.models.login_lockout import LoginLockout
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.mcp_setup_token import McpSetupToken
 from farna.db.models.metrics_staging import MetricsStaging
@@ -182,6 +183,7 @@ __all__ = [
     "LicenceGateWaiver",
     "LifecycleMap",
     "LifecycleMapStage",
+    "LoginLockout",
     "McpServer",
     "McpSetupToken",
     "MetricsStaging",

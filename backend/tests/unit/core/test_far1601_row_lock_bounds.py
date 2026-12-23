@@ -255,7 +255,7 @@ class TestWritersBoundTheirRowLockWait:
         monkeypatch.setattr(pe, "get_settings", lambda: _settings_with_bound())
         result = await stale_run_recovery_sweep(_PgEngine(conn))  # type: ignore[arg-type]
         assert "error" not in result
-        _assert_bound_precedes_update(conn, "never_dispatched")
+        _assert_bound_precedes_update(conn, "harness.dispatch_failed")
 
 
 # ---------------------------------------------------------------------------
@@ -454,7 +454,7 @@ class TestLockTimeoutHandling:
         returned as ``error: sweep_failed`` (the health-alert sweeps key on
         sweep FAILURES), and the next tick re-runs the same UPDATE set."""
         org_id = uuid.uuid4()
-        conn = _PgRecordingConn(org_rows=[(org_id,)], raise_on_contains="never_dispatched")
+        conn = _PgRecordingConn(org_rows=[(org_id,)], raise_on_contains="harness.dispatch_failed")
         monkeypatch.setattr(pe, "get_settings", lambda: _settings_with_bound())
         with caplog.at_level("ERROR", logger=_LOGGER):
             result = await stale_run_recovery_sweep(_PgEngine(conn))  # type: ignore[arg-type]

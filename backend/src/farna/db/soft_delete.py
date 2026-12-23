@@ -38,7 +38,7 @@ backend.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from sqlalchemy import event
 from sqlalchemy.orm import ORMExecuteState, with_loader_criteria
@@ -53,8 +53,10 @@ _log = logging.getLogger(__name__)
 
 _REGISTERED = False
 
+_SelectT = TypeVar("_SelectT", bound="Select[Any]")
 
-def include_soft_deleted[T: Select[Any]](stmt: T) -> T:
+
+def include_soft_deleted(stmt: _SelectT) -> _SelectT:  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     """Opt-out helper: mark *stmt* so the global soft-delete filter is skipped.
 
     Usage::
