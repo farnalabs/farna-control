@@ -430,6 +430,17 @@ def test_stop_stack_fails_when_status_json_is_unparseable(tmp_path: Path) -> Non
     assert "could not be parsed" in (tmp_path / "err").read_text(encoding="utf-8")
 
 
+def test_stop_stack_fails_when_status_is_unavailable(tmp_path: Path) -> None:
+    _fake_cli(tmp_path, status_line="exit 1", stop_exit=0)
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "cannot verify recorded stack processes" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
 def test_stop_stack_terminates_a_recorded_process_when_stop_fails(tmp_path: Path) -> None:
     sleep_bin = shutil.which("sleep")
     assert sleep_bin is not None, "sleep is required for this test"

@@ -389,13 +389,15 @@ ns_stop_stack() {
     printf '[%s] ERROR: ps is required to verify stack process identity before signalling\n' "${NS_LOG_TAG}" >&2
     return 1
   fi
-  local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list=""
+  local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list="" verification_rc=0
+  local status_rc=0
   local idx=0 expected="" now=""
   local pids=()
   local pid_cmds=()
-  status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null || true)"
+  status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null)" || status_rc=$?
   if [[ -z "${status_json}" ]]; then
-    printf '[%s] WARNING: status --json produced no output before stop; the PID wait is skipped (the bounded stop below is still attempted)\n' "${NS_LOG_TAG}" >&2
+    printf '[%s] ERROR: status --json produced no output or failed before stop (exit %s); cannot verify recorded stack processes (the bounded stop below is still attempted)\n' "${NS_LOG_TAG}" "${status_rc}" >&2
+    verification_rc=1
   else
     pid_list="$(printf '%s' "${status_json}" | python3 -c '
 import json
@@ -508,6 +510,9 @@ print("\n".join(pids))
   fi
   if [[ "${parse_rc}" -ne 0 ]]; then
     return "${parse_rc}"
+  fi
+  if [[ "${verification_rc}" -ne 0 ]]; then
+    return 1
   fi
   if [[ "${remaining}" -ne 0 ]]; then
     return 1
