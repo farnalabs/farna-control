@@ -1754,7 +1754,7 @@ class GitHubConnector(ConnectorBase):
         if not isinstance(branch, str) or not branch.strip():
             raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
         from_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
-        return await self.create_branch(owner_repo, branch, from_ref=from_ref)
+        return cast("dict[str, Any]", await self.create_branch(owner_repo, branch, from_ref=from_ref))
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         owner_repo = self._require_write_filter(payload.data, "repo", "file")
