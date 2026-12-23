@@ -1413,7 +1413,7 @@ def test_run_all_checks_aggregates_multiple_failures_in_single_run(tmp_path: Pat
     checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo, env={})
     results = checker.run_all_checks()
 
-    assert len(results) == 11
+    assert len(results) == 12
 
     failed = [r for r in results if not r.passed]
     failed_names = [r.name for r in failed]
@@ -1426,6 +1426,7 @@ def test_run_all_checks_aggregates_multiple_failures_in_single_run(tmp_path: Pat
     assert "macOS installer inputs" in passed_names
     assert "rc_tag output defined and propagated" in passed_names
     assert "Helm chart artefact validation" in passed_names
+    assert "Signing canary green on main" in passed_names
 
 
 def test_run_all_checks_skips_windows_checks_by_default(tmp_path: Path, monkeypatch):
@@ -1438,7 +1439,7 @@ def test_run_all_checks_skips_windows_checks_by_default(tmp_path: Path, monkeypa
     by_name = {result.name: result for result in results}
     azure = by_name["Azure Trusted Signing secrets presence"]
 
-    assert len(results) == 11
+    assert len(results) == 12
     # Windows-only file/payload checks are explicitly skipped, not silently dropped.
     assert "Skipped" in by_name["Inno Setup availability on Windows"].details
     assert "Skipped" in by_name["Windows native artifacts payload present"].details
@@ -1459,6 +1460,10 @@ def test_run_all_checks_passes_for_alpha_when_release_secrets_present(tmp_path: 
     monkeypatch.setattr(mod.shutil, "which", lambda name: None if name in {"helm", "uv"} else f"/usr/bin/{name}")
 
     def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if "run" in cmd and "list" in cmd:
+            if "signing-canary.yml" in cmd:
+                return 0, json.dumps([{"databaseId": 51129871266, "status": "completed", "conclusion": "success"}]), ""
+            return 0, "[]", ""
         # Freeze state and merge-conflict git probes stay clean.
         if "ls-remote" in cmd:
             return 2, "", ""
@@ -1468,7 +1473,8 @@ def test_run_all_checks_passes_for_alpha_when_release_secrets_present(tmp_path: 
             return 0, "treeoid123\n", ""
         return 0, "", ""
 
-    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=dict(_RELEASE_SECRETS_ENV), run_cmd=fake_run)
+    env = dict(_RELEASE_SECRETS_ENV) | {"GH_TOKEN": "token-123", "GITHUB_REPOSITORY": "farnalabs/farna-control"}
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=env, run_cmd=fake_run)
     results = checker.run_all_checks()
 
     failed = [r for r in results if not r.passed]
@@ -1498,6 +1504,162 @@ def test_run_all_checks_fails_when_windows_included_without_prerequisites(tmp_pa
     assert not by_name["Windows native artifacts payload present"].passed
     assert not by_name["Azure Trusted Signing secrets presence"].passed
     assert not all(r.passed for r in results)
+
+
+# -----------------------------------------------------------------------------
+# 12. Signing canary green on main (FAR-3125)
+# -----------------------------------------------------------------------------
+_CANARY_ENV = {
+    "GH_TOKEN": "token-123",
+    "GITHUB_REPOSITORY": "farnalabs/farna-control",
+}
+
+
+def _canary_checker(
+    tmp_path: Path,
+    *,
+    mode: str = "cut",
+    env: dict[str, str] | None = None,
+    run_cmd: object = None,
+) -> ReleasePreflightChecker:
+    repo = _make_dummy_repo(tmp_path)
+    resolved_env = dict(_CANARY_ENV) if env is None else env
+    return ReleasePreflightChecker(
+        mode=mode,
+        version="0.1.0",
+        repo_root=repo,
+        env=resolved_env,
+        run_cmd=run_cmd if callable(run_cmd) else None,
+    )
+
+
+def test_signing_canary_is_exempt_in_dry_run(tmp_path: Path):
+    """A dry-run rehearsal publishes nothing, so it needs no signing self-test (and must not query)."""
+
+    def fail_if_called(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        raise AssertionError(f"dry-run must not query the signing canary: {cmd}")
+
+    checker = _canary_checker(tmp_path, mode="dry-run", env={}, run_cmd=fail_if_called)
+    res = checker.check_signing_canary()
+    assert res.passed
+    assert "Dry-run mode" in res.details
+
+
+@pytest.mark.parametrize("mode", ["cut", "recut", "promote"])
+def test_signing_canary_passes_when_latest_main_run_succeeded(tmp_path: Path, mode: str):
+    seen: list[list[str]] = []
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        seen.append(cmd)
+        return 0, json.dumps([{"databaseId": 51129871266, "status": "completed", "conclusion": "success"}]), ""
+
+    checker = _canary_checker(tmp_path, mode=mode, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert res.passed
+    assert "51129871266" in res.details
+    assert "signing-canary.yml" in seen[0]
+    assert "--repo" in seen[0]
+    assert "farnalabs/farna-control" in seen[0]
+    assert "--branch" in seen[0]
+    assert "main" in seen[0]
+
+
+def test_signing_canary_fails_when_latest_main_run_failed(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps([{"databaseId": 123, "status": "completed", "conclusion": "failure"}]), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "not successful" in res.details
+    assert "failure" in res.details
+
+
+def test_signing_canary_fails_when_latest_main_run_not_completed(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps([{"databaseId": 123, "status": "in_progress", "conclusion": None}]), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "not completed" in res.details
+    assert "in_progress" in res.details
+
+
+def test_signing_canary_fails_closed_when_no_run_exists(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, "[]", ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "No signing-canary.yml run" in res.details
+
+
+def test_signing_canary_fails_closed_when_query_errors(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 1, "", "HTTP 403: Resource not accessible"
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "Could not query" in res.details
+    assert "HTTP 403" in res.details
+
+
+def test_signing_canary_fails_closed_when_output_is_unparseable(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, "not json", ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "Could not parse" in res.details
+
+
+def test_signing_canary_fails_closed_on_unexpected_payload(tmp_path: Path):
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        return 0, json.dumps({"not": "a list"}), ""
+
+    checker = _canary_checker(tmp_path, run_cmd=fake_run)
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "No signing-canary.yml run" in res.details
+
+
+def test_signing_canary_fails_closed_without_gh_context(tmp_path: Path):
+    checker = _canary_checker(tmp_path, env={})
+    res = checker.check_signing_canary()
+    assert not res.passed
+    assert "GH_TOKEN" in res.details
+    assert "GITHUB_REPOSITORY" in res.details
+
+
+def test_run_all_checks_refuses_a_real_release_when_signing_canary_is_red(tmp_path: Path, monkeypatch):
+    repo = _make_dummy_repo(tmp_path)
+    monkeypatch.setattr(mod.shutil, "which", lambda name: None if name in {"helm", "uv"} else f"/usr/bin/{name}")
+
+    def fake_run(cmd: list[str], **kwargs: object) -> tuple[int, str, str]:
+        if "run" in cmd and "list" in cmd:
+            if "signing-canary.yml" in cmd:
+                return 0, json.dumps([{"databaseId": 123, "status": "completed", "conclusion": "failure"}]), ""
+            return 0, "[]", ""
+        if "ls-remote" in cmd:
+            return 2, "", ""
+        if "rev-parse" in cmd:
+            return 0, "111111\n", ""
+        if "merge-base" in cmd or "merge-tree" in cmd:
+            return 0, "treeoid123\n", ""
+        return 0, "", ""
+
+    env = dict(_RELEASE_SECRETS_ENV) | dict(_CANARY_ENV)
+    checker = ReleasePreflightChecker(mode="cut", version="0.1.0", repo_root=repo, env=env, run_cmd=fake_run)
+    results = checker.run_all_checks()
+    by_name = {result.name: result for result in results}
+
+    assert "Signing canary green on main" in by_name
+    assert not by_name["Signing canary green on main"].passed
+    assert "not successful" in by_name["Signing canary green on main"].details
 
 
 def test_format_markdown_summary_contains_all_checks_and_details():
