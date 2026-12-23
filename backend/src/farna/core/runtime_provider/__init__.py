@@ -220,8 +220,6 @@ class BackendUnreachableError(RuntimeProviderError):
 # derive from these constants so the documented behaviour and the implemented
 # behaviour can never drift apart.
 
-#: Prefix of every workspace directory/container name across runtime tiers
-#: (one definition shared by the local and Docker providers).
 WORKSPACE_DIR_PREFIX = "modulo-workspace-"
 
 #: The explicit Docker endpoint env chain. Owned by
