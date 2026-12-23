@@ -67,12 +67,17 @@ _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer[ \t]+([^\s\"'}]+)")
 _TRAILING_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?im)\bBearer(?=[ \t]*$)")
-_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})|([\"'\\]))")
+_ESCAPED_PUNCTUATION: Final[str] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+_UNICODE_ESCAPE_PATTERN: Final[re.Pattern[str]] = re.compile(
+    r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|U([0-9a-fA-F]{8})|([" + re.escape(_ESCAPED_PUNCTUATION) + r"]))",
+)
+_ESCAPE_DECODE_PASS_LIMIT: Final[int] = 32
 _PLACEHOLDER_CONNECTION_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"(?i)[a-z][a-z0-9+.\-]*://[^\s:/@]*:(?:\$[A-Za-z_][A-Za-z0-9_]*|\$\{[^}]+\}|\{\{[^}]+\}\})@",
 )
 _PLACEHOLDER_BEARER_VALUES: Final[frozenset[str]] = frozenset({"token", "redacted", "tombstone"})
 _PROSE_PLURAL_SENSITIVE_KEYS: Final[frozenset[str]] = frozenset({"keys", "credentials", "secrets", "tokens", "passwords"})
+_NON_SECRET_PLURAL_SCALARS: Final[frozenset[str]] = frozenset({"none", "null", "nil", "~"})
 _CREDENTIAL_ASSIGNMENT_KEY_EXACT: Final[frozenset[str]] = frozenset(
     {
         "key",
@@ -332,7 +337,17 @@ def _decode_unicode_escapes(text: str) -> str:
             return match.group(0)
         return chr(codepoint)
 
-    return _UNICODE_ESCAPE_PATTERN.sub(_replace, text)
+    # Repeatedly decode until stable so double-escaped forms such as
+    # ``\\u0067`` collapse to the escaped sequence and then to its character.
+    # Each pass strictly shortens the text whenever it changes, so the loop
+    # terminates; the cap keeps pathological nesting bounded.
+    decoded = text
+    for _ in range(_ESCAPE_DECODE_PASS_LIMIT):
+        candidate = _UNICODE_ESCAPE_PATTERN.sub(_replace, decoded)
+        if candidate == decoded:
+            return decoded
+        decoded = candidate
+    return decoded
 
 
 def _masked_text(text: str) -> str:
@@ -422,6 +437,21 @@ def _looks_like_assignment_secret(value: str) -> bool:
     return len(stripped) >= 16
 
 
+def _plural_assignment_is_secret(text: str, match: re.Match[str]) -> bool:
+    value = match.group("value")
+    raw = value.strip()
+    if raw.startswith(("[", "{")):
+        return False
+    if _looks_like_assignment_secret(value):
+        return True
+    stripped = raw.strip("\"'").strip(".,;:!?").strip("\"'")
+    if not stripped or " " in stripped or stripped.lower() in _NON_SECRET_PLURAL_SCALARS:
+        return False
+    line_end = text.find("\n", match.end())
+    remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
+    return not remainder or remainder.startswith("#")
+
+
 def _has_sensitive_assignment(text: str) -> bool:
     for key, match in _iter_sensitive_assignments(text):
         normalized_key = _normalize_assignment_key(key)
@@ -429,7 +459,7 @@ def _has_sensitive_assignment(text: str) -> bool:
         if _is_placeholder_assignment_value(value):
             continue
         if _is_plural_sensitive_key(normalized_key):
-            if _looks_like_assignment_secret(value):
+            if _plural_assignment_is_secret(text, match):
                 return True
             continue
         return True
