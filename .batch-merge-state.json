@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "bc95a3c551770ebaad025201d914e89cae1c84ab",
+  "batch_head_sha": "417fcab4349c37160210ca22ef74c43619b48a93",
   "batch_id": "1798030465-bbacaf56",
   "branch": "batch/1798030465-bbacaf56",
   "checkpointed_at": "2026-12-23T12:54:37Z",
@@ -433,8 +433,85 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "group_total": 7,
+      "partial": false,
+      "sha": "417fcab4349c37160210ca22ef74c43619b48a93"
+    }
+  ],
+  "repair_commit": "417fcab4349c37160210ca22ef74c43619b48a93",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 1/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 3/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 3/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 4/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 4/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 5/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 5/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 1/4"
+        ],
+        "key": "job:Validation: integration shard 1/4",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 2/4"
+        ],
+        "key": "job:Validation: integration shard 2/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 1/6)"
+    ],
+    "run_id": 51350562242
+  },
   "run_id": 51350562242,
-  "updated_at": "2026-12-23T14:22:26Z",
+  "updated_at": "2026-12-23T14:27:27Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4665,
   "version": 1
