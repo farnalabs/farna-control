@@ -123,7 +123,7 @@ blocked).
 
 A: Every successful user and group mutation that changes state writes exactly
 one audit event inside the same database transaction as the mutation. A no-op
-idempotent repeat (a re-POST returning the existing live resource, or a repeat
+idempotent repeat (a re-POST returning the existing visible resource, or a repeat
 DELETE) writes no success event. The event types are
 `scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
 `scim_group_created`, `scim_group_updated` and `scim_group_deleted`. SCIM has

@@ -1141,7 +1141,6 @@ class TestCrudCreate:
             assert resp.status_code == 409
             return
 
-        # test_scim_deactivate_and_recreate_reversible).
         mock_membership = MagicMock()
         mock_membership.deactivated_at = None
         mock_membership.scim_deleted_at = None

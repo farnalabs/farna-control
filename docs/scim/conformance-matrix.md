@@ -152,7 +152,9 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestCreateGroup::test_returns_201`
   - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id`
   - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_external_id_persists_is_idempotent_filtered_and_patchable`
-- **Note:** POST creates 201, a duplicate live userName or displayName is 409 uniqueness, and a repeated externalId returns 200 with the existing resource.
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestCrudCreate::test_create_over_a_deactivated_visible_membership_collides`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers`
+- **Note:** POST creates 201, a duplicate visible userName or displayName (live or deactivated active=false) is 409 uniqueness, a repeated externalId returns 200 with the existing visible resource, and a SCIM-deleted membership carrying the externalId is revived in place with 201.
 
 ### rfc7644-read (implemented)
 

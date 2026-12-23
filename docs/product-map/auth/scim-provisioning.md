@@ -250,8 +250,9 @@ resolution strictly org-scoped and truthful.
       (Users) or team (Groups), is echoed when present and omitted when NULL,
       is writable through POST/PUT/PATCH, is filterable, and is unique within
       an organisation (partial unique indexes). It is the create-idempotency
-      key: a repeat POST carrying a live resource's externalId returns that
-      resource with 200 and no state change; a new externalId creates a
+      key: a repeat POST carrying a visible resource's externalId (live, or
+      deactivated active=false) returns that resource with 200 and no state
+      change; a new externalId creates a
       distinct resource with 201; a SCIM-deleted membership carrying the same
       externalId is revived in place (201), never duplicated; a deactivated
       (`active=false`) visible membership stays an existing resource (200
