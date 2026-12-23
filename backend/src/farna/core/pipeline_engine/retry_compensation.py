@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from farna.core.pipeline_engine.idempotency import stable_idempotency_key
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES, retry_policy_max_retries
@@ -512,7 +512,10 @@ def validate_edge_retry_field(value: dict[str, Any] | None) -> dict[str, Any] | 
     return value
 
 
-def reject_edge_retry_with_compensation[EdgeT: _RetryCompensationEdge](edge: EdgeT) -> EdgeT:
+EdgeT = TypeVar("EdgeT", bound=_RetryCompensationEdge)
+
+
+def reject_edge_retry_with_compensation(edge: EdgeT) -> EdgeT:  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     """Model-validator body: refuse an actionable retry plus a compensation target.
 
     Delegates to the SAME predicate the GraphValidator and engine use

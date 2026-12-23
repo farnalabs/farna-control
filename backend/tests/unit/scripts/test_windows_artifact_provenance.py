@@ -1286,6 +1286,208 @@ def test_release_unified_passes_the_payload_digest_to_the_installer(release_work
     assert "windows-native-artifacts" in workflow["jobs"]["windows-installer"]["needs"]
 
 
+def test_installer_signing_job_verifies_the_embedded_farna_labs_signer(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3125: installer signing must not trust the Windows catalog signer."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    steps = workflow["jobs"]["sign"]["steps"]
+    names = [step.get("name") for step in steps]
+    verify_name = "Verify embedded signer certificate (envelope + nested)"
+    assert verify_name in names
+    assert names.index("Sign with Azure Trusted Signing") < names.index(verify_name)
+    assert names.index(verify_name) < names.index("Verify signed installer and record its digest")
+    verify = next(step for step in steps if step.get("name") == verify_name)
+    run = verify["run"]
+    for marker in (
+        "Get-PeSignedDataBlobs",
+        "Get-SignerSubjects",
+        "CheckSignature",
+        "1.3.6.1.4.1.311.2.4.1",
+        "SignedCms",
+        "No signer certificate contains the company identity",
+    ):
+        assert marker in run, marker
+    assert "$subject -notlike" not in run
+
+    canary = yaml.safe_load((repo_root / ".github" / "workflows" / "signing-canary.yml").read_text(encoding="utf-8"))
+    canary_steps = next(iter(canary["jobs"].values()))["steps"]
+    canary_verify = next(step for step in canary_steps if str(step.get("name", "")).startswith("Verify Authenticode signature"))
+    canary_run = canary_verify["run"]
+    start = canary_run.index("function Get-PeSignedDataBlobs")
+    end = canary_run.index("$blobs = Get-PeSignedDataBlobs", start)
+    verify_start = run.index("function Get-PeSignedDataBlobs")
+    verify_end = run.index("$blobs = Get-PeSignedDataBlobs", verify_start)
+    assert run[verify_start:verify_end] == canary_run[start:end]
+
+
+_SIGNING_PE_FIXTURE_SCRIPT = r"""
+param([string]$OutPath, [string]$Subject, [switch]$Tamper, [string]$NestedSubject)
+$ErrorActionPreference = 'Stop'
+function New-TestCertificate([string]$CertSubject) {
+  $certRsa = [System.Security.Cryptography.RSA]::Create(2048)
+  $certReq = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    $CertSubject, $certRsa,
+    [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+    [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+  return $certReq.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(30))
+}
+$cert = New-TestCertificate $Subject
+$content = [System.Text.Encoding]::ASCII.GetBytes('payload')
+$cmsSigner = [System.Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+if ($NestedSubject) {
+  $nestedCert = New-TestCertificate $NestedSubject
+  $nestedCms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
+  $nestedCms.ComputeSignature([System.Security.Cryptography.Pkcs.CmsSigner]::new($nestedCert))
+  $nestedOid = [System.Security.Cryptography.Oid]::new('1.3.6.1.4.1.311.2.4.1')
+  $nestedAsn = [System.Security.Cryptography.AsnEncodedData]::new($nestedOid, $nestedCms.Encode())
+  $nestedValues = [System.Security.Cryptography.AsnEncodedDataCollection]::new($nestedAsn)
+  $nestedAttr = [System.Security.Cryptography.CryptographicAttributeObject]::new($nestedOid, $nestedValues)
+  $null = $cmsSigner.UnsignedAttributes.Add($nestedAttr)
+}
+$cms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
+$cms.ComputeSignature($cmsSigner)
+$der = $cms.Encode()
+if ($Tamper) { $der[$der.Length - 5] = $der[$der.Length - 5] -bxor 0xFF }
+$pe = New-Object byte[] 0x200
+$pe[0] = 0x4D; $pe[1] = 0x5A
+[BitConverter]::GetBytes([int]0x80).CopyTo($pe, 0x3C)
+$pe[0x80] = 0x50; $pe[0x81] = 0x45
+[BitConverter]::GetBytes([uint16]0x20B).CopyTo($pe, 0x98)
+$certOffset = $pe.Length
+$entryLen = 8 + $der.Length
+$padded = ($entryLen + 7) -band -bnot 7
+$out = New-Object byte[] ($pe.Length + $padded)
+[Array]::Copy($pe, $out, $pe.Length)
+[BitConverter]::GetBytes([uint32]$entryLen).CopyTo($out, $certOffset)
+[BitConverter]::GetBytes([uint16]0x0200).CopyTo($out, $certOffset + 4)
+[BitConverter]::GetBytes([uint16]0x0002).CopyTo($out, $certOffset + 6)
+[Array]::Copy($der, 0, $out, $certOffset + 8, $der.Length)
+[BitConverter]::GetBytes([uint32]$certOffset).CopyTo($out, 0x128)
+[BitConverter]::GetBytes([uint32]$padded).CopyTo($out, 0x12C)
+[IO.File]::WriteAllBytes($OutPath, $out)
+"""
+
+_INSTALLER_VERIFIER_HARNESS_PREFIX = r"""
+function Get-AuthenticodeSignature {
+  param([string]$FilePath)
+  return [pscustomobject]@{
+    Status = 'Valid'
+    SignatureType = 'Embedded'
+    SignerCertificate = [pscustomobject]@{
+      Subject = 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+      Thumbprint = '31337'
+    }
+  }
+}
+"""
+
+
+def _run_installer_signer_verifier(
+    tmp_path: Path,
+    repo_root: Path,
+    *,
+    subject: str,
+    tamper: bool,
+    nested_subject: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    assert POWERSHELL is not None
+    workflow = yaml.safe_load((repo_root / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["sign"]["steps"]
+    step = next(candidate for candidate in steps if candidate.get("name") == "Verify embedded signer certificate (envelope + nested)")
+    verifier = tmp_path / "verify-embedded-signer.ps1"
+    verifier.write_text(_INSTALLER_VERIFIER_HARNESS_PREFIX + str(step["run"]), encoding="utf-8")
+    fixture_script = tmp_path / "make-signed-pe.ps1"
+    fixture_script.write_text(_SIGNING_PE_FIXTURE_SCRIPT, encoding="utf-8")
+
+    runner_temp = tmp_path / "runner-temp"
+    installer_dir = runner_temp / "native-installer"
+    installer_dir.mkdir(parents=True)
+    version = "1.2.3"
+    exe = installer_dir / f"farna-control-{version}-windows-amd64.exe"
+
+    def _powershell(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
+        if sys.platform == "win32":
+            command += ["-ExecutionPolicy", "Bypass"]
+        return subprocess.run(  # noqa: S603 - resolved PowerShell and test-owned fixture paths
+            command + args,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+            env=env,
+        )
+
+    base_env = dict(os.environ)
+    fixture_args = ["-File", str(fixture_script), "-OutPath", str(exe), "-Subject", subject]
+    if tamper:
+        fixture_args.append("-Tamper")
+    if nested_subject is not None:
+        fixture_args += ["-NestedSubject", nested_subject]
+    build = _powershell(fixture_args, base_env)
+    assert build.returncode == 0, build.stderr
+
+    verify_env = dict(base_env)
+    verify_env["RUNNER_TEMP"] = str(runner_temp)
+    verify_env["VERSION_NUM"] = version
+    return _powershell(["-File", str(verifier)], verify_env)
+
+
+@requires_powershell
+def test_installer_verifier_passes_for_the_farna_labs_embedded_signer(tmp_path: Path, repo_root: Path) -> None:
+    """Executing the shipped verification accepts an embedded FARNA LABS signer."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Company identity verified in:" in result.stdout + result.stderr
+
+
+@requires_powershell
+def test_installer_verifier_rejects_the_microsoft_windows_signer(tmp_path: Path, repo_root: Path) -> None:
+    """An outer-only Microsoft-signed envelope must not satisfy the company-identity check."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+        tamper=False,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "No signer certificate contains the company identity" in result.stdout + result.stderr
+
+
+@requires_powershell
+def test_installer_verifier_accepts_farna_labs_signer_nested_inside_microsoft_envelope(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-3125: Azure dual-signs; the FARNA LABS cert is a nested SPC_NESTED_SIGNATURE."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+        nested_subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=False,
+    )
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "signature[0]/nested: signature verified" in combined
+    assert "Company identity verified in:" in combined
+    assert "FARNA LABS LTD" in combined
+
+
+@requires_powershell
+def test_installer_verifier_rejects_a_tampered_embedded_signature(tmp_path: Path, repo_root: Path) -> None:
+    """A FARNA LABS cert with a corrupted signature must fail cryptographic verification."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=True,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "signature failed to verify" in result.stdout + result.stderr
+
+
 def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_source: str, repo_root: Path) -> None:
     """FAR-3126: no separate download-and-attest job; the signer attests and publishes."""
     workflow = yaml.safe_load(installer_workflow_source)

@@ -103,6 +103,10 @@ from farna.core.capability_scope import (
     validate_allowed_connectors_subset,
     validate_no_self_tools,
 )
+from farna.core.environment_profile_pinning import (
+    EnvironmentProfileBindingError,
+    validate_node_environment_profile_bindings,
+)
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.graph_validator import HITL_DESCRIPTION_MIN_LENGTH, GraphValidator
 from farna.core.pipeline_engine.git_content import GitContentRefError
@@ -1535,6 +1539,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_parameter_values: dict[str, Any] | None = None
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
+    environment_profile_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.",
+    )
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -1814,6 +1822,13 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
             raise ValueError("model_class must be a non-empty registry class name (e.g. 'builder')")
         return stripped
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_resolved_environment_profile_stamp(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "_resolved_environment_profile_id" in data:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        return data
+
     # ``arg-type`` is required: pydantic's mypy plugin marks a
     # ``model_validator(mode="wrap")`` function as an implicit classmethod on top
     # of the explicit ``@classmethod`` here, so its wrap-validator protocol can no
@@ -1871,12 +1886,17 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         # and must be persisted non-idempotent too.
         self._validate_dispatch_binding_non_idempotent()
         self._validate_fan_out_cross_checks()
+        self._validate_environment_profile_binding()
         self._validate_sandbox_only_fields()
         self._validate_stdout_retention()
         self._validate_agent_only_fields()
         self._validate_dispatch_only_fields()
         self._validate_output_schema_pin_consistency()
         return self
+
+    def _validate_environment_profile_binding(self) -> None:
+        if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
+            raise ValueError("environment_profile_id is only allowed on sandbox_agent and composite nodes")
 
     def _validate_fan_out_cross_checks(self) -> None:
         """FAR-402 P3 / FAR-417: fan_out / collect / aggregate cross-checks."""
@@ -3296,6 +3316,22 @@ def _validate_capability_scopes(
         )
 
 
+async def _validate_node_environment_profile_bindings(
+    session: AsyncSession,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    """REST adapter for the shared per-node environment-profile binding check."""
+    try:
+        await validate_node_environment_profile_bindings(session, nodes, org_id, pipeline_owner_team_id)
+    except EnvironmentProfileBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
 async def _resolve_graph_references(
     session: AsyncSession,
     nodes: list[PipelineGraphNode],
@@ -3333,6 +3369,12 @@ async def _resolve_graph_references(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=detail,
         ) from exc
+    await _validate_node_environment_profile_bindings(
+        session,
+        list(nodes),
+        org_id,
+        pipeline_owner_team_id,
+    )
     await _load_existing_schema_ids(session, org_id, _collect_schema_ids(nodes))
     schema_pins, model_backend_pins = _build_schema_and_backend_pins(nodes, agents_by_id)
     if model_backend_pins:
@@ -3628,6 +3670,7 @@ async def _validate_graph_save(
     connector_bindings: list[dict[str, Any]],
     model_backend_pins: list[dict[str, Any]],
     environment_profile_id: uuid.UUID | None,
+    pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
@@ -3648,6 +3691,9 @@ async def _validate_graph_save(
         model_backend_pins=model_backend_pins,
         guardrail_definitions=list(guardrail_rows),
         environment_profile_id=environment_profile_id,
+        pipeline_id=pipeline_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
+        org_id=org_id,
     )
     _reject_graph_validation_issues(validation.issues)
     return [
@@ -3768,6 +3814,7 @@ class PipelineGraphNodePatch(BaseModel):
 
     label: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
+    environment_profile_id: uuid.UUID | None = None
     timeout_seconds: int | None = Field(
         default=None,
         ge=60,
@@ -4068,6 +4115,7 @@ async def _replace_graph_under_lock(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=pipeline.environment_profile_id,
+        pipeline_owner_team_id=pipeline.owner_team_id,
     )
     return graph, issues
 
@@ -4116,6 +4164,9 @@ async def replace_pipeline_graph_endpoint(
         # content ref and failed closed INSIDE the transaction — the graph
         # write is rolled back with it. Surface 422 instead of the decorator's
         # 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.replace_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: the edit snapshot's bounded lock lost its race against a
@@ -4215,6 +4266,9 @@ async def patch_pipeline_graph_node_endpoint(
         # Parity with the full-replace route: the Agent-row command sync
         # failed closed INSIDE the transaction, so the graph write rolled back
         # with it. Surface 422 instead of the decorator's 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.patch_graph_node environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -4615,6 +4669,7 @@ async def _apply_graph_update(
         connector_bindings=graph_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
+        pipeline_owner_team_id=effective_owner_team_id,
     )
     saved_nodes, saved_edges = graph
     return saved_nodes, saved_edges, issues
@@ -4657,6 +4712,8 @@ async def _assert_environment_profile_binding_valid(
     principal: TenantPrincipal,
     locked: Pipeline,
     updates: dict[str, Any],
+    *,
+    graph_replaced: bool = False,
 ) -> None:
     """FAR-1558: validate the candidate environment-profile binding fail-closed.
 
@@ -4681,6 +4738,7 @@ async def _assert_environment_profile_binding_valid(
         candidate_binding = stored_binding
     else:
         candidate_binding = None
+    effective_owner_team_id = updates.get("owner_team_id", locked.owner_team_id)
     if candidate_binding is not None:
         await _assert_environment_profile_bindable(
             session,
@@ -4688,8 +4746,28 @@ async def _assert_environment_profile_binding_valid(
             profile_id=candidate_binding,
             # .get is correct: an explicit owner_team_id=None (clear) is in
             # the dict, so .get returns it rather than the row's stale team.
-            pipeline_owner_team_id=updates.get("owner_team_id", locked.owner_team_id),
+            pipeline_owner_team_id=effective_owner_team_id,
         )
+    if scope_changed and not graph_replaced:
+        # Stored per-node/composite bindings (and their referenced template
+        # sub-nodes) must also remain eligible under the effective new owner
+        # team. A graph_replaced PATCH is validated against the NEW graph by
+        # _apply_graph_update/_resolve_graph_references instead.
+        stored_nodes = getattr(locked, "graph_nodes_json", None)
+        if not isinstance(stored_nodes, list):
+            stored_nodes = []
+        try:
+            await validate_node_environment_profile_bindings(
+                session,
+                stored_nodes,
+                principal.organisation_id,
+                effective_owner_team_id,
+            )
+        except EnvironmentProfileBindingError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from None
 
 
 def _assert_autonomy_ceiling_valid(locked: Pipeline, updates: dict[str, Any]) -> None:
@@ -4798,10 +4876,10 @@ async def _apply_pipeline_update_payload(
         # row, so both names below read post-lock values.
         locked = await _reapply_team_gate_inside_mutation_txn(session, principal, pipeline_id)
         await _assert_team_transition_allowed(session, principal, current, updates)
-        await _assert_environment_profile_binding_valid(session, principal, locked, updates)
-        _assert_autonomy_ceiling_valid(locked, updates)
         ownership_changed = "owner_team_id" in updates and updates["owner_team_id"] != current.owner_team_id
         graph_replaced = has_graph and req.graph_json is not None
+        await _assert_environment_profile_binding_valid(session, principal, locked, updates, graph_replaced=graph_replaced)
+        _assert_autonomy_ceiling_valid(locked, updates)
         if not graph_replaced and "run_context_defaults" in updates:
             # FAR-2888: the defaults are written without a graph, so validate
             # them against the STORED graph this PATCH leaves in place. (When the
@@ -4911,6 +4989,9 @@ async def update_pipeline_endpoint(
         # unpinned git content ref and failed closed INSIDE the transaction —
         # the write rolls back with it. Surface 422 instead of the decorator's
         # 500.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.update environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except SnapshotLockNotAvailableError as exc:
         # FAR-1810: a graph_json PATCH's edit snapshot lost its bounded lock
@@ -5886,6 +5967,16 @@ async def save_as_composite_endpoint(
             # refused 422 (resolve-then-reject: a clean graph passes through
             # unchanged, a fresh sentinel never lands in storage).
             sub_graph_nodes = resolve_and_reject_mask_sentinels([dict(n) for n in sub_nodes], [])
+            # FAR-3512: saving a sub-graph as a composite template is a
+            # template graph writer; run the shared node-binding validation
+            # (feature flag, node type, same-org existence) before persisting.
+            from farna.api.routes.composite_templates import _validate_sub_graph_environment_profiles
+
+            await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
@@ -6059,6 +6150,7 @@ class SnapshotDetailResponse(SnapshotResponse):
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
+    environment_profile_pins_json: dict[str, Any] | None = None
     default_autonomy_level: str | None = None
     max_autonomy_level: str | None = None
     run_context_defaults: dict[str, Any] | None = None
@@ -6069,6 +6161,11 @@ class SnapshotDetailResponse(SnapshotResponse):
         # Legacy snapshots are NULL; partial test stand-ins may expose a
         # non-string — coerce to None (same pattern as PipelineResponse).
         return value if isinstance(value, str) or value is None else None
+
+    @field_validator("environment_profile_pins_json", mode="before")
+    @classmethod
+    def _coerce_environment_profile_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
 
 
 class SnapshotTagUpdate(BaseModel):
@@ -6191,6 +6288,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
         model_backend_pins_json=s.model_backend_pins_json,
+        environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
         default_autonomy_level=s.default_autonomy_level,
         max_autonomy_level=getattr(s, "max_autonomy_level", None),
         run_context_defaults=s.run_context_defaults,
@@ -6305,6 +6403,9 @@ async def save_edit_snapshot_endpoint(
         # graph-save paths do, so it carries the same contended-lock failure —
         # translated here too rather than left as the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.save_edit_snapshot", action="save")
+    except EnvironmentProfileBindingError as exc:
+        logger.warning("pipelines.save_edit_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
 
@@ -6579,6 +6680,11 @@ async def rollback_snapshot_endpoint(
         # INSIDE the transaction — the rollback is rolled back with it. Surface
         # 422 instead of the decorator's 500, the same mapping every graph-write
         # endpoint uses; a poisoned ref must never be restored silently.
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: rollback re-mints an edit snapshot; a node environment-profile
+        # binding refusal is a typed 422 and unwinds the whole rollback.
+        logger.warning("pipelines.rollback_snapshot environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     except ProgrammingError as exc:
         _raise_db_migration_error(exc)
@@ -6929,6 +7035,7 @@ async def _save_locked_graph(
         connector_bindings=connector_bindings,
         model_backend_pins=model_backend_pins,
         environment_profile_id=environment_profile_id,
+        pipeline_owner_team_id=pipeline_owner_team_id,
     )
     for issue in issues:
         logger.info(
@@ -6981,6 +7088,13 @@ async def _finalize_locked_graph_save(
         # an unpinned git content ref and failed closed INSIDE the transaction
         # — the write rolls back with it. Surface 422 instead of the
         # decorator's 500.
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
+    if isinstance(exc, EnvironmentProfileBindingError):
+        # FAR-3512: the edit snapshot re-mint refused a node environment-profile
+        # binding; a typed 422, with the transaction already rolled back.
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=str(exc),
@@ -7151,7 +7265,7 @@ async def convert_node_to_agent_endpoint(
         # FAR-1810: the conversion's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.convert_node_to_agent", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)
@@ -7265,7 +7379,7 @@ async def revert_node_to_manual_endpoint(
         # FAR-1810: the revert's edit snapshot lost its bounded lock race —
         # retryable contention, never the decorator's generic 500.
         _raise_snapshot_lock_busy(exc, log_prefix="pipelines.revert_node_to_manual", action="save")
-    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, ProgrammingError) as exc:
+    except (HitlReviewWeakeningDenied, GuardrailBindingStripDenied, GitContentRefError, EnvironmentProfileBindingError, ProgrammingError) as exc:
         await _finalize_locked_graph_save(exc, session, principal=principal, pipeline_id=pipeline_id)
 
     return _saved_graph_response(saved)

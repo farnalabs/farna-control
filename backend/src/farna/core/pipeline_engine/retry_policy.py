@@ -136,6 +136,14 @@ _NEVER_RETRYABLE_SCRIPT_RAW: frozenset[str] = frozenset(
         "script.no_output",
     }
 )
+# FAR-3512: a profile changed after snapshot mint is a deterministic config
+# mismatch — re-dispatch re-hits the same pinned digest and can never recover.
+_NEVER_RETRYABLE_PIN_MISMATCH_CODES: frozenset[str] = frozenset(
+    {
+        "environment_profile_pin_mismatch",
+        "EnvironmentProfilePinMismatchError",
+    }
+)
 
 # ---------------------------------------------------------------------------
 # FAR-1800 / FAR-2006 / FAR-3247: provider REFUSAL faults are non-retryable by
@@ -271,6 +279,10 @@ def _failure_event_matches(
     # This covers both the canonical mapped code and the raw exception-class
     # spelling the generic catch publishes.
     if mapped in _NEVER_RETRYABLE_SCRIPT_CODES or code in _NEVER_RETRYABLE_SCRIPT_RAW:
+        return False
+    # FAR-3512: an environment-profile pin mismatch is deterministic config
+    # drift, never retryable by a failure policy.
+    if mapped in _NEVER_RETRYABLE_PIN_MISMATCH_CODES or code in _NEVER_RETRYABLE_PIN_MISMATCH_CODES:
         return False
     # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
     # refusal is permanent. A ``failure`` policy must never re-dispatch it —
@@ -1275,6 +1287,7 @@ __all__ = [
     "_ERROR_CODE_NODE_TIMEOUT",
     "_ERROR_CODE_SANDBOX_TIER_REFUSED",
     "_ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN",
+    "_NEVER_RETRYABLE_PIN_MISMATCH_CODES",
     "_NEVER_RETRYABLE_SCRIPT_CODES",
     "_NEVER_RETRYABLE_SCRIPT_RAW",
     "_RETRY_BACKOFF_BASE_SECONDS",

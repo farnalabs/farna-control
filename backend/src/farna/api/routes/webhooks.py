@@ -63,6 +63,7 @@ from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited, audited_system, bind_audit_actor_source, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
@@ -931,7 +932,13 @@ async def _receive_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            # FAR-3512: a mint-time node environment-profile refusal is a typed
+            # 422 validation failure; the transaction unwinds (no snapshot/run row).
+            _log.warning("webhooks.receive_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1048,7 +1055,11 @@ async def _replay_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("webhooks.replay_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1737,7 +1748,11 @@ async def _create_tracker_snapshot(session: AsyncSession, pipeline_id: uuid.UUID
     and the concurrency cap — so a refused, replayed or paused delivery never
     performs durable snapshot work (FAR-2960 review).
     """
-    snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    try:
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("webhooks.receive_tracker_event environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

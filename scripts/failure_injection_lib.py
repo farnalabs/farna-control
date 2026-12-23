@@ -94,7 +94,8 @@ Outside the documented contract (expected degradation; the customer must
 operate the infrastructure that removes it):
 - A single-instance Postgres restart is not a failover. HA Postgres RTO/RPO
   requires customer-operated Postgres HA with standby promotion and durable
-  storage. The chart ships no Postgres and no snapshot.
+  storage. The chart ships no Postgres; its pre-upgrade snapshot PVC is a
+  cluster-local recovery point, not a database failover or off-cluster backup.
 - A single-instance Redis restart without persistence loses volatile queue,
   rate-limit and coordination keys. Committed run state remains in Postgres and
   dispatcher reconcile re-dispatches pending rows. Queue durability requires
@@ -103,10 +104,14 @@ operate the infrastructure that removes it):
   documented backstop is the stale-heartbeat recovery path
   (2 x SAQ_JOB_HEARTBEAT = 600s) plus the reconcile window (60s) and the
   re-execution of the run.
-- The Helm chart takes no pre-upgrade database snapshot (FAR-2675). After data
-  corruption or a destructive migration, recovery requires the operator's
-  out-of-band pg_dump / farna-control backup; `helm rollback` reverts Kubernetes
-  objects only and never data.
+- The Helm migration Job takes a pre-upgrade snapshot on the separate
+  `migration.snapshot.*` PVC before Alembic when a migration is pending
+  (FAR-2675). After data corruption or a destructive migration, the
+  controller-managed recovery is to stop writers, restore that snapshot with a
+  one-off restore pod, then `helm rollback`; `helm rollback` reverts Kubernetes
+  objects only and never data. An out-of-band pg_dump / farna-control backup
+  remains required for cluster loss and is recommended before production
+  upgrades.
 
 A defect is any observation that breaches the inside-the-contract statements: a
 committed run/review/event/audit row lost; a completed external side effect
@@ -123,10 +128,12 @@ REQUIRED_INFRASTRUCTURE: dict[str, str] = {
     "worker-graceful-stop": ("Kubernetes; one SAQ runs worker replica with terminationGracePeriodSeconds >= 180 (chart default); durable Postgres holding run state; Redis queue; pod scheduling headroom for the replacement worker; worker shutdown grace >= 90s ceiling."),
     "worker-hard-kill": ("Kubernetes; SAQ runs worker; durable Postgres for run rows; Redis queue; stale-heartbeat recovery window sized at 2 x SAQ_JOB_HEARTBEAT (600s) + 60s reconcile tick. Node must be able to restart the worker pod."),
     "node-drain": ("Kubernetes; 2+ nodes; backend replicas >=2 spread across nodes with the chart PDB (minAvailable 1) and maxSurge 1/maxUnavailable 0; preStop + termination grace; kubelet eviction support. Frontend and worker replicas evictable with their grace periods."),
-    "postgres-restart": ("External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standing standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does not perform a failover. No chart-owned snapshot."),
+    "postgres-restart": (
+        "External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standing standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does not perform a failover. The chart snapshot PVC is not a failover or off-cluster backup."
+    ),
     "redis-restart": ("External Redis 8. For queue durability and availability across a Redis failure the customer must operate Redis HA/persistence (Sentinel/Cluster with AOF or equivalent). This rehearsal restarts a single volatile Redis (no persistence) and measures the app."),
     "migration-db-failure": (
-        "External PostgreSQL 16 with durable storage (HA recommended); chart pre-install/pre-upgrade migration Job as sole migrator; single-transaction Alembic chain; operator-managed out-of-band pg_dump / farna-control backup before helm upgrade (FAR-2675: no chart snapshot)."
+        "External PostgreSQL 16 with durable storage (HA recommended); chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; separate retained snapshot PVC plus an operator-managed out-of-band pg_dump / farna-control backup before helm upgrade for cluster-loss recovery."
     ),
 }
 
@@ -765,7 +772,7 @@ def _redis_restart_findings(facts: dict[str, Any]) -> tuple[bool, list[str], lis
 
 
 def _migration_db_failure_findings(facts: dict[str, Any]) -> tuple[bool, list[str], list[str]]:
-    notes = ["Helm takes no pre-upgrade database snapshot (FAR-2675); only fix-forward or an operator's out-of-band dump recovers data"]
+    notes = ["Helm's migration Job owns the pre-upgrade snapshot on the separate PVC; recovery is stop writers, restore with a one-off pod, then helm rollback; keep an out-of-band dump for cluster loss"]
     defects: list[str] = []
     defects += _boolean_defect(facts, "migration_job_failed", "the migration Job never failed, so the database outage was not demonstrated")
     defects += _boolean_defect(facts, "postgres_kill_issued", "no Postgres kill was issued, so the database outage was not injected")
@@ -774,7 +781,7 @@ def _migration_db_failure_findings(facts: dict[str, Any]) -> tuple[bool, list[st
     defects += _boolean_defect(facts, "old_release_serving_during_failure", "the previous release did not serve once the database was restored before fix-forward")
     defects += _boolean_defect(facts, "fix_forward_succeeded", "a second helm upgrade did not apply the migration chain from K")
     defects += _boolean_defect(facts, "seeded_state_intact", "seeded committed state did not survive the failed migration and fix-forward")
-    defects += _boolean_defect(facts, "chart_snapshot_absent", "the chart unexpectedly took a snapshot (FAR-2675 state changed; update this rehearsal)")
+    defects += _boolean_defect(facts, "chart_snapshot_present", "the chart's migration Job did not mount the pre-upgrade snapshot volume (FAR-2675)")
     return True, defects, notes
 
 
