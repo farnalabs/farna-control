@@ -765,6 +765,41 @@ def test_punctuation_prefixed_sensitive_keys_are_refused(body: str) -> None:
     assert "hunter2" not in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    ("assignment", "secret"),
+    [
+        ("token value: mysecretword", "mysecretword"),
+        ("password value: hunter2", "hunter2"),
+        ("token values: mysecretword", "mysecretword"),
+        ("api key value: mysecretword", "mysecretword"),
+        ("client secret value: mysecretword", "mysecretword"),
+        ("db password enc: encpassword123", "encpassword123"),
+        ("database url primary: huntertwo", "huntertwo"),
+    ],
+    ids=[
+        "token-value",
+        "password-value",
+        "token-values",
+        "api-key-value",
+        "client-secret-value",
+        "db-password-enc",
+        "database-url-primary",
+    ],
+)
+def test_spaced_compound_sensitive_key_assignments_are_refused(assignment: str, secret: str) -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body(assignment, rule_id="spaced-compound")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert secret not in str(body_info.value)
+    frontmatter_source = {
+        ".farna/resources/rules/spacedcompound.md": f"---\nkind: rule\nid: spacedcompound\ndisplayName: Spacedcompound\n{assignment}\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert secret not in str(front_info.value)
+
+
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
     adapter = _adapter()
     credential = _CREDENTIAL_SHAPES[0]

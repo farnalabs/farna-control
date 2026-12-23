@@ -162,8 +162,6 @@ def _is_sensitive_key_window(key: str) -> bool:
         return True
     if "_" not in normalized:
         return is_sensitive_key(normalized) or bool(set(_key_words(key)) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
-    if " " in key:
-        return False
     parts = set(_key_words(key))
     if parts & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
         return True
@@ -527,11 +525,24 @@ def _plural_assignment_is_secret(text: str, match: re.Match[str], *, strict: boo
     return not remainder or remainder.startswith("#")
 
 
+def _is_prose_key_phrase(key: str, text: str, match: re.Match[str]) -> bool:
+    words = key.split()
+    if len(words) < 2 or any(not word.isalpha() for word in words):
+        return False
+    if set(_key_words(words[-1])) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
+        return False
+    line_end = text.find("\n", match.end())
+    remainder = text[match.end() : len(text) if line_end == -1 else line_end].strip()
+    return bool(remainder) and not remainder.startswith("#")
+
+
 def _has_sensitive_assignment(text: str) -> bool:
     for key, match in _iter_sensitive_assignments(text):
         normalized_key = _normalize_assignment_key(key)
         value = match.group("value")
         if _is_placeholder_assignment_value(value) or _is_placeholder_assignment_value(_normalise_escaped_text(value)):
+            continue
+        if " " in key and _is_prose_key_phrase(key, text, match):
             continue
         if _is_plural_sensitive_key(normalized_key):
             if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
