@@ -1,6 +1,6 @@
 # System Requirements
 
-Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts and native macOS arm64 and x86_64 single-install artifacts. Pinned component versions and digests, supported stack tuples and capability declarations live in the [version manifest](./version-manifest.md).
+Supported platforms, minimum resources, and database backends for running Farna Control in production. Farna Control v1 supports Linux hosts (main-branch container images for amd64 and arm64, and an amd64 native single-install bundle) and native macOS arm64 and x86_64 single-install artifacts. Versioned container release tags remain `linux/amd64` only until the release pipeline builds both architectures. Pinned component versions and digests, supported stack tuples and capability declarations live in the [version manifest](./version-manifest.md).
 
 ---
 
@@ -23,7 +23,7 @@ below).
 
 | Server host platform | v1 status |
 |----------------------|-----------|
-| **Linux** | Supported (native single-install and container paths) |
+| **Linux** | Supported (native single-install and container paths); main-branch container images published for `linux/amd64` and `linux/arm64`. Versioned container release tags remain `linux/amd64` only |
 | **macOS arm64** | Supported native single-install host (`FarnaControl-<version>-macos-arm64.dmg`, signed/notarized, macos-15 validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
 | **macOS x86_64 (Intel)** | Supported native single-install host (`FarnaControl-<version>-macos-x86_64.dmg`, signed/notarized, macos-15-intel validation; Rosetta not required). Also installable via the Homebrew cask `brew install --cask farnalabs/tap/farna-control` |
 | **Windows** | Beta scope, opt-in only: native installer built, signed (Azure Trusted Signing) and attested by the release pipeline when the Beta-only `include_windows` input is enabled (FAR-2337 / FAR-2338). Publication depends on a release run (no signed installer published yet); real-host validation (FAR-2250) is outstanding |
@@ -68,6 +68,29 @@ than a machine-wide `Program Files` / `ProgramData` layout. The bundled
 PostgreSQL refuses to run elevated, and a machine-wide data root would leave the
 runtime credentials readable by every local user, so the per-user shape is
 required, not just a preference.
+
+### Container image architectures
+
+`.github/workflows/publish-images.yml` publishes main-branch container images
+(short-SHA tags and release-gated `:latest`) as multi-architecture manifest
+indexes covering `linux/amd64` and `linux/arm64`. It builds the all-in-one
+image (`ghcr.io/farnalabs/farna-control`) and the split
+`ghcr.io/farnalabs/farna-control/backend` and
+`ghcr.io/farnalabs/farna-control/frontend` images natively on a matching runner
+for each architecture (`ubicloud-standard-2` for amd64, `ubuntu-24.04-arm` for
+arm64), smoke-tests each built image natively, and combines both digests with
+`docker buildx imagetools create`. No QEMU emulation is used.
+
+Versioned container release tags (`v<version>`, `<version>`, and the `:latest`
+promoted by `release-unified.yml`) are still built for `linux/amd64` only, and
+`release-unified.yml`'s `promote` retag replaces `:latest` with that
+amd64-only manifest. `linux/arm64` versioned container release tags remain
+pending the release pipeline adopting the same native two-architecture build.
+
+The native single-install bundle remains `linux-amd64` only; `linux-arm64`
+bundle support is still planned (see
+[Supported architectures](#supported-architectures) under the native bundle
+section).
 
 ### Install paths
 
@@ -222,18 +245,24 @@ note on `start` when a tarball install is also present.
 
 ### Supported architectures
 
+The table below covers the native single-install bundle only; main-branch
+container images are published for both `linux/amd64` and `linux/arm64` (see
+[Container image architectures](#container-image-architectures)).
+
 | Architecture | Status |
 |--------------|--------|
 | linux-amd64 (x86_64) | Supported |
-| linux-arm64 | Planned (pins exist; no artifact published yet) |
+| linux-arm64 | Planned for the native bundle (pins exist; no native bundle artifact published yet). Main-branch container images are published for `linux/arm64`; versioned container release tags remain `linux/amd64` only |
 | macOS arm64 | Supported native artifact; Apple Silicon (`FarnaControl-<version>-macos-arm64.dmg`) |
 | macOS x86_64 | Supported native artifact; Intel (`FarnaControl-<version>-macos-x86_64.dmg`) |
 
-`linux-arm64` is not installable yet: the bundle build matrix carries only
-`amd64`, so no `linux-arm64` tarball is published even though the arm64 pins
-already exist in `scripts/bundle-versions.env` and the matrix is structured to
-accept them. `scripts/install.sh` preflight accepts `aarch64`/`arm64` for the
-architecture case, but there is no `linux-arm64` bundle to download.
+`linux-arm64` is not installable as a native bundle yet: the bundle build
+matrix carries only `amd64`, so no `linux-arm64` tarball is published even
+though the arm64 pins already exist in `scripts/bundle-versions.env` and the
+matrix is structured to accept them. `scripts/install.sh` preflight accepts
+`aarch64`/`arm64` for the architecture case, but there is no `linux-arm64`
+bundle to download. `linux-arm64` hosts can use the main-branch container path;
+versioned container release tags remain `linux/amd64` only.
 
 ### Disk and RAM envelope
 
