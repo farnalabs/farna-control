@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
-  "batch_head_sha": "ab7c3f575ed1a8bd7e8126e215fb9794f4a70667",
+  "batch_head_sha": "d6619159ee6c9fc48bb839804836b1e5f30c405a",
   "batch_id": "1798062332-0038b167",
   "branch": "batch/1798062332-0038b167",
   "checkpointed_at": "2026-12-23T21:45:44Z",
@@ -168,13 +168,7 @@
       ],
       "number": 4659,
       "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-1798032823",
       "head_sha": "e046d500965dbe69a228fbb80421aff38713b4e9",
@@ -196,7 +190,13 @@
       ],
       "number": 4666,
       "title": "ci(FAR-3209): trigger the migration gate on packaged classifier changes"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "dd647d035b0aa0d67b726b8944a384c47640bb6c",
@@ -248,6 +248,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T22:08:02Z",
+  "updated_at": "2026-12-23T22:09:26Z",
   "version": 1
 }
