@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
-  "batch_head_sha": "46655893458e25d50ad1974594405ee4fdab5d0f",
+  "batch_head_sha": "7c41e5c8125ffb0908b84b097c78625c49de9a36",
   "batch_id": "1798062332-0038b167",
   "branch": "batch/1798062332-0038b167",
   "checkpointed_at": "2026-12-23T21:45:44Z",
@@ -203,13 +203,7 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-550-rate-limits",
       "head_sha": "2c27a8611f56d273c222ecf6091b56f51b23c6eb",
@@ -246,8 +240,23 @@
       "title": "refactor(FAR-3293) [partial]: extract inspector edge-form population from PipelineEditorView"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py",
+        "backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0392_agent_catalogue_source (backend/src/farna/db/migrations/versions/0392_agent_catalogue_source.py), 0392_node_environment_profile_pins (backend/src/farna/db/migrations/versions/0392_node_environment_profile_pins.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-23T22:29:55Z",
+  "updated_at": "2026-12-23T22:30:31Z",
   "version": 1
 }
