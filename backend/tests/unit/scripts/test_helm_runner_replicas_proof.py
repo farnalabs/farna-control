@@ -284,7 +284,7 @@ def test_chart_values_keep_tls_disabled_by_default() -> None:
     assert values.get("docker", {}).get("tls", {}).get("enabled", False) is False
 
 
-def test_chart_tls_values_render_mount_and_certificate_environment_for_each_docker_workload() -> None:
+def _render_helm_chart(*settings: str) -> tuple[int, list[dict[str, Any]]]:
     chart = REPO_ROOT / "deploy" / "helm" / "farna-control"
     command = [
         "helm",
@@ -305,18 +305,98 @@ def test_chart_tls_values_render_mount_and_certificate_environment_for_each_dock
         "backend.env.SAQ_AUTH_USERNAME=user",
         "--set",
         "backend.env.SAQ_AUTH_PASSWORD=pass",
+        *settings,
+    ]
+    result = subprocess.run(command, capture_output=True, check=False, text=True, timeout=60)  # noqa: S603 - fixed Helm argv against the checked-in chart
+    documents = [document for document in yaml.safe_load_all(result.stdout) if isinstance(document, dict)]
+    return result.returncode, documents
+
+
+def _deployment_documents(documents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {(document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component"): document for document in documents if document.get("kind") == "Deployment" and (document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component")}
+
+
+def _pod_container(deployment: dict[str, Any]) -> dict[str, Any]:
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert len(containers) == 1
+    return containers[0]
+
+
+def test_chart_tls_values_render_complete_security_contract_for_docker_workloads() -> None:
+    returncode, documents = _render_helm_chart(
         "--set",
         "docker.tls.enabled=true",
         "--set",
-        "docker.tls.existingSecret=docker-client",
-    ]
-    result = subprocess.run(command, capture_output=True, check=False, timeout=60)  # noqa: S603 - fixed Helm argv against the checked-in chart
-    assert result.returncode == 0
-    rendered = result.stdout.decode("utf-8")
-    assert rendered.count("DOCKER_TLS_VERIFY") == 3
-    assert rendered.count("DOCKER_CERT_PATH") == 3
-    assert rendered.count("secretName: docker-client") == 3
-    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in rendered
+        "docker.tls.existingSecret=custom-docker-secret",
+        "--set",
+        "docker.tls.mountPath=/custom/docker/certs",
+        "--set",
+        "docker.tls.caKey=custom-ca",
+        "--set",
+        "docker.tls.certKey=custom-cert",
+        "--set",
+        "docker.tls.keyKey=custom-key",
+    )
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    assert set(deployments) == {"backend", "frontend", "saq-runner", "saq-system"}
+
+    expected_workloads = ("backend", "saq-runner", "saq-system")
+    for component in expected_workloads:
+        pod_spec = deployments[component]["spec"]["template"]["spec"]
+        container = _pod_container(deployments[component])
+        environment = {entry["name"]: entry.get("value") for entry in container["env"]}
+        assert environment["DOCKER_TLS_VERIFY"] == "1"
+        assert environment["DOCKER_CERT_PATH"] == "/custom/docker/certs"
+        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+        assert mounts["docker-tls"] == {
+            "name": "docker-tls",
+            "mountPath": "/custom/docker/certs",
+            "readOnly": True,
+        }
+        volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+        assert volumes["docker-tls"] == {
+            "name": "docker-tls",
+            "secret": {
+                "secretName": "custom-docker-secret",
+                "defaultMode": 0o440,
+                "items": [
+                    {"key": "custom-ca", "path": "ca.pem"},
+                    {"key": "custom-cert", "path": "cert.pem"},
+                    {"key": "custom-key", "path": "key.pem"},
+                ],
+            },
+        }
+
+    frontend = _pod_container(deployments["frontend"])
+    frontend_environment = {entry["name"] for entry in frontend.get("env", [])}
+    frontend_mounts = {mount["name"] for mount in frontend.get("volumeMounts", [])}
+    frontend_volumes = {volume["name"] for volume in deployments["frontend"]["spec"]["template"]["spec"].get("volumes", [])}
+    assert not {"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} & frontend_environment
+    assert "docker-tls" not in frontend_mounts
+    assert "docker-tls" not in frontend_volumes
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in {entry["name"] for component in expected_workloads for entry in _pod_container(deployments[component])["env"]}
+
+
+def test_chart_tls_values_stay_absent_when_disabled() -> None:
+    returncode, documents = _render_helm_chart()
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    for deployment in deployments.values():
+        container = _pod_container(deployment)
+        environment = {entry["name"] for entry in container.get("env", [])}
+        mounts = {mount["name"] for mount in container.get("volumeMounts", [])}
+        volumes = {volume["name"] for volume in deployment["spec"]["template"]["spec"].get("volumes", [])}
+        assert "DOCKER_TLS_VERIFY" not in environment
+        assert "DOCKER_CERT_PATH" not in environment
+        assert "docker-tls" not in mounts
+        assert "docker-tls" not in volumes
+
+
+def test_chart_tls_values_require_existing_secret_when_enabled() -> None:
+    returncode, documents = _render_helm_chart("--set", "docker.tls.enabled=true")
+    assert returncode != 0
+    assert not documents
 
 
 def test_chart_values_support_non_default_ports() -> None:
