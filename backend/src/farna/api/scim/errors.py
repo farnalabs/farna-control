@@ -178,11 +178,13 @@ def _scim_exception_response(request: Request, exc: Exception) -> Response:
         )
     if isinstance(exc, RequestValidationError):
         # RFC 7644 has no "unprocessable entity": a request FastAPI would
-        # answer 422 is a 400 invalidValue on the SCIM surface.
+        # answer 422 is a 400 SCIM error. JSON decoding is syntax failure,
+        # while validation of a decoded document is an invalid value.
+        scim_type = SCIM_TYPE_INVALID_SYNTAX if _is_json_decode_error(exc) else SCIM_TYPE_INVALID_VALUE
         return scim_error_response(
             status_code=400,
             detail=_validation_detail(exc),
-            scim_type=SCIM_TYPE_INVALID_VALUE,
+            scim_type=scim_type,
         )
     if isinstance(exc, StarletteHTTPException):
         return _http_exception_response(request, exc)
@@ -244,6 +246,11 @@ def _detail_text(raw_detail: object) -> str:
 def _join_values(values: Iterable[object]) -> str:
     parts = [str(value) for value in values if isinstance(value, (str, int, float))]
     return "; ".join(parts) if parts else "The SCIM request is invalid"
+
+
+def _is_json_decode_error(exc: RequestValidationError) -> bool:
+    """Return whether FastAPI rejected the request body as malformed JSON."""
+    return any(error.get("type") in {"json_invalid", "json_decode"} for error in exc.errors())
 
 
 def _validation_detail(exc: RequestValidationError) -> str:

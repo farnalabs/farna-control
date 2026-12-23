@@ -31,7 +31,7 @@ non_goals:
     summary: "No /Me authenticated-subject alias."
   - id: search
     row: rfc7644-search
-    summary: "No POST /.search endpoint."
+    summary: "POST /.search is explicitly rejected as 501 Not Implemented; filtering is available through GET query parameters."
   - id: password-change
     row: rfc7644-change-password
     summary: "changePassword.supported is false and SCIM never writes a local password."
@@ -263,6 +263,7 @@ rows:
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unknown_user_is_404_no_target
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_duplicate_user_is_409_uniqueness
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unsupported_patch_operation_is_400_invalid_syntax
+      - backend/tests/unit/scim/test_scim_media_and_errors.py::TestRequestValidationMapsTo400::test_malformed_json_is_400_invalid_syntax
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestRateLimitMapping::test_a_429_carries_retry_after_and_the_scim_envelope
       - backend/tests/unit/scim/test_scim_provisioning.py::TestLastAdminGuardErrorMapping::test_last_admin_lockout_returns_409_with_guard_reason
     note: "Errors use the urn:ietf:params:scim:api:messages:2.0:Error envelope with a string status and scimType where applicable, including auth, validation, uniqueness, PATCH and rate-limit failures."
@@ -293,7 +294,7 @@ rows:
     requirement: "Querying resources using HTTP POST (/.search)."
     status: not_supported
     tests: []
-    note: "No POST /.search endpoint; filtering is available only through GET query parameters."
+    note: "POST /.search is authenticated and returns 501 Not Implemented in the SCIM error envelope; filtering remains available through GET query parameters."
 
   - id: rfc7644-change-password
     standard: RFC 7644
