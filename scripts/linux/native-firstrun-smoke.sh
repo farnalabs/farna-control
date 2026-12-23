@@ -106,7 +106,10 @@ cleanup() {
   local rc=$?
   trap - EXIT
   if [[ "${STARTED}" -eq 1 && "${SMOKE_KEEP_RUNNING:-0}" != "1" ]]; then
-    ns_stop_stack "${CLI}" || true
+    if ! ns_stop_stack "${CLI}"; then
+      printf '[smoke] ERROR: could not verify/stop every recorded stack process\n' >&2
+      if [ "${rc}" -eq 0 ]; then rc=1; fi
+    fi
   fi
   if [[ "${SMOKE_KEEP_RUNNING:-0}" == "1" ]]; then
     printf '[smoke] SMOKE_KEEP_RUNNING=1: leaving the stack (if started) and workdir %s in place (debugging only)\n' "${WORKDIR}" >&2
