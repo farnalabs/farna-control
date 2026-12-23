@@ -1360,6 +1360,12 @@ REFUSAL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "request_org_deletion_api_v1_admin_org_deletion_request_post",
         "refusal_status": "403",
     },
+    {
+        "path": "/scim/v2/.search",
+        "method": "post",
+        "operation_id": "search_resources_scim_v2__search_post",
+        "refusal_status": "501",
+    },
 )
 
 #: Every route id the ratchet considers covered, live or contract-only.

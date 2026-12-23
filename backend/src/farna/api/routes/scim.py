@@ -1126,7 +1126,20 @@ async def get_resource_type(
     return _resource_type_document(schema, _discovery_base_url(settings))
 
 
-@router.post("/.search", dependencies=[Depends(require_scim_feature)], status_code=status.HTTP_501_NOT_IMPLEMENTED)
+@router.post(
+    "/.search",
+    dependencies=[
+        Depends(require_scim_feature),
+        Depends(
+            audited(
+                "scim_search_rejected",
+                "scim_resource",
+                principal_dep=get_scim_audit_principal,
+            ),
+        ),
+    ],
+    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+)
 async def search_resources(
     _principal: ScimPrincipal = Depends(get_scim_principal),
 ) -> None:
