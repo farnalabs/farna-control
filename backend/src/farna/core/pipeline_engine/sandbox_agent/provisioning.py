@@ -530,6 +530,7 @@ async def _sandbox_create_workspace(  # NOSONAR S3776 - one provisioning step; t
         # and the sandbox_mode capability derivation can never disagree.
         egress_policy=spec_egress_for_canonical(_egress_resolved.policy),
         workspace_metadata=dict(_metadata),
+        pending_workspace_selection=request._pending_workspace_selection,
         secret_values=tuple(secret_values),
         egress_broker_enabled=True,
     )

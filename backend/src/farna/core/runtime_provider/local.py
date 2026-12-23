@@ -64,7 +64,6 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
-from farna.core.workspace_errors import PendingWorkspaceSelection
 from farna.core.workspace_labels import NODE_ID, RUN_ID
 from farna.core.workspace_paths import SelectedWorkspaceFolder, WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
 from farna.settings import effective_local_concurrency
@@ -302,7 +301,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         # Refs backed by an allowlisted host folder. destroy_workspace
         # NEVER deletes these paths; only ephemeral mkdtemp workspaces are removed.
         self._host_workspaces: set[str] = set()
-        self.pending_workspace_selections: dict[str, PendingWorkspaceSelection] = {}
+
         self._exec_tasks: set[asyncio.Task[None]] = set()
         # Active sandboxed commands per workspace ref: (abort event, finished
         # event). destroy_workspace aborts and waits for these before deleting
@@ -357,10 +356,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         run_id = str(metadata.get(RUN_ID) or (spec.run_id if spec.run_id is not None else ""))
         node_id = str(metadata.get(NODE_ID) or "")
         profile_id = str(spec.environment_profile_id) if spec.environment_profile_id is not None else ""
-        pending_key = profile_id
         pending = spec.pending_workspace_selection
-        if pending is None:
-            pending = self.pending_workspace_selections.pop(pending_key, None)
         org_id = pending.org_id if pending is not None and pending.org_id is not None else str(spec.organisation_id)
         session_factory = pending.session_factory if pending is not None else None
         selected: SelectedWorkspaceFolder | None = None

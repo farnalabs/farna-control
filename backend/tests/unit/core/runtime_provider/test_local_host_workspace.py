@@ -175,7 +175,7 @@ async def test_route_attached_selection_is_consumed_by_create_workspace(
     async def _audit(**kwargs: object) -> None:
         calls.append(("audit", kwargs))
 
-    provider.pending_workspace_selections[str(selection.id)] = PendingWorkspaceSelection(
+    pending = PendingWorkspaceSelection(
         profile_config={"workspace_folder_id": str(selection.id)},
         org_id=str(uuid.uuid4()),
         session_factory=None,
@@ -185,11 +185,11 @@ async def test_route_attached_selection_is_consumed_by_create_workspace(
 
     spec = _spec(
         environment_profile_id=selection.id,
+        pending_workspace_selection=pending,
         workspace_metadata={RUN_ID: "run-7", NODE_ID: "node-7"},
     )
     ref = await provider.create_workspace(spec)
 
-    assert not provider.pending_workspace_selections
     assert provider._workspaces[ref] == str(folder.resolve())
     assert ref in provider._host_workspaces
     assert calls[0][0] == "resolve"
@@ -217,7 +217,7 @@ async def test_route_attached_read_only_selection_is_refused_before_creation(
         audits.append(kwargs)
 
     profile_id = uuid.uuid4()
-    provider.pending_workspace_selections[str(profile_id)] = PendingWorkspaceSelection(
+    pending = PendingWorkspaceSelection(
         profile_config={"workspace_folder_id": str(uuid.uuid4())},
         org_id=str(uuid.uuid4()),
         session_factory=None,
@@ -225,7 +225,7 @@ async def test_route_attached_read_only_selection_is_refused_before_creation(
         audit=_audit,
     )
     with pytest.raises(WorkspaceFolderRefusedError) as excinfo:
-        await provider.create_workspace(_spec(environment_profile_id=profile_id))
+        await provider.create_workspace(_spec(environment_profile_id=profile_id, pending_workspace_selection=pending))
     assert excinfo.value.code == "workspace_read_only_unsupported"
     assert not audits
     assert not provider._workspaces
@@ -255,7 +255,7 @@ async def test_route_attached_selection_refuses_retargeted_path(
     except OSError:
         pytest.skip("symlinks unavailable on this host")
     profile_id = uuid.uuid4()
-    provider.pending_workspace_selections[str(profile_id)] = PendingWorkspaceSelection(
+    pending = PendingWorkspaceSelection(
         profile_config={"workspace_folder_id": str(selection.id)},
         org_id=str(uuid.uuid4()),
         session_factory=None,
@@ -263,7 +263,7 @@ async def test_route_attached_selection_refuses_retargeted_path(
         audit=_audit,
     )
     with pytest.raises(RuntimeProviderError, match="no longer resolves to its selected path"):
-        await provider.create_workspace(_spec(environment_profile_id=profile_id))
+        await provider.create_workspace(_spec(environment_profile_id=profile_id, pending_workspace_selection=pending))
     assert audits[0]["event_type"] == "runner_workspace_mount_refused"
     assert audits[0]["code"] == "workspace_provision_failed"
 
@@ -303,7 +303,7 @@ async def test_pending_selection_resolving_none_creates_ephemeral_workspace(
         audits.append(kwargs)
 
     profile_id = uuid.uuid4()
-    provider.pending_workspace_selections[str(profile_id)] = PendingWorkspaceSelection(
+    pending = PendingWorkspaceSelection(
         profile_config={},
         org_id="org-id",
         session_factory=None,
@@ -311,7 +311,7 @@ async def test_pending_selection_resolving_none_creates_ephemeral_workspace(
         audit=_audit,
     )
 
-    ref = await provider.create_workspace(_spec(environment_profile_id=profile_id))
+    ref = await provider.create_workspace(_spec(environment_profile_id=profile_id, pending_workspace_selection=pending))
 
     assert ref in provider._workspaces
     assert ref not in provider._host_workspaces
