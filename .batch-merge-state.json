@@ -1,5 +1,248 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-23T21:32:44Z",
+  "attempt": 0,
+  "base_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
+  "batch_head_sha": "7ac5b435a152421ce5b63706e8447d42e3e0b1b8",
+  "batch_id": "1798062332-0038b167",
+  "branch": "batch/1798062332-0038b167",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-23T21:45:33Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "2e20438e5965b92ad77be71368f28249721f3df8",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "01f02f31fd3e3fef3eaf36665751c60a5ddd9ef1",
+      "number": 4650,
+      "reason": "base is not main",
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_sha": "035adea438b41c22bb57ff8dd55c30191170c9af",
+      "number": 4651,
+      "reason": "base is not main",
+      "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
+    },
+    {
+      "head_sha": "a052f3602b3d8a77917deb76e1467f4781620c03",
+      "number": 4652,
+      "reason": "base is not main",
+      "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
+    },
+    {
+      "head_sha": "7a08a71fda870f68a60bffae65c0b7bb7a229c5d",
+      "number": 4653,
+      "reason": "base is not main",
+      "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
+    },
+    {
+      "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
+      "number": 4654,
+      "reason": "base is not main",
+      "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
+    },
+    {
+      "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "dc0d9af0710bcf7f623c99498156fe6869571534",
+      "number": 4672,
+      "reason": "draft",
+      "title": "feat(FAR-3559): prove TLS endpoint and crash orphan recovery"
+    },
+    {
+      "head_sha": "c07caf2bcd325f229c2e7678f5eb84f9c4b11c09",
+      "number": 4676,
+      "reason": "base is not main",
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_sha": "4bc5cff49e6ad973c8bd7bc5bb678bf85345e027",
+      "number": 4677,
+      "reason": "base is not main",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_sha": "9c624b29493b82be6672aafb90adc78d5b24dda1",
+      "number": 4679,
+      "reason": "not approved",
+      "title": "fix(ci): declare native-runner-matrix.yml in pipeline-heartbeat manifest"
+    },
+    {
+      "head_sha": "43e74edb7283f020ebc2cf349e4ff671000e553a",
+      "number": 4680,
+      "reason": "not approved",
+      "title": "fix(FAR-3455): make restore a resumable protocol completed by the next start"
+    },
+    {
+      "head_sha": "a67dc512d7875b022f003febbbe6ddcedf3785d1",
+      "number": 4681,
+      "reason": "base is not main",
+      "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
+    },
+    {
+      "head_sha": "124142256e17f33049bf569c1296a0feee14fdb3",
+      "number": 4671,
+      "reason": "batch size limit reached",
+      "title": "test(FAR-3175) [partial]: type SchemaEditorView.spec.ts"
+    },
+    {
+      "head_sha": "e24cc2cd1116e07754496876615cc5f058bfc1a3",
+      "number": 4674,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3361): pin policy bundle digest and enforce read-only bundle immutability"
+    },
+    {
+      "head_sha": "8f7ffa16a021d24ee7cc1c268a3f558af3bc3a9a",
+      "number": 4675,
+      "reason": "batch size limit reached",
+      "title": "feat(FAR-3550): honour SCIM attributes and excludedAttributes projection"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "dist/far-3383-rules-projection",
+      "head_sha": "5c9cf151e092e923ba3aa0f152a066f74a43ee89",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4658,
+      "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
+    },
+    {
+      "head_ref": "dist/far-3371-agents-catalogue",
+      "head_sha": "9057c2110708b447f778168281b2f539c261bcaa",
+      "labels": [
+        "agent-generated",
+        "distribute",
+        "changelog: none",
+        "db: migrations",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4659,
+      "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
+    },
+    {
+      "head_ref": "improve-arch-1798032823",
+      "head_sha": "e046d500965dbe69a228fbb80421aff38713b4e9",
+      "labels": [
+        "improve_architecture",
+        "area: backend"
+      ],
+      "number": 4664,
+      "title": "improve: validate product map feature identifiers"
+    },
+    {
+      "head_ref": "migrate-gate-filter-3209",
+      "head_sha": "1753d755c2e17bf82b5bec74ca440db449cc789f",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: ci"
+      ],
+      "number": 4666,
+      "title": "ci(FAR-3209): trigger the migration gate on packaged classifier changes"
+    },
+    {
+      "head_ref": "deliver/far-547-error-forwarders",
+      "head_sha": "dd647d035b0aa0d67b726b8944a384c47640bb6c",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4667,
+      "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
+    },
+    {
+      "head_ref": "deliver/far-550-rate-limits",
+      "head_sha": "2c27a8611f56d273c222ecf6091b56f51b23c6eb",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4668,
+      "title": "feat(FAR-550): re-enable the Rate Limits admin UI"
+    },
+    {
+      "head_ref": "deliver/far-3552-error-taxonomy-v3",
+      "head_sha": "a2be6dc77776f6c8f54a6f57d39d5bdc9617d0e2",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4669,
+      "title": "fix(FAR-3552): correct SCIM unsupported search and error taxonomy"
+    },
+    {
+      "head_ref": "slop/FAR-3293-inspector-or-canvas",
+      "head_sha": "ccc8f15d012e7a843aaf01de23dc38ec65d2d812",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: frontend"
+      ],
+      "number": 4670,
+      "title": "refactor(FAR-3293) [partial]: extract inspector edge-form population from PipelineEditorView"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-23T21:45:33Z",
   "version": 1
 }
