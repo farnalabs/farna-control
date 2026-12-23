@@ -684,6 +684,62 @@ def test_compound_sensitive_assignment_path_is_masked_in_error() -> None:
     assert all("Passw0rd123!" not in offending for offending in exc_info.value.paths)
 
 
+@pytest.mark.parametrize(
+    "assignment",
+    [
+        "accessTokens: mysecretword",
+        "apiKeys: mysecretword",
+        "clientSecrets: mysecretword",
+        "authTokens: mysecretword",
+        "tokenValues: mysecretword",
+        "myPasswords: mysecretword",
+        "APIKeys: mysecretword",
+        "apikeys: mysecretword",
+    ],
+    ids=[
+        "access-tokens",
+        "api-keys",
+        "client-secrets",
+        "auth-tokens",
+        "token-values",
+        "my-passwords",
+        "upper-api-keys",
+        "concatenated-apikeys",
+    ],
+)
+def test_camel_case_and_concatenated_plural_sensitive_keys_are_refused(assignment: str) -> None:
+    adapter = _adapter()
+    body_source = _rule_source_with_body(assignment, rule_id="camel-plural")
+    with pytest.raises(RulesProjectionCredentialError) as body_info:
+        adapter.compile_rules(body_source)
+    assert "mysecretword" not in str(body_info.value)
+    frontmatter_source = {
+        ".farna/resources/rules/camelplural.md": f"---\nkind: rule\nid: camelplural\ndisplayName: Camelplural\n{assignment}\n---\n\nSafe body.\n",
+    }
+    with pytest.raises(RulesProjectionCredentialError) as front_info:
+        adapter.compile_rules(frontmatter_source)
+    assert "mysecretword" not in str(front_info.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "...token: hunter2",
+        "-token: hunter2",
+        ".token: hunter2",
+        "prefix.token: hunter2",
+        "a-token: hunter2",
+    ],
+    ids=["ellipsis-prefix", "hyphen-prefix", "dot-prefix", "dotted-key", "hyphenated-key"],
+)
+def test_punctuation_prefixed_sensitive_keys_are_refused(body: str) -> None:
+    adapter = _adapter()
+    source = _rule_source_with_body(body, rule_id="punctuation-prefix")
+    with pytest.raises(RulesProjectionCredentialError) as exc_info:
+        adapter.compile_rules(source)
+    assert "hunter2" not in str(exc_info.value)
+
+
 def test_credential_shaped_rule_source_path_is_refused_without_leaking_it() -> None:
     adapter = _adapter()
     credential = _CREDENTIAL_SHAPES[0]

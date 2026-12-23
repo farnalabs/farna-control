@@ -65,11 +65,12 @@ _FRONTMATTER_DELIMITER: Final[str] = "---"
 _GUIDANCE_LOAD_VALUES: Final[frozenset[str]] = frozenset({"always", "scoped"})
 _SAFE_DOCUMENT_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _SENSITIVE_ASSIGNMENT_PATTERN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)(?<![A-Za-z0-9_.\-])(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)"
+    r"(?i)(?<![A-Za-z0-9_])(?P<key>[\"']?[A-Za-z_][A-Za-z0-9_.\-]*(?:[ \t]+[A-Za-z0-9_.\-]+){0,2}[\"']?)"
     r"[ \t]*[:=][ \t]*(?:#[^\n]*(?=\r?\n|$))?"
     r"(?:(?:\r?\n(?:[ \t]*(?:\r?\n|#[^\n]*\r?\n))*[ \t]+))?"
     r"(?P<value>\"[^\"]*\"|'[^']*'|[^\s#]\S*)",
 )
+_CAMEL_BOUNDARY_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 _BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?i)\bBearer[ \t]+([^\s\"'}]+)")
 _TRAILING_BEARER_PATTERN: Final[re.Pattern[str]] = re.compile(r"(?im)\bBearer(?=[ \t]*$)")
 _ESCAPED_PUNCTUATION: Final[str] = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
@@ -97,6 +98,7 @@ _SENSITIVE_ASSIGNMENT_KEY_TOKENS: Final[frozenset[str]] = frozenset(
         "secrets",
         "api_key",
         "apikey",
+        "apikeys",
         "password",
         "passwords",
         "passwd",
@@ -147,6 +149,11 @@ def _normalize_assignment_key(key: str) -> str:
     return re.sub(r"[\s-]+", "_", key.strip().lower())
 
 
+def _key_words(key: str) -> list[str]:
+    split = _CAMEL_BOUNDARY_PATTERN.sub("_", key.strip("\"'"))
+    return [part.lower() for part in re.split(r"[\s_-]+", split) if part]
+
+
 def _is_sensitive_key_window(key: str) -> bool:
     normalized = _normalize_assignment_key(key)
     if normalized in _CREDENTIAL_ASSIGNMENT_KEY_EXACT:
@@ -154,8 +161,8 @@ def _is_sensitive_key_window(key: str) -> bool:
     if normalized.endswith(_CREDENTIAL_ASSIGNMENT_KEY_SUFFIXES):
         return True
     if "_" not in normalized:
-        return is_sensitive_key(normalized)
-    parts = set(normalized.split("_"))
+        return is_sensitive_key(normalized) or bool(set(_key_words(key)) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
+    parts = set(_key_words(key))
     if parts & _SENSITIVE_ASSIGNMENT_KEY_TOKENS:
         return True
     return {"database", "url"} <= parts
@@ -170,10 +177,10 @@ def _is_plural_sensitive_key(normalized_key: str) -> bool:
     return normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith("s")
 
 
-def _is_strict_plural_sensitive_key(normalized_key: str) -> bool:
+def _is_strict_plural_sensitive_key(normalized_key: str, key: str) -> bool:
     if normalized_key in _PROSE_PLURAL_SENSITIVE_KEYS or normalized_key.endswith(_PLURAL_SENSITIVE_KEY_SUFFIXES):
         return True
-    return normalized_key.endswith("s") and bool(set(normalized_key.split("_")) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
+    return normalized_key.endswith("s") and bool(set(_key_words(key)) & _SENSITIVE_ASSIGNMENT_KEY_TOKENS)
 
 
 _SAFE_RULE_TARGET_PREFIX: Final[str] = ".farna-rules/"
@@ -527,7 +534,11 @@ def _has_sensitive_assignment(text: str) -> bool:
         if _is_placeholder_assignment_value(value) or _is_placeholder_assignment_value(_normalise_escaped_text(value)):
             continue
         if _is_plural_sensitive_key(normalized_key):
-            if _plural_assignment_is_secret(text, match, strict=_is_strict_plural_sensitive_key(normalized_key)):
+            if _plural_assignment_is_secret(
+                text,
+                match,
+                strict=_is_strict_plural_sensitive_key(normalized_key, key),
+            ):
                 return True
             continue
         return True
