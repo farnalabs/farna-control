@@ -230,6 +230,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
     },
     {
+        "path": "/api/v1/agents",
+        "method": "get",
+        "operation_id": "list_agents_endpoint_api_v1_agents_get",
+    },
+    {
         "path": "/api/v1/agents/catalogue/{identifier}/copy",
         "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
         "method": "post",
@@ -2631,6 +2636,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "get /api/v1/agents": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
     },
     "/api/v1/agents/catalogue/{identifier}/copy": {
         "id": "00000000-0000-0000-0000-000000000051",

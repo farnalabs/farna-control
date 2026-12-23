@@ -13,6 +13,7 @@ from farna.core.agent_catalogue import (
     BUNDLE_KIND_PERSONA,
     BUNDLE_KIND_RUNTIME,
     SOURCE_PROVENANCE_CLASS,
+    AgentContent,
     agent_catalogue_bundle_payload,
     agent_content_diverged,
     bundle_content,
@@ -89,7 +90,7 @@ def _diverged_from_bundle(bundle: agent_catalogue.AgentCatalogueBundle, **overri
     content = bundle_content(bundle)
     values: dict[str, object] = dict(content)
     values.update(overrides)
-    return agent_content_diverged(
+    agent_content = AgentContent(
         name=str(values["name"]),
         description=values["description"],
         is_executable=bool(values["is_executable"]),
@@ -110,8 +111,8 @@ def _diverged_from_bundle(bundle: agent_catalogue.AgentCatalogueBundle, **overri
         token_budget=values["token_budget"],
         max_input_length=values["max_input_length"],
         prompt_always_visible=bool(values["prompt_always_visible"]),
-        source_digest=bundle_digest(bundle),
     )
+    return agent_content_diverged(agent_content, bundle_digest(bundle))
 
 
 def test_a_fresh_copy_matches_its_source_digest() -> None:

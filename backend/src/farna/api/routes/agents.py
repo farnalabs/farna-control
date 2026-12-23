@@ -28,7 +28,7 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.core.agent_catalogue import agent_content_diverged
+from farna.core.agent_catalogue import AgentContent, agent_content_diverged
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.line_diff import iter_line_diffs
@@ -230,7 +230,7 @@ class AgentResponse(BaseModel):
         source = self.catalogue_source
         if source is None:
             return self.model_copy(update={"diverged_from_source": False})
-        diverged = agent_content_diverged(
+        content = AgentContent(
             name=self.name,
             description=self.description,
             is_executable=self.is_executable,
@@ -251,8 +251,8 @@ class AgentResponse(BaseModel):
             token_budget=self.token_budget,
             max_input_length=self.max_input_length,
             prompt_always_visible=self.prompt_always_visible,
-            source_digest=source.digest,
         )
+        diverged = agent_content_diverged(content, source.digest)
         return self.model_copy(update={"diverged_from_source": diverged})
 
     @field_validator("connector_type_refs", mode="before")
