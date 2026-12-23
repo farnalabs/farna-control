@@ -286,6 +286,37 @@
       "title": "feat(FAR-3512): per-node EnvironmentProfile binding and composite scope"
     }
   ],
+  "failed_at": "2026-12-23T18:12:30Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 158814972731,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 158828930528,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 158814972731,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 158828930528,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51399421824
+  },
   "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
@@ -395,7 +426,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -420,7 +451,8 @@
   ],
   "repair_commit": "4f270f0fc88aa42461e710d4ac7bfe458d97b2c9",
   "run_id": 51399421824,
-  "updated_at": "2026-12-23T17:52:29Z",
+  "updated_at": "2026-12-23T18:12:30Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4673,
   "version": 1
 }
