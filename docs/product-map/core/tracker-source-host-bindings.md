@@ -16,6 +16,13 @@ code:
   - backend/src/farna/binding_snapshot/mint.py
   - backend/src/farna/tracker_source_host_bindings.py
   - backend/src/farna/core/controller/binding_decision.py
+  - backend/src/farna/core/ticket_to_pr/__init__.py
+  - backend/src/farna/core/ticket_to_pr/policy.py
+  - backend/src/farna/core/ticket_to_pr/evidence.py
+  - backend/src/farna/core/ticket_to_pr/service.py
+  - backend/src/farna/core/check_engine/evidence_layer.py
+  - backend/src/farna/db/models/ticket_to_pr.py
+  - backend/src/farna/db/migrations/versions/0392_ticket_to_pr_deliveries.py
   - backend/src/farna/api/services/run_binding_resolution.py
   - backend/src/farna/api/routes/runs.py
   - backend/src/farna/version_manifest/manifest.yaml
@@ -31,6 +38,10 @@ unit-tests:
   - backend/tests/unit/db/test_run_binding_snapshot.py
   - backend/tests/unit/api/test_run_capability_deltas_surface.py
   - backend/tests/unit/core/controller/test_binding_decision.py
+  - backend/tests/unit/core/ticket_to_pr/test_policy.py
+  - backend/tests/unit/core/ticket_to_pr/test_evidence.py
+  - backend/tests/unit/core/ticket_to_pr/test_service.py
+  - backend/tests/integration/test_ticket_to_pr_governed_loop.py
   - backend/tests/unit/test_version_manifest.py
   - frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts
 bdd: []
@@ -101,6 +112,29 @@ proves the pipeline graph definition needs no change and the resolved
 capability/decision/governance fields match; the alternate adapter is a test
 binding, not a second shipped named binding and not a live end-to-end cell.
 
+The governed ticket-to-PR loop (`farna.core.ticket_to_pr`) runs against the run
+created by the tracker event intake path. Before any external write, the
+control-plane policy decision point evaluates and records a decision for each
+write action (`source_host.branch.create`, `source_host.pull_request.create`,
+`tracker.ticket.link`) against the `farna-control-ticket-to-pr-writes` bundle,
+and the thin enforcement point verifies the outcome against the exact baked
+bundle version and digest. Only an allowing decision authorises the write; a
+deny or a missing matching rule refuses before any branch, pull request or
+tracker linkage write executes. A successful delivery records ticket linkage and
+pull-request evidence as per-field provenance records in the append-only
+evidence store (keys `ticket_to_pr_ticket_linkage`,
+`ticket_to_pr_pull_request_evidence` and `ticket_to_pr_dedupe_outcome` under the
+`run` producer's `ticket_to_pr_` namespace) and in one `ticket_to_pr_deliveries`
+row, with observed provider fields, the derived branch name and unavailable
+reasons for omitted provider response fields; classes are never collapsed. The
+unique `(organisation, ticket_ref, repository)` delivery key makes the loop
+idempotent: a repeated trigger for the same ticket returns the existing delivery,
+records a `deduplicated` outcome on the repeating run and performs no second
+branch, pull-request or tracker linkage write. The end-to-end proof run uses the
+real tracker-intake route, real Postgres, the real composition-root tracker and
+source-host adapters and the real policy decision and enforcement points with
+in-process provider HTTP wire fixtures; no live provider parity is claimed.
+
 ## Behaviors
 
 - [x] Tracker and source-host ports have closed capability manifests and conformance wire-fixture replay for the named Beta bindings, with explicitly synthetic reference fixture provenance (not recorded live provider captures) covering every required operation, and the generated version manifest names both bindings
@@ -111,13 +145,26 @@ binding, not a second shipped named binding and not a live end-to-end cell.
       <!-- behaviour: tracker-source-host-bindings-03 | tests: backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_missing_required_tracker_capability_fails_closed_at_mint_with_named_error, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_missing_required_source_host_capability_fails_closed_at_mint_with_named_error, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_mint_uses_the_single_core_decision_for_port_mismatch_contract_mismatch_undeclared_and_probe_failure, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_refuses_missing_required_tracker_capability_without_adding_rows, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_binds_tracker_and_source_host_from_configured_connectors, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_records_unbound_when_graph_connector_is_disabled, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capability -->
 - [x] An absent optional tracker or source-host capability records a named capability delta with the core decision's reason and the declared degraded-mode effect where declared, the run detail UI and REST response display port, adapter, capability, requirement, reason, effect and snapshot reference, and the generated version manifest displays the named Beta binding's optional absence
       <!-- behaviour: tracker-source-host-bindings-04 | tests: backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_bound_snapshot_records_named_beta_tracker_and_source_host_adapters, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_absent_optional_tracker_capability_records_named_displayed_delta, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_declared_optional_capability_not_observed_by_probe_records_not_observed_delta, backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py::test_fault_injected_absent_optional_source_host_capability_records_and_displays_delta, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_persists_optional_source_host_capability_delta, backend/tests/unit/api/test_run_capability_deltas_surface.py::test_capability_deltas_helper_reads_snapshot_rows_for_display, backend/tests/unit/api/test_run_capability_deltas_surface.py::test_build_run_response_carries_capability_deltas_display_rows, backend/tests/unit/api/test_runs_endpoint.py::test_run_response_exposes_binding_capability_deltas, backend/tests/unit/test_version_manifest.py::test_generated_block_renders_beta_proof_bindings_and_capability_delta, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders every recorded delta field with its label, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders required and unknown requirement labels distinctly, frontend/src/__tests__/RunDetailCapabilityDeltas.spec.ts::renders no section when the run exposes no capability deltas -->
+- [x] The governed ticket-to-PR loop records ticket linkage and pull-request evidence with per-field provenance on the run created by the real tracker-intake path, and every write passes an allowing control-plane policy decision and enforcement check before execution; a write without an allowing policy decision is refused before any external write
+      <!-- behaviour: tracker-source-host-bindings-05 | tests: backend/tests/unit/core/ticket_to_pr/test_policy.py::test_authorize_records_an_allowing_decision_and_enforces_it, backend/tests/unit/core/ticket_to_pr/test_policy.py::test_authorize_refuses_write_when_no_rule_matches, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_ticket_linkage_evidence_observes_provider_fields_without_collapsing_classes, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_pull_request_evidence_records_derived_branch_and_observed_provider_fields, backend/tests/unit/core/ticket_to_pr/test_evidence.py::test_ticket_linkage_evidence_records_unavailable_with_reason_for_missing_fields, backend/tests/unit/core/ticket_to_pr/test_service.py::test_execute_records_linkage_pr_evidence_and_policy_decisions, backend/tests/unit/core/ticket_to_pr/test_service.py::test_execute_refuses_write_without_an_allowing_policy_decision, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_write_without_an_allowing_policy_decision_is_refused_before_any_write -->
+- [x] A repeated trigger for the same ticket produces one branch and one pull request and records the dedupe outcome without another external write
+      <!-- behaviour: tracker-source-host-bindings-06 | tests: backend/tests/unit/core/ticket_to_pr/test_service.py::test_repeated_execution_deduplicates_to_one_delivery_and_records_outcome, backend/tests/unit/core/ticket_to_pr/test_service.py::test_incomplete_existing_delivery_refuses_a_duplicate_write, backend/tests/unit/core/ticket_to_pr/test_service.py::test_concurrent_claim_conflict_returns_the_competing_delivery, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_repeated_trigger_for_same_ticket_produces_one_branch_and_one_pull_request -->
 
 ## Known Gaps
 
-- Governed ticket-to-PR linkage and policy-gated write execution (TRK-02), ticket-to-PR idempotency (TRK-03), additional named tracker and source-host bindings and their swap cells (TRK-05), the Components page (COMP-01/COMP-02), the broader run-record UI (RUN-01), and live parity for these low-risk ports are tracked by their own tickets. The Beta bindings use synthetic reference wire fixtures only; no live provider capture or live parity is claimed. The single-seam swap proof uses a reference-derived test adapter rather than a second shipped named binding. The run detail page renders the recorded capability deltas; the recorded capability-delta table in the generated version manifest displays the named Beta binding's optional absence.
+- Additional named tracker and source-host bindings and their swap cells (TRK-05), the Components page (COMP-01/COMP-02), the broader run-record UI (RUN-01), and live parity for these low-risk ports are tracked by their own tickets. The Beta bindings use synthetic reference wire fixtures only, and the governed ticket-to-PR proof run exercises the real composition-root adapters over in-process provider HTTP wire fixtures; no live provider capture or live parity is claimed. The single-seam swap proof uses a reference-derived test adapter rather than a second shipped named binding. The run detail page renders the recorded capability deltas; the recorded capability-delta table in the generated version manifest displays the named Beta binding's optional absence.
 
 ## QA History
 
+- 2026-12-23: Added the governed ticket-to-PR loop
+  (`farna.core.ticket_to_pr`): a control-plane write-policy bundle and
+  decision-then-enforcement gate for branch, pull-request and ticket-linkage
+  writes that refuses before external execution without an allowing decision;
+  per-field provenance evidence for ticket linkage and pull-request facts; the
+  `ticket_to_pr_deliveries` unique-delivery record (migration 0392, RLS enabled
+  and forced) and run evidence keys; and unit, real-Postgres integration and
+  end-to-end proof-run tests covering evidence recording, policy refusal and
+  repeated-trigger idempotency.
 - 2026-12-21: Added closed tracker and source-host capability ports, the named
   Beta `linear` tracker and `github` source-host bindings, synthetic
   reference-provenance wire fixtures covering the required operations,

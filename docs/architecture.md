@@ -1398,6 +1398,28 @@ definition and swaps one slot to an explicitly reference-derived test adapter
 pipeline graph definition is unchanged and the capability decision and governance
 fields match.
 
+### Governed ticket-to-PR loop
+
+`backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
+loop against a run created by the tracker event intake path. The control-plane
+policy decision point authors the `farna-control-ticket-to-pr-writes` bundle
+and, before any external write, records and enforces an allowing decision for
+`source_host.branch.create`, `source_host.pull_request.create` and
+`tracker.ticket.link`. A deny or a missing matching rule raises
+`PolicyWriteRefusedError` before any branch, pull request or tracker write
+executes. On success the loop records ticket linkage and pull-request evidence
+as per-field provenance records (observed provider fields, a derived branch
+name with a named method, unavailable fields with a reason) in the append-only
+evidence store under the run producer's `ticket_to_pr_` keys and in one
+`ticket_to_pr_deliveries` row (migration 0392, RLS enabled and forced). The
+delivery's unique `(organisation, ticket_ref, repository)` key makes the loop
+idempotent: a repeated trigger for the same ticket returns the existing
+delivery and records a `deduplicated` outcome without a second branch,
+pull-request or linkage write. The end-to-end proof run drives the real
+tracker-intake route, real Postgres, the real composition-root adapters and the
+real policy decision and enforcement points with in-process provider HTTP wire
+fixtures; it does not claim live provider parity.
+
 ### Conformance CI cell matrix
 
 `backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one

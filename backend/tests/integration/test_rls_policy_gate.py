@@ -152,15 +152,16 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 
 # The tenant-table census is deliberate: if a table drops out of RLS (or a new
 # tenant table appears without one), the count changes and this gate must be
-# updated as a reviewed act rather than silently drifting. Currently 112 public
+# updated as a reviewed act rather than silently drifting. Currently 113 public
 # tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
 # last two application-owned tables in; 0382 adds ``onboarding_dismissal``;
-# 0389 adds ``policy_decisions``; migration 0386's R1 expand-only Eval->Check
+# 0389 adds ``policy_decisions``; 0392 adds ``ticket_to_pr_deliveries``;
+# migration 0386's R1 expand-only Eval->Check
 # migration adds six org-scoped Check tables alongside the retained legacy
 # tables; the three runtime-managed LangGraph checkpoint tables still carry
 # ``organisation_id`` without RLS and are outside ADR 070's invariant by
 # definition).
-_EXPECTED_TENANT_TABLE_COUNT = 112
+_EXPECTED_TENANT_TABLE_COUNT = 113
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -913,6 +914,16 @@ async def test_policy_decisions_enables_and_forces_row_level_security(db_engine:
         assert policy_names == {"rls_org_isolation"}, f"unexpected policy set on policy_decisions: {sorted(policy_names)}"
 
 
+async def test_ticket_to_pr_deliveries_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
+    """Migration 0392 must ENABLE and FORCE RLS on ticket_to_pr_deliveries."""
+    async with db_engine.connect() as conn:
+        row = (await conn.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass('public.ticket_to_pr_deliveries')"))).one()
+        assert row.relrowsecurity, "ENABLE ROW LEVEL SECURITY missing"
+        assert row.relforcerowsecurity, "FORCE ROW LEVEL SECURITY missing — owner would bypass RLS"
+        policy_names = {name for (name,) in (await conn.execute(text("SELECT policyname FROM pg_policies WHERE tablename = 'ticket_to_pr_deliveries'"))).fetchall()}
+        assert policy_names == {"rls_org_isolation"}, f"unexpected policy set on ticket_to_pr_deliveries: {sorted(policy_names)}"
+
+
 async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     db_engine: AsyncEngine,
     tenant_policy_census: dict[str, TablePolicies],
@@ -920,7 +931,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 112-table
+    but are keyed by another tenant column, so they sit outside the 113-table
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than
