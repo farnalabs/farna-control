@@ -1,0 +1,185 @@
+import { test, expect, loginAsAdmin } from './setup/fixtures'
+
+const PERMISSIONS = ['agent.list', 'agent.create', 'agent.update', 'agent.publish', 'snippet.list']
+const AGENTS_LIST_URL = /\/api\/v1\/agents(?:\?.*)?$/
+const MODEL_BACKENDS_URL = /\/api\/v1\/model-backends(?:\?.*)?$/
+const SCHEMAS_URL = /\/api\/v1\/schemas(?:\?.*)?$/
+const LIBRARIES_URL = /\/api\/v1\/libraries(?:\?.*)?$/
+const PUBLISH_URL = /\/api\/v1\/agents\/agent-new\/versions\/draft-1\/publish$/
+const AGENT_VERSIONS_URL = /\/api\/v1\/agents\/agent-new\/versions(?:\?.*)?$/
+
+test.describe('Agent management UI', { tag: '@regression' }, () => {
+  test('lists agents, opens the detail summary and shows the current version preview', { tag: '@regression' }, async ({ page, env }) => {
+    await loginAsAdmin(page, env)
+    await page.route('**/api/v1/auth/permissions', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ permissions: PERMISSIONS }) }),
+    )
+    await page.route(AGENTS_LIST_URL, (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            {
+              id: 'agent-1',
+              name: 'Review bot',
+              description: 'Reviews diffs',
+              kind: 'harness',
+              slug: 'review-bot',
+              current_version_id: 'version-1',
+              current_version_no: 2,
+              current_version_status: 'published',
+              current_version_parent_no: 1,
+              current_version_digest: 'sha256:agent-digest',
+              current_version_harness: 'opencodev1',
+              used_by_count: 3,
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        }),
+      })
+    })
+    await page.route('**/api/v1/agents/agent-1/versions/version-1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'version-1',
+          version_no: 2,
+          status: 'published',
+          kind: 'harness',
+          harness: 'opencodev1',
+          parent_version_id: 'version-0',
+          parent_version_no: 1,
+          bundle_digest: 'sha256:version-digest',
+          prompt_template: 'Version prompt preview',
+        }),
+      }),
+    )
+    await page.route('**/api/v1/agents/agent-1', (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          slug: 'review-bot',
+          current_version_id: 'version-1',
+          current_version_no: 2,
+          current_version_status: 'published',
+          current_version_parent_no: 1,
+          current_version_digest: 'sha256:agent-digest',
+          current_version_harness: 'opencodev1',
+          used_by_count: 3,
+          prompt_template: 'Agent prompt',
+        }),
+      }),
+    )
+
+    await page.goto('/agents')
+    const row = page.getByTestId('agents-list-row-agent-1')
+    await expect(row).toBeVisible()
+    await expect(row).toContainText('Review bot')
+    await expect(row).toContainText('v2')
+    await expect(row).toContainText('3 in use')
+
+    await row.click()
+    await expect(page).toHaveURL(/\/agents\/agent-1$/)
+    await expect(page.getByTestId('agent-detail-summary')).toContainText('sha256:version-digest')
+    await expect(page.getByTestId('agent-detail-preview')).toContainText('Version prompt preview')
+    await expect(page.getByTestId('agent-detail-edit')).toBeVisible()
+  })
+
+  test('starts from a seeded example and publishes a draft version', { tag: '@regression' }, async ({ page, env }) => {
+    await loginAsAdmin(page, env)
+    await page.route('**/api/v1/auth/permissions', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ permissions: PERMISSIONS }) }),
+    )
+    await page.route(MODEL_BACKENDS_URL, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }], total: 1, page: 1, page_size: 100 }),
+      }),
+    )
+    await page.route(SCHEMAS_URL, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ items: [{ id: 'schema-1', name: 'Input' }], total: 1, page: 1, page_size: 100 }),
+      }),
+    )
+    await page.route(LIBRARIES_URL, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            {
+              id: 'lib-h',
+              name: 'Seeded Harness',
+              slug: 'seeded-harness',
+              description: 'Seeded harness example',
+              content_json: {
+                kind: 'harness',
+                harness: 'opencodev1',
+                model_class: 'builder',
+                prompt_template: 'Seeded prompt',
+                required_environment_capabilities: ['docker'],
+              },
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        }),
+      }),
+    )
+    await page.route(PUBLISH_URL, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ id: 'draft-1', version_no: 1, status: 'published', kind: 'harness', bundle_digest: 'sha256:published' }),
+      }),
+    )
+    await page.route(AGENT_VERSIONS_URL, (route) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: [{ id: 'draft-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'sha256:published', parent_version_no: null }],
+            total: 1,
+          }),
+        })
+      }
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'draft-1', version_no: 1, status: 'draft' }) })
+    })
+    await page.route(AGENTS_LIST_URL, (route) => {
+      if (route.request().method() === 'GET') {
+        return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 100 }) })
+      }
+      return route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ id: 'agent-new', name: 'Seeded Harness', kind: 'harness', slug: 'seeded-harness' }) })
+    })
+
+    await page.goto('/agents/new?start_from=seeded')
+    await expect(page.getByTestId('agent-editor-start-example')).toBeVisible()
+    await page.getByTestId('agent-editor-start-example').selectOption('lib-h')
+    await expect(page.getByTestId('agent-editor-prompt')).toHaveValue('Seeded prompt')
+    await expect(page.getByTestId('agent-editor-model-class')).toHaveValue('builder')
+
+    for (const testid of ['agent-editor-model-backend', 'agent-editor-input-schema', 'agent-editor-output-schema']) {
+      await page.getByTestId(testid).getByRole('combobox').click()
+      await page.locator('[data-value="' + (testid === 'agent-editor-model-backend' ? 'mb-1' : 'schema-1') + '"]').last().click()
+    }
+
+    await page.getByTestId('agent-editor-publish').click()
+    await expect(page).toHaveURL(/\/agents\/agent-new\/versions$/)
+    await expect(page.getByTestId('agent-versions-list')).toContainText('sha256:published')
+  })
+})

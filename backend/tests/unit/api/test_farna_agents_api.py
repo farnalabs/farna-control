@@ -592,3 +592,147 @@ def test_agent_version_malformed_nested_shapes_are_422(api: tuple[TestClient, As
     for payload in bad_files:
         updated = client.patch(f"/api/v1/agents/{agent_id}/versions/{draft['id']}", json=payload)
         assert updated.status_code == 422, updated.text
+
+
+def _publish_version(client: TestClient, agent_id: str, **overrides: Any) -> dict[str, Any]:
+    created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(**overrides))
+    assert created.status_code == 201, created.text
+    draft = created.json()
+    published = client.post(f"/api/v1/agents/{agent_id}/versions/{draft['id']}/publish")
+    assert published.status_code == 200, published.text
+    return published.json()
+
+
+def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    import asyncio
+
+    from farna.db.models.agent import Agent
+    from farna.db.models.agent_version import AgentVersion
+    from farna.db.models.pipeline import Pipeline
+
+    client, engine, factory = api
+    agent = _create_harness_agent(client, engine, slug="metadata-agent")
+    agent_id = agent["id"]
+
+    initial = client.get(f"/api/v1/agents/{agent_id}").json()
+    assert initial["current_version_no"] is None
+    assert initial["current_version_status"] is None
+    assert initial["current_version_digest"] is None
+    assert initial["current_version_parent_no"] is None
+    assert initial["current_version_harness"] is None
+    assert initial["used_by_count"] == 0
+
+    first = _publish_version(client, agent_id)
+    assert first["parent_version_no"] is None
+    second_draft = client.post(
+        f"/api/v1/agents/{agent_id}/versions",
+        json=_version_payload(parent_version_id=first["id"]),
+    )
+    assert second_draft.status_code == 201, second_draft.text
+    second_draft_body = second_draft.json()
+    assert second_draft_body["parent_version_no"] == 1
+    assert client.get(f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}").json()["parent_version_no"] == 1
+    patched = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}",
+        json={"prompt_template": "Updated prompt"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["parent_version_no"] == 1
+    second = client.post(f"/api/v1/agents/{agent_id}/versions/{second_draft_body['id']}/publish")
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert second_body["parent_version_no"] == 1
+
+    other = _create_harness_agent(client, engine, slug="other-agent")
+
+    async def _seed_pipelines() -> None:
+        async with factory() as session, session.begin():
+            session.add_all(
+                [
+                    Pipeline(
+                        organisation_id=ORG_ID,
+                        account_id=ACCOUNT_ID,
+                        name="uses-agent-twice",
+                        graph_nodes_json=[
+                            {"agent_id": agent_id},
+                            {"agent_id": agent_id},
+                            {"agent_id": "not-a-uuid"},
+                            "not-a-dict",
+                        ],
+                    ),
+                    Pipeline(
+                        organisation_id=ORG_ID,
+                        account_id=ACCOUNT_ID,
+                        name="uses-agent-and-other",
+                        graph_nodes_json=[{"agent_id": agent_id}, {"agent_id": other["id"]}],
+                    ),
+                ]
+            )
+            stale = await session.get(Agent, uuid.UUID(other["id"]))
+            assert stale is not None
+            stale.current_version_id = uuid.uuid4()
+            missing_draft = AgentVersion(
+                organisation_id=ORG_ID,
+                agent_id=uuid.UUID(other["id"]),
+                version_no=1,
+                status="draft",
+                kind="harness",
+                harness="opencodev1",
+                model_class="builder",
+                resolved_digest="a" * 64,
+                source="authored",
+            )
+            session.add(missing_draft)
+            await session.flush()
+            other_row = await session.get(Agent, uuid.UUID(other["id"]))
+            assert other_row is not None
+            other_row.current_version_id = missing_draft.id
+
+    asyncio.run(_seed_pipelines())
+
+    detail = client.get(f"/api/v1/agents/{agent_id}").json()
+    assert detail["current_version_no"] == 2
+    assert detail["current_version_status"] == "published"
+    assert detail["current_version_digest"] == second_body["bundle_digest"]
+    assert detail["current_version_parent_no"] == 1
+    assert detail["current_version_harness"] == "opencodev1"
+    assert detail["used_by_count"] == 2
+
+    listed = client.get("/api/v1/agents").json()["items"]
+    by_id = {item["id"]: item for item in listed}
+    assert by_id[agent_id]["used_by_count"] == 2
+    assert by_id[agent_id]["current_version_no"] == 2
+    # The other agent counts its own pipeline, resolves the digest fallback, and
+    # degrades a missing current-version pointer to null metadata.
+    other_item = by_id[other["id"]]
+    assert other_item["used_by_count"] == 1
+    assert other_item["current_version_digest"] == "a" * 64
+    assert other_item["current_version_no"] == 1
+
+    async def _clear_other_version() -> None:
+        async with factory() as session, session.begin():
+            row = await session.get(Agent, uuid.UUID(other["id"]))
+            assert row is not None
+            row.current_version_id = None
+
+    asyncio.run(_clear_other_version())
+    cleared = client.get(f"/api/v1/agents/{other['id']}").json()
+    assert cleared["current_version_no"] is None
+    assert cleared["used_by_count"] == 1
+
+    async def _point_other_at_missing_version() -> None:
+        async with factory() as session, session.begin():
+            row = await session.get(Agent, uuid.UUID(other["id"]))
+            assert row is not None
+            row.current_version_id = uuid.uuid4()
+
+    asyncio.run(_point_other_at_missing_version())
+    missing = client.get(f"/api/v1/agents/{other['id']}").json()
+    assert missing["current_version_no"] is None
+    assert missing["current_version_parent_no"] is None
+    assert missing["current_version_harness"] is None
+
+    versions = client.get(f"/api/v1/agents/{agent_id}/versions").json()["items"]
+    by_version = {item["id"]: item for item in versions}
+    assert by_version[first["id"]]["parent_version_no"] is None
+    assert by_version[second_body["id"]]["parent_version_no"] == 1

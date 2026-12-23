@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { readFileSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
 import yaml from 'js-yaml'
@@ -10,6 +10,12 @@ vi.mock('vue-router', async () => {
   const actual = await vi.importActual<typeof import('vue-router')>('vue-router')
   return actual
 })
+
+const { apiGet } = vi.hoisted(() => ({ apiGet: vi.fn() }))
+vi.mock('../lib/api/client', () => ({
+  api: { GET: apiGet, POST: vi.fn() },
+  getAccessToken: vi.fn(),
+}))
 
 import appRouter, { hydrateManifestMeta } from '../router'
 import { getNavGroups, isNavItemVisible, type NavVisibilityContext } from '../config/navigation'
@@ -73,6 +79,24 @@ async function mountAt(path: string, component: object) {
 describe('Agents navigation and route scaffolding', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents/{agent_id}') {
+        return Promise.resolve({
+          data: {
+            id: 'agent-1',
+            name: 'Review bot',
+            description: 'Reviews diffs',
+            kind: 'inline_llm',
+            prompt_template: 'Prompt',
+            current_version_id: null,
+          },
+        })
+      }
+      if (url.includes('/versions')) return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: undefined })
+    })
   })
 
   it('declares the agents route family with manifest names, parents and gates', () => {
@@ -205,8 +229,9 @@ describe('Agents navigation and route scaffolding', () => {
 
   it('renders the Agents page with Agents and Snippets tabs and the agents tab active', async () => {
     const wrapper = await mountAt('/agents', AgentsListView)
+    await flushPromises()
     expect(wrapper.text()).toContain('Agents')
-    expect(wrapper.find('[data-testid="agents-list-placeholder"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
     const agentsTab = wrapper.get('[data-testid="agents-tab-agents"]')
     expect(agentsTab.attributes('aria-current')).toBe('page')
     expect(agentsTab.attributes('aria-selected')).toBe('true')
@@ -226,19 +251,21 @@ describe('Agents navigation and route scaffolding', () => {
     wrapper.unmount()
   })
 
-  it('renders the agent detail placeholder with a heading and back link', async () => {
+  it('renders the agent detail page with its summary and back link', async () => {
     const wrapper = await mountAt('/agents/agent-1', AgentDetailView)
-    expect(wrapper.find('[data-testid="agent-detail-placeholder"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Agent Details')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Review bot')
     const back = wrapper.get('[data-testid="agent-detail-back-link"]')
     expect(back.attributes('href')).toBe('/agents')
     expect(back.text()).toContain('Back to agents')
     wrapper.unmount()
   })
 
-  it('renders the agent versions placeholder with a heading and back link', async () => {
+  it('renders the agent versions page with its heading and back link', async () => {
     const wrapper = await mountAt('/agents/agent-1/versions', AgentVersionsView)
-    expect(wrapper.find('[data-testid="agent-versions-placeholder"]').exists()).toBe(true)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-empty"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('Agent Versions')
     const back = wrapper.get('[data-testid="agent-versions-back-link"]')
     expect(back.attributes('href')).toBe('/agents')

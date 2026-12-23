@@ -1,7 +1,6 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { createI18n } from 'vue-i18n'
-import enUS from '../locales/en-US.js'
+import { createPinia } from 'pinia'
 
 const { apiGET, apiPOST } = vi.hoisted(() => ({ apiGET: vi.fn(), apiPOST: vi.fn() }))
 vi.mock('../lib/api/client', () => ({
@@ -11,39 +10,153 @@ vi.mock('../lib/api/client', () => ({
 const { push } = vi.hoisted(() => ({ push: vi.fn() }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push }),
-  useRoute: () => ({ params: { id: 'agent-1' } }),
+  useRoute: () => ({ params: { id: 'agent-1' }, query: {} }),
 }))
 
 import AgentsListView from '../views/agents/AgentsListView.vue'
 import AgentDetailView from '../views/agents/AgentDetailView.vue'
 import AgentVersionsView from '../views/agents/AgentVersionsView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 
-const global = { plugins: [createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': enUS } })] }
+let permissions: string[] = ['agent.list', 'agent.create', 'agent.update', 'agent.publish']
+let agents: Array<Record<string, unknown>> = []
+
+function mountWithPinia(component: object) {
+  const pinia = createPinia()
+  return mount(component, {
+    global: {
+      plugins: [pinia],
+    },
+  })
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
+  permissions = ['agent.list', 'agent.create', 'agent.update', 'agent.publish']
+  agents = [
+    {
+      id: 'agent-1',
+      name: 'Review bot',
+      description: 'Reviews diffs',
+      kind: 'harness',
+      slug: 'review-bot',
+      current_version_id: 'version-1',
+      current_version_no: 2,
+      current_version_status: 'published',
+      current_version_parent_no: 1,
+      current_version_harness: 'opencodev1',
+      used_by_count: 3,
+    },
+  ]
   apiGET.mockImplementation((url: string) => {
-    if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [{ id: 'agent-1', name: 'Review bot', description: 'Reviews diffs', kind: 'inline_llm', current_version_id: 'version-1', slug: 'review-bot' }] } })
-    if (url.includes('/versions')) return Promise.resolve({ data: { items: [{ id: 'version-1', version_no: 1, status: 'draft', kind: 'inline_llm', source: 'authored', harness: 'opencode', bundle_digest: 'sha256:abc', parent_version_id: null, prompt_template: 'Review {{ diff }}' }] } })
-    return Promise.resolve({ data: { id: 'agent-1', name: 'Review bot', description: 'Reviews diffs', kind: 'inline_llm', current_version_id: 'version-1', prompt_template: 'Review {{ diff }}' } })
+    if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+    if (url === '/api/v1/agents') return Promise.resolve({ data: { items: agents } })
+    if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+      return Promise.resolve({
+        data: {
+          id: 'version-1',
+          version_no: 2,
+          status: 'published',
+          kind: 'harness',
+          parent_version_id: 'version-0',
+          parent_version_no: 1,
+          harness: 'opencodev1',
+          bundle_digest: 'sha256:version-digest',
+          prompt_template: 'Version prompt preview',
+        },
+      })
+    }
+    if (url.includes('/versions')) {
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: 'version-1',
+              version_no: 1,
+              status: 'draft',
+              kind: 'harness',
+              source: 'authored',
+              harness: 'opencodev1',
+              bundle_digest: 'sha256:abc',
+              parent_version_id: null,
+              parent_version_no: null,
+              prompt_template: 'Review {{ diff }}',
+            },
+          ],
+        },
+      })
+    }
+    return Promise.resolve({
+      data: {
+        id: 'agent-1',
+        name: 'Review bot',
+        description: 'Reviews diffs',
+        kind: 'harness',
+        slug: 'review-bot',
+        current_version_id: 'version-1',
+        current_version_no: 2,
+        current_version_status: 'published',
+        current_version_parent_no: 1,
+        current_version_digest: 'sha256:version-digest',
+        current_version_harness: 'opencodev1',
+        used_by_count: 3,
+        prompt_template: 'Agent prompt',
+      },
+    })
   })
-  apiPOST.mockResolvedValue({ data: { id: 'version-1', status: 'published' } })
+  apiPOST.mockResolvedValue({
+    data: { id: 'version-1', version_no: 1, status: 'published', bundle_digest: 'sha256:newdigest' },
+  })
 })
 
 describe('agent management views', () => {
-  it('lists agents and filters by search text', async () => {
-    const wrapper = mount(AgentsListView, { global })
+  it('lists agents with version metadata and filters by search text', async () => {
+    const wrapper = mountWithPinia(AgentsListView)
     await flushPromises()
     expect(wrapper.find('[data-testid="agents-list-row-agent-1"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Review bot')
+    expect(wrapper.text()).toContain('v2')
+    expect(wrapper.text()).toContain('v1')
+    expect(wrapper.text()).toContain('3 in use')
+    expect(wrapper.text()).toContain('opencodev1')
     await wrapper.find('[data-testid="agents-list-search"]').setValue('missing')
     expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
     wrapper.unmount()
   })
 
-  it('renders a safe detail preview and links to edit and versions', async () => {
-    const wrapper = mount(AgentDetailView, { global })
+  it('offers the start-from affordance from the empty state and routes the chosen mode', async () => {
+    agents = []
+    const wrapper = mountWithPinia(AgentsListView)
     await flushPromises()
-    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Review {{ diff }}')
+    expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agents-list-start-existing"]').trigger('click')
+    await wrapper.find('[data-testid="agents-list-start-blank"]').trigger('click')
+    expect(push).toHaveBeenNthCalledWith(1, { name: 'agent-create', query: { start_from: 'existing' } })
+    expect(push).toHaveBeenNthCalledWith(2, { name: 'agent-create', query: { start_from: 'blank' } })
+    wrapper.unmount()
+  })
+
+  it('hides create affordances and explains read-only access without agent.create', async () => {
+    permissions = ['agent.list']
+    agents = []
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-new"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agents-list-start-existing"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agents-list-read-only"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('renders the current version prompt preview and summary on the detail page', async () => {
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(apiGET).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', {
+      params: { path: { agent_id: 'agent-1', version_id: 'version-1' } },
+    })
+    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Version prompt preview')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('sha256:version-digest')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('v2')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('3 in use')
     await wrapper.find('[data-testid="agent-detail-edit"]').trigger('click')
     await wrapper.find('[data-testid="agent-detail-versions"]').trigger('click')
     expect(push).toHaveBeenNthCalledWith(1, { name: 'agent-edit', params: { id: 'agent-1' } })
@@ -51,13 +164,330 @@ describe('agent management views', () => {
     wrapper.unmount()
   })
 
-  it('publishes a draft version and reloads the history', async () => {
-    const wrapper = mount(AgentVersionsView, { global })
+  it('shows a read-only explanation on the detail page without agent.update', async () => {
+    permissions = ['agent.list']
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-detail-edit"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-detail-read-only"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('publishes a draft version, announces the digest and reloads the history', async () => {
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('Draft')
+    expect(wrapper.text()).toContain('Authored')
+    await wrapper.find('[data-testid="agent-version-publish"]').trigger('click')
+    await flushPromises()
+    expect(apiPOST).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}/publish', {
+      params: { path: { agent_id: 'agent-1', version_id: 'version-1' } },
+    })
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('Published version 1')
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('sha256:newdigest')
+    wrapper.unmount()
+  })
+
+  it('surfaces a publish validation error without showing a success notice', async () => {
+    apiPOST.mockResolvedValue({ data: undefined, error: { detail: 'agent_harness_missing: harness target missing' } })
+    const wrapper = mountWithPinia(AgentVersionsView)
     await flushPromises()
     await wrapper.find('[data-testid="agent-version-publish"]').trigger('click')
     await flushPromises()
-    expect(apiPOST).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}/publish', { params: { path: { agent_id: 'agent-1', version_id: 'version-1' } } })
-    expect(wrapper.find('[data-testid="agent-versions-notice"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-versions-action-error"]').text()).toContain('agent_harness_missing')
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').exists()).toBe(false)
     wrapper.unmount()
   })
+
+  it('shows a read-only hint for drafts without agent.publish', async () => {
+    permissions = ['agent.list']
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-publish"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-version-read-only"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+  it('renders inline agents without optional metadata and opens rows from the keyboard', async () => {
+    agents = [
+      {
+        id: 'agent-2',
+        name: 'Inline bot',
+        description: null,
+        kind: 'inline_llm',
+        slug: null,
+        current_version_no: null,
+        current_version_parent_no: null,
+        used_by_count: null,
+        current_version_harness: null,
+      },
+      {
+        id: 'agent-3',
+        name: 'Bare harness',
+        description: 'No harness yet',
+        kind: 'harness',
+        slug: 'bare-harness',
+        current_version_no: 1,
+        current_version_parent_no: 1,
+        used_by_count: 0,
+        current_version_harness: null,
+      },
+    ]
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('No published version')
+    expect(wrapper.text()).toContain('Inline LLM')
+    expect(wrapper.find('[data-testid="agents-list-row-agent-2"]').text()).toContain('Not available')
+    expect(wrapper.find('[data-testid="agents-list-row-agent-3"]').text()).toContain('0 in use')
+    await wrapper.find('[data-testid="agents-list-row-agent-2"]').trigger('keydown.space')
+    expect(push).toHaveBeenLastCalledWith({ name: 'agent-detail', params: { id: 'agent-2' } })
+    await wrapper.find('[data-testid="agents-list-row-agent-2"]').trigger('keydown.enter')
+    expect(push).toHaveBeenLastCalledWith({ name: 'agent-detail', params: { id: 'agent-2' } })
+    await wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'harness')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-row-agent-2"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agents-list-row-agent-3"]').exists()).toBe(true)
+    await wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'all')
+    await wrapper.find('[data-testid="agents-list-search"]').setValue('No harness')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-row-agent-3"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agents-list-row-agent-3"]').trigger('click')
+    expect(push).toHaveBeenLastCalledWith({ name: 'agent-detail', params: { id: 'agent-3' } })
+    wrapper.unmount()
+  })
+
+  it('clears active filters and recovers from a list load error', async () => {
+    let fail = true
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents') {
+        if (fail) return Promise.resolve({ data: undefined, error: { detail: 'agents down' } })
+        return Promise.resolve({ data: undefined })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-error"]').text()).toContain('agents down')
+    fail = false
+    await wrapper.find('[data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agents-list-empty"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('clears search and kind filters from the empty filtered state', async () => {
+    agents = []
+    const wrapper = mountWithPinia(AgentsListView)
+    await flushPromises()
+    await wrapper.find('[data-testid="agents-list-search"]').setValue('none')
+    expect(wrapper.find('[data-testid="agents-list-clear-filters"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agents-list-clear-filters"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="agents-list-search"]').element as HTMLInputElement).value).toBe('')
+    wrapper.unmount()
+  })
+
+  it('renders an inline agent without a published version and falls back to its own prompt', async () => {
+    permissions = ['agent.list']
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Inline agent',
+          description: '',
+          kind: 'inline_llm',
+          current_version_id: null,
+          current_version_no: null,
+          current_version_status: null,
+          current_version_parent_no: null,
+          current_version_digest: null,
+          current_version_harness: null,
+          used_by_count: null,
+          prompt_template: 'Inline prompt',
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(apiGET).not.toHaveBeenCalledWith('/api/v1/agents/{agent_id}/versions/{version_id}', expect.anything())
+    expect(wrapper.text()).toContain('Inline prompt')
+    expect(wrapper.text()).toContain('Inline LLM')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('No published version')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('Not available')
+    wrapper.unmount()
+  })
+
+  it('surfaces a detail load error and a version fetch error', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      return Promise.resolve({ data: undefined, error: { detail: 'agent unavailable' } })
+    })
+    const first = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(first.find('[data-testid="agent-detail-error"]').text()).toContain('agent unavailable')
+    first.unmount()
+
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({ data: undefined, error: { detail: 'version unavailable' } })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 1,
+          current_version_status: 'published',
+          prompt_template: 'Agent prompt',
+        },
+      })
+    })
+    const second = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(second.find('[data-testid="agent-detail-error"]').text()).toContain('version unavailable')
+    second.unmount()
+  })
+
+  it('falls back when the current version carries no harness, digest or prompt', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({
+          data: { id: 'version-1', version_no: 1, status: 'mystery', kind: 'harness', bundle_digest: null, resolved_digest: null, prompt_template: null },
+        })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 1,
+          current_version_status: 'mystery',
+          current_version_parent_no: 2,
+          current_version_digest: null,
+          current_version_harness: null,
+          used_by_count: 1,
+          prompt_template: 'Fallback prompt',
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Fallback prompt')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('mystery')
+    expect(wrapper.find('[data-testid="agent-detail-summary"]').text()).toContain('Not available')
+    wrapper.unmount()
+  })
+
+  it('renders versions with unknown labels and missing optional fields', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: 'version-2',
+              version_no: 2,
+              status: 'mystery',
+              kind: 'harness',
+              source: 'unknown-source',
+              harness: null,
+              bundle_digest: null,
+              resolved_digest: null,
+              parent_version_no: 1,
+              prompt_template: null,
+            },
+          ],
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.text()).toContain('mystery')
+    expect(wrapper.text()).toContain('unknown-source')
+    expect(wrapper.text()).toContain('Version 1')
+    expect(wrapper.text()).toContain('Not available')
+    wrapper.unmount()
+  })
+
+  it('surfaces a versions load error and recovers on retry', async () => {
+    let fail = true
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (fail) return Promise.resolve({ data: undefined, error: { detail: 'versions down' } })
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-error"]').text()).toContain('versions down')
+    fail = false
+    await wrapper.find('[data-testid="error-alert-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-empty"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('falls back to the draft version number and resolved digest in the publish notice', async () => {
+    apiPOST.mockResolvedValue({ data: { id: 'version-1', resolved_digest: 'sha256:resolved' } })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-version-publish"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('Published version 1')
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('sha256:resolved')
+    wrapper.unmount()
+  })
+
+  it('uses the not-available fallback when a publish response carries no digest', async () => {
+    apiPOST.mockResolvedValue({ data: undefined })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-version-publish"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-notice"]').text()).toContain('Not available')
+    wrapper.unmount()
+  })
+
+  it('handles a null agent payload, a null version payload and a null prompt', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      return Promise.resolve({ data: undefined })
+    })
+    const empty = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(empty.find('[data-testid="agent-detail-summary"]').exists()).toBe(false)
+    empty.unmount()
+
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') return Promise.resolve({ data: undefined })
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 1,
+          current_version_status: 'published',
+          current_version_digest: 'sha256:agent-digest',
+          current_version_harness: 'opencodev1',
+          prompt_template: null,
+        },
+      })
+    })
+    const nullVersion = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(nullVersion.find('[data-testid="agent-detail-summary"]').text()).toContain('sha256:agent-digest')
+    expect(nullVersion.find('[data-testid="agent-detail-summary"]').text()).toContain('opencodev1')
+    expect(nullVersion.find('[data-testid="agent-detail-preview"] pre').text()).toBe('')
+    nullVersion.unmount()
+  })
+
 })

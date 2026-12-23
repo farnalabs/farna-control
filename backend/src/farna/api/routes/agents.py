@@ -58,11 +58,14 @@ from farna.db.crud.agent_runner_binding import (
 )
 from farna.db.crud.parameter_schema import get_owned_schema
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.pipeline import Pipeline
 from farna.db.models.schema import SchemaVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
+from farna.util.uuid import coerce_uuid
 
 _CODE_AGENT_LIST = "agent.list"
 _CODE_MODEL_BACKEND_BINDING_MANAGE = "model_backend.binding.manage"
@@ -202,11 +205,41 @@ class AgentResponse(BaseModel):
     kind: str = "inline_llm"
     slug: str | None = None
     current_version_id: uuid.UUID | None = None
+    current_version_no: int | None = None
+    current_version_status: str | None = None
+    current_version_digest: str | None = None
+    current_version_parent_no: int | None = None
+    current_version_harness: str | None = None
+    used_by_count: int | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
     created_at: datetime
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator(
+        "current_version_no",
+        "current_version_parent_no",
+        "used_by_count",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_int_version_metadata(cls, value: Any) -> int | None:
+        """Read integer business metadata defensively; stand-ins degrade to None."""
+        if isinstance(value, bool) or not isinstance(value, int):
+            return None
+        return value
+
+    @field_validator(
+        "current_version_status",
+        "current_version_digest",
+        "current_version_harness",
+        mode="before",
+    )
+    @classmethod
+    def _coerce_str_version_metadata(cls, value: Any) -> str | None:
+        """Read string business metadata defensively; stand-ins degrade to None."""
+        return value if isinstance(value, str) else None
 
     @field_validator("connector_type_refs", mode="before")
     @classmethod
@@ -436,6 +469,59 @@ def _validate_agent_git_content(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
 
 
+async def _agent_usage_counts(session: AsyncSession, *, org_id: uuid.UUID) -> dict[uuid.UUID, int]:
+    """Count how many live pipelines in the org reference each agent.
+
+    One query per request (no per-agent N+1). A pipeline counts once for an
+    agent even when several of its nodes bind the same agent.
+    """
+    rows = (await session.execute(select(Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id))).scalars().all()
+    counts: dict[uuid.UUID, int] = {}
+    for graph in rows:
+        referenced: set[uuid.UUID] = set()
+        for node in graph or []:
+            if not isinstance(node, dict):
+                continue
+            agent_id = coerce_uuid(node.get("agent_id"))
+            if agent_id is not None:
+                referenced.add(agent_id)
+        for agent_id in referenced:
+            counts[agent_id] = counts.get(agent_id, 0) + 1
+    return counts
+
+
+async def _agent_version_metadata(
+    session: AsyncSession,
+    agents: list[Agent],
+    *,
+    org_id: uuid.UUID,
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """Return business-facing current-version metadata per agent (no extra IDs)."""
+    usage = await _agent_usage_counts(session, org_id=org_id)
+    version_ids = {agent.current_version_id for agent in agents if agent.current_version_id is not None}
+    versions_by_id: dict[uuid.UUID, AgentVersion] = {}
+    if version_ids:
+        version_rows = (await session.execute(select(AgentVersion).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).scalars().all()
+        versions_by_id = {version.id: version for version in version_rows}
+    parent_ids = {version.parent_version_id for version in versions_by_id.values() if version.parent_version_id is not None}
+    parent_nos: dict[uuid.UUID, int] = {}
+    if parent_ids:
+        parent_rows = (await session.execute(select(AgentVersion.id, AgentVersion.version_no).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(parent_ids)))).all()
+        parent_nos = {row[0]: row[1] for row in parent_rows}
+    metadata: dict[uuid.UUID, dict[str, Any]] = {}
+    for agent in agents:
+        version = versions_by_id.get(agent.current_version_id) if agent.current_version_id is not None else None
+        metadata[agent.id] = {
+            "current_version_no": version.version_no if version is not None else None,
+            "current_version_status": version.status if version is not None else None,
+            "current_version_digest": (version.bundle_digest or version.resolved_digest) if version is not None else None,
+            "current_version_parent_no": parent_nos.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None,
+            "current_version_harness": version.harness if version is not None else None,
+            "used_by_count": usage.get(agent.id, 0),
+        }
+    return metadata
+
+
 @router.get("")
 @handle_db_errors("agents.list_agents_endpoint")
 async def list_agents_endpoint(
@@ -467,6 +553,7 @@ async def list_agents_endpoint(
                     page=page,
                     page_size=page_size,
                 )
+            metadata = await _agent_version_metadata(session, result.items, org_id=principal.organisation_id)
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(
@@ -488,8 +575,9 @@ async def list_agents_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
         ) from None
+    items = [AgentResponse.model_validate(agent).model_copy(update=metadata.get(agent.id, {})) for agent in result.items]
     return AgentListResponse(
-        items=[AgentResponse.model_validate(a) for a in result.items],
+        items=items,
         total=result.total,
         page=result.page,
         page_size=result.page_size,
@@ -616,6 +704,7 @@ async def get_agent_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             agent = await get_agent(session, agent_id)
+            metadata = await _agent_version_metadata(session, [agent], org_id=principal.organisation_id) if agent is not None else {}
     except ProgrammingError:
         _log.exception("agents.get_agent_endpoint")
         raise HTTPException(
@@ -639,7 +728,7 @@ async def get_agent_endpoint(
         ) from None
     if agent is None or agent.organisation_id != principal.organisation_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
-    return AgentResponse.model_validate(agent)
+    return AgentResponse.model_validate(agent).model_copy(update=metadata.get(agent.id, {}))
 
 
 async def _run_org_scoped_query[T](

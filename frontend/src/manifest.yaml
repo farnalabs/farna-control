@@ -8046,6 +8046,9 @@ elements:
       - testid: agents-list-table-wrap
         type: element
         dynamic_testid: false
+      - testid: agents-list-read-only
+        type: element
+        dynamic_testid: false
     /agents/snippets:
       - testid: agents-tab-agents
         type: button
@@ -8078,6 +8081,9 @@ elements:
       - testid: agent-detail-preview
         type: element
         dynamic_testid: false
+      - testid: agent-detail-read-only
+        type: element
+        dynamic_testid: false
     /agents/:id/versions:
       - testid: agent-versions-back-link
         type: link
@@ -8101,6 +8107,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: agent-versions-action-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-version-read-only
         type: element
         dynamic_testid: false
     /agents/new:
@@ -8152,6 +8161,45 @@ elements:
       - testid: agent-editor-submit-error
         type: element
         dynamic_testid: false
+      - testid: agent-editor-slug
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-kind
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-mode
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-source-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-start-agent
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-version
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-example
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-based-on
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-harness
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-model-class
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-parent-version
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-publish
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-published
+        type: element
+        dynamic_testid: false
     /agents/:id/edit:
       - testid: agent-editor-name
         type: input
@@ -8199,6 +8247,45 @@ elements:
         type: element
         dynamic_testid: false
       - testid: agent-editor-submit-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-slug
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-kind
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-mode
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-source-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-start-agent
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-version
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-start-example
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-based-on
+        type: element
+        dynamic_testid: false
+      - testid: agent-editor-harness
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-model-class
+        type: input
+        dynamic_testid: false
+      - testid: agent-editor-parent-version
+        type: select
+        dynamic_testid: false
+      - testid: agent-editor-publish
+        type: button
+        dynamic_testid: false
+      - testid: agent-editor-published
         type: element
         dynamic_testid: false
 features:
@@ -8837,12 +8924,12 @@ features:
         behaviours:
             - "[x] Agents and Snippets are reachable at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
-            - "[ ] Agent list, detail, create, edit, publish and version history management UI"
+            - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by pipeline count from GET /api/v1/agents metadata, with text/kind search filters and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.create; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists every version with localized status/source, harness, digest and based-on parent version number, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
             - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
             - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
             - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
-            - "Agent management UI is delivered by FAR-3527"
+            - "Agent management UI part B (inheritance inherited/changed display, preview/diff and skills/MCP/secret/permission editors) is delivered by FAR-3528"
             - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories

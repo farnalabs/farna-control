@@ -8,6 +8,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
@@ -160,6 +161,7 @@ class AgentVersionResponse(BaseModel):
     status: str
     kind: str
     parent_version_id: uuid.UUID | None = None
+    parent_version_no: int | None = None
     harness: str | None = None
     model_class: str | None = None
     model_backend_id: uuid.UUID | None = None
@@ -217,7 +219,45 @@ class AgentExportResponse(BaseModel):
     files: list[AgentExportFile]
 
 
-def _version_response(version: AgentVersion, children: AgentVersionChildren) -> AgentVersionResponse:
+async def _parent_version_numbers(
+    session: AsyncSession,
+    versions: list[AgentVersion],
+    *,
+    org_id: uuid.UUID,
+) -> dict[uuid.UUID, int]:
+    """Resolve each version's parent_version_id to its business-facing version_no."""
+    parent_ids = {version.parent_version_id for version in versions if version.parent_version_id is not None}
+    if not parent_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(AgentVersion.id, AgentVersion.version_no).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.id.in_(parent_ids),
+            )
+        )
+    ).all()
+    return {row[0]: row[1] for row in rows}
+
+
+async def _version_response(
+    session: AsyncSession,
+    version: AgentVersion,
+    children: AgentVersionChildren,
+    *,
+    org_id: uuid.UUID,
+) -> AgentVersionResponse:
+    parent_nos = await _parent_version_numbers(session, [version], org_id=org_id)
+    parent_version_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
+    return _build_version_response(version, children, parent_version_no=parent_version_no)
+
+
+def _build_version_response(
+    version: AgentVersion,
+    children: AgentVersionChildren,
+    *,
+    parent_version_no: int | None,
+) -> AgentVersionResponse:
     resolved, secret_rows = mask_version_artifacts(version, children)
     return AgentVersionResponse(
         id=version.id,
@@ -227,6 +267,7 @@ def _version_response(version: AgentVersion, children: AgentVersionChildren) -> 
         status=version.status,
         kind=version.kind,
         parent_version_id=version.parent_version_id,
+        parent_version_no=parent_version_no,
         harness=version.harness,
         model_class=version.model_class,
         model_backend_id=version.model_backend_id,
@@ -316,8 +357,16 @@ async def list_agent_versions_endpoint(
             org_id=principal.organisation_id,
             version_ids=[item.id for item in page.items],
         )
+        parent_nos = await _parent_version_numbers(session, list(page.items), org_id=principal.organisation_id)
     return AgentVersionListResponse(
-        items=[_version_response(item, children[item.id]) for item in page.items],
+        items=[
+            _build_version_response(
+                item,
+                children[item.id],
+                parent_version_no=parent_nos.get(item.parent_version_id) if item.parent_version_id is not None else None,
+            )
+            for item in page.items
+        ],
         total=page.total,
         next_cursor=page.next_cursor,
         has_more=bool(page.has_more),
@@ -349,7 +398,7 @@ async def create_agent_version_endpoint(
             payload=payload,
         )
         await session.refresh(version)
-        return _version_response(version, children)
+        return await _version_response(session, version, children, org_id=principal.organisation_id)
 
 
 @router.get("/{agent_id}/versions/{version_id}")
@@ -368,7 +417,7 @@ async def get_agent_version_endpoint(
         if version is None or version.agent_id != agent_id:
             raise AgentNotFoundError("Agent version not found")
         children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
-        return _version_response(version, children)
+        return await _version_response(session, version, children, org_id=principal.organisation_id)
 
 
 @router.patch(
@@ -399,7 +448,7 @@ async def update_agent_version_endpoint(
             payload=payload,
         )
         await session.refresh(version)
-        return _version_response(version, children)
+        return await _version_response(session, version, children, org_id=principal.organisation_id)
 
 
 @router.post(
@@ -426,7 +475,7 @@ async def publish_agent_version_endpoint(
         )
         children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
         await session.refresh(version)
-        return _version_response(version, children)
+        return await _version_response(session, version, children, org_id=principal.organisation_id)
 
 
 @router.post(
@@ -453,7 +502,7 @@ async def archive_agent_version_endpoint(
         )
         children = await children_for_version(session, org_id=principal.organisation_id, version_id=version.id)
         await session.refresh(version)
-        return _version_response(version, children)
+        return await _version_response(session, version, children, org_id=principal.organisation_id)
 
 
 @router.get("/{agent_id}/versions/{version_id}/preview")
