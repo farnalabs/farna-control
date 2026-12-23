@@ -32,8 +32,11 @@ from farna.util import WorkspaceNetworkValidationError, validate_workspace_netwo
 
 _log = logging.getLogger(__name__)
 
+WORKSPACE_DIR_PREFIX = "modulo-workspace-"
+
 # Re-export for callers that import from this module.
 __all__ = [
+    "WORKSPACE_DIR_PREFIX",
     "ArtifactTooLargeError",
     "BackendUnreachableError",
     "ExecProcess",

@@ -15,11 +15,17 @@ from typing import Any
 import aiodocker
 
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
-from farna.core.runtime_provider import ExecProcess, ExecResult, ExecStreamChunk, RuntimeProvider, WorkspaceSpec
+from farna.core.runtime_provider import (
+    WORKSPACE_DIR_PREFIX,
+    ExecProcess,
+    ExecResult,
+    ExecStreamChunk,
+    RuntimeProvider,
+    WorkspaceSpec,
+)
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
-from farna.core.runtime_provider.local import WORKSPACE_DIR_PREFIX
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 
 _log = logging.getLogger(__name__)
