@@ -32,6 +32,8 @@ from farna.util import WorkspaceNetworkValidationError, validate_workspace_netwo
 
 _log = logging.getLogger(__name__)
 
+WORKSPACE_DIR_PREFIX = "modulo-workspace-"
+
 # Re-export for callers that import from this module.
 __all__ = [
     "ArtifactTooLargeError",
@@ -51,6 +53,7 @@ __all__ = [
     "UnknownProviderTypeError",
     "UnknownRefError",
     "WorkspaceFileInfo",
+    "WORKSPACE_DIR_PREFIX",
     "WorkspaceGoneError",
     "WorkspaceListEntry",
     "WorkspaceMetrics",

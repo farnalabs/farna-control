@@ -732,7 +732,11 @@ def test_restore_fails_when_posture_verification_fails(tmp_path: Path) -> None:
 def test_ensure_restore_posture_raises_typed_error_naming_the_check() -> None:
     """FAR-2021: the posture helper itself raises, naming the failing check."""
     failing = AsyncMock(side_effect=RuntimeError("farna_control_app has BYPASSRLS"))
-    with patch("farna.db.bootstrap_role.bootstrap_roles", failing), pytest.raises(RestorePostureError) as excinfo:
+    with (
+        patch("farna.cli.backup._drop_restore_commit_sentinel"),
+        patch("farna.db.bootstrap_role.bootstrap_roles", failing),
+        pytest.raises(RestorePostureError) as excinfo,
+    ):
         backup_mod._ensure_restore_posture(
             "postgresql://modulo_admin:adminpw@127.0.0.1:5432/farna_control",
             "postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:5432/farna_control",
@@ -744,7 +748,10 @@ def test_ensure_restore_posture_raises_typed_error_naming_the_check() -> None:
 
 def test_ensure_restore_posture_echoes_the_application_role_on_success(capsys: pytest.CaptureFixture[str]) -> None:
     """FAR-2021: a SUCCESSFUL posture re-run says which role it configured."""
-    with patch("farna.db.bootstrap_role.bootstrap_roles", AsyncMock()):
+    with (
+        patch("farna.cli.backup._drop_restore_commit_sentinel"),
+        patch("farna.db.bootstrap_role.bootstrap_roles", AsyncMock()),
+    ):
         backup_mod._ensure_restore_posture(
             "postgresql://modulo_admin:adminpw@127.0.0.1:5432/farna_control",
             "postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:5432/farna_control",

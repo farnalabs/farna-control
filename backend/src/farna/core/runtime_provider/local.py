@@ -54,6 +54,7 @@ from farna.core.runtime_provider import (
     ProviderCapabilityUnsupportedError,
     RuntimeProvider,
     RuntimeProviderError,
+    WORKSPACE_DIR_PREFIX,
     WorkspaceFileInfo,
     WorkspaceSpec,
 )
