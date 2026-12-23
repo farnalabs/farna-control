@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "4f270f0fc88aa42461e710d4ac7bfe458d97b2c9",
+  "batch_head_sha": "5d96d2f53946266f9030084d151ed9c86297f194",
   "batch_id": "1798046126-0fcfd832",
   "branch": "batch/1798046126-0fcfd832",
   "checkpointed_at": "2026-12-23T17:15:38Z",
@@ -447,29 +447,36 @@
       "group_total": 2,
       "partial": false,
       "sha": "4f270f0fc88aa42461e710d4ac7bfe458d97b2c9"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 2/6)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "5d96d2f53946266f9030084d151ed9c86297f194"
     }
   ],
-  "repair_commit": "4f270f0fc88aa42461e710d4ac7bfe458d97b2c9",
-  "repair_retries": {
-    "51399421824::job:Validation: backend unit (shard 2/6)": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "the manifest/workflow consistency contract, and weakening or shadowing the test/checker would violate the preserve-tests-and-gates rule.\\n\\nThe working tree is left unchanged. Required entry (from PR #4532):\\n\\n```json\\n{\\n  \\\"workflow\\\": \\\"native-runner-matrix.yml\\\",\\n  \\\"expected_max_silence_minutes\\\": 11520,\\n  \\\"note\\\": \\\"Weekly native runner matrix proof (Sunday 04:20) against a freshly built bundle. Also runs on workflow_dispatch (main only) and on push to main touching the proof or its product inputs (local provider, capacity gate, launcher, installer, MXC pin, runner image Dockerfile, bundle-release). Never on pull_request; only a schedule or workflow_dispatch run counts as evidence. Eight days so one skipped run is not an alert.\\\"\\n}\\n```\",\"time\":{\"start\":1798052066808,\"end\":1798052069035}}}\n{\"type\":\"step_finish\",\"timestamp\":1798052069121,\"sessionID\":\"ses_d5bc336faffekKoSVceBajQsIE\",\"part\":{\"id\":\"prt_2a4413eb1001iWq0Qa9GJPF5n6\",\"reason\":\"stop\",\"messageID\":\"msg_2a440f36e001GcS69jgoQ29pNe\",\"sessionID\":\"ses_d5bc336faffekKoSVceBajQsIE\",\"type\":\"step-finish\",\"tokens\":{\"total\":97155,\"input\":1217,\"output\":351,\"reasoning\":1891,\"cache\":{\"write\":0,\"read\":93696}},\"cost\":0.001808838}}\n"
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 2/6)",
-      "last_failure_at": "2026-12-23T18:54:29Z",
-      "last_reason": "repair_failed_empty_diff",
-      "run_id": 51399421824,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+  "repair_commit": "5d96d2f53946266f9030084d151ed9c86297f194",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 2/6)"
+    ],
+    "run_id": 51399421824
   },
   "run_id": 51399421824,
-  "updated_at": "2026-12-23T18:54:31Z",
+  "updated_at": "2026-12-23T19:03:03Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4673,
   "version": 1
