@@ -132,7 +132,17 @@ def _fake_users_cli(tmp_path: Path, *, exact_exit: int | None = None) -> Path:
         return fake_cli
     impl = tmp_path / "fake_users_add.py"
     impl.write_text(
-        "import sys\nimport click\nargs = sys.argv[1:]\nemail = args[2]\npassword = click.prompt('Password', hide_input=True, confirmation_prompt=True)\nif password != 'Str0ng!Passw0rd':\n    print('unexpected password', file=sys.stderr)\n    raise SystemExit(4)\nprint(f'created {email} admin')\n",
+        "import sys\n"
+        "from pathlib import Path\n"
+        "import click\n"
+        "args = sys.argv[1:]\n"
+        "email = args[2]\n"
+        "password = click.prompt('Password', hide_input=True, confirmation_prompt=True)\n"
+        "if password != 'Str0ng!Passw0rd':\n"
+        "    print('unexpected password', file=sys.stderr)\n"
+        "    raise SystemExit(4)\n"
+        "Path(__file__).with_name('created.txt').write_text(f'created {email} admin', encoding='utf-8')\n"
+        "print(f'created {email} admin')\n",
         encoding="utf-8",
     )
     fake_cli.write_text(
@@ -148,10 +158,10 @@ def test_users_add_with_password_answers_the_hidden_double_prompt(tmp_path: Path
     _fake_users_cli(tmp_path)
     result = _run(
         tmp_path,
-        'ns_users_add_with_password "$2/fake-cli" "admin@example.test" "Str0ng!Passw0rd" 30 > "$2/out"\n',
+        'ns_users_add_with_password "$2/fake-cli" "admin@example.test" "Str0ng!Passw0rd" 30\n',
     )
     assert result.returncode == 0, result.stderr
-    assert "created admin@example.test admin" in (tmp_path / "out").read_text(encoding="utf-8")
+    assert (tmp_path / "created.txt").read_text(encoding="utf-8") == "created admin@example.test admin"
 
 
 @pytest.mark.skipif(shutil.which("python3") is None, reason="python3 is required for the pty password driver")
