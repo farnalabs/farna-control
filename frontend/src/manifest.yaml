@@ -8016,7 +8016,34 @@ elements:
       - testid: agents-tab-snippets
         type: button
         dynamic_testid: false
-      - testid: agents-list-placeholder
+      - testid: agents-list-search
+        type: input
+        dynamic_testid: false
+      - testid: agents-list-kind-filter
+        type: select
+        dynamic_testid: false
+      - testid: agents-list-new
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-loading
+        type: element
+        dynamic_testid: false
+      - testid: agents-list-error
+        type: element
+        dynamic_testid: false
+      - testid: agents-list-empty
+        type: element
+        dynamic_testid: false
+      - testid: agents-list-start-blank
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-start-existing
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-clear-filters
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-table-wrap
         type: element
         dynamic_testid: false
     /agents/snippets:
@@ -8033,14 +8060,47 @@ elements:
       - testid: agent-detail-back-link
         type: link
         dynamic_testid: false
-      - testid: agent-detail-placeholder
+      - testid: agent-detail-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-detail-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-detail-versions
+        type: button
+        dynamic_testid: false
+      - testid: agent-detail-edit
+        type: button
+        dynamic_testid: false
+      - testid: agent-detail-summary
+        type: element
+        dynamic_testid: false
+      - testid: agent-detail-preview
         type: element
         dynamic_testid: false
     /agents/:id/versions:
       - testid: agent-versions-back-link
         type: link
         dynamic_testid: false
-      - testid: agent-versions-placeholder
+      - testid: agent-versions-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-versions-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-versions-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-versions-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-version-publish
+        type: button
+        dynamic_testid: false
+      - testid: agent-versions-notice
+        type: element
+        dynamic_testid: false
+      - testid: agent-versions-action-error
         type: element
         dynamic_testid: false
     /agents/new:
