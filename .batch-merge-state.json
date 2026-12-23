@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
-  "batch_head_sha": "e145ae0e58eb3a372a690adc9268083f11dfbde0",
+  "batch_head_sha": "7a80d4bb17cf47a5e8eb8db9c6d1e5ba8e24d2ae",
   "batch_id": "1798038027-87935e9e",
   "branch": "batch/1798038027-87935e9e",
   "checkpointed_at": "2026-12-23T15:00:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798038027-87935e9e::4554": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "batch_id": "1798038027-87935e9e",
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-23T15:15:36Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4554,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "7691c36a-7a7b-4572-bc79-2e42b590d366",
   "created_at": "2026-12-23T15:00:27Z",
   "dispatched_at": null,
@@ -155,12 +138,7 @@
       "title": "improve: validate product map feature identifiers"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3241-product-map",
       "head_sha": "6448acfe81c93a5713ea09de8e1419fc95feb9f6",
@@ -174,7 +152,13 @@
       ],
       "number": 4554,
       "title": "docs(FAR-3241): correct SCIM product map, manifest and entitlement description"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3420-key-rotation-revocation",
       "head_sha": "94e05838c999218e70872534c69bc52a2bd822d0",
@@ -284,6 +268,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-23T15:16:20Z",
+  "updated_at": "2026-12-23T15:21:30Z",
   "version": 1
 }
