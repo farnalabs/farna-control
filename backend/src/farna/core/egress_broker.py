@@ -291,6 +291,21 @@ class EgressTokenDeniedError(EgressBrokerError):
         self.reason = denial.reason
 
 
+class EgressTokenMintDeniedError(EgressBrokerError):
+    """A new broker token was refused because the run's key state denies minting (KEYS-04).
+
+    Raised BEFORE ``mint_token`` runs, so no token is issued: a revoked run
+    credential (or a revoked owner state / grant state) cannot mint a new
+    broker token.
+    """
+
+    error_code = ERROR_CODE_TOKEN_DENIED
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(f"egress broker token minting denied: {reason}", error_code=ERROR_CODE_TOKEN_DENIED)
+
+
 class EgressBrokerBindingUnsupportedError(EgressBrokerError):
     """A runner binding cannot be mediated without exposing a provider credential."""
 

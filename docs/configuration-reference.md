@@ -166,7 +166,7 @@ detection work.
 | `FERNET_KEY` | **Yes** | – | Fernet encryption key, minimum 32 bytes (typically 44 for a standard Fernet key) |
 | `FERNET_KEY_OLD` | No | – | Previous Fernet key for no-downtime rotation; decrypt falls back to this when `FERNET_KEY` is rotated |
 | `FARNA_CONTROL_USERS` | For seeding | – | Comma-separated `email:password` (or `email:$2b$...` bcrypt hash) pairs for the initial user seed. This is the fallback bootstrap for public, automated or TLS-proxied installs; the first human account becomes the organisation admin and the instance system administrator regardless of its email, and later accounts keep the legacy rule (`admin` for the literal `admin` address or the seeder's built-in first-party admin address, otherwise `runner`). |
-| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher builds a clean child environment, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
+| `FARNA_CONTROL_FIRST_RUN_SETUP` | No | `false` | Opt-in switch for the browser first-run setup route (`GET /api/v1/setup/status` and `POST /api/v1/setup/admin`), which creates the first administrator at `/setup` while no human account exists. It is an ADDITIONAL AND on top of the route's own gates, never a replacement: the request must arrive from a loopback or RFC1918 private client (a forwarded request is trusted only from the bundled loopback proxy, exactly one hop; a public client, a non-loopback reverse proxy, or a multi-hop forwarded chain answers 403) and must pass the browser-origin/CSRF check. Off by default, so a fresh install bootstraps with `FARNA_CONTROL_USERS` or `farna-control users add <email> --admin`. The bundled native launcher (macOS, Linux and the Windows Beta) sets it to `1` for every single-user native install by writing it into the `config.env` it composes on start (FAR-3080/FAR-3082), never by forcing it into the process environment. That is a default, not a lock: a persisted `config.env` value still wins, and on macOS and Linux an operator's exported `FARNA_CONTROL_FIRST_RUN_SETUP` wins too (the Windows launcher's clean child environment does not forward `FARNA_CONTROL_FIRST_RUN_SETUP`, so set it in `config.env` there). A deployment behind a TLS reverse proxy should use the env seed or CLI instead, since a public/TLS origin is refused. The published Compose release (`deploy/compose/docker-compose.prod.yml`) sets it to `1` as well, while the source-build root `docker-compose.yml` keeps it off (`0`) and seeds `admin:admin`; the Helm chart sets it to `false` and takes the first admin from a Secret (`backend.admin`). |
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | **CLI-only**. Shared secret for `farna-control migrate` CLI auth bypass (not part of the Settings class; read directly by the CLI tool). `FARNA_CONTROL_ADMIN_SECRET` is the only spelling read; there is no legacy alias. |
 | `FARNA_CONTROL_ADMIN_TOKEN` | No | – | **CLI-only**. Admin JWT for `farna-control migrate` CLI (alternative to env; not part of the Settings class). The `--token` flag takes precedence. |
@@ -425,7 +425,7 @@ the configured policy), and `capacity_recovered` when it drops back. If the
 | `SAQ_NEVER_DISPATCHED_WINDOW` | No | `300` | Legacy never-dispatched sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_LOST_WINDOW` | No | `600` | Legacy worker-lost sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_DB_POOL_SIZE` | No | `65` in Settings; `20` in the shipped native launcher (every SAQ worker) and Compose files (every SAQ worker) | SAQ worker Postgres pool size (per worker). The effective pool is floored at `SAQ_WORKER_CONCURRENCY * 3 + 5` (max() in `saq_worker._effective_db_pool_size`; each concurrent run draws multiple DB connections, +5 reserve for the watchdog terminalize writes and shared system-cron connections). Settings defaults to 65 (sized for Fly's 300-connection Postgres); the native launcher defaults EVERY native SAQ worker (the two runs workers plus the `saq-system` worker) to 20, and the root, local, prod and coexistence Compose files set every SAQ worker to 20 (the concurrency-5 floor). Both the native and the Compose/all-in-one stacks therefore give two runs workers + one system worker (3 × 20 = 60) plus the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled Postgres `max_connections=100`, leaving headroom for the system cron engine pool (30-connection ceiling, ~1 real connection). An operator value in `config.env` (native) or the environment overrides the native default. Operators on a small Postgres tier may lower it further; raise only with a matching `max_connections` override. |
-| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` stays 1; more than one runner on separate machines is not live-proven) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
+| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on one shared Docker endpoint are live-proven by `scripts/helm-runner-replicas-test.sh`, while separate-machine runners are not) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
 | `SAQ_RUNS_WORKER_INDEX` | No | `0` | Per-worker index (0-based) the native launcher sets on each `runs` worker child and the all-in-one supervisord sets on `saq-runs` (0) and `saq-runs-2` (1). Together with `SAQ_RUNS_WORKER_COUNT` it splits the deployment-wide `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` total across runs workers instead of multiplying it. Not an operator setting. |
 | `DB_POOL_RECYCLE_SECONDS` | No | `1500` | Recycle age (seconds) for pooled connections on the app's long-lived Postgres engines (the shared engine plus the system-role, reports, SAQ-hook and break-glass engines). MUST stay strictly below the HAProxy session window in front of Postgres (`timeout client/server 30m` = 1800 s in Fly's `/fly/haproxy.cfg`) - the field rejects values ≥ 1800 at load (fail-fast), so a pooled connection is always recycled by SQLAlchemy before the proxy can silently close it (FAR-1524; `pool_pre_ping` remains on as the checkout-time safety net). The 60 s floor exists because recycling more often than that buys nothing - connections already recirculate constantly under normal load - while adding needless reconnect churn; below ~60 s the churn cost dominates any benefit. |
 | `SAQ_REDIS_POOL_SIZE` | No | `20` | SAQ Redis client pool size (Upstash connection budget). The effective pool is floored at `SAQ_WORKER_CONCURRENCY + 5` (max() in `saq_worker._effective_redis_pool_size`; blocking dequeue holds one connection per concurrent slot, +5 reserve for upkeep ops). Prod pins `50` in `fly.toml`; staging pins `10` in `deploy/fly/fly.staging.toml` (2026-09 Redis-usage audit right-size). Operators on a small Redis tier may lower it further. |
@@ -466,7 +466,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
 | `RUNNER_RECONCILER_DESTROY_ENABLED` | No | `false` | Enable the runner workspace orphan reconciler destroy path. When OFF (default), the reconciler runs in log-only soak mode and does not destroy orphaned workspace containers. |
-| `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. |
+| `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. On Helm with more than one `saq-runner` replica and a Docker engine, set the same value on the `backend`, `saqRunner` and `saqSystem` env maps so the orphan sweep sees workspaces created by every pod. |
 
 ---
 
@@ -598,6 +598,7 @@ LOAD.
 | `FARNA_CONTROL_ARTIFACTS_ENABLED` | No | `true` | Enable pipeline artifact storage |
 | `FARNA_CONTROL_ARTIFACTS_DIR` | No | `""` | Base directory for artifact files. Empty defaults to `<backend>/.data/artifacts` resolved by the store factory. |
 | `FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED` | No | `false` | Managed workspace inputs (MWI) kill-switch. When OFF (default), a `sandbox_agent` node that declares `workspace_inputs` short-circuits with `sandbox.workspace_inputs_disabled` and provisions nothing; existing sandbox behavior is unchanged. Operators enable it explicitly once MWI is ready for production use |
+| `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` | No | unset | Optional containment root for the named-stack repository probe (`POST /api/v1/onboarding/repository-probe`, STACK-03). When set, the probe declines with `repository_path_not_allowed` for any repository path that resolves outside this directory; when unset, an operator-supplied path is probed as given. The probe reads only fixed root-level configuration file names and returns discovered commands and named decline reasons, never file contents |
 | `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault) for credential references rather than risk a cross-org read |
 | `FARNA_CONTROL_SCHEMA_VALIDATOR_MODE` | No | `lenient` | Schema-validator strictness, one of `lenient` or `strict`; any other value resolves to `lenient`. Read directly from the environment as a **first-boot seed only**: once the effective setting exists in the DB (per-org `settings_json`, then the instance-wide `system_config` row) that value wins. See [`docs/configuration-precedence.md`](./configuration-precedence.md) |
 
@@ -769,10 +770,20 @@ default. While off, its router is not mounted: the `/scim/v2/...` routes do not
 exist and the paths are absent from `/openapi.json`. Every shipped front door
 (this bundle's nginx, the Fly and Helm front doors, and the Caddy configuration)
 now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
-but the router stays unmounted until
-`FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is still not offered in a
-normal deployment. It is planned for Beta; turning it on before then is an
-explicit opt-in for development and validation only.
+with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
+answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
+router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
+still not offered in a normal deployment. It is planned for Beta; turning it on
+before then is an explicit opt-in for development and validation only. The
+`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
+without it answers HTTP `402` with the SCIM error envelope.
+
+The surface is self-hosted and single-organisation only: one shared bearer token
+targets one explicitly configured organisation, there is no multi-tenant or
+shared deployment, and per-tenant tokens are not built. See the DRAFT
+[SCIM operator guide](./scim/provisioning.md) and
+[conformance matrix](./scim/conformance-matrix.md) for the operator guide,
+capability status and known gaps.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -780,7 +791,7 @@ explicit opt-in for development and validation only.
 | `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Boot-only:** an admin runtime-config override is rejected, and rotating it is an environment change plus a restart. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
-| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns 429. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
 | `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
 | `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
@@ -833,13 +844,97 @@ identity provider out; it still consumes the request ceiling. The bypass grants
 nothing new: an attacker who knows the valid token already has the credential.
 
 An exhausted bucket or an active lockout returns HTTP `429` with a `Retry-After`
-header and a JSON problem body. The request ceiling uses the shared Redis
-registry, like the auth limiter. When Redis is **not configured**, the ceiling
-is disabled and a warning is logged as the middleware is constructed; when Redis
-is configured but unreachable at request time, each check fails open with its
-own per-request warning rather than returning a 500. The failed-auth lockout
-stays active per process and does not need Redis (a multi-machine deployment
-keeps one counter per process).
+header and the SCIM error envelope (`Content-Type: application/scim+json`,
+`scimType: tooMany`), not an application Problem Details body. The request
+ceiling uses the shared Redis registry, like the auth limiter. When Redis is
+**not configured**, the ceiling is disabled and a warning is logged as the
+middleware is constructed; when Redis is configured but unreachable at request
+time, each check fails open with its own per-request warning rather than
+returning a 500. The failed-auth lockout stays active per process and does not
+need Redis (a multi-machine deployment keeps one counter per process).
+
+### SCIM endpoints, media type and errors
+
+The router lives under `/scim/v2`: `ServiceProviderConfig`, `Schemas` and
+`Schemas/{schema_id}`, `ResourceTypes` and `ResourceTypes/{resource_type_id}`,
+`Users` and `Users/{user_id}` (GET, POST, PUT, PATCH, DELETE), and `Groups` and
+`Groups/{group_id}` (GET, POST, PUT, PATCH, DELETE). Discovery is not anonymous:
+every endpoint requires the bearer token.
+
+Successful responses and every error use `Content-Type: application/scim+json`.
+Request bodies sent as `application/scim+json` or `application/json` are
+accepted; a non-JSON body is rejected. Errors use the RFC 7644 error document
+`schemas: ["urn:ietf:params:scim:api:messages:2.0:Error"]`, a string `status`, a
+`detail`, and `scimType` where a keyword applies (`invalidFilter`,
+`invalidPath`, `invalidSyntax`, `invalidValue`, `mutability`, `noTarget`,
+`tooMany`, `uniqueness`). `401` carries `WWW-Authenticate: Bearer` and `429`
+carries `Retry-After`. `ServiceProviderConfig` advertises `patch` and `filter`
+supported (`maxResults` `100`) and `bulk`, `sort`, `etag` and `changePassword`
+unsupported.
+
+Authentication and plan gates are SCIM errors: missing or invalid token `401`;
+`FARNA_CONTROL_SCIM_TOKEN` unset `501`; missing or malformed
+`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` `500`; a plan without the `scim` feature
+`402`.
+
+### SCIM lifecycle, `externalId` and supported attributes
+
+`externalId` is persisted per organisation on the org membership (Users) and the
+team (Groups), echoed when present, omitted when null, writable through POST, PUT
+and PATCH, and filterable. A POST carrying an existing live `externalId` returns
+`200` with the existing resource; a POST whose `externalId` matches a tombstoned
+user membership revives that membership and returns `201`; a new `externalId`
+creates a distinct resource (`201`). A duplicate live `userName` or `displayName`
+is `409` with `scimType: uniqueness`.
+
+A SCIM User resource exists for the organisation only while its org membership
+is live. `DELETE /scim/v2/Users/{id}` tombstones the membership (`204`); a repeat
+DELETE is an idempotent `204`; `PATCH` or `PUT` with `active=false` deprovisions
+the same way. A tombstoned user returns `404` (`noTarget`) on GET and is excluded
+from lists and filters; `active=true` revives it. Deactivation and reactivation
+are membership-scoped: they never write the account-global `accounts.active` flag
+and never lift an operator ban. Break-glass accounts are excluded from SCIM
+reads and lists (`404`) and cannot be modified. `DELETE /scim/v2/Groups/{id}`
+removes the group (team).
+
+Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
+`not` and parentheses, case-insensitively. Filterable User attributes are
+`userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
+Group attributes are `displayName`, `externalId` and `id`. Malformed or
+unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
+`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
+and value filters, and rejects unknown or read-only paths with `400`
+(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
+Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
+with exact `totalResults`.
+
+Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
+`middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
+`primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
+`created`, `lastModified`, `location`; no `version`). Enterprise extension
+attributes: `department`, `division`, `organization`, `employeeNumber` and
+`manager` (`value` plus a resolved `displayName` when the manager is a member;
+`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
+`$ref`, `type`), `externalId` and `meta`. Group member references must be live
+human users in the target organisation (never break-glass or service accounts);
+a new team membership is created with the role `viewer`.
+
+### SCIM non-goals and known gaps
+
+Not supported and advertised as such in `ServiceProviderConfig`: bulk
+(`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
+`meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
+
+Known gaps:
+
+- Additional stored emails are echoed on the User resource, but `emails.value`
+  filters only the primary account email.
+- The enterprise manager echoes `value` and a resolved `displayName`, but
+  `manager.$ref` is not echoed.
+- Mixed-case attribute keys are honoured case-insensitively, but write payloads
+  are not rewritten to canonical attribute-name case.
+- On the native single-port installer, an unmatched `/scim` path falls through
+  to the SPA fallback when SCIM is disabled.
 
 ---
 
@@ -1010,6 +1105,42 @@ the database as the dedicated `farna_control_breakglass` role via
 | `FARNA_CONTROL_BREAK_GLASS_BOOT_FAILURE_MODE` | No | `warn` | `warn` or `fail` for URL/secret-presence checks; the allow-list/role assertions are FATAL in both modes |
 
 Operational procedure: `docs/operations/break-glass-admin-recovery-runbook.md`.
+
+---
+
+## Native Windows launcher environment passthrough
+
+The native Windows launcher (`build_clean_environment` in the Windows C
+launcher source) builds the Python child environment instead of inheriting the
+launching process's environment. Alongside its fixed Windows identity/service
+allowlist and bundle bindings, it forwards this explicit operator-safe set of
+`FARNA_CONTROL_*` settings from the launching process when present (a value
+unset or empty keeps the Settings default):
+
+- Logging and diagnostics: `FARNA_CONTROL_LOG_LEVEL`,
+  `FARNA_CONTROL_SLOW_CALLBACK_WARN_MS`, `FARNA_CONTROL_ENV`
+- Readiness health timeouts and hygiene grading:
+  `FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO`
+- Token/session and stream timeouts: `FARNA_CONTROL_WS_TOKEN_TTL_SECONDS`,
+  `FARNA_CONTROL_ACCESS_TOKEN_MINUTES`,
+  `FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS`,
+  `FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS`
+- Auth throttling: `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`,
+  `FARNA_CONTROL_AUTH_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_WINDOW_SECONDS`
+- Observability: `FARNA_CONTROL_TELEMETRY_ENABLED`,
+  `FARNA_CONTROL_OTLP_TRACES_ENDPOINT`, `FARNA_CONTROL_OTEL_SERVICE_NAME`
+
+Every other inherited variable is dropped: the clean environment is intentional
+(interpreter/certificate controls and all credentials/secrets are never
+forwarded, and `FARNA_CONTROL_FIRST_RUN_SETUP` comes from `config.env`). See
+`deploy/windows/BUNDLE-BUILD.md` for the full allowlist and its contract tests.
 
 ---
 

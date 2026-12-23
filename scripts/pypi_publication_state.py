@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """FAR-3022: decide whether a package version is published on PyPI.
 
-A single 404 from the PyPI JSON API is NOT proof that a version is absent. The
-JSON endpoint can lag the simple index, which is what happened on the 0.4.0
+A single 404 from either PyPI endpoint is NOT proof that a version is absent.
+The JSON endpoint can lag the simple index, which is what happened on the 0.4.0
 promote: the upload succeeded (``... 200 OK`` for the wheel and the sdist),
 ``/pypi/farna-control/0.4.0/json`` returned 404 for a short window, while
 ``/simple/farna-control/`` already listed 0.4.0. A re-run of the publish job
@@ -11,13 +11,16 @@ during that window would attempt a duplicate upload, which PyPI rejects with
 
 This helper queries BOTH endpoints, retries a bounded number of times, and only
 reports ABSENT when both endpoints agree the version is absent on the final
-attempt. States and exit codes:
+attempt. A clean JSON 404 plus a clean simple-index 404 is conclusive for a
+package that has never been published. States and exit codes:
 
   PUBLISHED  exit 0  version present. The published filenames print to stdout,
                      one per line, so the caller can compare them to its build.
   ABSENT     exit 1  both endpoints cleanly report the version absent on the
-                     final attempt. The explicit marker line ``ABSENT`` prints
-                     to stdout so a caller can tell a conclusive absence from a
+                     final attempt (JSON 404 plus simple 200 with no matching
+                     file, or JSON 404 plus simple 404 for a never-published
+                     package). The explicit marker line ``ABSENT`` prints to
+                     stdout so a caller can tell a conclusive absence from a
                      crash that merely exited non-zero.
   UNKNOWN    exit 2  a network error or 5xx prevented a conclusive answer, or
                      the helper hit an unexpected error. This fails closed: an
@@ -225,10 +228,15 @@ def _record_endpoint_errors(errors: list[str], last_json: EndpointResult, last_s
 def _both_endpoints_report_absent(last_json: EndpointResult, last_simple: EndpointResult) -> bool:
     """True only when BOTH endpoints cleanly report the version absent.
 
-    JSON 404 with no error and simple 200 with no matching file is the only
-    conclusive absence; anything else (an error, a 5xx, an odd status) is not.
+    Two clean shapes are conclusive absence: JSON 404 plus a simple 200 that
+    lists no file for the requested version (an unpublished version of an
+    existing project), and JSON 404 plus a simple 404 (a project that has never
+    been published, so its simple index does not exist yet). Anything else (a
+    transport error, a 5xx, a malformed body, an odd status) is not.
     """
-    return last_json.status == 404 and last_json.error is None and last_simple.status == 200 and last_simple.error is None and not last_simple.files
+    json_absent = last_json.status == 404 and last_json.error is None
+    simple_absent = last_simple.error is None and (last_simple.status == 404 or (last_simple.status == 200 and not last_simple.files))
+    return json_absent and simple_absent
 
 
 def determine_state(
@@ -261,8 +269,9 @@ def determine_state(
         if attempt < attempts:
             sleep(_backoff_seconds(attempt, delay_seconds))
     # Never PUBLISHED. ABSENT needs the FINAL attempt to observe both endpoints
-    # cleanly reporting absence: JSON 404 and simple 200 with no matching file.
-    # Anything else (an error, a 5xx, an odd status) is UNKNOWN and fails closed.
+    # cleanly reporting absence: JSON 404 and simple 200 with no matching file,
+    # or JSON 404 and simple 404 for a never-published package. Anything else
+    # (an error, a 5xx, an odd status) is UNKNOWN and fails closed.
     if _both_endpoints_report_absent(last_json, last_simple):
         return PublicationResult("ABSENT", (), None, attempts, tuple(errors))
     return PublicationResult("UNKNOWN", (), None, attempts, tuple(errors))

@@ -21,11 +21,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 
 import farna.db.models  # noqa: F401  (registers every mapper on Base.metadata)
 from farna.binding_snapshot.build import build_slot_snapshots
-from farna.binding_snapshot.historical import binding_snapshot_payload
+from farna.binding_snapshot.historical import binding_snapshot_payload, load_run_binding_snapshots_in_session
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.release_evidence.collect import collect_release_records
-from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, mask_binding_snapshot_payload
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.check import Check
@@ -343,6 +344,8 @@ class TestReleaseEvidenceSnapshotMasking:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
             run = await session.get(Run, _RUN_1)
+            loaded_by_run = await load_run_binding_snapshots_in_session(session, org_id=_ORG_ID, run_ids=[_RUN_1])
+            loaded_snapshots = loaded_by_run[_RUN_1]
             stored_row = (
                 await session.execute(
                     select(RunBindingSnapshot).where(
@@ -354,18 +357,22 @@ class TestReleaseEvidenceSnapshotMasking:
             stored_config = stored_row.binding_config
 
         assert run is not None
+        assert loaded_snapshots is not None
         run_ref = next(ref for ref in records.runs if ref.run_id == str(_RUN_1))
-        raw_payload = binding_snapshot_payload(snapshots)
-        masked_payload = mask_binding_snapshot_payload(raw_payload)
-        assert masked_payload is not None
-        model_slot = next(slot for slot in masked_payload["slots"] if slot["slot"] == "model_endpoint")
+        rendered_payload = render_binding_snapshot_payload(loaded_snapshots)
+        assert rendered_payload is not None
+        model_slot = next(slot for slot in rendered_payload["slots"] if slot["slot"] == "model_endpoint")
         backend = model_slot["binding_config"]["model_backends"][0]
         assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
         assert backend["default_params"]["api_key"] == SENSITIVE_VALUE_MASK
-        serialized = json.dumps(masked_payload)
+        serialized = json.dumps(rendered_payload)
         assert _RAW_AUTHORIZATION not in serialized
         assert _RAW_API_KEY not in serialized
-        expected_digest = sha256_hex(encode_run_record(run, binding_snapshot=masked_payload))
+        assert rendered_payload["snapshot_identity"]["run_id"] == str(_RUN_1)
+        assert rendered_payload["snapshot_identity"]["snapshot_digest"].startswith("sha256:")
+        raw_payload = binding_snapshot_payload(loaded_snapshots)
+        assert raw_payload is not None
+        expected_digest = sha256_hex(encode_run_record(run, binding_snapshot=rendered_payload))
         raw_digest = sha256_hex(encode_run_record(run, binding_snapshot=raw_payload))
         assert run_ref.record_sha256 == expected_digest
         assert run_ref.record_sha256 != raw_digest
