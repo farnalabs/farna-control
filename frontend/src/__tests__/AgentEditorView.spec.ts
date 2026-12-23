@@ -1657,14 +1657,42 @@ describe('AgentEditorView', () => {
     wrapper.unmount()
   })
 
+  it('caps a long derived slug and accepts a 64-character typed slug', async () => {
+    apiPOST.mockResolvedValue({ data: { id: 'agent-slug' }, error: undefined })
+    const longDerived = mountEdit()
+    await vi.waitFor(() => expect(longDerived.find('form').exists()).toBe(true))
+    await fillRequiredCreate(longDerived)
+    await longDerived.find('[data-testid="agent-editor-name"]').setValue(`${'a'.repeat(63)} b`)
+    await longDerived.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalled())
+    expect(apiPOST.mock.calls[0][1].body.slug).toBe('a'.repeat(63))
+    expect(longDerived.find('#agent-editor-slug-error').exists()).toBe(false)
+    longDerived.unmount()
+
+    apiPOST.mockClear()
+    const boundary = mountEdit()
+    await vi.waitFor(() => expect(boundary.find('form').exists()).toBe(true))
+    await fillRequiredCreate(boundary)
+    await boundary.find('[data-testid="agent-editor-slug"]').setValue('b'.repeat(64))
+    await boundary.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalled())
+    expect(apiPOST.mock.calls[0][1].body.slug).toBe('b'.repeat(64))
+    expect(boundary.find('#agent-editor-slug-error').exists()).toBe(false)
+    boundary.unmount()
+  })
+
   it('clears copied source configuration when the source version is cleared', async () => {
     route.query = { start_from: 'existing' }
+    apiPOST.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/{agent_id}/versions') return Promise.resolve({ data: { id: 'draft-cleared' }, error: undefined })
+      return Promise.resolve({ data: { id: 'agent-cleared' }, error: undefined })
+    })
     apiGET.mockImplementation((url: string) => {
       if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
-      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
-      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] }, error: undefined })
-      if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [{ id: 'agent-9', name: 'Source', description: 'Desc', kind: 'harness', prompt_template: 'P' }] }, error: undefined })
-      if (url === '/api/v1/agents/{agent_id}/versions') return Promise.resolve({ data: { items: [{ id: 'ver-1', version_no: 1, status: 'published', kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Version prompt' }] }, error: undefined })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }] }, error: undefined })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [{ id: 'schema-1', name: 'Input' }] }, error: undefined })
+      if (url === '/api/v1/agents') return Promise.resolve({ data: { items: [{ id: 'agent-9', name: 'Source', description: 'Desc', kind: 'harness', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] }, error: undefined })
+      if (url === '/api/v1/agents/{agent_id}/versions') return Promise.resolve({ data: { items: [{ id: 'ver-1', version_no: 1, status: 'published', kind: 'harness', harness: 'opencodev1', model_class: 'builder', prompt_template: 'Version prompt', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1' }] }, error: undefined })
       return Promise.resolve({ data: { items: [] }, error: undefined })
     })
     const wrapper = mountEdit()
@@ -1678,11 +1706,20 @@ describe('AgentEditorView', () => {
     await nextTick()
     expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
+    await fillRequiredCreate(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(2))
+    expect(apiPOST.mock.calls[1][0]).toBe('/api/v1/agents/{agent_id}/versions')
+    expect(apiPOST.mock.calls[1][1].body.parent_version_id).toBeUndefined()
     wrapper.unmount()
   })
 
   it('clears copied source configuration when the source agent changes', async () => {
     route.query = { start_from: 'existing' }
+    apiPOST.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents/{agent_id}/versions') return Promise.resolve({ data: { id: 'draft-switched' }, error: undefined })
+      return Promise.resolve({ data: { id: 'agent-switched' }, error: undefined })
+    })
     apiGET.mockImplementation((url: string) => {
       if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create'] }, error: undefined })
       if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] }, error: undefined })
@@ -1712,6 +1749,10 @@ describe('AgentEditorView', () => {
     await nextTick()
     expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('')
     expect(wrapper.find('[data-testid="agent-editor-based-on"]').exists()).toBe(false)
+    await fillRequiredCreate(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(2))
+    expect(apiPOST.mock.calls[1][1].body.parent_version_id).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -1733,6 +1774,42 @@ describe('AgentEditorView', () => {
     await wrapper.find('form').trigger('submit.prevent')
     await vi.waitFor(() => expect(apiPOST).toHaveBeenCalledTimes(4))
     expect(apiPOST.mock.calls[2][0]).toBe('/api/v1/agents')
+    expect(apiPATCH).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('resets the created agent and draft ids when switching start mode after a publish failure', async () => {
+    let agentPosts = 0
+    apiPOST.mockImplementation((url: string) => {
+      if (url === '/api/v1/agents') {
+        agentPosts += 1
+        return Promise.resolve({ data: { id: `agent-${agentPosts}` }, error: undefined })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({ data: { id: `draft-${agentPosts}` }, error: undefined })
+      }
+      if (url.endsWith('/publish')) {
+        return Promise.resolve({ data: undefined, error: { detail: 'publish failed' } })
+      }
+      return Promise.resolve({ data: { id: 'unexpected' }, error: undefined })
+    })
+    apiPATCH.mockResolvedValue({ data: {}, error: undefined })
+    const wrapper = mountEdit()
+    await vi.waitFor(() => expect(wrapper.find('form').exists()).toBe(true))
+    await fillRequiredCreate(wrapper)
+    await wrapper.find('[data-testid="agent-editor-model-class"]').setValue('builder')
+    await nextTick()
+    await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain('publish failed'))
+    expect(agentPosts).toBe(1)
+
+    await wrapper.find('[data-testid="agent-editor-start-mode"]').setValue('existing')
+    await nextTick()
+    await wrapper.find('[data-testid="agent-editor-start-mode"]').setValue('blank')
+    await nextTick()
+    await fillRequiredCreate(wrapper)
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(agentPosts).toBe(2))
     expect(apiPATCH).not.toHaveBeenCalled()
     wrapper.unmount()
   })
