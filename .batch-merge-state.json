@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
+  "batch_head_sha": "dec0cf3d5f6b6fd6ff0856f7c132bb500df098f3",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
@@ -107,12 +107,7 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
       "head_sha": "a70286e8da05dd9d973d3d06ed85f21902046b9a",
@@ -127,7 +122,13 @@
       ],
       "number": 4659,
       "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "2746fff85e45210447ae8a27dabb2c1a3439bbb0",
@@ -211,6 +212,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T01:48:46Z",
+  "updated_at": "2026-12-24T01:54:07Z",
   "version": 1
 }
