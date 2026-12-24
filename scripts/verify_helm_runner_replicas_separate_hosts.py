@@ -9,7 +9,6 @@ import os
 import platform
 import re
 import shlex
-import socket
 import subprocess
 import sys
 import time
@@ -108,6 +107,14 @@ class HostIdentity:
     hostname: str
     machine_id: str
     docker_daemon_id: str
+
+
+@dataclass(frozen=True)
+class RepoSourceIdentity:
+    label: str
+    revision: str
+    tree: str
+    dirty: bool
 
 
 @dataclass(frozen=True)
@@ -284,29 +291,42 @@ def _is_loopback_literal(host: str) -> bool:
         return True
     if normalized.endswith(".localhost"):
         return True
-    try:
-        parsed = ipaddress.ip_address(normalized)
-    except ValueError:
-        parsed = None
+    parsed = _parse_ip_literal(normalized)
     if parsed is not None:
         return _address_is_loopback_or_unspecified(parsed)
-    try:
-        packed = socket.inet_aton(normalized)
-    except OSError:
-        return bool(_NUMERIC_HOST_RE.fullmatch(normalized))
-    return _address_is_loopback_or_unspecified(ipaddress.IPv4Address(packed))
+    return bool(_NUMERIC_HOST_RE.fullmatch(normalized))
 
 
 def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     normalized = _strip_brackets(value)
+    if not normalized:
+        return None
     try:
         return ipaddress.ip_address(normalized)
     except ValueError:
         pass
-    try:
-        return ipaddress.IPv4Address(socket.inet_aton(normalized))
-    except OSError:
+    parts = normalized.split(".")
+    if not 1 <= len(parts) <= 4:
         return None
+    if any(not part.isdigit() for part in parts):
+        return None
+    if any(len(part) > 1 and part.startswith("0") for part in parts):
+        return None
+    numbers = [int(part) for part in parts]
+    last_index = len(numbers) - 1
+    for index, number in enumerate(numbers):
+        if index < last_index:
+            if number > 0xFF:
+                return None
+        else:
+            max_remaining = (1 << (8 * (4 - index))) - 1
+            if number > max_remaining:
+                return None
+    total = 0
+    for index, number in enumerate(numbers):
+        shift = 8 * (4 - index) if index == last_index else 8
+        total = (total << shift) | number
+    return ipaddress.IPv4Address(total)
 
 
 def _require_bind_ip(address: str, label: str) -> str:
@@ -356,9 +376,12 @@ def validate_advertised_address(address: str, label: str) -> str:
         raise HarnessError(f"host {label} advertised address contains unsupported characters: {address!r}")
     if value.startswith("-"):
         raise HarnessError(f"host {label} advertised address must not start with '-': {address!r}")
-    if _is_loopback_literal(value):
+    parsed = _parse_ip_literal(value)
+    if parsed is None:
+        raise HarnessError(f"host {label} advertised address must be an IP literal: {address!r}")
+    if _address_is_loopback_or_unspecified(parsed):
         raise HarnessError(f"refusing loopback advertised address {address!r} for host {label}")
-    return value
+    return str(parsed)
 
 
 def build_host_endpoint(
@@ -372,7 +395,13 @@ def build_host_endpoint(
     user, host = parse_ssh_target(target)
     if not 1 <= int(ssh_port) <= 65535:
         raise HarnessError(f"host {label} SSH port out of range: {ssh_port!r}")
-    advertised = validate_advertised_address(address.strip() or host, label)
+    raw_address = address.strip()
+    if raw_address:
+        advertised = validate_advertised_address(raw_address, label)
+    elif _parse_ip_literal(host) is not None:
+        advertised = validate_advertised_address(host, label)
+    else:
+        raise HarnessError(f"host {label} advertised address was blank but SSH host {host!r} is not an IP literal; pass the host {label} IP address reachable from the other host")
     repo = repo_root.strip()
     if not repo or not _REPO_RE.fullmatch(repo):
         raise HarnessError(f"host {label} repo path must be an absolute shell-safe path: {repo_root!r}")
@@ -479,6 +508,38 @@ def probe_repo_revision(host: RemoteHost, repo_root: str) -> str:
     if not _COMMIT_SHA_RE.fullmatch(revision):
         raise HarnessError(f"host {host.endpoint.label} checkout revision is not a 40-character commit SHA: {revision!r}")
     return revision
+
+
+def probe_repo_tree(host: RemoteHost, repo_root: str) -> str:
+    proc = host.run("git-rev-parse-tree", ["git", "-C", repo_root, "rev-parse", "HEAD^{tree}"], timeout=60)
+    tree = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not _COMMIT_SHA_RE.fullmatch(tree):
+        raise HarnessError(f"host {host.endpoint.label} checkout tree is not a 40-character tree SHA: {tree!r}")
+    return tree
+
+
+def probe_repo_dirty(host: RemoteHost, repo_root: str) -> bool:
+    proc = host.run("git-status-porcelain", ["git", "-C", repo_root, "status", "--porcelain"], timeout=60)
+    return bool(proc.stdout.decode("utf-8", errors="replace").strip())
+
+
+def probe_repo_source_identity(host: RemoteHost, repo_root: str) -> RepoSourceIdentity:
+    revision = probe_repo_revision(host, repo_root)
+    tree = probe_repo_tree(host, repo_root)
+    dirty = probe_repo_dirty(host, repo_root)
+    if dirty:
+        raise HarnessError(f"host {host.endpoint.label} checkout is dirty; the separate-hosts proof requires a clean checkout on both hosts")
+    return RepoSourceIdentity(label=host.endpoint.label, revision=revision, tree=tree, dirty=False)
+
+
+def validate_matching_source_identity(identity_a: RepoSourceIdentity, identity_b: RepoSourceIdentity) -> None:
+    for identity in (identity_a, identity_b):
+        if identity.dirty:
+            raise HarnessError(f"host {identity.label} checkout is dirty; the separate-hosts proof requires a clean checkout on both hosts")
+    if identity_a.revision != identity_b.revision:
+        raise HarnessError(f"host checkouts are at different revisions: a={identity_a.revision} b={identity_b.revision}; the separate-hosts proof requires the same clean checkout revision and tree on both hosts")
+    if identity_a.tree != identity_b.tree:
+        raise HarnessError(f"host checkouts have different tree digests: a={identity_a.tree} b={identity_b.tree}; the separate-hosts proof requires the same clean checkout revision and tree on both hosts")
 
 
 def probe_image_id(host: RemoteHost, image_ref: str) -> str:
@@ -1015,9 +1076,12 @@ def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
                 raise EvidenceError(f"host {label} evidence is missing {key}")
         if entry["cluster"] != clusters[label]:
             raise EvidenceError(f"host {label} cluster was {entry['cluster']!r}, expected {clusters[label]!r}")
-        if _parse_ip_literal(str(entry["address"])) is None:
+        parsed_address = _parse_ip_literal(str(entry["address"]))
+        if parsed_address is None:
             raise EvidenceError(f"host {label} advertised address is not an IP literal: {entry['address']!r}")
-        if _is_loopback_literal(str(entry["address"])):
+        if str(parsed_address) != str(entry["address"]):
+            raise EvidenceError(f"host {label} advertised address is not canonical: {entry['address']!r}")
+        if _address_is_loopback_or_unspecified(parsed_address):
             raise EvidenceError("a host advertised address is loopback")
     if hosts["a"]["endpoint"] == hosts["b"]["endpoint"]:
         raise EvidenceError("both host endpoints are identical")
@@ -1032,16 +1096,33 @@ def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
     return hosts
 
 
-def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
-    revisions = matrix.get("git_revisions")
-    if not isinstance(revisions, dict) or set(revisions) != {"a", "b"}:
-        raise EvidenceError(f"git_revisions is invalid: {revisions!r}")
+def _validate_sha_map(matrix: dict[str, Any], key: str, description: str) -> dict[str, str]:
+    values = matrix.get(key)
+    if not isinstance(values, dict) or set(values) != {"a", "b"}:
+        raise EvidenceError(f"{key} is invalid: {values!r}")
     for label in ("a", "b"):
-        revision = revisions[label]
-        if not isinstance(revision, str) or not _COMMIT_SHA_RE.fullmatch(revision):
-            raise EvidenceError(f"git_revisions.{label} is not a 40-character commit SHA: {revision!r}")
+        value = values[label]
+        if not isinstance(value, str) or not _COMMIT_SHA_RE.fullmatch(value):
+            raise EvidenceError(f"{key}.{label} is not a 40-character {description} SHA: {value!r}")
+    return values
+
+
+def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
+    revisions = _validate_sha_map(matrix, "git_revisions", "commit")
     if revisions["a"] != revisions["b"]:
         raise EvidenceError(f"host checkout revisions differ: a={revisions['a']!r} b={revisions['b']!r}")
+    trees = _validate_sha_map(matrix, "git_trees", "tree")
+    if trees["a"] != trees["b"]:
+        raise EvidenceError(f"host checkout trees differ: a={trees['a']!r} b={trees['b']!r}")
+    dirty = matrix.get("git_dirty")
+    if not isinstance(dirty, dict) or set(dirty) != {"a", "b"}:
+        raise EvidenceError(f"git_dirty is invalid: {dirty!r}")
+    for label in ("a", "b"):
+        value = dirty[label]
+        if value is not False:
+            if value is True:
+                raise EvidenceError(f"host {label} checkout was dirty")
+            raise EvidenceError(f"git_dirty.{label} is not a boolean: {value!r}")
     image_ids = matrix.get("image_ids")
     if not isinstance(image_ids, dict) or set(image_ids) != {"a", "b"}:
         raise EvidenceError(f"image_ids is invalid: {image_ids!r}")
@@ -1053,9 +1134,6 @@ def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
             value = entry[component]
             if not isinstance(value, str) or not _IMAGE_ID_RE.fullmatch(value):
                 raise EvidenceError(f"image_ids.{label}.{component} is not a sha256 image id: {value!r}")
-    for component in ("backend", "frontend"):
-        if image_ids["a"][component] != image_ids["b"][component]:
-            raise EvidenceError(f"{component} image ids differ between hosts: a={image_ids['a'][component]!r} b={image_ids['b'][component]!r}")
 
 
 def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
@@ -1189,7 +1267,7 @@ def _write_separate_evidence(evidence_dir: Path, matrix: dict[str, Any], hosts: 
         f"elapsed_seconds: {matrix.get('elapsed_seconds')}",
         f"teardown: {json.dumps(matrix.get('teardown'), sort_keys=True)}",
     ]
-    report_keys = ("hosts", "git_revisions", "image_ids", "engine_ids", "engine_placement", "runner_engine_probes", "runner_hosts_by_release", "runner_pod_nodes", "cluster_nodes", "worker_nodes", "peer_docker_endpoint", "shared_dependency_endpoints", "orphan_recovery")
+    report_keys = ("hosts", "git_revisions", "git_trees", "git_dirty", "image_ids", "engine_ids", "engine_placement", "runner_engine_probes", "runner_hosts_by_release", "runner_pod_nodes", "cluster_nodes", "worker_nodes", "peer_docker_endpoint", "shared_dependency_endpoints", "orphan_recovery")
     lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True, default=list)}" for key in report_keys if key in matrix)
     if matrix.get("error"):
         lines.append(f"error: {matrix['error']}")
@@ -1282,10 +1360,12 @@ def _run_proof_phases(
     preflight_remote_cluster(hosts["a"], plan.cluster_a)
     preflight_remote_cluster(hosts["b"], plan.cluster_b)
     repo_a, repo_b = hosts["a"].endpoint.repo_root, hosts["b"].endpoint.repo_root
-    revisions = {"a": probe_repo_revision(hosts["a"], repo_a), "b": probe_repo_revision(hosts["b"], repo_b)}
-    if revisions["a"] != revisions["b"]:
-        raise HarnessError(f"host checkouts are at different revisions: a={revisions['a']} b={revisions['b']}; the separate-hosts proof requires the same checkout revision on both hosts")
-    matrix["git_revisions"] = revisions
+    source_a = probe_repo_source_identity(hosts["a"], repo_a)
+    source_b = probe_repo_source_identity(hosts["b"], repo_b)
+    validate_matching_source_identity(source_a, source_b)
+    matrix["git_revisions"] = {"a": source_a.revision, "b": source_b.revision}
+    matrix["git_trees"] = {"a": source_a.tree, "b": source_b.tree}
+    matrix["git_dirty"] = {"a": source_a.dirty, "b": source_b.dirty}
     matrix.update(
         {
             "hosts": {"a": _host_evidence(plan, identity_a, "a"), "b": _host_evidence(plan, identity_b, "b")},
@@ -1312,9 +1392,6 @@ def _run_proof_phases(
             "frontend": probe_image_id(hosts["b"], f"{frontend_b}:{image_tag}"),
         },
     }
-    for component in ("backend", "frontend"):
-        if image_ids["a"][component] != image_ids["b"][component]:
-            raise HarnessError(f"{component} image ids differ between hosts: a={image_ids['a'][component]} b={image_ids['b'][component]}")
     matrix["image_ids"] = image_ids
     apply_dependencies(hosts["a"], tokens.db_password)
     engine_a = apply_dind_engine(hosts["a"], DIND_NAMESPACE_A, APP_NAMESPACE, node_port=None, suffix="a")

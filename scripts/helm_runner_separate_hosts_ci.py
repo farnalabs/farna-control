@@ -71,7 +71,7 @@ def _expected_known_host_tokens(endpoint: HostEndpoint) -> set[str]:
 def _validate_known_hosts_entry(line: str) -> tuple[set[str], bool]:
     parts = line.split()
     if parts[0].startswith("@"):
-        parts = parts[1:]
+        raise HarnessError(f"known_hosts marker lines are not allowed: {line!r}")
     if len(parts) < 3:
         raise HarnessError(f"malformed known_hosts entry: {line!r}")
     hosts_field, key_type, key_data = parts[0], parts[1], parts[2]

@@ -10,11 +10,11 @@ on:
         description: "SSH target for host B (user@address); a Linux host with the repository checkout"
         required: true
       host_a_address:
-        description: "IP literal of host A reachable from host B (blank uses the SSH host literal; must be an IP for host-port binding)"
+        description: "IP literal of host A reachable from host B (blank uses the SSH host only when it is an IP literal; a hostname needs an explicit IP address)"
         required: false
         default: ""
       host_b_address:
-        description: "IP literal of host B reachable from host A (blank uses the SSH host literal; must be an IP for host-port binding)"
+        description: "IP literal of host B reachable from host A (blank uses the SSH host only when it is an IP literal; a hostname needs an explicit IP address)"
         required: false
         default: ""
       host_a_repo:

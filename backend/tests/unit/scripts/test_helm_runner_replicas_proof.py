@@ -2145,9 +2145,11 @@ def _valid_separate_hosts_matrix() -> dict[str, Any]:
         "worker_nodes": {"a": [f"{plan.cluster_a}-worker"], "b": [f"{plan.cluster_b}-worker"]},
         "runner_pod_nodes": {"a": f"{plan.cluster_a}-worker", "b": f"{plan.cluster_b}-worker"},
         "git_revisions": {"a": "1" * 40, "b": "1" * 40},
+        "git_trees": {"a": "2" * 40, "b": "2" * 40},
+        "git_dirty": {"a": False, "b": False},
         "image_ids": {
-            "a": {"backend": "sha256:" + "2" * 64, "frontend": "sha256:" + "3" * 64},
-            "b": {"backend": "sha256:" + "2" * 64, "frontend": "sha256:" + "3" * 64},
+            "a": {"backend": "sha256:" + "3" * 64, "frontend": "sha256:" + "4" * 64},
+            "b": {"backend": "sha256:" + "5" * 64, "frontend": "sha256:" + "6" * 64},
         },
         "keep": False,
         "evidence": driver,
@@ -2187,6 +2189,7 @@ def test_parse_ssh_target_accepts_distinct_non_loopback_hosts(target: str, expec
         "dev@::ffff:7f00:1",
         "dev@::ffff:0.0.0.0",
         "dev@foo.localhost",
+        "dev@010.0.0.10",
         "bad;host",
         "dev@-host",
         "user@@host",
@@ -2210,6 +2213,7 @@ def test_parse_ssh_target_accepts_distinct_non_loopback_hosts(target: str, expec
         "mapped-hex-loopback",
         "mapped-unspecified",
         "localhost-suffix",
+        "leading-zero-ipv4",
         "shell-metachar",
         "host-dash",
         "double-at",
@@ -2224,8 +2228,8 @@ def test_parse_ssh_target_refuses_loopback_and_unsafe_endpoints(target: str) -> 
 
 @pytest.mark.parametrize(
     "address",
-    ["", "localhost", "localhost.", "127.0.0.1", "127.1", "0", "2130706433", "::1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:0.0.0.0", "bad host", "bad;host", "-address"],  # noqa: S104 - test data proving wildcard bind addresses are refused
-    ids=("empty", "localhost", "localhost-dot", "loopback", "shorthand-loopback", "shorthand-zero", "integer-loopback", "ipv6-loopback", "wildcard-ipv4", "mapped-loopback", "mapped-wildcard", "space", "semicolon", "leading-dash"),
+    ["", "localhost", "localhost.", "127.0.0.1", "127.1", "0", "2130706433", "::1", "0.0.0.0", "::ffff:127.0.0.1", "::ffff:0.0.0.0", "bad host", "bad;host", "-address", "010.0.0.10", "host-a.example"],  # noqa: S104 - test data proving wildcard bind addresses are refused
+    ids=("empty", "localhost", "localhost-dot", "loopback", "shorthand-loopback", "shorthand-zero", "integer-loopback", "ipv6-loopback", "wildcard-ipv4", "mapped-loopback", "mapped-wildcard", "space", "semicolon", "leading-dash", "leading-zero-ipv4", "hostname"),
 )
 def test_validate_advertised_address_refuses_loopback_and_unsafe_values(address: str) -> None:
     with pytest.raises(HarnessError):
@@ -2233,13 +2237,43 @@ def test_validate_advertised_address_refuses_loopback_and_unsafe_values(address:
 
 
 def test_build_host_endpoint_defaults_address_to_host_and_rejects_bad_repo() -> None:
-    endpoint = separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="/home/dev/Farna")
-    assert endpoint.address == "host-a.example"
+    endpoint = separate.build_host_endpoint("a", "dev@10.0.0.10", ssh_port=22, address="", repo_root="/home/dev/Farna")
+    assert endpoint.address == "10.0.0.10"
     assert endpoint.user == "dev"
+    with pytest.raises(HarnessError, match="IP literal"):
+        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="/home/dev/Farna")
     with pytest.raises(HarnessError, match="repo path"):
-        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="relative/path")
+        separate.build_host_endpoint("a", "dev@10.0.0.10", ssh_port=22, address="", repo_root="relative/path")
     with pytest.raises(HarnessError, match="SSH port"):
-        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=0, address="", repo_root="/home/dev/Farna")
+        separate.build_host_endpoint("a", "dev@10.0.0.10", ssh_port=0, address="", repo_root="/home/dev/Farna")
+
+
+def test_build_host_endpoint_canonicalizes_shorthand_ip_addresses() -> None:
+    plan = separate.build_separate_hosts_plan(
+        separate.build_host_endpoint("a", "dev@10.1", ssh_port=22, address="", repo_root="/home/dev/Farna"),
+        separate.build_host_endpoint("b", "dev@10.11", ssh_port=22, address="", repo_root="/home/dev/Farna"),
+        "helm-runner-separate-proof",
+    )
+    assert plan.host_a.address == "10.0.0.1"
+    assert plan.host_b.address == "10.0.0.11"
+    assert plan.postgres_endpoint() == "10.0.0.1:15432"
+    assert plan.peer_docker_endpoint() == "tcp://10.0.0.11:22375"
+    assert plan.host_a_extra_ports()[0]["listen_address"] == "10.0.0.1"
+    explicit = separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="10.1", repo_root="/home/dev/Farna")
+    assert explicit.address == "10.0.0.1"
+
+
+@pytest.mark.parametrize("address", ["010.0.0.10", "10.00.0.10", "10.0.0.010"])
+def test_build_host_endpoint_rejects_leading_zero_ambiguous_address(address: str) -> None:
+    with pytest.raises(HarnessError, match="IP literal"):
+        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address=address, repo_root="/home/dev/Farna")
+
+
+def test_validate_distinct_host_endpoints_refuses_shorthand_alias_of_same_address() -> None:
+    first = separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="10.1", repo_root="/home/dev/Farna")
+    second = separate.build_host_endpoint("b", "dev@host-b.example", ssh_port=22, address="10.0.0.1", repo_root="/home/dev/Farna")
+    with pytest.raises(HarnessError, match="same advertised address"):
+        separate.validate_distinct_host_endpoints(first, second)
 
 
 def test_validate_distinct_host_endpoints_refuses_same_host_target_or_address() -> None:
@@ -2270,7 +2304,9 @@ def test_build_separate_hosts_plan_names_clusters_and_endpoints() -> None:
 
 
 def test_build_separate_hosts_plan_refuses_non_ip_advertised_address() -> None:
-    hostname_endpoint = separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="/home/dev/Farna")
+    with pytest.raises(HarnessError, match="IP literal"):
+        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="host-a.example", repo_root="/home/dev/Farna")
+    hostname_endpoint = separate.HostEndpoint(label="a", target="dev@host-a.example", user="dev", host="host-a.example", ssh_port=22, address="host-a.example", repo_root="/home/dev/Farna")
     with pytest.raises(HarnessError, match="IP literal"):
         separate.build_separate_hosts_plan(hostname_endpoint, _separate_host_b(), "helm-runner-separate-proof")
 
@@ -2534,7 +2570,9 @@ def test_render_secondary_values_template_points_at_shared_host_a_services(tmp_p
 
 
 def test_valid_separate_hosts_evidence_passes() -> None:
-    assert separate.validate_separate_hosts_evidence(_valid_separate_hosts_matrix()) is None
+    matrix = _valid_separate_hosts_matrix()
+    assert matrix["image_ids"]["a"] != matrix["image_ids"]["b"]
+    assert separate.validate_separate_hosts_evidence(matrix) is None
 
 
 @pytest.mark.parametrize(
@@ -2566,9 +2604,15 @@ def test_valid_separate_hosts_evidence_passes() -> None:
         ("git_revisions", {"a": "1" * 40, "b": "2" * 40}),
         ("git_revisions", {"a": "", "b": "1" * 40}),
         ("git_revisions", {"a": "not-a-sha", "b": "not-a-sha"}),
-        ("image_ids", {"a": {"backend": "sha256:" + "2" * 64, "frontend": "sha256:" + "3" * 64}, "b": {"backend": "sha256:" + "4" * 64, "frontend": "sha256:" + "3" * 64}}),
-        ("image_ids", {"a": {"backend": "", "frontend": "sha256:" + "3" * 64}, "b": {"backend": "", "frontend": "sha256:" + "3" * 64}}),
-        ("image_ids", {"a": {"backend": "sha256:" + "2" * 64, "frontend": "sha256:" + "3" * 64}, "b": {"backend": "sha256:" + "2" * 64}}),
+        ("git_trees", {"a": "2" * 40, "b": "3" * 40}),
+        ("git_trees", {"a": "", "b": "2" * 40}),
+        ("git_trees", {"a": "not-a-sha", "b": "not-a-sha"}),
+        ("git_dirty", {"a": True, "b": False}),
+        ("git_dirty", {"a": "no", "b": False}),
+        ("git_dirty", {"a": False}),
+        ("image_ids", {"a": {"backend": "", "frontend": "sha256:" + "4" * 64}, "b": {"backend": "", "frontend": "sha256:" + "6" * 64}}),
+        ("image_ids", {"a": {"backend": "not-a-digest", "frontend": "sha256:" + "4" * 64}, "b": {"backend": "sha256:" + "5" * 64, "frontend": "sha256:" + "6" * 64}}),
+        ("image_ids", {"a": {"backend": "sha256:" + "3" * 64, "frontend": "sha256:" + "4" * 64}, "b": {"backend": "sha256:" + "5" * 64}}),
         ("keep", "yes"),
         ("teardown", {"a": "deleted", "b": "failed"}),
         ("teardown", {"a": "not-created", "b": "deleted"}),
@@ -2601,8 +2645,14 @@ def test_valid_separate_hosts_evidence_passes() -> None:
         "git-revisions-mismatch",
         "git-revision-empty",
         "git-revision-invalid",
-        "image-ids-backend-mismatch",
+        "git-trees-mismatch",
+        "git-tree-empty",
+        "git-tree-invalid",
+        "git-dirty-true",
+        "git-dirty-not-bool",
+        "git-dirty-missing-host",
         "image-ids-empty",
+        "image-ids-invalid-digest",
         "image-ids-missing-component",
         "keep-not-boolean",
         "teardown-not-deleted",
@@ -2621,6 +2671,7 @@ def test_broken_separate_hosts_evidence_dimension_is_rejected(key: str, value: A
     [
         lambda matrix: matrix["hosts"]["a"].update({"endpoint": matrix["hosts"]["b"]["endpoint"]}),
         lambda matrix: matrix["hosts"]["a"].update({"address": "127.0.0.1"}),
+        lambda matrix: matrix["hosts"]["a"].update({"address": "10.1"}),
         lambda matrix: matrix["hosts"]["b"].update({"address": matrix["hosts"]["a"]["address"]}),
         lambda matrix: matrix["hosts"]["b"].update({"machine_id": matrix["hosts"]["a"]["machine_id"]}),
         lambda matrix: matrix["hosts"]["b"].update({"docker_daemon_id": matrix["hosts"]["a"]["docker_daemon_id"]}),
@@ -2642,6 +2693,7 @@ def test_broken_separate_hosts_evidence_dimension_is_rejected(key: str, value: A
     ids=(
         "same-endpoint",
         "loopback-address",
+        "non-canonical-address",
         "same-address",
         "same-machine-id",
         "same-docker-daemon-id",
@@ -2732,7 +2784,7 @@ def test_parse_args_and_cli_refuse_loopback_and_same_host_separate_hosts_proofs(
     loopback_code = proof.main([*base, "--host-a", "dev@localhost", "--host-b", "dev@host-b.example"])
     assert loopback_code == 1
     assert "refusing loopback" in capsys.readouterr().err
-    same_host_code = proof.main([*base, "--host-a", "dev@host-a.example", "--host-b", "ops@host-a.example"])
+    same_host_code = proof.main([*base, "--host-a", "dev@host-a.example", "--host-b", "ops@host-a.example", "--host-a-address", "10.0.0.10", "--host-b-address", "10.0.0.11"])
     assert same_host_code == 1
     assert "same SSH host" in capsys.readouterr().err
     same_address_code = proof.main([*base, "--host-a", "dev@host-a.example", "--host-b", "dev@host-b.example", "--host-a-address", "10.0.0.10", "--host-b-address", "10.0.0.10"])
@@ -2759,6 +2811,9 @@ def test_workflow_declares_separate_hosts_dispatch_job_with_refusal_and_evidence
         assert name in inputs
     for required in ("host_a", "host_b", "host_a_repo", "host_b_repo", "cluster_name"):
         assert inputs[required]["required"] is True
+    for address_input in ("host_a_address", "host_b_address"):
+        assert inputs[address_input]["required"] is False
+        assert "blank uses the SSH host only when it is an IP literal" in inputs[address_input]["description"]
     assert workflow["concurrency"] == {"group": "helm-runner-separate-hosts", "cancel-in-progress": False}
     assert workflow["permissions"] == {"contents": "read"}
     job = workflow["jobs"]["runner-separate-hosts"]
@@ -2820,17 +2875,21 @@ def test_separate_hosts_docs_state_unproven_status_and_documented_flags() -> Non
         "SEPARATE_HOSTS_SSH_KEY",
         "SEPARATE_HOSTS_KNOWN_HOSTS",
         ".github/workflows/helm-runner-separate-hosts.yml",
-        "same checkout revision",
+        "same clean checkout revision",
         "Linux",
         "--keep",
     ):
         assert token in readme
+    assert "same clean checkout revision" in deployment_doc
+    assert "image IDs match" not in readme
+    assert "image IDs match" not in deployment_doc
+    assert "Docker image IDs are recorded as observations" in readme
     assert "four modes:" in readme
     assert "three modes:" not in readme
     assert "has **not yet been run live**" in readme
     assert "Observed blocker for the live separate-host proof" in deployment_doc
     assert "--mode separate-hosts" in deployment_doc
-    assert "same checkout revision" in deployment_doc
+    assert "same checkout revision" not in deployment_doc
 
 
 def test_finalize_separate_hosts_marks_invalid_evidence_as_failed(tmp_path: Path) -> None:
@@ -2969,6 +3028,17 @@ def test_helm_runner_separate_hosts_ci_install_ssh_refuses_missing_or_unpinned_m
     assert not (tmp_path / ".ssh").exists()
 
 
+@pytest.mark.parametrize("marker", ["@cert-authority", "@revoked"])
+def test_helm_runner_separate_hosts_ci_rejects_known_hosts_marker_lines(tmp_path: Path, marker: str) -> None:
+    key_data = base64.b64encode(b"fake-host-key-material").decode("ascii")
+    env = _valid_ci_env(tmp_path)
+    env["SSH_PRIVATE_KEY"] = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----"
+    env["KNOWN_HOSTS"] = f"{marker} [host-a.example]:2222 ssh-ed25519 {key_data}\n{_known_hosts_material()}"
+    with pytest.raises(HarnessError, match="marker"):
+        ci_helper.install_ssh(env, home=tmp_path)
+    assert not (tmp_path / ".ssh").exists()
+
+
 def test_helm_runner_separate_hosts_ci_main_returns_nonzero_without_writing_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     for key in ("SSH_PRIVATE_KEY", "KNOWN_HOSTS"):
         monkeypatch.delenv(key, raising=False)
@@ -3093,6 +3163,8 @@ class _FakeSeparateRemoteRouter:
         self.identity_machine_ids: dict[str, str] | None = None
         self.identity_daemon_ids: dict[str, str] | None = None
         self.revisions: dict[str, str] | None = None
+        self.trees: dict[str, str] | None = None
+        self.dirty: dict[str, bool] | None = None
         self.image_ids: dict[str, dict[str, str]] | None = None
 
     def _pod(self, name: str, release: str, component: str, node: str, env: list[dict[str, str]]) -> dict[str, Any]:
@@ -3115,13 +3187,24 @@ class _FakeSeparateRemoteRouter:
         if name == "git-rev-parse-HEAD":
             revision = self.revisions[label] if self.revisions else "a" * 40
             return subprocess.CompletedProcess(argv, 0, f"{revision}\n".encode(), b"")
+        if name == "git-rev-parse-tree":
+            tree = self.trees[label] if self.trees else "b" * 40
+            return subprocess.CompletedProcess(argv, 0, f"{tree}\n".encode(), b"")
+        if name == "git-status-porcelain":
+            dirty = self.dirty[label] if self.dirty else False
+            output = " M backend/changed.py\n" if dirty else ""
+            return subprocess.CompletedProcess(argv, 0, output.encode(), b"")
         if name.startswith("mktemp-"):
             return subprocess.CompletedProcess(argv, 0, f"/tmp/{label}-{len(self.calls)}.tmp\n".encode(), b"")
         if name == "docker-image-inspect":
             ref = argv[-1]
             component = "backend" if "/backend:" in ref else "frontend" if "/frontend:" in ref else ""
             if component:
-                digest = self.image_ids[label][component] if self.image_ids else "sha256:" + ("b" if component == "backend" else "c") * 64
+                if self.image_ids:
+                    digest = self.image_ids[label][component]
+                else:
+                    default_char = ("b" if component == "backend" else "c") if label == "a" else ("d" if component == "backend" else "e")
+                    digest = "sha256:" + default_char * 64
                 return subprocess.CompletedProcess(argv, 0, f"{digest}\n".encode(), b"")
         if name in {"dind-pod-a", "dind-pod-b"}:
             return subprocess.CompletedProcess(argv, 0, f"{name}\n".encode(), b"")
@@ -3252,47 +3335,57 @@ def _separate_hosts_args(tmp_path: Path, *, keep: bool = False) -> argparse.Name
 
 def test_probe_repo_revision_and_image_id_validate_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
     host = separate.RemoteHost(endpoint=_separate_host_a(), context="kind-proof-a")
+    responses: dict[str, bytes] = {}
 
-    def fake_revision(name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 0, f"{'d' * 40}\n".encode(), b"")
+    def fake_run(name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.CompletedProcess(argv, 0, responses.get(name, b""), b"")
 
-    monkeypatch.setattr(host, "run", fake_revision)
+    monkeypatch.setattr(host, "run", fake_run)
+    responses["git-rev-parse-HEAD"] = f"{'d' * 40}\n".encode()
+    responses["git-rev-parse-tree"] = f"{'e' * 40}\n".encode()
+    responses["git-status-porcelain"] = b""
+    identity = separate.probe_repo_source_identity(host, "/srv/farna")
+    assert identity.revision == "d" * 40
+    assert identity.tree == "e" * 40
+    assert identity.dirty is False
     assert separate.probe_repo_revision(host, "/srv/farna") == "d" * 40
+    assert separate.probe_repo_tree(host, "/srv/farna") == "e" * 40
+    assert separate.probe_repo_dirty(host, "/srv/farna") is False
 
-    def invalid_revision(name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 0, b"not-a-sha\n", b"")
-
-    monkeypatch.setattr(host, "run", invalid_revision)
+    responses["git-rev-parse-HEAD"] = b"not-a-sha\n"
     with pytest.raises(HarnessError, match="commit SHA"):
         separate.probe_repo_revision(host, "/srv/farna")
+    responses["git-rev-parse-HEAD"] = f"{'d' * 40}\n".encode()
+    responses["git-rev-parse-tree"] = b"not-a-sha\n"
+    with pytest.raises(HarnessError, match="tree SHA"):
+        separate.probe_repo_tree(host, "/srv/farna")
+    responses["git-rev-parse-tree"] = f"{'e' * 40}\n".encode()
+    responses["git-status-porcelain"] = b" M backend/app.py\n"
+    assert separate.probe_repo_dirty(host, "/srv/farna") is True
+    with pytest.raises(HarnessError, match="checkout is dirty"):
+        separate.probe_repo_source_identity(host, "/srv/farna")
+    responses["git-status-porcelain"] = b""
 
-    def fake_image(name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 0, ("sha256:" + "e" * 64 + "\n").encode(), b"")
-
-    monkeypatch.setattr(host, "run", fake_image)
-    assert separate.probe_image_id(host, "repo/backend:tag") == "sha256:" + "e" * 64
-
-    def invalid_image(name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
-        return subprocess.CompletedProcess(argv, 0, b"sha256:short\n", b"")
-
-    monkeypatch.setattr(host, "run", invalid_image)
+    responses["docker-image-inspect"] = ("sha256:" + "f" * 64 + "\n").encode()
+    assert separate.probe_image_id(host, "repo/backend:tag") == "sha256:" + "f" * 64
+    responses["docker-image-inspect"] = b"sha256:short\n"
     with pytest.raises(HarnessError, match="sha256 digest"):
         separate.probe_image_id(host, "repo/backend:tag")
 
 
-@pytest.mark.parametrize("kind", ["revision", "image"], ids=("revision-mismatch", "image-mismatch"))
+@pytest.mark.parametrize("kind", ["revision", "tree", "dirty"], ids=("revision-mismatch", "tree-mismatch", "dirty-checkout"))
 def test_run_proof_phases_refuses_cross_host_identity_mismatch(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     plan = _separate_plan()
     router = _patch_separate_router(monkeypatch, plan)
     if kind == "revision":
         router.revisions = {"a": "1" * 40, "b": "2" * 40}
         message = "different revisions"
+    elif kind == "tree":
+        router.trees = {"a": "1" * 40, "b": "2" * 40}
+        message = "different tree digests"
     else:
-        router.image_ids = {
-            "a": {"backend": "sha256:" + "1" * 64, "frontend": "sha256:" + "2" * 64},
-            "b": {"backend": "sha256:" + "3" * 64, "frontend": "sha256:" + "2" * 64},
-        }
-        message = "image ids differ"
+        router.dirty = {"a": True, "b": False}
+        message = "checkout is dirty"
     hosts = {
         "a": separate.RemoteHost(endpoint=plan.host_a, context=f"kind-{plan.cluster_a}"),
         "b": separate.RemoteHost(endpoint=plan.host_b, context=f"kind-{plan.cluster_b}"),
@@ -3314,10 +3407,14 @@ def test_run_proof_phases_with_fake_remote_runners(monkeypatch: pytest.MonkeyPat
     separate._run_proof_phases(hosts, plan, matrix, cleanup_targets)
     assert matrix["passed"] is True
     assert matrix["git_revisions"] == {"a": "a" * 40, "b": "a" * 40}
+    assert matrix["git_trees"] == {"a": "b" * 40, "b": "b" * 40}
+    assert matrix["git_dirty"] == {"a": False, "b": False}
     assert matrix["image_ids"]["a"]["backend"] == "sha256:" + "b" * 64
     assert matrix["image_ids"]["a"]["frontend"] == "sha256:" + "c" * 64
-    assert matrix["image_ids"]["b"]["backend"] == matrix["image_ids"]["a"]["backend"]
-    assert matrix["image_ids"]["b"]["frontend"] == matrix["image_ids"]["a"]["frontend"]
+    assert matrix["image_ids"]["b"]["backend"] == "sha256:" + "d" * 64
+    assert matrix["image_ids"]["b"]["frontend"] == "sha256:" + "e" * 64
+    assert matrix["image_ids"]["b"]["backend"] != matrix["image_ids"]["a"]["backend"]
+    assert matrix["image_ids"]["b"]["frontend"] != matrix["image_ids"]["a"]["frontend"]
     assert matrix["engine_ids"] == {"a": "engine-a", "b": "engine-b"}
     assert matrix["peer_docker_endpoint"] == plan.peer_docker_endpoint()
     assert matrix["shared_dependency_endpoints"] == {"postgres": plan.postgres_endpoint(), "redis": plan.redis_endpoint()}
@@ -3349,9 +3446,12 @@ def test_run_separate_hosts_success_orchestration_and_cleanup(monkeypatch: pytes
     assert matrix["teardown"] == {"a": "deleted", "b": "deleted"}
     assert matrix["keep"] is False
     assert matrix["git_revisions"]["a"] == matrix["git_revisions"]["b"]
-    assert matrix["image_ids"]["a"] == matrix["image_ids"]["b"]
+    assert matrix["git_trees"]["a"] == matrix["git_trees"]["b"]
+    assert matrix["git_dirty"] == {"a": False, "b": False}
+    assert matrix["image_ids"]["a"] != matrix["image_ids"]["b"]
     assert router.deleted == {"a": [plan.cluster_a], "b": [plan.cluster_b]}
     assert matrix["cluster_a"] in report
+    assert "git_trees" in report
     assert sum(1 for label, name, _ in router.calls if name == "remove-temp-files") == 2
     cleanup_labels = sorted(label for label, name, _ in router.calls if name == "cleanup-engine-containers")
     assert cleanup_labels == ["a", "b"]

@@ -1150,21 +1150,25 @@ four modes:
   concurrent run on each engine.
 - **`separate-hosts`:** the two-host topology over two explicit SSH targets
   (`--host-a`, `--host-b`). Both machines must be Linux hosts with
-  `/etc/machine-id`, a local Docker daemon and the repository checked out at
-  the same git commit (`git rev-parse --verify HEAD` must match on both hosts).
-  Each host creates its own kind cluster with its own Docker daemon and its own
-  privileged Docker-in-Docker engine. Host A runs the primary `farna-control`
-  release and the shared Postgres and Redis (exposed as NodePort Services
-  through kind host-port mappings bound to Host A's advertised IP literal).
-  Host B runs only a `saqRunnerOnly` `farna-control-runner-b` release,
-  configured to reach Host A's Postgres and Redis through Host A's advertised
-  address and mapped ports, while Host A's backend reaches Host B's filtered
-  socket proxy through a NodePort on Host B. Both hosts build the backend and
-  frontend images; the harness records each host's git HEAD SHA and the actual
-  built backend/frontend Docker image IDs and refuses to continue unless the
-  SHAs match and the image IDs match across hosts. Both runner pods keep
-  `FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375` in their own
-  cluster, both use the same `FARNA_CONTROL_RUNNER_MACHINE_ID`, and both
+  `/etc/machine-id`, a local Docker daemon and a **clean** repository checkout
+  at the same git commit and tree (`git status --porcelain` must be empty and
+  `git rev-parse --verify HEAD` and `git rev-parse HEAD^{tree}` must match on
+  both hosts). Each host creates its own kind cluster with its own Docker
+  daemon and its own privileged Docker-in-Docker engine. Host A runs the
+  primary `farna-control` release and the shared Postgres and Redis (exposed as
+  NodePort Services through kind host-port mappings bound to Host A's
+  advertised IP literal). Host B runs only a `saqRunnerOnly`
+  `farna-control-runner-b` release, configured to reach Host A's Postgres and
+  Redis through Host A's advertised address and mapped ports, while Host A's
+  backend reaches Host B's filtered socket proxy through a NodePort on Host B.
+  Both hosts build the backend and frontend images; the harness records each
+  host's git HEAD SHA, tree digest, clean status and the actual built
+  backend/frontend Docker image IDs, and refuses to continue unless both
+  checkouts are clean with identical HEAD and tree digests. The built backend
+  and frontend Docker image IDs are recorded as observations and need not
+  match because independent builds on two hosts are not bit-reproducible. Both runner
+  pods keep `FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375` in their
+  own cluster, both use the same `FARNA_CONTROL_RUNNER_MACHINE_ID`, and both
   releases share one `runs` queue. Same-host and loopback endpoints are
   refused before any cluster command runs; after the SSH probes the harness
   also refuses non-Linux hosts and two endpoints that report the same
@@ -1174,10 +1178,13 @@ four modes:
   only the advertised IP literal rather than `0.0.0.0`; the mapped NodePorts
   still bind cluster-wide inside each kind cluster, and Redis has no password,
   so run this proof only on a private or tailnet network with an external
-  firewall boundary. The executable harness and its unit tests exist, but this
-  mode has **not yet been run live** because no second independent Docker host
-  is available to the local or CI environment (see "What this proof does and
-  does not establish").
+  firewall boundary. Blank `--host-a-address` or `--host-b-address` uses the
+  SSH host part only when that host part is itself an IP literal; a hostname
+  needs an explicit address, and shorthand or non-canonical IPv4 literals are
+  canonicalized to one form. The executable harness and its unit tests exist,
+  but this mode has **not yet been run live** because no second independent
+  Docker host is available to the local or CI environment (see "What this proof
+  does and does not establish").
 
 Both single-release modes create the dedicated workspace bridge and load
 `bash:5.2` into the engine, then install the chart with
@@ -1250,8 +1257,10 @@ Distinct-engines mode asserts:
 The separate-hosts mode is designed to additionally prove, once run against two
 hosts:
 
-- both hosts are Linux and have the same checkout revision (identical git HEAD
-  SHA) and identical built backend and frontend Docker image IDs;
+- both hosts are Linux and have the same clean checkout revision and tree
+  (identical git HEAD SHA and tree digest; dirty checkouts are refused); built
+  backend and frontend Docker image IDs are recorded as observations and need
+  not match across independent builds;
 - the two endpoints report distinct `machine-id` values and distinct host
   Docker daemon ids, and the two clusters report distinct Docker engine ids;
 - each runner pod is pinned to its own host's cluster worker node, each release
@@ -1310,17 +1319,22 @@ scripts/helm-runner-replicas-test.sh --mode tls --evidence-dir /tmp/helm-runner-
 scripts/helm-runner-replicas-test.sh --mode distinct-engines --evidence-dir /tmp/helm-runner-distinct-engines-evidence
 ```
 
-The separate-hosts mode requires two Linux machines that each have the
-repository checked out at the **same checkout revision** (the harness refuses
-mismatched git HEAD SHAs and mismatched built image IDs), `kind`, `kubectl`,
-`helm`, `docker` and SSH access from the machine running the harness. Both
-advertised addresses must be IP literals so the kind host-port mappings bind
-only those interfaces. Host A must be reachable from Host B on the mapped
-Postgres (15432) and Redis (16379) ports, and Host B must be reachable from
-Host A on the mapped peer proxy port (22375). The mapped Postgres/Redis
-NodePorts bind cluster-wide in kind and Redis is unauthenticated, so keep both
-hosts on a private or tailnet network with a firewall boundary. Run (add
-`--keep` to leave both clusters for debugging):
+The separate-hosts mode requires two Linux machines that each have a clean
+repository checkout at the **same clean checkout revision and tree** (the
+harness refuses dirty checkouts and mismatched git HEAD SHAs or tree digests;
+built image IDs are recorded as evidence but need not match across independent
+builds), `kind`, `kubectl`, `helm`, `docker` and SSH access from the machine
+running the harness. Both advertised addresses must be IP literals so the kind
+host-port mappings bind only those interfaces; a blank `--host-a-address` or
+`--host-b-address` uses the SSH host part only when that host part is itself an
+IP literal (a hostname needs an explicit IP address), and shorthand or
+non-canonical IPv4 literals are canonicalized to one form. Host A must be
+reachable from Host B on the mapped Postgres (15432) and Redis (16379) ports,
+and Host B must be reachable from Host A on the mapped peer proxy port
+(22375). The mapped Postgres/Redis NodePorts bind cluster-wide in kind and
+Redis is unauthenticated, so keep both hosts on a private or tailnet network
+with a firewall boundary. Run (add `--keep` to leave both clusters for
+debugging):
 
 ```bash
 python3 deploy/kind/verify_helm_runner_replicas.py \
@@ -1385,12 +1399,13 @@ What this proof does and does not establish:
   container alive, and the primary reconciler not deleting the expired
   shared-machine-id container on the second engine.
 - **Not proved:** a live result for runner replicas on **separate physical
-  machines**: the `separate-hosts` harness exists and is unit-tested, including
+  machines**: the   `separate-hosts` harness exists and is unit-tested, including
   fail-closed refusal of loopback, mapped-loopback and same-host endpoints and
-  matching-revision/image requirements, but it has not been run against two
-  hosts because this workstation and the hosted CI runner both expose a single
-  Docker daemon (the dedicated workflow also needs two provisioned Linux hosts
-  and the `SEPARATE_HOSTS_SSH_KEY` and `SEPARATE_HOSTS_KNOWN_HOSTS` secrets).
+  clean-checkout matching revision/tree requirements, but it has not been run
+  against two hosts because this workstation and the hosted CI runner both
+  expose a single Docker daemon (the dedicated workflow also needs two
+  provisioned Linux hosts and the `SEPARATE_HOSTS_SSH_KEY` and
+  `SEPARATE_HOSTS_KNOWN_HOSTS` secrets).
   All observed live proofs above run on one host, where every kind node and
   both DinD engines are containers on that host's Docker daemon;
   distinct Docker engines **inside one Helm release** (one release exposes one
