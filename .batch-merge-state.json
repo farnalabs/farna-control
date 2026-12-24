@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-24T08:15:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798100128-eb83a5b6::4695": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798100128-eb83a5b6",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "100633173,\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"part\":{\"id\":\"prt_2a726464f0015nzJvXBT2wWAIy\",\"messageID\":\"msg_2a7263da3001uyT23081iST97A\",\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798100640525,\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"part\":{\"id\":\"prt_2a72660ff00102H2lMS1ViJjlt\",\"messageID\":\"msg_2a7263da3001uyT23081iST97A\",\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"type\":\"text\",\"text\":\"The only conflicted path is `.github/workflows/verifier-release.yml`, which the previous-attempt policy explicitly marks as forbidden to edit (`conflict_forbidden_paths`). Resolving the conflict requires editing that file, so per requirement 5 I left the conflict markers untouched and made no changes.\",\"time\":{\"start\":1798100639999,\"end\":1798100640484}}}\n{\"type\":\"step_finish\",\"timestamp\":1798100640525,\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"part\":{\"id\":\"prt_2a72662e7001CO0vASYsCf2zNA\",\"reason\":\"stop\",\"messageID\":\"msg_2a7263da3001uyT23081iST97A\",\"sessionID\":\"ses_d58da06acffeHOkOVcuF6dudC0\",\"type\":\"step-finish\",\"tokens\":{\"total\":26869,\"input\":1174,\"output\":63,\"reasoning\":800,\"cache\":{\"write\":0,\"read\":24832}},\"cost\":0.000768396}}\n"
-      },
-      "forbidden_paths": [
-        ".github/workflows/verifier-release.yml"
-      ],
-      "last_failure_at": "2026-12-24T08:24:00Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4695,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "1aba65db-74b5-4fdf-ac3a-dee7f6c0dad8",
   "created_at": "2026-12-24T08:15:28Z",
   "dispatched_at": null,
@@ -125,6 +106,21 @@
       "number": 4690,
       "reason": "base is not main",
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "t_2a72b0790001ghUk5h0RlUkcXQ\",\"messageID\":\"msg_2a72aff84001rj9JlY8kn4yXj5\",\"sessionID\":\"ses_d58d54ca1ffevgQsB3p3HTVjpD\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798100948531,\"sessionID\":\"ses_d58d54ca1ffevgQsB3p3HTVjpD\",\"part\":{\"id\":\"prt_2a72b13a0001Y6nyD3FuJv69zL\",\"messageID\":\"msg_2a72aff84001rj9JlY8kn4yXj5\",\"sessionID\":\"ses_d58d54ca1ffevgQsB3p3HTVjpD\",\"type\":\"text\",\"text\":\"The sole conflicted path is `.github/workflows/verifier-release.yml`, which requirement 4 marks as forbidden to edit (it is not the pipeline heartbeat manifest). Resolving would require editing a forbidden `.github/workflows/**` path.\\n\\nPer requirement 5, I left the conflict markers untouched and made no changes. The orchestrator should abort this PR merge and continue.\",\"time\":{\"start\":1798100947872,\"end\":1798100948474}}}\n{\"type\":\"step_finish\",\"timestamp\":1798100948532,\"sessionID\":\"ses_d58d54ca1ffevgQsB3p3HTVjpD\",\"part\":{\"id\":\"prt_2a72b15ff001BvDNo3s4UPccrI\",\"reason\":\"stop\",\"messageID\":\"msg_2a72aff84001rj9JlY8kn4yXj5\",\"sessionID\":\"ses_d58d54ca1ffevgQsB3p3HTVjpD\",\"type\":\"step-finish\",\"tokens\":{\"total\":27898,\"input\":2314,\"output\":77,\"reasoning\":419,\"cache\":{\"write\":0,\"read\":25088}},\"cost\":0.000719964}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/workflows/verifier-release.yml"
+      ],
+      "head_sha": "fa0719cbf45931854584061ad7aab3bc739c257c",
+      "number": 4695,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3432): move release signing secrets into protected environments"
     }
   ],
   "included": [],
@@ -132,24 +128,9 @@
     "batch_size": 1,
     "max_batch_size": 100
   },
-  "pending_prs": [
-    {
-      "head_ref": "deliver/far-3432-env-secrets",
-      "head_sha": "fa0719cbf45931854584061ad7aab3bc739c257c",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4695,
-      "title": "feat(FAR-3432): move release signing secrets into protected environments"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T08:25:22Z",
+  "updated_at": "2026-12-24T08:29:09Z",
   "version": 1
 }
