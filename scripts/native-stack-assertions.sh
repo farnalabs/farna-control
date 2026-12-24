@@ -365,10 +365,13 @@ ns_process_command() {
   local ps_rc=0
   raw="$(ps -p "$1" -o command= 2>/dev/null)" || ps_rc=$?
   if [[ "${ps_rc}" -ne 0 ]]; then
-    if [[ "${ps_rc}" -eq 1 && ! -d "/proc/$1" ]]; then
-      return 0
+    if [[ "${ps_rc}" -ne 1 ]]; then
+      return 1
     fi
-    return 1
+    if [[ -d "/proc/$1" ]] || kill -0 "$1" 2>/dev/null; then
+      return 1
+    fi
+    return 0
   fi
   printf '%s' "${raw}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
   return 0
@@ -454,6 +457,10 @@ print("\n".join(pids))
           pid_cmds+=("${cmd}")
         fi
       done <<< "${pid_list}"
+      if [[ "${#pids[@]}" -eq 0 ]]; then
+        printf '[%s] ERROR: status --json reported no stack PIDs; cannot verify recorded stack processes (the bounded stop below is still attempted)\n' "${NS_LOG_TAG}" >&2
+        verification_rc=1
+      fi
     fi
   fi
   if [[ "${#pids[@]}" -gt 0 ]]; then

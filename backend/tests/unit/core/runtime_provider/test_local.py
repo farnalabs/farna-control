@@ -16,7 +16,7 @@ import sys
 import tempfile
 import uuid
 from pathlib import Path as FsPath
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from anyio import Path
@@ -311,7 +311,7 @@ class TestExec:
 
     async def test_concurrency_semaphore_blocks(self, spec: WorkspaceSpec) -> None:
         blocking = _BlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
         ref = await provider.create_workspace(spec)
 
         first = asyncio.create_task(provider.exec_command(ref, ["first"]))
@@ -329,8 +329,8 @@ class TestExec:
 
     async def test_concurrency_semaphore_is_process_wide_across_provider_instances(self, spec: WorkspaceSpec) -> None:
         blocking = _BlockingSandbox()
-        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
-        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=blocking)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
+        first_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
+        second_provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, blocking))
         first_ref = await first_provider.create_workspace(spec)
         second_ref = await second_provider.create_workspace(spec)
         first = asyncio.create_task(first_provider.exec_command(first_ref, ["first"]))
@@ -366,7 +366,7 @@ class TestExec:
         import farna.core.runtime_provider.local as local_mod
 
         sandbox = _FirstCallBlockingSandbox()
-        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=sandbox)  # type: ignore[arg-type]  # test double implements the sandbox protocol partially
+        provider = LocalRuntimeProvider(max_concurrency=1, sandbox=cast(ProcessSandbox, sandbox))
         ref = await provider.create_workspace(spec)
         first_process = None
         queued_process = None

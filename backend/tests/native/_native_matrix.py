@@ -536,7 +536,7 @@ class MxcProcessObserver:
                 continue
             pid = int(entry.name)
             try:
-                exe = os.readlink(f"/proc/{pid}/exe")  # noqa: PTH115 - reading a /proc symlink, not a user path
+                exe = str(Path(f"/proc/{pid}/exe").readlink())
             except OSError:
                 continue
             try:

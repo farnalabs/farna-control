@@ -505,6 +505,56 @@ def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path) 
     assert "survived SIGKILL verification" in (tmp_path / "err").read_text(encoding="utf-8")
 
 
+def test_stop_stack_fails_when_status_reports_no_pids(tmp_path: Path) -> None:
+    _fake_cli(tmp_path, status_line="printf '{\"components\": {}}\\n'", stop_exit=0)
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "reported no stack PIDs" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
+def test_stop_stack_fails_when_ps_cannot_inspect_a_live_recorded_process(tmp_path: Path) -> None:
+    sleep_bin = shutil.which("sleep")
+    assert sleep_bin is not None, "sleep is required for this test"
+    ps_bin = shutil.which("ps")
+    assert ps_bin is not None, "ps is required for this test"
+    recorded = Popen([sleep_bin, "300"], start_new_session=True)  # noqa: S603 - resolved sleep executable owned by this test
+    try:
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        fake_ps = bin_dir / "ps"
+        fake_ps.write_text(
+            f'#!/bin/sh\nif [ "$1" = "-p" ]; then exit 1; fi\nexec "{ps_bin}" "$@"\n',
+            encoding="utf-8",
+        )
+        fake_ps.chmod(0o755)
+        fake_sleep = bin_dir / "sleep"
+        fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        fake_sleep.chmod(0o755)
+        _fake_cli(
+            tmp_path,
+            status_line=f'printf \'{{"launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
+            stop_exit=0,
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        result = _run(
+            tmp_path,
+            'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "rc=1", result.stdout
+        assert "could not inspect recorded stack process" in (tmp_path / "err").read_text(encoding="utf-8")
+    finally:
+        if recorded.poll() is None:
+            recorded.kill()
+            recorded.wait()
+
+
 def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()

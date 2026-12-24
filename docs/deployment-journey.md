@@ -35,7 +35,7 @@ the first `up` – compose refuses to start without one (FAR-2181):
 For a full walkthrough, see `docs/quickstart.md`.
 
 ### Limits
-- No sandbox isolation (agents run as subprocesses on your machine)
+- OS process sandbox (MXC) per command; not a VM boundary (the host kernel is shared)
 - Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2, split across the two default `saq-runs` workers)
 - No horizontal scaling (single machine; the native launcher runs two `saq-runs` workers and one `saq-system` worker)
 
