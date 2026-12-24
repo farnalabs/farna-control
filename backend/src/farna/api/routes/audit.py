@@ -42,6 +42,7 @@ from farna.core.audit_logger import (
     stream_export_chain,
     verify_chain,
 )
+from farna.core.audit_logger.continuity import evaluate_chain_continuity
 from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack import (
     EvidenceSigningError,
@@ -228,11 +229,24 @@ async def verify_chain_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AUDIT_MANAGE),
 ) -> dict[str, object]:
-    """Verify the cryptographic integrity of the org's audit chain."""
+    """Verify the cryptographic integrity of the org's audit chain.
+
+    The response keeps the original verify keys (``valid``, ``total_events``,
+    ``checked_events``, ...) and adds an additive ``continuity`` block
+    — FAR-1465: chain liveness/continuity status, last verified / last event /
+    continuous-since timestamps, and any detected gap. The chain is recomputed
+    once and the continuity evaluator reuses that result.
+    """
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             result = await verify_chain(session, principal.organisation_id)
+            continuity = await evaluate_chain_continuity(
+                session,
+                principal.organisation_id,
+                verify_result=result,
+            )
+            result = {**result, "continuity": continuity}
     except ProgrammingError:
         _log.exception("audit.verify_chain_endpoint")
         raise HTTPException(

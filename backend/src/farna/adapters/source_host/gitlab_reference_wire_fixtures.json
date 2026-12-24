@@ -263,13 +263,15 @@
           {
             "method": "GET",
             "path": "/oauth/token/info",
-            "body": null
+            "body": {
+              "branch": "feature/test",
+              "ref": "main"
+            }
           },
           {
             "method": "POST",
             "path": "/api/v4/projects/farnalabs/farna-control/repository/branches",
-            "body": null,
-            "params": {
+            "body": {
               "branch": "feature/test",
               "ref": "main"
             }

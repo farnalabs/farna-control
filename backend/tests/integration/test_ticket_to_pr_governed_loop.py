@@ -425,7 +425,7 @@ def _jira_gitlab_provider_wire() -> Generator[dict[str, int], None, None]:
             return httpx.Response(200, json={"scope": ["read_api", "write_repository", "api"]})
         if request.method == "POST" and path == f"/api/v4/projects/{_REPO}/repository/branches":
             counters["branch_creates"] += 1
-            branch = request.url.params.get("branch", "")
+            branch = json.loads(request.content).get("branch", "")
             return httpx.Response(
                 201,
                 json={
