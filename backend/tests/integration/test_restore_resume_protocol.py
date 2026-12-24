@@ -71,6 +71,7 @@ _DB_NAME = "farna_control"
 _OLD_KEY = base64.urlsafe_b64encode(b"o" * 32).decode("ascii")
 _NEW_KEY = base64.urlsafe_b64encode(b"n" * 32).decode("ascii")
 _DUMP = b"-- SQL dump\n-- PostgreSQL database dump complete\n"
+_RESTORED_REVISION = "0394_restored_revision"
 _ARCHIVE_CHECKPOINTS = [
     {
         "organisation_id": None,
@@ -168,6 +169,8 @@ def _reset_database(host: str, port: int) -> None:
         cur.execute("CREATE TABLE checkpoint_writes (organisation_id uuid, thread_id text, checkpoint_ns text, checkpoint_id text, task_id text, idx integer, channel text, type text, blob bytea)")
         cur.execute("CREATE TABLE connector_instances (id uuid PRIMARY KEY, organisation_id uuid, name text, credentials_ciphertext bytea)")
         cur.execute("CREATE TABLE model_backends (id uuid PRIMARY KEY, organisation_id uuid, name text, credentials_ciphertext bytea)")
+        cur.execute("CREATE TABLE alembic_version (version_num varchar(255) PRIMARY KEY)")
+        cur.execute("INSERT INTO alembic_version (version_num) VALUES (%s)", (_RESTORED_REVISION,))
         cur.execute("INSERT INTO checkpoints (thread_id, checkpoint_id) VALUES ('stale-thread', 'stale-checkpoint')")
     _seed_credentials(host, port)
 
@@ -357,6 +360,11 @@ def _assert_restore_complete(env: dict[str, Any]) -> None:
     assert marker is not None
     assert marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED
     assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS)
+    pin = restore_protocol.load_schema_pin(env["data_dir"])
+    assert pin is not None
+    assert pin["state"] == restore_protocol.SCHEMA_PIN_STATE_PINNED
+    assert pin["pinned_revision"] == _RESTORED_REVISION
+    assert pin["restore_marker_id"] == marker["marker_id"]
 
 
 @pytest.mark.parametrize(

@@ -49,18 +49,23 @@ from farna.schema_release.query import normalise_version
 
 __all__ = [
     "EXIT_DATABASE_AHEAD",
+    "EXIT_SCHEMA_PIN_REFUSED",
+    "FORWARD_UPGRADE_COMMAND",
     "RECOVERY_COMMAND",
     "STATE_AHEAD",
     "STATE_OK",
+    "STATE_PIN_REFUSED",
     "AlignmentCheckError",
     "AlignmentReport",
     "AlignmentResult",
     "DatabaseAheadError",
+    "SchemaPinReport",
     "app_version",
     "check_alignment",
     "database_url_from_env",
     "ensure_release_aligned",
     "evaluate_alignment",
+    "evaluate_schema_pin",
     "format_refusal",
     "main",
     "read_database_revisions",
@@ -76,6 +81,13 @@ _log = logging.getLogger(__name__)
 #: harness pins it.  The boot guard NEVER returns it on skew (ADR 072 Decision 1).
 EXIT_DATABASE_AHEAD = 78
 
+#: Exit status for a boot that refuses to migrate the schema above the durable
+#: post-restore schema pin. Distinct from the generic boot-failure status (1)
+#: and from the compatibility alignment status, and listed in the systemd
+#: unit's RestartPreventExitStatus so a refused boot leaves the service failed
+#: rather than restart-looping.
+EXIT_SCHEMA_PIN_REFUSED = 77
+
 #: Report-mode verdicts (``python -m farna.db.alignment --report``).  Report mode
 #: prints one verdict token on stdout and ALWAYS returns 0.  A caller that OWNS
 #: the migration decision branches on the token to skip ``alembic upgrade heads``
@@ -83,6 +95,15 @@ EXIT_DATABASE_AHEAD = 78
 #: mode reports the distance on stdout and ALSO proceeds (never exit 78).
 STATE_AHEAD = "ahead"
 STATE_OK = "ok"
+
+#: Verdict token for the mirror-image schema-pin ceiling: this image's own
+#: migration head is above the restored schema pin, so migrating would undo the
+#: restore. A boot refuses rather than migrating above the pin.
+STATE_PIN_REFUSED = "pin_refused"
+
+#: The explicit operator command that clears the post-restore schema pin and
+#: migrates forward. The pin is never cleared by a boot.
+FORWARD_UPGRADE_COMMAND = "farna-control upgrade forward"
 
 #: The documented recovery command for an invalid schema or corrupt data.
 #: Rolling a database backwards is not supported, so the way out is restoring the
@@ -422,6 +443,55 @@ def evaluate_alignment(database_url: str | None) -> AlignmentReport:
             readable=False,
             message=f"WARNING: database/app release alignment check skipped ({exc})",
         )
+
+
+@dataclass(frozen=True)
+class SchemaPinReport:
+    """Whether this release would migrate the schema above the restored pin.
+
+    The mirror of :class:`AlignmentReport`: ``state`` is :data:`STATE_PIN_REFUSED`
+    when this release's own migration head is above the pinned restored revision
+    and :data:`STATE_OK` when this release cannot migrate above the pin.
+    ``message`` is the loud refusal text (``None`` when allowed).
+    """
+
+    state: str
+    pinned_revision: str
+    release_head: str | None
+    message: str | None
+
+
+def evaluate_schema_pin(pinned_revision: str) -> SchemaPinReport:
+    """Whether this release would migrate the database schema above *pinned_revision*.
+
+    Returns :data:`STATE_PIN_REFUSED` when this release ships the pinned
+    revision and its migration head is above it, and :data:`STATE_OK` when its
+    head equals the pin or it does not ship the pinned revision. Raises
+    :class:`AlignmentCheckError` when the release migration tree cannot be read
+    or its head cannot be resolved.
+    """
+    pinned = pinned_revision.strip() if isinstance(pinned_revision, str) else ""
+    if not pinned:
+        raise AlignmentCheckError("the schema pin records no restored revision")
+    release_revisions = release_revision_ids()
+    head = release_head()
+    if head is None:
+        raise AlignmentCheckError(f"could not read this release's migration head to compare against the schema pin {pinned}")
+    if pinned not in release_revisions:
+        return SchemaPinReport(state=STATE_OK, pinned_revision=pinned, release_head=head, message=None)
+    if head == pinned:
+        return SchemaPinReport(state=STATE_OK, pinned_revision=pinned, release_head=head, message=None)
+    return SchemaPinReport(
+        state=STATE_PIN_REFUSED,
+        pinned_revision=pinned,
+        release_head=head,
+        message=(
+            f"SCHEMA PIN REFUSED: state=pinned: the restored schema is pinned at revision {pinned}, and this release's "
+            f"migration head {head} would migrate ABOVE the pin (silently undoing the restored schema). This boot "
+            f"refuses to migrate above the pin. Clear the pin only with the explicit forward upgrade "
+            f"`{FORWARD_UPGRADE_COMMAND}`."
+        ),
+    )
 
 
 def ensure_release_aligned(database_url: str) -> AlignmentResult:

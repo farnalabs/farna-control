@@ -86,6 +86,7 @@ def test_run_restore_writes_replaying_before_psql_and_completes_the_marker(tmp_p
     data_dir = tmp_path / "data"
     _patch_restore_phases(monkeypatch)
     seen: dict[str, Any] = {}
+    monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
 
     def _psql(_url: str, _input: Path, *, commit_marker_id: str | None = None) -> None:
         marker = restore_protocol.load_restore_marker(data_dir)
@@ -106,6 +107,9 @@ def test_run_restore_writes_replaying_before_psql_and_completes_the_marker(tmp_p
     assert marker["db_url"] is None
     assert marker["app_url"] is None
     assert marker["admin_url"] is None
+    pin = restore_protocol.load_schema_pin(data_dir)
+    assert pin is not None
+    assert pin["pinned_revision"] == "rev1"
 
 
 def test_run_restore_without_a_data_dir_writes_no_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -232,7 +236,17 @@ def test_complete_pending_restore_recovers_a_committed_replay_from_the_sentinel(
 
 def test_complete_pending_restore_refuses_a_corrupt_marker(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
-    data_dir.mkdir()
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
     (data_dir / restore_protocol.RESTORE_MARKER_FILENAME).write_text("{not-json", encoding="utf-8")
     with pytest.raises(click.ClickException, match="not valid JSON"):
         backup_mod.complete_pending_restore(data_dir)
@@ -647,6 +661,7 @@ def test_collation_refusal_leaves_the_credential_step_pending_on_resume(tmp_path
     monkeypatch.setattr(backup_mod, "_run_psql", lambda *_a, **_k: None)
     monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: False)
     monkeypatch.setattr(backup_mod, "_resolve_fernet_key", lambda _d: _FERNET_KEY)
+    monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
 
     def _refuse(_url: str) -> None:
         raise click.ClickException("COLLATION VERSION INCOMPATIBLE on collation 'C'")
