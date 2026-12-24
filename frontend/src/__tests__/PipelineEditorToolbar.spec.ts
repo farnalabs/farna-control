@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
+import type { CanvasNodeProjection } from '../types/pipeline-graph-projection'
+import type { EditorEdge, EditorNode, PipelineRecord } from '../views/pipelineEditorTypes'
 
 // Spies for the VueFlow store surface the editor consumes. The editor must
 // call fitView automatically once the pane is ready and nodes exist (Fix:
@@ -8,11 +10,11 @@ import { nextTick } from 'vue'
 // fit, and keep re-attempting on pane-ready / node changes while fitView
 // keeps resolving false — these mocks prove it.
 const { fitViewSpy, paneReadyHandlers, findNodeSpy } = vi.hoisted(() => ({
-  fitViewSpy: vi.fn(),
+  fitViewSpy: vi.fn<(options?: { padding?: number }) => Promise<boolean>>(),
   paneReadyHandlers: [] as Array<() => void>,
   // The stubbed VueFlow never measures a node, so Arrange sees no canvas size
   // and falls back to the layout's default dimensions (FAR-2815).
-  findNodeSpy: vi.fn(() => undefined),
+  findNodeSpy: vi.fn<(id: string) => undefined>(() => undefined),
 }))
 
 vi.mock('@vue-flow/core', async (importOriginal) => {
@@ -48,20 +50,118 @@ vi.mock('../composables/useDataFetch', async () =>
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor } from './helpers/pipelineEditorViewHarness'
 
-const seededFlowNodes = [{ id: 'node-1', type: 'agent', position: { x: 0, y: 0 }, data: { label: 'Agent Node', description: '' } }]
+/** A canvas node as this suite seeds it: a complete projection. */
+function flowNode(
+  id: string,
+  label: string,
+  position: { x: number; y: number } = { x: 0, y: 0 },
+): CanvasNodeProjection {
+  return {
+    id,
+    type: 'agent',
+    position,
+    data: {
+      label,
+      description: '',
+      node_type: 'agent',
+      hitl_config: null,
+      policy_gate: null,
+      parameter_set_id: null,
+      parameter_overrides: null,
+      hasCapabilityScope: false,
+      connector_binding: null,
+      router_config: null,
+    },
+  }
+}
+
+const seededFlowNodes: CanvasNodeProjection[] = [flowNode('node-1', 'Agent Node')]
+
+/** The pipeline is a partial fixture; the view's loader supplies the rest. */
+type PipelineFixture = Partial<PipelineRecord>
+
+/**
+ * The view's setup bindings, declared for the specs.
+ *
+ * `PipelineEditorView` is a `<script setup>` component that calls
+ * `defineExpose`, so the generated instance type carries only the exposed
+ * helpers while `wrapper.vm` really is the whole setup proxy. This suite drives
+ * that proxy directly, so the bindings it touches are declared here and
+ * `editorVm` checks the instance carries them before handing it back.
+ */
+interface ToolbarEditorVm {
+  rawNodes: EditorNode[]
+  rawEdges: EditorEdge[]
+  flowNodes: CanvasNodeProjection[]
+  pipeline: PipelineFixture | null | undefined
+  showAgentPicker: boolean
+  closeSettingsDisclosure: () => void
+  toggleSettingsDisclosure: (event: MouseEvent) => void
+  onSettingsControlsKeydown: (event: KeyboardEvent) => void
+  toggleRetryPolicy: () => void
+  toggleAutonomyPanel: () => void
+  arrangeGraph: () => void
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+function isToolbarEditorVm(value: unknown): value is ToolbarEditorVm {
+  if (!isRecord(value)) return false
+  return (
+    Array.isArray(value.rawNodes) &&
+    Array.isArray(value.rawEdges) &&
+    Array.isArray(value.flowNodes) &&
+    'pipeline' in value &&
+    'showAgentPicker' in value &&
+    typeof value.closeSettingsDisclosure === 'function' &&
+    typeof value.toggleSettingsDisclosure === 'function' &&
+    typeof value.onSettingsControlsKeydown === 'function' &&
+    typeof value.toggleRetryPolicy === 'function' &&
+    typeof value.toggleAutonomyPanel === 'function' &&
+    typeof value.arrangeGraph === 'function'
+  )
+}
+
+/** The mounted component instance, typed as the bindings this suite drives. */
+function editorVm(wrapper: { vm: unknown }): ToolbarEditorVm {
+  const vm = wrapper.vm
+  if (!isToolbarEditorVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
 
 function mountEditor(attachTo?: HTMLElement) {
   return mountPipelineEditor({ attachTo, tier: null, features: null })
 }
 
-// The shared AppSelect wrapper is a transparent passthrough, so an attribute
-// selector resolves to the WRAPPER whose root element carries the data-testid
-// (AppSelect's root is PrimeVue's Select). Drill into the inner PrimeVue Select
-// to assert the props that actually drive the dropdown (appendTo anchoring,
-// ariaLabel). The shared WrapperLike type omits props(), so re-type it here.
-function componentByTestid(wrapper: VueWrapper, testid: string): { props: (name: string) => unknown } {
+/** The inner PrimeVue Select props this suite reads. */
+interface SelectPropsProbe {
+  props: (name: 'appendTo' | 'ariaLabel') => unknown
+}
+
+function isSelectPropsProbe(value: unknown): value is SelectPropsProbe {
+  return (
+    isRecord(value) &&
+    typeof Reflect.get(value, 'props') === 'function' &&
+    typeof Reflect.get(value, 'exists') === 'function'
+  )
+}
+
+// The shared AppSelect wrapper forwards its data-testid attribute to the
+// PrimeVue Select it renders, so an attribute selector resolves to the Select
+// wrapper; drill in by name to assert the props that actually drive the
+// dropdown (appendTo anchoring, ariaLabel). The shared WrapperLike type omits
+// props(), so narrow to the props() probe this suite needs.
+function componentByTestid(wrapper: VueWrapper, testid: string): SelectPropsProbe {
   const outer = wrapper.findComponent(`[data-testid="${testid}"]`)
-  return outer.findComponent({ name: 'Select' }) as unknown as { props: (name: string) => unknown }
+  const inner = outer.findComponent({ name: 'Select' })
+  if (!isSelectPropsProbe(inner)) {
+    throw new Error(`Select inside [data-testid="${testid}"] does not expose props()`)
+  }
+  return inner
 }
 
 describe('PipelineEditorView toolbar & fit-on-load', () => {
@@ -84,7 +184,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     expect(fitViewSpy).not.toHaveBeenCalled()
 
     // Simulate the async graph load delivering nodes.
-    ;(wrapper.vm as any).flowNodes = seededFlowNodes
+    editorVm(wrapper).flowNodes = seededFlowNodes
     await nextTick()
 
     // runInitialFitView awaits nextTick + animation frames before fitting.
@@ -95,7 +195,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     const wrapper = mountEditor()
     await flushPromises()
 
-    ;(wrapper.vm as any).flowNodes = seededFlowNodes
+    editorVm(wrapper).flowNodes = seededFlowNodes
     await nextTick()
     expect(paneReadyHandlers.length).toBeGreaterThan(0)
 
@@ -111,7 +211,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     const wrapper = mountEditor()
     await flushPromises()
 
-    ;(wrapper.vm as any).flowNodes = seededFlowNodes
+    editorVm(wrapper).flowNodes = seededFlowNodes
     await vi.waitFor(() => expect(fitViewSpy).toHaveBeenCalledTimes(1))
 
     // A failed attempt must NOT latch the guard — pane-ready re-attempts.
@@ -128,17 +228,15 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     const wrapper = mountEditor()
     await flushPromises()
 
-    ;(wrapper.vm as any).flowNodes = seededFlowNodes
+    const vm = editorVm(wrapper)
+    vm.flowNodes = seededFlowNodes
     await vi.waitFor(() => expect(fitViewSpy).toHaveBeenCalledTimes(1))
     // waitFor observes the call; give the resolved true a tick to latch.
     await nextTick()
 
     // Later pane-ready emissions and node-count changes must be no-ops now.
     paneReadyHandlers[paneReadyHandlers.length - 1]()
-    ;(wrapper.vm as any).flowNodes = [
-      ...seededFlowNodes,
-      { id: 'node-2', type: 'agent', position: { x: 10, y: 10 }, data: { label: 'Second', description: '' } },
-    ]
+    vm.flowNodes = [...seededFlowNodes, flowNode('node-2', 'Second', { x: 10, y: 10 })]
     // A duplicate attempt would fire after nextTick + two animation frames.
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(fitViewSpy).toHaveBeenCalledTimes(1)
@@ -226,6 +324,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
   it('progressively discloses secondary settings on narrow layouts', async () => {
     const wrapper = mountEditor()
     await flushPromises()
+    const vm = editorVm(wrapper)
     const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus')
 
     const settings = wrapper.find('[data-testid="pipeline-editor-toolbar-group-settings"]')
@@ -240,16 +339,20 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     expect(controls.classes()).not.toContain('max-md:hidden')
     expect(document.activeElement).not.toBe(wrapper.find('[data-testid="pipeline-editor-archive"]').element)
 
-    ;(wrapper.vm as any).closeSettingsDisclosure()
+    vm.closeSettingsDisclosure()
     await nextTick()
-    ;(wrapper.vm as any).toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
+    vm.toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
     await nextTick()
     await vi.waitFor(() => expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true }))
-    expect(focusSpy.mock.instances.some((element) => (element as HTMLElement).dataset.testid === 'pipeline-editor-archive')).toBe(true)
+    expect(
+      focusSpy.mock.instances.some(
+        (element) => element instanceof HTMLElement && element.dataset.testid === 'pipeline-editor-archive',
+      ),
+    ).toBe(true)
 
-    ;(wrapper.vm as any).toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
+    vm.toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
     await nextTick()
-    ;(wrapper.vm as any).onSettingsControlsKeydown(new KeyboardEvent('keydown', { key: 'Escape' }))
+    vm.onSettingsControlsKeydown(new KeyboardEvent('keydown', { key: 'Escape' }))
     await nextTick()
     expect(toggle.attributes('aria-expanded')).toBe('false')
     expect(focusSpy).toHaveBeenCalled()
@@ -259,21 +362,26 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
   it('falls back to the controls container and ignores non-Escape keys in the settings disclosure', async () => {
     const wrapper = mountEditor()
     await flushPromises()
+    const vm = editorVm(wrapper)
     const focusSpy = vi.spyOn(HTMLElement.prototype, 'focus')
 
     // An archived pipeline renders the unarchive button instead of the archive
     // button that carries firstSettingsControlRef, so the disclosure falls back
     // to querying the controls container for the first focusable element.
-    ;(wrapper.vm as any).pipeline = { id: 'test-pipeline-id', name: 'Archived Pipeline', archived_at: '2026-01-01T00:00:00Z' }
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Archived Pipeline', archived_at: '2026-01-01T00:00:00Z' }
     await nextTick()
 
-    ;(wrapper.vm as any).toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
+    vm.toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
     await nextTick()
     await vi.waitFor(() => expect(focusSpy).toHaveBeenCalledWith({ preventScroll: true }))
-    expect(focusSpy.mock.instances.some((element) => (element as HTMLElement).dataset.testid === 'pipeline-editor-unarchive')).toBe(true)
+    expect(
+      focusSpy.mock.instances.some(
+        (element) => element instanceof HTMLElement && element.dataset.testid === 'pipeline-editor-unarchive',
+      ),
+    ).toBe(true)
 
     // Only Escape closes the disclosure; other keys leave it open.
-    ;(wrapper.vm as any).onSettingsControlsKeydown(new KeyboardEvent('keydown', { key: 'Tab' }))
+    vm.onSettingsControlsKeydown(new KeyboardEvent('keydown', { key: 'Tab' }))
     await nextTick()
     expect(wrapper.find('[data-testid="pipeline-editor-settings-toggle"]').attributes('aria-expanded')).toBe('true')
     focusSpy.mockRestore()
@@ -284,7 +392,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     // listener, so the keydown must bubble to the real document.
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // Mobile-style disclosure is open, and the retry-policy panel (a descendant
     // <dialog open>) is also open.
@@ -313,7 +421,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
   it('keeps the settings disclosure open when Escape closes a nested autonomy panel', async () => {
     const wrapper = mountEditor(document.body)
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.toggleSettingsDisclosure(new MouseEvent('click', { detail: 0 }))
     await nextTick()
@@ -337,9 +445,9 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
   it('surfaces an Arrange graph fit failure without breaking the layout action', async () => {
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'a', node_type: 'agent', label: 'A', position: { x: 9, y: 9 } }]
-    vm.flowNodes = [{ id: 'a', type: 'agent', position: { x: 9, y: 9 }, data: { label: 'A' } }]
+    vm.flowNodes = [flowNode('a', 'A', { x: 9, y: 9 })]
     vm.rawEdges = []
 
     fitViewSpy.mockRejectedValueOnce(new Error('viewport missing'))
@@ -408,7 +516,7 @@ describe('PipelineEditorView toolbar & fit-on-load', () => {
     const wrapper = mountEditor()
     await flushPromises()
 
-    ;(wrapper.vm as any).showAgentPicker = true
+    editorVm(wrapper).showAgentPicker = true
     await nextTick()
     await nextTick()
 
