@@ -428,7 +428,8 @@ async def rotate_all_encrypted_data(
             result.tables_processed.append(table_name)
             _log.info("rotation.table_complete", extra={"table": table_name, "rows": count})
         except Exception as exc:
-            _log.error("rotation.table_failed", extra={"table": table_name, "error_type": type(exc).__name__})
+            error_type = type(exc).__name__
+            _log.error("rotation.table_failed", extra={"table": table_name, "error_type": error_type})
             raise
 
     return result

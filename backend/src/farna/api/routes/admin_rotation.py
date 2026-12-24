@@ -368,12 +368,13 @@ async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, 
                 payload_json=payload,
             )
     except Exception as exc:
+        error_type = type(exc).__name__
         _log.error(
             "rotation.failed_audit_append_failed",
             extra={
                 "org_id": str(org_id),
                 "actor_user_id": str(actor_user_id),
-                "error_type": type(exc).__name__,
+                "error_type": error_type,
             },
         )
 
