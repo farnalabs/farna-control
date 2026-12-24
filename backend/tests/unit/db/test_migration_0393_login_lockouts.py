@@ -123,7 +123,7 @@ def test_upgrade_preserves_existing_table_and_still_grants_both_app_roles() -> N
 
 def test_downgrade_drops_table_only_when_it_exists() -> None:
     assert _run_migration_action("downgrade", table_exists=True) == ["drop_index", "drop_table"]
-    assert _run_migration_action("downgrade", table_exists=False) == []
+    assert not _run_migration_action("downgrade", table_exists=False)
 
 
 def test_login_lockout_table_is_registered_without_organisation_scoping() -> None:
