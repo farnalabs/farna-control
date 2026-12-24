@@ -120,6 +120,37 @@
       "title": "fix(FAR-3456): pin the schema after a restore and refuse to migrate above it"
     }
   ],
+  "failed_at": "2026-12-24T15:45:02Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159531534580,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159544962520,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159531534580,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159544962520,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51613549990
+  },
   "included": [
     {
       "head_ref": "deliver/far-3551-patch-semantics",
@@ -140,10 +171,11 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51613549990,
-  "updated_at": "2026-12-24T15:21:07Z",
+  "updated_at": "2026-12-24T15:45:02Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4713,
   "version": 1
 }
