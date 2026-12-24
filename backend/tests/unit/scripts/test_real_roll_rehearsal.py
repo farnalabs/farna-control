@@ -6,6 +6,7 @@ import importlib.util
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -63,3 +64,137 @@ def test_traffic_metrics_records_request_counts_and_interruption() -> None:
     assert snapshot["status_5xx"] == 1
     assert snapshot["recovered"]
     assert snapshot["interruption_window_seconds"] >= 0
+
+
+_DEFAULT_BODY = object()
+
+
+def _v0410_readiness_503_body(**overrides: Any) -> dict[str, Any]:
+    detail = "no live saq workers on queue(s) ['system'], live_by_queue={'runs': {'backend-1'}, 'system': set()}, probe_host=backend-1"
+    body: dict[str, Any] = {
+        "status": "unavailable",
+        "version": "0.4.10",
+        "uptime_seconds": 90.0,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.0, "detail": "database reachable"},
+            "saq_workers": {"status": "unavailable", "latency_ms": 4.0, "detail": detail},
+        },
+    }
+    body.update(overrides)
+    return body
+
+
+def _classify(body: Any = _DEFAULT_BODY, **overrides: Any) -> dict[str, Any] | None:
+    kwargs: dict[str, Any] = {
+        "method": "GET",
+        "path": "/healthz/ready",
+        "status": 503,
+        "body": _v0410_readiness_503_body() if body is _DEFAULT_BODY else body,
+        "from_version": "v0.4.10",
+        "request_time": 10.0,
+        "roll_completed_at": 20.0,
+        "from_pods_gone_at": 25.0,
+    }
+    kwargs.update(overrides)
+    return _MODULE.classify_known_from_readiness_defect(**kwargs)
+
+
+def test_classifier_attributes_pre_fix_from_system_queue_readiness_503() -> None:
+    result = _classify()
+
+    assert result is not None
+    assert result["ticket"] == "FAR-3507"
+    assert result["path"] == "/healthz/ready"
+    assert result["status"] == 503
+    assert "['system']" in result["detail"]
+
+
+def test_classifier_accepts_prefix_aware_system_queue_name() -> None:
+    body = _v0410_readiness_503_body()
+    body["checks"]["saq_workers"]["detail"] = "no live saq workers on queue(s) ['staging-system'], live_by_queue={}, probe_host=backend-1"
+
+    assert _classify(body=body) is not None
+
+
+def test_classifier_rejects_api_path_non_get_and_non_503() -> None:
+    assert _classify(path="/api/v1/pipelines") is None
+    assert _classify(method="POST") is None
+    assert _classify(status=500) is None
+
+
+def test_classifier_rejects_wrong_readiness_body() -> None:
+    assert _classify(body=None) is None
+    assert _classify(body=_v0410_readiness_503_body(status="degraded")) is None
+    assert _classify(body={"status": "unavailable", "version": "0.4.10"}) is None
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "no live saq workers on queue(s) ['runs'], live_by_queue={}, probe_host=backend-1",
+        "no live saq workers on queue(s) ['runs', 'system'], live_by_queue={}, probe_host=backend-1",
+        "no live saq workers on queue(s) ['system'] (sibling read failed for ['runs']), live_by_queue={}, probe_host=backend-1",
+        "saq worker check undeterminable: read failed for queue(s) ['system']",
+        "database unreachable",
+    ],
+)
+def test_classifier_rejects_non_system_queue_or_other_wording(detail: str) -> None:
+    body = _v0410_readiness_503_body()
+    body["checks"]["saq_workers"]["detail"] = detail
+
+    assert _classify(body=body) is None
+
+
+def test_classifier_rejects_from_version_not_in_explicit_allowlist() -> None:
+    assert _classify(from_version="v0.4.11") is None
+    assert _classify(from_version="head-abc1234") is None
+    assert _classify(from_version="v0.4.9") is None
+
+
+def test_classifier_rejects_response_after_rollout_completed_or_from_pods_gone() -> None:
+    assert _classify(request_time=20.0, roll_completed_at=20.0, from_pods_gone_at=25.0) is None
+    assert _classify(request_time=22.0, roll_completed_at=30.0, from_pods_gone_at=22.0) is None
+    assert _classify(request_time=26.0, roll_completed_at=20.0, from_pods_gone_at=25.0) is None
+
+
+def test_classifier_never_attributes_candidate_version_response() -> None:
+    candidate_body = _v0410_readiness_503_body(version="0.4.11")
+
+    assert _classify(body=candidate_body, request_time=10.0, roll_completed_at=20.0) is None
+    assert _classify(request_time=25.0, roll_completed_at=20.0, from_pods_gone_at=None) is None
+
+
+def test_traffic_metrics_records_server_error_events_with_path_and_body() -> None:
+    metrics = _MODULE.TrafficMetrics()
+    body = {"status": "unavailable"}
+    metrics.record(503, path="/healthz/ready", body=body, at=12.5)
+    metrics.record(200, path="/api/v1/pipelines", at=12.6)
+
+    events = metrics.server_error_events()
+
+    assert len(events) == 1
+    assert events[0]["path"] == "/healthz/ready"
+    assert events[0]["status"] == 503
+    assert events[0]["at"] == 12.5
+    assert events[0]["body"] == body
+
+
+def test_values_dict_omits_worker_readiness_probe_for_pre_worker_ready_from() -> None:
+    values = _MODULE._values_dict(
+        backend_repo="r/backend",
+        backend_tag="v0.4.10",
+        frontend_repo="r/frontend",
+        frontend_tag="v0.4.10",
+        password="p",
+        secret_key="s" * 32,
+        fernet_key="f" * 32,
+        saq_password="q",
+        admin_password="a",
+        evidence_key_pem="k",
+        worker_readiness_probe=False,
+    )
+
+    assert values["saqRunner"]["readinessProbe"] is None
+    assert values["saqSystem"]["readinessProbe"] is None
+    assert "v0.4.10" in _MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT
+    assert len(_MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT) == 1

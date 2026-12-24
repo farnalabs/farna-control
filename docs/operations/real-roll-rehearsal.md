@@ -29,35 +29,42 @@ The default target is `head`: the backend and frontend images are built from the
 
 The weekly workflow is `.github/workflows/real-roll-rehearsal.yml`. It also supports `workflow_dispatch`. The workflow is intentionally not a per-PR check because it builds a large backend image and runs a full kind cluster, but it fails when an assertion fails and uploads the evidence artifact on both success and failure.
 
-## Observed baseline
+## Known FROM-side readiness defect classification (FAR-3507)
 
-The first successful run on `dev-1` used:
+Releases before FAR-3507 gated API readiness on the SAQ system worker: a `GET /healthz/ready` from a pre-fix pod could return HTTP 503 with a `saq_workers` check reporting `no live saq workers on queue(s) ['system']...` while the system worker was being replaced during the roll. FAR-3507 (merged in PR #4576) made the system queue advisory so new-code pods stay HTTP 200 and never 503 on it.
 
-- FROM: `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend image;
-- TO: checkout `6fbc852d` built as `farna-real-roll/backend:to` and `farna-real-roll/frontend:to`;
-- cluster: `farna-real-roll-r8`;
-- host: Linux `dev-1`;
-- teardown: `deleted`.
+The rehearsal attributes such a 503 to the known FROM-side defect instead of counting it as a candidate failure only when ALL of these hold:
 
-Observed matrix:
+- it is a `GET /healthz/ready` HTTP 503;
+- the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording naming only system queue(s) (for example `system` or `staging-system`), and the FROM release's own `version`;
+- the FROM release is in the explicit allowlist `KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS` (currently `{"v0.4.10"}`); and
+- the response arrived while FROM-image pods could still be serving: before the rollout completed and before the last FROM pod was observed gone from the polled pod timeline.
 
-| Assertion | Result | Evidence |
-|---|---|---|
-| Chart renders two replicas, maxSurge 1, maxUnavailable 0 and PDB | PASS | Static Helm render |
-| Migration Job hook and real migration runner | PASS | Static Helm render |
-| Release A real backend is ready through the Service | PASS | 2 ready replicas |
-| Real stub-model run is in flight before the roll | PASS | 1 run parked at `awaiting_human` |
-| Two new backend replicas and PDB after roll | PASS | 2 new-image pods, PDB present |
-| Migration Job precedes first new backend pod | PASS | completion `2026-12-20T22:01:18Z`, first pod `2026-12-20T22:01:18Z` |
-| Runs started during roll | PASS | 4 additional runs |
-| In-flight runs complete exactly once | PASS | 5 runs completed, one review each |
-| Events after reconnect | PASS | 5 events from the TO Service |
-| Seeded data survives | PASS | pipeline, organisation, API key and probe row all readable |
-| Service has zero 5xx | FAIL | 1,464 requests, 62 HTTP 503 responses |
+Every matching response is recorded in `matrix.json` under `known_from_defects.system_queue_readiness_503` with its count, per-response body detail and timing, and the FAR-3507 ticket reference. Any 503 on an API path, any connection error, and any 503 that does not satisfy every rule above still fails `service-zero-5xx` — including a matching body after the rollout completed, after the last FROM pod is gone, or carrying another version.
 
-The run recorded a `159.710s` interruption window and `13.730s` run handoff time. The 503s are not hidden or downgraded: they are the current HA defect this rehearsal is meant to expose. A clean run must make the zero-5xx assertion pass.
+The allowlist is an explicit set rather than a semver "below the first fixed release" rule. FAR-3507 is merged on main but no release tag carrying it exists yet, so the first fixed release is unknown; a semver upper bound would silently mask a future release cut from an older line or any version that has not been verified. An unknown FROM version fails closed until it is added to the allowlist deliberately.
 
-The FROM-side `v0.4.10` run-events endpoint returned HTTP 500 with `a database session was used outside an active transaction`. This is the known pre-FAR-3445 defect. The harness records it as `known_from_defects` and does not use the old endpoint failure to fail the candidate. The TO-side durable event replay is still required and passed in the baseline.
+The current chart also gives the SAQ workers a `/healthz/worker` readiness probe that only images from FAR-3492 onward serve. When the FROM release is in `FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT` (currently `v0.4.10`), the FROM install values omit that worker probe so the pre-fix worker pods can become Ready; the candidate upgrade keeps the chart's default probe. The harness waits for the last FROM backend pod to disappear before marking the rollout complete, so the two-replica post-roll assertion reads the settled state and the classification window ends when no FROM pod remains.
+
+## Recorded runs
+
+### Current run (`real-roll-from-defect`, base `a4bfc50`)
+
+Recorded on `dev-1` with FROM `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend, TO `farna-real-roll/backend:to` (head build `head-a4bfc50`), cluster `farna-real-roll-880a4f3d`, teardown `deleted`.
+
+- Traffic: 1,197 requests, 0 HTTP 5xx, 0 connection errors, statuses `{"200": 1197}`; `service-zero-5xx` PASS (at the verify snapshot: 1,114 requests, `known_from_defect_503=0`, `unclassified_5xx=0`, `connection_errors=0`).
+- Roll timing: interruption window `0.000s`, run handoff `24.226s`; 5 runs (1 before the roll, 4 during the roll) all completed exactly once with one human-gate review each.
+- Pod/rollout timeline: both FROM pods identified before the roll, last FROM pod gone `218.437s` after roll start, rollout marked complete at `218.437s`.
+- `known_from_defects`: `events_endpoint_pre_roll` (HTTP 500, the known pre-FAR-3445 `v0.4.10` events transaction defect); no readiness 503s occurred in this run, so there is no `system_queue_readiness_503` entry.
+- Matrix: every assertion PASS, `passed_expectations: true`, exit 0.
+
+In this run the pre-fix FROM readiness 503 was not emitted: the chart's worker readiness probe keeps the old system worker serving through its own roll, and the FAR-3507 candidate never gates API readiness on that worker. The classification stays in force for a FROM pod that does emit the old 503 while it can still serve.
+
+### Earlier baseline (commit `6fbc852d`)
+
+The earlier recorded run used FROM `v0.4.10`, TO checkout `6fbc852d`, cluster `farna-real-roll-r8`, teardown `deleted`. It recorded 1,464 requests, 62 HTTP 503 responses, 0 connection errors, a `159.710s` interruption window and `13.730s` handoff. That traffic evidence shows the failing 5xx state the FAR-3507 and FAR-3492 fixes removed; the classification above exists so a remaining pre-fix FROM readiness 503 is attributed without masking candidate failures.
+
+The FROM-side `v0.4.10` run-events endpoint returned HTTP 500 with `a database session was used outside an active transaction`. This is the known pre-FAR-3445 defect. The harness records it as `known_from_defects.events_endpoint_pre_roll` and does not use the old endpoint failure to fail the candidate. The TO-side durable event replay is still required and passed.
 
 ## Honest limits
 
@@ -65,7 +72,7 @@ The FROM-side `v0.4.10` run-events endpoint returned HTTP 500 with `a database s
 - The local model service is a deterministic test double. It proves the product's real model-backend and pipeline path without proving an external provider's availability.
 - The request loop uses the backend Service through a kind NodePort. It measures the observed Service interruption, but it does not prove a cloud load balancer's retry and connection-draining behaviour.
 - A successful run is a point measurement. Repeat it over time and on the target Kubernetes distribution before making a deployment SLO claim.
-- The current baseline fails zero-5xx. That is a finding, not a reason to weaken the assertion.
+- Classification only covers the exact pre-fix FROM readiness signature and arrival window; any unclassified 5xx, API 503 or connection error still fails `service-zero-5xx`.
 
 ## Convergence with FAR-3150
 
