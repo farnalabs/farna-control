@@ -71,28 +71,32 @@ no request.
 
 ### Version update check (default: **disabled**)
 
-`UpdateCheckService.resolve_config` resolves the check's configuration in this
-order, first match wins:
+`FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED` (default `false`) is the hard egress
+ceiling. While it is false no HTTP client is constructed on any update-check
+path and no request is made, and stored admin config can never override it.
 
-1. **Stored admin config** - `system_config.update_check.config` (`{enabled,
-   feed_url, interval_seconds}`), written by a system admin via
-   `PUT /api/v1/admin/update-check/config` (or the admin UI). When a stored
-   config exists it is used verbatim: it can enable the check with a feed URL
-   without either environment variable being set, and a stored `enabled: false`
-   disables it even when the environment enables it.
+When the ceiling is true, `UpdateCheckService.resolve_config` resolves the feed
+URL, interval and automatic-check toggle:
+
+1. **Stored admin config** - `system_config.update_check.config`
+   (`{auto_check_enabled, feed_url, interval_seconds}`), written by a system
+   admin via `PUT /api/v1/admin/update-check/config` (or the admin UI). The
+   stored toggle controls automatic checks only; it never grants egress.
 2. **Settings / environment defaults** - used only when no stored config exists:
-   `FARNA_CONTROL_UPDATE_CHECK_ENABLED` (default `false`) and
-   `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` (default empty). The feed URL is
-   required when the check is enabled.
+   `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` (default empty) and
+   `FARNA_CONTROL_UPDATE_CHECK_INTERVAL_SECONDS` (default `86400`, minimum
+   `3600`). The feed URL is required for a successful check.
 
-When disabled, no HTTP client is constructed and no request is made. When
-enabled, one bare `GET` to the configured feed URL, with no instance identifier,
-version or body.
+A manual `POST /api/v1/admin/update-check/run` by a system admin performs one
+bare `GET` to the configured feed URL (no instance identifier, version or body)
+whenever the ceiling is true, regardless of `auto_check_enabled`. When the
+ceiling is false that endpoint answers `409` naming
+`FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED`. No scheduler is wired.
 
 | Setting | Default | Egress condition |
 |---|---|---|
-| `FARNA_CONTROL_UPDATE_CHECK_ENABLED` | `false` | Fallback default only when no stored admin config exists. Disabled constructs no HTTP client and makes no request. |
-| `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` | empty | Fallback default only when no stored admin config exists. Required when enabled; one bare `GET` to the operator-configured feed URL, with no instance identifier, version or body. |
+| `FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED` | `false` | Hard ceiling: false constructs no HTTP client and makes no request on any path; stored config cannot override it. |
+| `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` | empty | Fallback feed URL only when no stored admin config exists. Required for a successful check; one bare `GET` to the operator-configured feed URL, with no instance identifier, version or body. |
 
 ### LangSmith
 
@@ -178,7 +182,7 @@ No third-party CDNs, analytics scripts, or tracking pixels are loaded.
 |---|---|---|
 | Telemetry (OTel) | None | Yes - when `FARNA_CONTROL_TELEMETRY_ENABLED=true` AND an OTLP/HTTP endpoint is set (`FARNA_CONTROL_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP[_METRICS]_ENDPOINT`) |
 | Product analytics | None | Yes - only when endpoint URL + instance secret + effective instance switch (stored admin config / env when set / partner-licence claim) + org `all` consent are all on |
-| Version update check | None | Yes - only when enabled with a feed URL, via stored admin config (`PUT /api/v1/admin/update-check/config`) or, when no stored config exists, `FARNA_CONTROL_UPDATE_CHECK_ENABLED=true` AND `FARNA_CONTROL_UPDATE_CHECK_FEED_URL` set |
+| Version update check | None | Yes - only when `FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED=true` AND a feed URL is configured (stored admin config `PUT /api/v1/admin/update-check/config`, else `FARNA_CONTROL_UPDATE_CHECK_FEED_URL`) AND a manual check is run (`POST /api/v1/admin/update-check/run`) |
 | Connectors | None | Yes – per-connector API config |
 | Webhooks | None | Yes – per-webhook URL config |
 | SSO/OIDC | None | Yes – IdP discovery URL |
