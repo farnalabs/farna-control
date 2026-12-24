@@ -1662,6 +1662,7 @@ export default {
       "node_dispatch_label": "Dispatch",
       "node_connector_badge": "CONNECTOR",
       "node_connector_label": "Connector",
+      "node_composite_label": "Composite",
       "semantic_badge_connector": "connector",
       "semantic_badge_dispatch": "dispatch",
       "semantic_badge_operation": "operation",

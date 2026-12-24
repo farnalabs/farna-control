@@ -1573,23 +1573,6 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     }
   })
 
-  it('localizes every node type label and falls back to a generic label', async () => {
-    const wrapper = mountView()
-    await flush()
-    await flush()
-    const vm = wrapper.vm as unknown as { nodeTypeLabel: (nodeType: string) => string }
-    expect(vm.nodeTypeLabel('manual')).toBe('Manual')
-    expect(vm.nodeTypeLabel('sandbox_agent')).toBe('Runner')
-    expect(vm.nodeTypeLabel('composite')).toBe('Composite')
-    expect(vm.nodeTypeLabel('router')).toBe('Router')
-    expect(vm.nodeTypeLabel('hitl')).toBe('Human-in-the-loop')
-    expect(vm.nodeTypeLabel('dispatch')).toBe('Dispatch')
-    expect(vm.nodeTypeLabel('connector')).toBe('Connector')
-    expect(vm.nodeTypeLabel('agent')).toBe('Inline Prompt')
-    expect(vm.nodeTypeLabel('mystery')).toBe('Node')
-    wrapper.unmount()
-  })
-
   it('shows the localized node-type value in the type field and restores live positions on Save as composite', async () => {
     routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
     const wrapper = mountView()

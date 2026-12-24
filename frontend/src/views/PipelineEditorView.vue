@@ -2598,12 +2598,14 @@ function nodeTypeBadgeClass(nodeType: string | undefined): string {
   if (nodeType === 'hitl') return 'badge bg-rose-500/10 text-rose-600 dark:bg-rose-900 dark:text-rose-300'
   if (nodeType === 'dispatch') return 'badge bg-node-dispatch/10 text-node-dispatch-text dark:bg-node-dispatch-surface'
   if (nodeType === 'connector') return 'badge bg-teal-500/10 text-teal-700 dark:bg-teal-900 dark:text-teal-300'
+  if (nodeType === 'composite') return 'badge bg-node-composite/10 text-node-composite-text'
   return 'badge badge-status-primary'
 }
 
 function nodeTypeLabel(nodeType: string | undefined): string {
   if (nodeType === 'manual') return t('views.PipelineEditorView.manual')
   if (nodeType === 'sandbox_agent') return t('views.PipelineEditorView.sandbox_agent')
+  if (nodeType === 'composite') return t('views.PipelineEditorView.node_composite_label')
   if (nodeType === 'router') return t('views.PipelineEditorView.node_router_label')
   if (nodeType === 'hitl') return t('views.PipelineEditorView.node_hitl_label')
   // FAR-1141: a dispatch node must never fall through to the agent label —
@@ -5141,7 +5143,7 @@ function onSheetKeydown(event: KeyboardEvent) {
 // `flush: 'post'` matters: the sheet's template ref only points at the rendered
 // element after the DOM update, so a default (pre) flush would read a stale ref
 // and miss the open.
-watch([selectedNodeData, selectedEdgeData], () => {
+watch([selectedNodeData, selectedEdgeData, isMobileSheet], () => {
   if (!isMobileSheet.value) return
   const panel = activeSheetElement()
   if (!panel) {

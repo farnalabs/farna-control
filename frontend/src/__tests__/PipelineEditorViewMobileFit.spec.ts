@@ -43,6 +43,34 @@ function setMatchMedia(matches: boolean) {
   })) as unknown as typeof window.matchMedia
 }
 
+function setMatchMediaController(initial: boolean) {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+  let matches = initial
+  const mediaQuery = {
+    get matches() {
+      return matches
+    },
+    media: '(min-width: 768px)',
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn((_event: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener)
+    }),
+    removeEventListener: vi.fn((_event: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener)
+    }),
+    dispatchEvent: vi.fn(),
+  } as unknown as MediaQueryList
+  window.matchMedia = vi.fn().mockImplementation(() => mediaQuery) as unknown as typeof window.matchMedia
+  return {
+    set(next: boolean) {
+      matches = next
+      listeners.forEach((listener) => listener({ matches } as MediaQueryListEvent))
+    },
+  }
+}
+
 function setViewport(innerHeight: number) {
   Object.defineProperty(window, 'innerHeight', { value: innerHeight, configurable: true, writable: true })
   Object.defineProperty(window, 'scrollY', { value: 0, configurable: true, writable: true })
@@ -367,6 +395,34 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     expect(nodeSheet.getAttribute('tabindex')).toBeNull()
     expect(nodeSheet.getAttribute('aria-labelledby')).toBeNull()
     wrapper.unmount()
+  })
+
+  it('moves focus into an open sheet when crossing into the mobile breakpoint', async () => {
+    const media = setMatchMediaController(true)
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    const wrapper = mountEditor(document.body)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      selectedEdgeData: unknown
+      selectedNodeData: Record<string, unknown> | null
+    }
+    vm.selectedEdgeData = null
+    vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
+    await flushPromises()
+    const nodeSheet = sheetFor(wrapper, 'pipeline-editor-node-props-close')
+    expect(nodeSheet.getAttribute('role')).toBeNull()
+
+    trigger.focus()
+    media.set(false)
+    await nextTick()
+    await flushPromises()
+    expect(nodeSheet.getAttribute('role')).toBe('dialog')
+    expect(nodeSheet.contains(document.activeElement as Node)).toBe(true)
+    expect(document.activeElement).not.toBe(nodeSheet)
+    wrapper.unmount()
+    document.body.removeChild(trigger)
   })
 
   it('closes the mobile sheet on Escape', async () => {
