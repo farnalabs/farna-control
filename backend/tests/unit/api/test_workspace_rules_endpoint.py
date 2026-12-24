@@ -226,7 +226,7 @@ def test_invalid_rule_source_reports_compiled_stale_without_leaking_credentials(
     assert body["drift"]["state"] == "compiled_stale"
     assert "RulesProjectionCredentialError" in body["drift"]["detail"]
     assert credential not in json.dumps(body)
-    assert body["repository_source"]["files"] == []
+    assert not body["repository_source"]["files"]
 
 
 def test_invalid_compiled_artefact_reports_compiled_stale_and_missing_artefact(client: TestClient) -> None:
@@ -291,7 +291,7 @@ def test_non_mapping_rule_state_reports_source_missing() -> None:
         compiled_at=None,
     )
     assert empty_source["drift"]["state"] == "source_missing"
-    assert empty_source["repository_source"]["files"] == []
+    assert not empty_source["repository_source"]["files"]
 
 
 def test_edit_attempts_to_the_compiled_artefact_are_rejected(client: TestClient) -> None:
