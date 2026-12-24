@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -291,3 +293,99 @@ def test_known_from_defects_meta_records_far3507_entry() -> None:
     assert entry["responses"][0]["at_seconds_from_roll_start"] == 10.0
     assert entry["responses"][0]["version"] == "0.4.10"
     assert entry["responses"][0]["probe_host"] == "backend-1"
+
+
+def _rehearsal_for_pod_watch() -> Any:
+    rehearsal = object.__new__(_MODULE.Rehearsal)
+    rehearsal.cluster = "test-cluster"
+    rehearsal.from_pod_names = {"from-backend-1"}
+    rehearsal.from_pods_gone_at = None
+    rehearsal._from_pod_watch_error = None
+    rehearsal._timeline_lock = threading.RLock()
+    rehearsal._pod_watch_stop = threading.Event()
+    return rehearsal
+
+
+@pytest.mark.parametrize(
+    ("stdout", "pods_gone"),
+    [
+        ('{"items": [{"metadata": {"name": "from-backend-1"}}]}', False),
+        ('{"items": [{"metadata": {"name": "to-backend-1"}}]}', True),
+        ("{}", True),
+    ],
+)
+def test_poll_from_pods_once_detects_from_pods_gone(monkeypatch: pytest.MonkeyPatch, stdout: str, pods_gone: bool) -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    monkeypatch.setattr(_MODULE.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout=stdout, stderr=""))
+
+    assert rehearsal._poll_from_pods_once() is pods_gone
+    assert rehearsal._from_pod_watch_error is None
+    assert (rehearsal.from_pods_gone_at is not None) is pods_gone
+
+
+def test_poll_from_pods_once_preserves_first_from_pods_gone_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    rehearsal.from_pods_gone_at = 42.0
+    monkeypatch.setattr(_MODULE.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout='{"items": []}', stderr=""))
+
+    assert rehearsal._poll_from_pods_once() is True
+    assert rehearsal.from_pods_gone_at == 42.0
+
+
+def test_poll_from_pods_once_records_kubectl_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    rehearsal._from_pod_watch_error = "old"
+    monkeypatch.setattr(_MODULE.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout="", stderr="forbidden"))
+
+    assert rehearsal._poll_from_pods_once() is False
+    assert rehearsal._from_pod_watch_error == "kubectl rc=1: forbidden"
+
+
+def test_poll_from_pods_once_records_subprocess_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+
+    def raise_timeout(*args: Any, **kwargs: Any) -> Any:
+        raise _MODULE.subprocess.TimeoutExpired(cmd="kubectl", timeout=15)
+
+    monkeypatch.setattr(_MODULE.subprocess, "run", raise_timeout)
+
+    assert rehearsal._poll_from_pods_once() is False
+    assert rehearsal._from_pod_watch_error is not None
+    assert rehearsal._from_pod_watch_error.startswith("TimeoutExpired:")
+
+
+def test_watch_from_pods_exits_immediately_when_stopped(monkeypatch: pytest.MonkeyPatch) -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    rehearsal._pod_watch_stop.set()
+
+    def unexpected_run(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("subprocess.run should not be called")
+
+    monkeypatch.setattr(_MODULE.subprocess, "run", unexpected_run)
+    rehearsal._watch_from_pods()
+
+
+def test_from_pod_timeline_reports_offsets_and_watch_error() -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    rehearsal.roll_start = 100.0
+    rehearsal.roll_end = 120.5
+    rehearsal.from_pods_gone_at = 125.25
+
+    assert rehearsal._from_pod_timeline() == {
+        "from_pod_names": ["from-backend-1"],
+        "roll_completed_seconds_from_roll_start": 20.5,
+        "last_from_pod_gone_seconds_from_roll_start": 25.25,
+        "watch_error": None,
+    }
+
+
+def test_from_pod_timeline_omits_offsets_without_roll_start() -> None:
+    rehearsal = _rehearsal_for_pod_watch()
+    rehearsal.roll_start = 0.0
+    rehearsal.roll_end = 120.5
+    rehearsal.from_pods_gone_at = 125.25
+
+    timeline = rehearsal._from_pod_timeline()
+
+    assert timeline["roll_completed_seconds_from_roll_start"] is None
+    assert timeline["last_from_pod_gone_seconds_from_roll_start"] is None
