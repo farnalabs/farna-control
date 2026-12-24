@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "b906a8ee1ea370662306ed3104f30a8736008169",
   "batch_head_sha": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
   "batch_id": "1798139724-576b2639",
@@ -23,7 +23,7 @@
     }
   ],
   "created_at": "2026-12-24T19:15:24Z",
-  "dispatched_at": "2026-12-24T19:16:01Z",
+  "dispatched_at": "2026-12-24T19:49:43Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -188,37 +188,6 @@
       "title": "feat(FAR-3577): system admins can grant and revoke system admin from the Users screen"
     }
   ],
-  "failed_at": "2026-12-24T19:43:29Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159669960638,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159670150254,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159669960638,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159670150254,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51651113435
-  },
   "included": [
     {
       "head_ref": "deliver/far-3570-onboarding-job-safety-contract",
@@ -251,8 +220,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51651113435
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -266,25 +237,8 @@
     }
   ],
   "repair_commit": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51651113435
-  },
-  "run_id": 51651113435,
-  "updated_at": "2026-12-24T19:49:39Z",
-  "validation_conclusion": "failure",
+  "run_id": 51656039248,
+  "updated_at": "2026-12-24T19:50:13Z",
   "validation_pr_number": 4731,
   "version": 1
 }
