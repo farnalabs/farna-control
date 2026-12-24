@@ -20,7 +20,7 @@ from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.settings import Settings, get_settings
-from tests.unit.api.mock_session import configure_rls_preamble
+from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
 
 _VALID_32 = "a" * 32
 _VALID_FERNET_KEY = "9u9GToDRLOtSKkZGkZlFnXlJpNdIay2y5vUsVC5J0Bk="
@@ -299,7 +299,7 @@ async def test_run_rotation_background_refuses_when_system_role_unprovisioned() 
 
 
 def _fake_async_session() -> AsyncMock:
-    session = AsyncMock()
+    session = configure_mock_session(AsyncMock())
     session.__aenter__ = AsyncMock(return_value=session)
     session.__aexit__ = AsyncMock(return_value=False)
     begin_cm = AsyncMock()
