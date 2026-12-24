@@ -37,8 +37,11 @@ topology. The Compose and native defaults do run two `saq-runs` workers
 (FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
 image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
 `saq-runner` replicaCount stays 1 because the chart ships no Docker engine by
-default and runner replicas on separate physical machines remain unproven (two
-replicas on one host sharing one Docker endpoint are proven in kind by
+default and a live result for runner replicas on separate physical machines
+remains unproven: the `--mode separate-hosts` harness and its unit tests exist
+for two explicit Linux SSH hosts at the same clean checkout revision and tree, but no second
+independent Docker host is available
+(two replicas on one host sharing one Docker endpoint are proven in kind by
 `scripts/helm-runner-replicas-test.sh`; two Helm releases on distinct kind nodes
 against distinct Docker engines sharing one queue and machine id are proven by
 that script's `--mode distinct-engines`, while distinct engines inside one
