@@ -109,7 +109,7 @@ def _scan_indented_block(text: str, newline_index: int, key_indent: int) -> tupl
 
 def _find_key_before(text: str, separator_index: int) -> tuple[int | None, str | None]:
     pos = separator_index - 1
-    while pos >= 0 and text[pos] in " \t":
+    while pos >= 0 and text[pos].isspace():
         pos -= 1
     if pos < 0:
         return None, None
@@ -189,6 +189,13 @@ def _redact_keyed_values(text: str) -> str:
                     replacement = "[REDACTED]"
                 else:
                     end = _scan_unquoted(text, value_start)
+                    if end < length and (text[end] == "\n" or (text[end] == "\r" and end + 1 < length and text[end + 1] == "\n")):
+                        newline_pos = end if text[end] == "\n" else end + 1
+                        line_start = text.rfind("\n", 0, key_start) + 1
+                        key_indent = _indent_width(text[line_start:key_start])
+                        block_end, _ = _scan_indented_block(text, newline_pos, key_indent)
+                        if block_end > newline_pos:
+                            end = block_end
                     replacement = "[REDACTED]"
                 pieces.append(text[last:value_start])
                 pieces.append(replacement)

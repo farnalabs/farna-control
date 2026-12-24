@@ -65,26 +65,23 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
 _PATH_CHAR = r"""[^\s"'<>()\[\]{},;]"""
-_PATH_TAIL = rf"""{_PATH_CHAR}*(?:[ \t]+{_PATH_CHAR}+)*"""
+_PATH_BODY = rf"""{_PATH_CHAR}+(?:[ \t]+\(?{_PATH_CHAR}+\)?{_PATH_CHAR}*)*"""
 _HOST_PATH = re.compile(
     rf"""(?:
-        file://[^/\s"'<>][^\s"'<>]*
-        |~[A-Za-z0-9._-]*[\\/]
-        |(?i:\$env:)[A-Za-z_][A-Za-z0-9_]*[\\/]
-        |\$[A-Za-z_][A-Za-z0-9_]*[\\/]
-        |\$\{{[A-Za-z_][A-Za-z0-9_]*\}}[\\/]
-        |%[A-Za-z_][A-Za-z0-9_]*%[\\/]
-        |(?<![A-Za-z0-9_-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications|app|workspace|code|repo)(?=/|\b)
-        |(?<![A-Za-z0-9])[A-Za-z]:[\\/]Program[ ]Files(?:[ ]\(x86\))?[\\/]
-        |(?<![A-Za-z0-9])[A-Za-z]:[\\/]
-        |(?<![A-Za-z0-9])[A-Za-z]:(?:Users|Windows|Program[ ]Files|ProgramData)[\\/]
-        |(?<![A-Za-z0-9_-])/cygdrive/[A-Za-z]/(?:Users|home|root|Windows|Program[ ]Files|workspace|app|tmp|etc|usr|var|opt|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications|code|repo)(?=/|\b)
-        |(?<![A-Za-z0-9_-])/[A-Za-z]/(?:Users|home|root|Windows|Program[ ]Files|workspace|app)(?=/|\b)
-        |(?<![A-Za-z0-9\\])\\Program[ ]Files(?:[ ]\(x86\))?[\\/]
-        |(?<![A-Za-z0-9\\])\\(?:Users|Windows|Program[ ]Files|ProgramData)(?=\\|$|\b)
-        |(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._$-]+\\[A-Za-z0-9._$-]+
-    ){_PATH_TAIL}""",
-    re.VERBOSE,
+        file://[^\s"'<>]+
+        |~[A-Za-z0-9._-]*[\\/](?:{_PATH_BODY})?
+        |\$env:[A-Za-z_][A-Za-z0-9_]*[\\/](?:{_PATH_BODY})?
+        |\$\{{env:[A-Za-z_][A-Za-z0-9_]*\}}[\\/](?:{_PATH_BODY})?
+        |\$[A-Za-z_][A-Za-z0-9_]*[\\/](?:{_PATH_BODY})?
+        |\$\{{[A-Za-z_][A-Za-z0-9_]*\}}[\\/](?:{_PATH_BODY})?
+        |%[A-Za-z_][A-Za-z0-9_]*%[\\/](?:{_PATH_BODY})?
+        |(?<![A-Za-z0-9_:/-])/{_PATH_BODY}
+        |(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:{_PATH_BODY})?
+        |(?<![A-Za-z0-9])[A-Za-z]:(?:Users|Windows|Program[ ]Files|ProgramData)(?:[\\/]{_PATH_BODY})?
+        |(?<![A-Za-z0-9\\])\\\\{_PATH_BODY}
+        |(?<![A-Za-z0-9\\])\\{_PATH_BODY}
+    )""",
+    re.VERBOSE | re.IGNORECASE,
 )
 
 

@@ -141,6 +141,11 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "secret" not in redact_secrets("root:\n\tpassword:\n\t\tsecret\nnext: ok")
     assert redact_secrets('{"password":\n"secret"}') == '{"password":\n"[REDACTED]"}'
     assert redact_secrets("password:\n\nnext: ok") == "password:\n\nnext: ok"
+    assert "hunter2" not in redact_secrets("password: # comment\n  hunter2")
+    assert "hunter2" not in redact_secrets("password: &a |\n  hunter2")
+    assert "aGVsbG8=" not in redact_secrets("password: !!binary |\n  aGVsbG8=")
+    assert "hunter2" not in redact_secrets("password: hunter2\n  more")
+    assert redact_secrets('{"password"\n: "hunter2"}') == '{"password"\n: "[REDACTED]"}'
     assert redact_secrets("A" * 5000) == "A" * 5000
 
 
