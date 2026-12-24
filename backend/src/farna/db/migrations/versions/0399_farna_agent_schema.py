@@ -44,6 +44,11 @@ depends_on: tuple[str, ...] | None = None
 
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
 _SECRET_REF_PREFIX = "secretref://"
+_NAME_NOT_EMPTY_SQL = "name <> ''"
+_ON_DELETE_SET_NULL = "SET NULL"
+_ACCOUNTS_ID = "accounts.id"
+_AGENT_VERSIONS_ID = "agent_versions.id"
+_AGENT_VERSIONS_ORG_ID = "agent_versions.organisation_id"
 
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
@@ -328,7 +333,7 @@ def _create_snippet_tables() -> None:
             ondelete="RESTRICT",
             name="fk_snippet_folders_parent",
         ),
-        sa.CheckConstraint("name <> ''", name="ck_snippet_folders_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippet_folders_name_not_empty"),
     )
     op.create_index("ix_snippet_folders_organisation_id", "snippet_folders", ["organisation_id"])
     op.create_index("ix_snippet_folders_parent_id", "snippet_folders", ["parent_id"])
@@ -348,10 +353,10 @@ def _create_snippet_tables() -> None:
         sa.PrimaryKeyConstraint("id", name="pk_snippets"),
         _org_fk("snippets"),
         _id_org_unique("snippets"),
-        sa.ForeignKeyConstraint(["folder_id"], ["snippet_folders.id"], ondelete="SET NULL", name="snippets_folder_id_fkey"),
+        sa.ForeignKeyConstraint(["folder_id"], ["snippet_folders.id"], ondelete=_ON_DELETE_SET_NULL, name="snippets_folder_id_fkey"),
         sa.CheckConstraint("kind IN ('role', 'guidance')", name="ck_snippets_kind"),
         sa.CheckConstraint("slug <> ''", name="ck_snippets_slug_not_empty"),
-        sa.CheckConstraint("name <> ''", name="ck_snippets_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippets_name_not_empty"),
     )
     op.create_index("ix_snippets_organisation_id", "snippets", ["organisation_id"])
     op.create_index("ix_snippets_folder_id", "snippets", ["folder_id"])
@@ -379,7 +384,7 @@ def _create_snippet_tables() -> None:
             ondelete="RESTRICT",
             name="fk_snippet_versions_snippet",
         ),
-        sa.ForeignKeyConstraint(["created_by"], ["accounts.id"], ondelete="SET NULL", name="snippet_versions_created_by_fkey"),
+        sa.ForeignKeyConstraint(["created_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="snippet_versions_created_by_fkey"),
         sa.UniqueConstraint("snippet_id", "version_no", name="uq_snippet_versions_snippet_version_no"),
         sa.CheckConstraint("version_no > 0", name="ck_snippet_versions_version_no"),
         sa.CheckConstraint("length(body_sha256) = 64", name="ck_snippet_versions_body_sha256_len"),
@@ -398,7 +403,7 @@ def _create_snippet_tables() -> None:
         _org_fk("tags"),
         _id_org_unique("tags"),
         sa.UniqueConstraint("organisation_id", "name", name="uq_tags_org_name"),
-        sa.CheckConstraint("name <> ''", name="ck_tags_name_not_empty"),
+        sa.CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_tags_name_not_empty"),
     )
     op.create_index("ix_tags_organisation_id", "tags", ["organisation_id"])
 
@@ -477,7 +482,7 @@ def _create_agent_version_tables() -> None:
         ),
         sa.ForeignKeyConstraint(
             ["parent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="RESTRICT",
             name="fk_agent_versions_parent",
         ),
@@ -495,8 +500,8 @@ def _create_agent_version_tables() -> None:
         ),
         sa.ForeignKeyConstraint(["model_backend_id"], ["model_backends.id"], ondelete="RESTRICT", name="agent_versions_model_backend_id_fkey"),
         sa.ForeignKeyConstraint(["parameter_schema_id"], ["parameter_schemas.id"], ondelete="RESTRICT", name="agent_versions_parameter_schema_id_fkey"),
-        sa.ForeignKeyConstraint(["created_by"], ["accounts.id"], ondelete="SET NULL", name="agent_versions_created_by_fkey"),
-        sa.ForeignKeyConstraint(["published_by"], ["accounts.id"], ondelete="SET NULL", name="agent_versions_published_by_fkey"),
+        sa.ForeignKeyConstraint(["created_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="agent_versions_created_by_fkey"),
+        sa.ForeignKeyConstraint(["published_by"], [_ACCOUNTS_ID], ondelete=_ON_DELETE_SET_NULL, name="agent_versions_published_by_fkey"),
         sa.CheckConstraint("status IN ('draft', 'published', 'archived')", name="ck_agent_versions_status"),
         sa.CheckConstraint("kind IN ('inline_llm', 'harness')", name="ck_agent_versions_kind"),
         sa.CheckConstraint("source IN ('authored', 'migration', 'library', 'import')", name="ck_agent_versions_source"),
@@ -544,7 +549,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_snippets"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_snippets_version",
         ),
@@ -577,7 +582,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_files"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_files_version",
         ),
@@ -607,7 +612,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_mcp_servers"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
         ),
@@ -637,7 +642,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_version_secret_refs"),
         sa.ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORG_ID],
             ondelete="CASCADE",
             name="fk_agent_version_secret_refs_version",
         ),
