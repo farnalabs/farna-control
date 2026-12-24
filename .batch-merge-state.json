@@ -129,6 +129,47 @@
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
     }
   ],
+  "failed_at": "2026-12-24T14:23:38Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159486634027,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159498926624,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159498996827,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159486634027,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159498926624,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159498996827,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51600152373
+  },
   "included": [
     {
       "head_ref": "real-roll-from-defect",
@@ -170,10 +211,11 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51600152373,
-  "updated_at": "2026-12-24T14:01:43Z",
+  "updated_at": "2026-12-24T14:23:38Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4710,
   "version": 1
 }
