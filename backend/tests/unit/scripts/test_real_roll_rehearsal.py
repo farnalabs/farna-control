@@ -91,6 +91,7 @@ def _classify(body: Any = _DEFAULT_BODY, **overrides: Any) -> dict[str, Any] | N
         "status": 503,
         "body": _v0410_readiness_503_body() if body is _DEFAULT_BODY else body,
         "from_version": "v0.4.10",
+        "from_pod_names": {"backend-1"},
         "request_time": 10.0,
         "roll_completed_at": 20.0,
         "from_pods_gone_at": 25.0,
@@ -106,6 +107,7 @@ def test_classifier_attributes_pre_fix_from_system_queue_readiness_503() -> None
     assert result["ticket"] == "FAR-3507"
     assert result["path"] == "/healthz/ready"
     assert result["status"] == 503
+    assert result["probe_host"] == "backend-1"
     assert "['system']" in result["detail"]
 
 
@@ -136,6 +138,7 @@ def test_classifier_rejects_wrong_readiness_body() -> None:
         "no live saq workers on queue(s) ['runs', 'system'], live_by_queue={}, probe_host=backend-1",
         "no live saq workers on queue(s) ['system'] (sibling read failed for ['runs']), live_by_queue={}, probe_host=backend-1",
         "saq worker check undeterminable: read failed for queue(s) ['system']",
+        "no live saq workers on queue(s) ['system'], live_by_queue={}",
         "database unreachable",
     ],
 )
@@ -144,6 +147,10 @@ def test_classifier_rejects_non_system_queue_or_other_wording(detail: str) -> No
     body["checks"]["saq_workers"]["detail"] = detail
 
     assert _classify(body=body) is None
+
+
+def test_classifier_rejects_probe_host_from_a_candidate_pod() -> None:
+    assert _classify(from_pod_names={"from-backend-1", "from-backend-2"}) is None
 
 
 def test_classifier_rejects_from_version_not_in_explicit_allowlist() -> None:
@@ -213,6 +220,7 @@ def test_values_dict_omits_worker_readiness_probe_for_pre_worker_ready_from() ->
 def _rehearsal_for_classification() -> Any:
     rehearsal = object.__new__(_MODULE.Rehearsal)
     rehearsal.from_tag = "v0.4.10"
+    rehearsal.from_pod_names = {"backend-1"}
     rehearsal.roll_start = 100.0
     rehearsal.roll_end = 120.0
     rehearsal.from_pods_gone_at = 125.0
@@ -250,5 +258,7 @@ def test_known_from_defects_meta_records_far3507_entry() -> None:
     assert entry["ticket"] == "FAR-3507"
     assert entry["count"] == 1
     assert "['system']" in entry["body_detail"]
+    assert entry["probe_hosts"] == ["backend-1"]
     assert entry["responses"][0]["at_seconds_from_roll_start"] == 10.0
     assert entry["responses"][0]["version"] == "0.4.10"
+    assert entry["responses"][0]["probe_host"] == "backend-1"

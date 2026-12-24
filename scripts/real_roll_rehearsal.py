@@ -43,7 +43,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,6 +80,7 @@ READINESS_DEFECT_TICKET = "FAR-3507"
 KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS = frozenset({"v0.4.10"})
 FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT = frozenset({"v0.4.10"})
 _OLD_SYSTEM_QUEUE_WORDING_RE = re.compile(r"^no live saq workers on queue\(s\) \[(?P<queues>[^\]]*)\]")
+_PROBE_HOST_RE = re.compile(r", probe_host=(?P<host>\S+)\s*$")
 _SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_.])system(?:$|[-_.])")
 
 
@@ -364,36 +365,42 @@ def _is_system_queue_name(name: str) -> bool:
     return bool(_SYSTEM_QUEUE_RE.search(name))
 
 
-def _old_system_queue_gating_detail(body: Any, *, expected_version: str) -> tuple[bool, str, str]:
+def _old_system_queue_gating_detail(body: Any, *, expected_version: str, from_pod_names: Collection[str]) -> tuple[bool, str, str, str]:
     if not isinstance(body, dict):
-        return False, "", ""
+        return False, "", "", ""
     if body.get("status") != "unavailable":
-        return False, "", ""
+        return False, "", "", ""
     body_version = str(body.get("version") or "")
     if body_version != expected_version:
-        return False, "", ""
+        return False, "", "", ""
     checks = body.get("checks")
     if not isinstance(checks, dict):
-        return False, "", ""
+        return False, "", "", ""
     saq = checks.get("saq_workers")
     if not isinstance(saq, dict):
-        return False, "", ""
+        return False, "", "", ""
     if saq.get("status") != "unavailable":
-        return False, "", ""
+        return False, "", "", ""
     detail = saq.get("detail")
     if not isinstance(detail, str):
-        return False, "", ""
+        return False, "", "", ""
     if "sibling read failed" in detail:
-        return False, "", ""
+        return False, "", "", ""
     match = _OLD_SYSTEM_QUEUE_WORDING_RE.match(detail)
     if match is None:
-        return False, "", ""
+        return False, "", "", ""
     queues = re.findall(r"'([^']+)'", match.group("queues"))
     if not queues:
-        return False, "", ""
+        return False, "", "", ""
     if not all(_is_system_queue_name(queue) for queue in queues):
-        return False, "", ""
-    return True, detail, body_version
+        return False, "", "", ""
+    probe_match = _PROBE_HOST_RE.search(detail)
+    if probe_match is None:
+        return False, "", "", ""
+    probe_host = probe_match.group("host")
+    if probe_host not in from_pod_names:
+        return False, "", "", ""
+    return True, detail, body_version, probe_host
 
 
 def classify_known_from_readiness_defect(
@@ -403,6 +410,7 @@ def classify_known_from_readiness_defect(
     status: int | None,
     body: Any,
     from_version: str,
+    from_pod_names: Collection[str],
     request_time: float,
     roll_completed_at: float | None,
     from_pods_gone_at: float | None,
@@ -419,7 +427,11 @@ def classify_known_from_readiness_defect(
         return None
     if from_pods_gone_at is None or request_time >= from_pods_gone_at:
         return None
-    matches, detail, body_version = _old_system_queue_gating_detail(body, expected_version=_from_release_version(from_version))
+    matches, detail, body_version, probe_host = _old_system_queue_gating_detail(
+        body,
+        expected_version=_from_release_version(from_version),
+        from_pod_names=from_pod_names,
+    )
     if not matches:
         return None
     return {
@@ -427,6 +439,7 @@ def classify_known_from_readiness_defect(
         "classification": "pre-fix-from-system-queue-readiness-gate",
         "from_version": from_version,
         "version": body_version,
+        "probe_host": probe_host,
         "path": path,
         "status": status,
         "detail": detail,
@@ -1394,6 +1407,7 @@ class Rehearsal:
                 status=event.get("status") if isinstance(event.get("status"), int) else None,
                 body=event.get("body"),
                 from_version=self.from_tag,
+                from_pod_names=self.from_pod_names,
                 request_time=float(event["at"]),
                 roll_completed_at=self.roll_end,
                 from_pods_gone_at=self.from_pods_gone_at,
@@ -1638,12 +1652,14 @@ class Rehearsal:
                 "path": _READY_PATH,
                 "status": 503,
                 "from_version": self.from_tag,
+                "probe_hosts": sorted({str(item.get("probe_host") or "") for item in self.known_readiness_defects}),
                 "body_detail": details[0] if len(details) == 1 else details,
                 "body_details": details,
                 "responses": [
                     {
                         "at_seconds_from_roll_start": (round(float(item["at"]) - self.roll_start, 3) if self.roll_start else None),
                         "version": item.get("version"),
+                        "probe_host": item.get("probe_host"),
                         "detail": item["detail"],
                     }
                     for item in self.known_readiness_defects

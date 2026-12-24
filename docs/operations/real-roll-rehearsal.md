@@ -36,11 +36,11 @@ Releases before FAR-3507 gated API readiness on the SAQ system worker: a `GET /h
 The rehearsal attributes such a 503 to the known FROM-side defect instead of counting it as a candidate failure only when ALL of these hold:
 
 - it is a `GET /healthz/ready` HTTP 503;
-- the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording naming only system queue(s) (for example `system` or `staging-system`), and the FROM release's own `version`;
+- the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording naming only system queue(s) (for example `system` or `staging-system`), the FROM release's own `version`, and a `probe_host` that is one of the FROM backend pod names captured before the roll;
 - the FROM release is in the explicit allowlist `KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS` (currently `{"v0.4.10"}`); and
 - the response arrived while FROM-image pods could still be serving: both the rollout-completion and last-FROM-pod-gone timestamps are known and the response precedes both (a missing bound fails closed).
 
-Every matching response is recorded in `matrix.json` under `known_from_defects.system_queue_readiness_503` with its count, per-response body detail and timing, and the FAR-3507 ticket reference. Any 503 on an API path, any connection error, and any 503 that does not satisfy every rule above still fails `service-zero-5xx` — including a matching body after the rollout completed, after the last FROM pod is gone, or carrying another version.
+Every matching response is recorded in `matrix.json` under `known_from_defects.system_queue_readiness_503` with its count, per-response body detail, `probe_host` and timing, and the FAR-3507 ticket reference. Any 503 on an API path, any connection error, and any 503 that does not satisfy every rule above still fails `service-zero-5xx` — including a matching body after the rollout completed, after the last FROM pod is gone, carrying another version, or reporting a `probe_host` that is not a captured FROM pod.
 
 The allowlist is an explicit set rather than a semver "below the first fixed release" rule. FAR-3507 is merged on main but no release tag carrying it exists yet, so the first fixed release is unknown; a semver upper bound would silently mask a future release cut from an older line or any version that has not been verified. An unknown FROM version fails closed until it is added to the allowlist deliberately.
 
