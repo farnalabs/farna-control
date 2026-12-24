@@ -11,7 +11,9 @@ maxUnavailable 0), the real migration Job and the PDB rendered.
 Real traffic (GET /healthz/ready and GET /api/v1/pipelines through the chart's
 Service) and real pipeline runs (a local stub OpenAI-compatible model backend,
 never a paid provider) run before and during a ``helm upgrade``. After the
-upgrade the harness asserts zero HTTP 5xx at the Service, every in-flight run
+upgrade the harness asserts zero unclassified HTTP 5xx at the Service (a
+provable pre-FAR-3507 FROM readiness 503 is recorded under
+known_from_defects) and zero connection errors, every in-flight run
 reaches completion exactly once with one human-gate review, a reconnected
 client gets durable run events, and seeded state survives. It records the
 request count, observed interruption window, run handoff time, phase timings,
@@ -43,7 +45,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -71,11 +73,19 @@ _STUB_MODEL_IMAGE_TAG = "stub-model"
 _STUB_DELAY_SECONDS = "0.2"
 _SERVICE_SUFFIX = "-farna-control-backend"
 _MIGRATION_JOB_SUFFIX = "-farna-control-migrate"
+_BACKEND_POD_SELECTOR = "app.kubernetes.io/component=backend"
 _READY_PATH = "/healthz/ready"
 _IMAGE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _SEMVER_TAG_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 _SEMVER_RC_RE = re.compile(r"^v(\d+)\.(\d+)\.(\d+)-rc(\d+)$")
+READINESS_DEFECT_TICKET = "FAR-3507"
+KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS = frozenset({"v0.4.10"})
+FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT = frozenset({"v0.4.10"})
+_OLD_SYSTEM_QUEUE_WORDING_RE = re.compile(r"^no live saq workers on queue\(s\) \[(?P<queues>[^\]]*)\]")
+_CONSECUTIVE_PROBES_SUFFIX_RE = re.compile(r" \(\d+ consecutive probes\)\Z")
+_PROBE_HOST_RE = re.compile(r", probe_host=(?P<host>\S+)")
+_SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_.])system(?:$|[-_.])")
 
 
 class RehearsalError(RuntimeError):
@@ -126,12 +136,21 @@ class TrafficMetrics:
         self.status_5xx = 0
         self.status_other = 0
         self.statuses: dict[str, int] = {}
+        self.server_errors: list[dict[str, Any]] = []
         self.first_failure: float | None = None
         self.last_failure: float | None = None
         self.recovery: float | None = None
 
-    def record(self, status: int | None) -> None:
-        now = time.monotonic()
+    def record(
+        self,
+        status: int | None,
+        *,
+        method: str = "GET",
+        path: str = "",
+        body: Any = None,
+        at: float | None = None,
+    ) -> None:
+        now = time.monotonic() if at is None else at
         with self._lock:
             self.requests += 1
             key = "connection_error" if status is None else str(status)
@@ -141,6 +160,15 @@ class TrafficMetrics:
                 self.connection_errors += 1
             elif status >= 500:
                 self.status_5xx += 1
+                self.server_errors.append(
+                    {
+                        "at": now,
+                        "method": method,
+                        "path": path,
+                        "status": status,
+                        "body": body,
+                    }
+                )
             elif status >= 400:
                 self.status_other += 1
             if failure:
@@ -150,6 +178,10 @@ class TrafficMetrics:
                 self.recovery = None
             elif self.first_failure is not None and self.recovery is None:
                 self.recovery = now
+
+    def server_error_events(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [dict(event) for event in self.server_errors]
 
     def interruption_window_seconds(self, now: float | None = None) -> float:
         with self._lock:
@@ -327,6 +359,97 @@ def verify_migration_order(job: dict[str, Any], first_new_backend_pod: dict[str,
     except ValueError:
         return False
     return job_done <= pod_created
+
+
+def _from_release_version(from_tag: str) -> str:
+    return from_tag.removeprefix("v")
+
+
+def _is_system_queue_name(name: str) -> bool:
+    return bool(_SYSTEM_QUEUE_RE.search(name))
+
+
+def _old_system_queue_gating_detail(body: Any, *, expected_version: str, from_pod_names: Collection[str]) -> tuple[bool, str, str, str]:
+    if not isinstance(body, dict):
+        return False, "", "", ""
+    if body.get("status") != "unavailable":
+        return False, "", "", ""
+    body_version = str(body.get("version") or "")
+    if body_version != expected_version:
+        return False, "", "", ""
+    checks = body.get("checks")
+    if not isinstance(checks, dict):
+        return False, "", "", ""
+    saq = checks.get("saq_workers")
+    if not isinstance(saq, dict):
+        return False, "", "", ""
+    if saq.get("status") != "unavailable":
+        return False, "", "", ""
+    detail = saq.get("detail")
+    if not isinstance(detail, str):
+        return False, "", "", ""
+    if "sibling read failed" in detail:
+        return False, "", "", ""
+    if _CONSECUTIVE_PROBES_SUFFIX_RE.search(detail) is None:
+        return False, "", "", ""
+    match = _OLD_SYSTEM_QUEUE_WORDING_RE.match(detail)
+    if match is None:
+        return False, "", "", ""
+    queues = re.findall(r"'([^']+)'", match.group("queues"))
+    if not queues:
+        return False, "", "", ""
+    if not all(_is_system_queue_name(queue) for queue in queues):
+        return False, "", "", ""
+    probe_match = _PROBE_HOST_RE.search(detail)
+    if probe_match is None:
+        return False, "", "", ""
+    probe_host = probe_match.group("host")
+    if probe_host not in from_pod_names:
+        return False, "", "", ""
+    return True, detail, body_version, probe_host
+
+
+def classify_known_from_readiness_defect(
+    *,
+    method: str,
+    path: str,
+    status: int | None,
+    body: Any,
+    from_version: str,
+    from_pod_names: Collection[str],
+    request_time: float,
+    roll_completed_at: float | None,
+    from_pods_gone_at: float | None,
+) -> dict[str, Any] | None:
+    if status != 503:
+        return None
+    if method.upper() != "GET":
+        return None
+    if path.split("?", 1)[0] != _READY_PATH:
+        return None
+    if from_version not in KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS:
+        return None
+    if roll_completed_at is None or request_time >= roll_completed_at:
+        return None
+    if from_pods_gone_at is None or request_time >= from_pods_gone_at:
+        return None
+    matches, detail, body_version, probe_host = _old_system_queue_gating_detail(
+        body,
+        expected_version=_from_release_version(from_version),
+        from_pod_names=from_pod_names,
+    )
+    if not matches:
+        return None
+    return {
+        "ticket": READINESS_DEFECT_TICKET,
+        "classification": "pre-fix-from-system-queue-readiness-gate",
+        "from_version": from_version,
+        "version": body_version,
+        "probe_host": probe_host,
+        "path": path,
+        "status": status,
+        "detail": detail,
+    }
 
 
 def _dependency_manifest(password: str, backend_image: str) -> dict[str, Any]:
@@ -510,10 +633,12 @@ def _values_dict(
     admin_password: str,
     evidence_key_pem: str,
     backend_replicas: int = 2,
+    worker_readiness_probe: bool = True,
 ) -> dict[str, Any]:
     image = {"repository": backend_repo, "tag": backend_tag, "pullPolicy": "IfNotPresent"}
     frontend_image = {"repository": frontend_repo, "tag": frontend_tag, "pullPolicy": "IfNotPresent"}
     private_ssrf = {"SSRF_ALLOW_PRIVATE_RANGES": _PRIVATE_RANGES}
+    saq_worker_probe: dict[str, Any] = {} if worker_readiness_probe else {"readinessProbe": None}
     return {
         "namespace": {"create": False},
         "resourceQuota": {"enabled": False},
@@ -544,8 +669,8 @@ def _values_dict(
             },
         },
         "evidenceSigningKey": {"mint": False},
-        "saqRunner": {"replicaCount": 1, "image": image, "env": private_ssrf},
-        "saqSystem": {"replicaCount": 1, "image": image, "env": private_ssrf},
+        "saqRunner": {"replicaCount": 1, "image": image, "env": private_ssrf, **saq_worker_probe},
+        "saqSystem": {"replicaCount": 1, "image": image, "env": private_ssrf, **saq_worker_probe},
         "frontend": {"replicaCount": 1, "image": frontend_image},
         "migration": {"enabled": True, "hookDeletePolicy": "before-hook-creation", "image": image},
         "pdb": {"enabled": True, "minAvailable": 1},
@@ -718,6 +843,14 @@ class Rehearsal:
         self._traffic_token = ""
         self._postgres_pod = ""
         self.evidence_key_pem = ""
+        self.from_pod_names: set[str] = set()
+        self.from_pods_gone_at: float | None = None
+        self.roll_start = 0.0
+        self._from_pod_watch_error: str | None = None
+        self._pod_watch_stop = threading.Event()
+        self._pod_watch_thread: threading.Thread | None = None
+        self._timeline_lock = threading.RLock()
+        self.known_readiness_defects: list[dict[str, Any]] = []
 
     @contextlib.contextmanager
     def phase(self, name: str) -> Iterator[None]:
@@ -799,7 +932,16 @@ class Rehearsal:
                 started,
             )
 
-    def _values_file(self, name: str, *, backend_repo: str, backend_tag: str, frontend_repo: str, frontend_tag: str) -> Path:
+    def _values_file(
+        self,
+        name: str,
+        *,
+        backend_repo: str,
+        backend_tag: str,
+        frontend_repo: str,
+        frontend_tag: str,
+        worker_readiness_probe: bool = True,
+    ) -> Path:
         path = self.dir / name
         path.write_text(
             json.dumps(
@@ -814,6 +956,7 @@ class Rehearsal:
                     saq_password=self.saq_password,
                     admin_password=self.admin_password,
                     evidence_key_pem=self.evidence_key_pem,
+                    worker_readiness_probe=worker_readiness_probe,
                 ),
                 indent=2,
             ),
@@ -962,6 +1105,7 @@ class Rehearsal:
                 backend_tag=self.from_tag,
                 frontend_repo=FRONTEND_REPO,
                 frontend_tag=self.from_tag,
+                worker_readiness_probe=self.from_tag not in FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT,
             )
             started = time.monotonic()
             self.helm(
@@ -986,12 +1130,30 @@ class Rehearsal:
             self.wait_ready()
             deployment = json.loads(self.kube("from-backend-ready", "-n", NAMESPACE, "get", "deployment", f"{RELEASE}{_SERVICE_SUFFIX}", "-o", "json", timeout=60).stdout)
             replicas = (deployment.get("status") or {}).get("readyReplicas") or 0
+            from_pods = json.loads(
+                self.kube(
+                    "from-backend-pods",
+                    "-n",
+                    NAMESPACE,
+                    "get",
+                    "pods",
+                    "-l",
+                    _BACKEND_POD_SELECTOR,
+                    "-o",
+                    "json",
+                    timeout=60,
+                ).stdout
+            )
+            from_suffix = f":{self.from_tag}"
+            self.from_pod_names = {str((pod.get("metadata") or {}).get("name")) for pod in (from_pods.get("items") or []) if str(((pod.get("spec") or {}).get("containers") or [{}])[0].get("image") or "").endswith(from_suffix)}
+            if len(self.from_pod_names) != 2:
+                raise RehearsalError(f"expected two FROM backend pods for the rollout timeline, found {sorted(self.from_pod_names)}")
             self._assertion(
                 "install-release-a-ready",
                 f"Release A ({self.from_tag}) installed with two real backend replicas ready through the Service",
                 replicas == 2 and deployment.get("spec", {}).get("replicas") == 2,
                 f"readyReplicas={replicas} spec.replicas={deployment.get('spec', {}).get('replicas')} service={self.base_url}",
-                {"readyReplicas": replicas},
+                {"readyReplicas": replicas, "from_pod_names": sorted(self.from_pod_names)},
                 started,
             )
 
@@ -1194,9 +1356,80 @@ class Rehearsal:
             counter += 1
             path = _READY_PATH if counter % 5 == 0 else "/api/v1/pipelines?page=1&page_size=1"
             token = None if path == _READY_PATH else self._traffic_token
-            status, _data, _error = http_request(self.base_url, "GET", path, token=token, timeout=20)
-            self.metrics.record(status)
+            status, data, _error = http_request(self.base_url, "GET", path, token=token, timeout=20)
+            self.metrics.record(status, path=path, body=data)
             self._stop_traffic.wait(0.1)
+
+    def _watch_from_pods(self) -> None:
+        while not self._pod_watch_stop.is_set():
+            if self._poll_from_pods_once():
+                return
+            self._pod_watch_stop.wait(1.0)
+
+    def _poll_from_pods_once(self) -> bool:
+        try:
+            proc = subprocess.run(
+                [
+                    "kubectl",
+                    "--context",
+                    f"kind-{self.cluster}",
+                    "-n",
+                    NAMESPACE,
+                    "get",
+                    "pods",
+                    "-l",
+                    _BACKEND_POD_SELECTOR,
+                    "-o",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode != 0:
+                with self._timeline_lock:
+                    self._from_pod_watch_error = f"kubectl rc={proc.returncode}: {_tail(proc.stderr or proc.stdout, limit=200)}"
+                return False
+            with self._timeline_lock:
+                self._from_pod_watch_error = None
+            payload = json.loads(proc.stdout or "{}")
+            present = {str((pod.get("metadata") or {}).get("name")) for pod in payload.get("items") or []}
+            if self.from_pod_names and not (present & self.from_pod_names):
+                with self._timeline_lock:
+                    if self.from_pods_gone_at is None:
+                        self.from_pods_gone_at = time.monotonic()
+                return True
+            return False
+        except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
+            with self._timeline_lock:
+                self._from_pod_watch_error = f"{type(exc).__name__}: {exc}"
+            return False
+
+    def _classify_server_errors(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        known: list[dict[str, Any]] = []
+        unclassified: list[dict[str, Any]] = []
+        for event in self.metrics.server_error_events():
+            classification = classify_known_from_readiness_defect(
+                method=str(event.get("method") or ""),
+                path=str(event.get("path") or ""),
+                status=event.get("status") if isinstance(event.get("status"), int) else None,
+                body=event.get("body"),
+                from_version=self.from_tag,
+                from_pod_names=self.from_pod_names,
+                request_time=float(event["at"]),
+                roll_completed_at=self.roll_end,
+                from_pods_gone_at=self.from_pods_gone_at,
+            )
+            if classification is None:
+                unclassified.append(event)
+            else:
+                record = dict(event)
+                record.update(classification)
+                known.append(record)
+        return known, unclassified
 
     def _roll(self) -> None:
         to_values = self._values_file(
@@ -1206,6 +1439,10 @@ class Rehearsal:
             frontend_repo=self.to_frontend_repo,
             frontend_tag=self.to_frontend_tag,
         )
+        self.roll_start = time.monotonic()
+        self._pod_watch_stop.clear()
+        self._pod_watch_thread = threading.Thread(target=self._watch_from_pods, name="from-pod-watch", daemon=True)
+        self._pod_watch_thread.start()
         driver_stop = threading.Event()
         driver = threading.Thread(target=self._drive_runs_until, args=(driver_stop,), name="run-driver", daemon=True)
         driver.start()
@@ -1226,13 +1463,31 @@ class Rehearsal:
                     timeout=1300,
                 )
                 self.wait_ready()
+                self.kube(
+                    "wait-backend-rollout",
+                    "-n",
+                    NAMESPACE,
+                    "rollout",
+                    "status",
+                    f"deployment/{RELEASE}{_SERVICE_SUFFIX}",
+                    "--timeout=180s",
+                    timeout=200,
+                )
                 self.roll_end = time.monotonic()
+                if self._pod_watch_thread is not None:
+                    self._pod_watch_thread.join(timeout=180)
+                if self.from_pods_gone_at is None:
+                    raise RehearsalError(f"FROM backend pods did not terminate after the rollout completed (watch_error={self._from_pod_watch_error!r})")
         finally:
             driver_stop.set()
             driver.join(timeout=10)
+            self._pod_watch_stop.set()
+            if self._pod_watch_thread is not None:
+                self._pod_watch_thread.join(timeout=10)
+                self._pod_watch_thread = None
 
         with self.phase("verify-roll"):
-            pods = json.loads(self.kube("backend-pods", "-n", NAMESPACE, "get", "pods", "-l", "app.kubernetes.io/component=backend", "-o", "json", timeout=60).stdout)
+            pods = json.loads(self.kube("backend-pods", "-n", NAMESPACE, "get", "pods", "-l", _BACKEND_POD_SELECTOR, "-o", "json", timeout=60).stdout)
             items = pods.get("items") or []
             new_pods = [p for p in items if (p["spec"]["containers"][0].get("image") or "").endswith(f":{self.to_backend_tag}")]
             new_pods.sort(key=lambda p: p["metadata"]["creationTimestamp"])
@@ -1246,12 +1501,28 @@ class Rehearsal:
                 None,
             )
             traffic = self.metrics.snapshot()
+            known_defects, unclassified = self._classify_server_errors()
+            self.known_readiness_defects = known_defects
+            unclassified_5xx = len(unclassified)
+            zero_5xx_ok = unclassified_5xx == 0 and traffic["connection_errors"] == 0
             self._assertion(
                 "service-zero-5xx",
-                "The Service request loop sees zero HTTP 5xx responses during the roll",
-                traffic["status_5xx"] == 0,
-                f"requests={traffic['requests']} status_5xx={traffic['status_5xx']} connection_errors={traffic['connection_errors']}",
-                traffic,
+                "The Service request loop sees zero unclassified HTTP 5xx responses and no connection errors during the roll",
+                zero_5xx_ok,
+                (f"requests={traffic['requests']} status_5xx={traffic['status_5xx']} known_from_defect_503={len(known_defects)} unclassified_5xx={unclassified_5xx} connection_errors={traffic['connection_errors']}"),
+                {
+                    "traffic": traffic,
+                    "known_from_defect_503": len(known_defects),
+                    "unclassified_5xx": unclassified_5xx,
+                    "unclassified_5xx_events": [
+                        {
+                            "path": str(event.get("path") or ""),
+                            "status": event.get("status"),
+                            "body": _tail(json.dumps(event.get("body"), default=str), limit=240),
+                        }
+                        for event in unclassified[:20]
+                    ],
+                },
                 None,
             )
             started = time.monotonic()
@@ -1371,6 +1642,41 @@ class Rehearsal:
                 started,
             )
 
+    def _from_pod_timeline(self) -> dict[str, Any]:
+        return {
+            "from_pod_names": sorted(self.from_pod_names),
+            "roll_completed_seconds_from_roll_start": (round(self.roll_end - self.roll_start, 3) if self.roll_end is not None and self.roll_start else None),
+            "last_from_pod_gone_seconds_from_roll_start": (round(self.from_pods_gone_at - self.roll_start, 3) if self.from_pods_gone_at is not None and self.roll_start else None),
+            "watch_error": self._from_pod_watch_error,
+        }
+
+    def _known_from_defects_meta(self) -> dict[str, Any]:
+        defects: dict[str, Any] = {}
+        if self.from_pre_events.get("http") not in (None, 200):
+            defects["events_endpoint_pre_roll"] = self.from_pre_events
+        if self.known_readiness_defects:
+            details = sorted({str(item["detail"]) for item in self.known_readiness_defects})
+            defects["system_queue_readiness_503"] = {
+                "ticket": READINESS_DEFECT_TICKET,
+                "count": len(self.known_readiness_defects),
+                "path": _READY_PATH,
+                "status": 503,
+                "from_version": self.from_tag,
+                "probe_hosts": sorted({str(item.get("probe_host") or "") for item in self.known_readiness_defects}),
+                "body_detail": details[0] if len(details) == 1 else details,
+                "body_details": details,
+                "responses": [
+                    {
+                        "at_seconds_from_roll_start": (round(float(item["at"]) - self.roll_start, 3) if self.roll_start else None),
+                        "version": item.get("version"),
+                        "probe_host": item.get("probe_host"),
+                        "detail": item["detail"],
+                    }
+                    for item in self.known_readiness_defects
+                ],
+            }
+        return defects
+
     def _finalize(self, started: float) -> int:
         if self._traffic_thread is not None:
             self._stop_traffic.set()
@@ -1421,7 +1727,8 @@ class Rehearsal:
                 "before_roll": sum(1 for info in self.runs.values() if info.get("phase") == "before-roll"),
                 "during_roll": sum(1 for info in self.runs.values() if info.get("phase") == "during-roll"),
             },
-            "known_from_defects": {"events_endpoint_pre_roll": self.from_pre_events} if self.from_pre_events.get("http") not in (None, 200) else {},
+            "from_pod_timeline": self._from_pod_timeline(),
+            "known_from_defects": self._known_from_defects_meta(),
             "teardown": self.teardown_status,
             "step_error": f"{type(self.step_error).__name__}: {self.step_error}" if self.step_error is not None else None,
         }
