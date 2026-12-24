@@ -25,6 +25,7 @@ from farna.api.routes.scim import (
     _account_display_name,
     _attributes_from_payload,
     _group_to_scim,
+    _load_page_projection,
     _load_user_projection,
     _manager_display_from_map,
     _parse_projection,
@@ -400,6 +401,96 @@ async def test_user_projection_keeps_manager_display_name_with_its_own_name() ->
         groups, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
     assert not groups
     assert manager_display_name == "Named Manager"
+
+
+async def test_user_projection_ignores_non_uuid_manager_keys_when_filtering_fallback_names() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "derived-manager@example.com", "derived-manager@example.com", None, None, None, None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    attributes = ScimUserAttributes(manager_value=str(USER_ID))
+    resolved = {"not-a-uuid": "Ignored Noise", str(USER_ID): "derived-manager@example.com"}
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value=resolved)),
+    ):
+        _, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    assert manager_display_name is None
+
+
+async def test_user_projection_skips_manager_query_when_all_manager_keys_are_invalid() -> None:
+    session = make_mock_session()
+    attributes = ScimUserAttributes(manager_value="not-a-uuid")
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={"not-a-uuid": "Ignored Noise"}),
+        ),
+    ):
+        _, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    session.execute.assert_not_awaited()
+    assert manager_display_name is None
+
+
+async def test_user_projection_keeps_manager_display_name_from_stored_scim_display_name() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "stored-manager@example.com", "stored-manager@example.com", "Stored Manager", None, None, None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    attributes = ScimUserAttributes(manager_value=str(USER_ID))
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={str(USER_ID): "Stored Manager"}),
+        ),
+    ):
+        _, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    assert manager_display_name == "Stored Manager"
+
+
+async def test_user_projection_keeps_manager_display_name_from_stored_name_parts() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "parts-manager@example.com", "Jane Manager", None, "Jane", "Manager", None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    attributes = ScimUserAttributes(manager_value=str(USER_ID))
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={str(USER_ID): "Jane Manager"}),
+        ),
+    ):
+        _, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    assert manager_display_name == "Jane Manager"
+
+
+async def test_page_projection_omits_manager_display_name_derived_from_user_name() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "derived-manager@example.com", "derived-manager@example.com", None, None, None, None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    account = make_user(scim_manager_value=str(USER_ID))
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={str(USER_ID): "derived-manager@example.com"}),
+        ),
+    ):
+        groups_map, manager_map = await _load_page_projection(session, ORG_ID, [account])
+    assert not groups_map
+    assert not manager_map
 
 
 # ── Serialiser ───────────────────────────────────────────────────────

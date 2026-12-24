@@ -673,8 +673,9 @@ GROUP_SCHEMA = ScimSchema(
 #
 # The scalar extension attributes and the manager value are stored on the org
 # membership and echoed inside the extension object. The manager's displayName
-# is resolved read-only when the manager is a member of the organisation and
-# the manager's $ref is echoed as the URI of the manager User resource.
+# is resolved read-only when the manager is an organisation member with a
+# display name of its own (not merely the userName fallback); the manager's
+# $ref is echoed as the URI of the manager User resource.
 
 ENTERPRISE_USER_SCHEMA = ScimSchema(
     urn=ENTERPRISE_USER_SCHEMA_URN,
@@ -728,10 +729,10 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
                     "displayName",
                     "The displayName of the User's manager.",
                     mutability=READ_ONLY,
-                    note="Resolved read-only when the manager is a member of this organisation; omitted otherwise.",
+                    note="Resolved read-only when the manager is an organisation member with a display name of its own (not merely the userName fallback); omitted otherwise.",
                 ),
             ),
-            note="Persisted as the supplied manager value and echoed with its $ref; displayName is resolved read-only when the manager is a member of this organisation.",
+            note="Persisted as the supplied manager value and echoed with its $ref; displayName is resolved read-only when the manager is an organisation member with a display name of its own (not merely the userName fallback).",
         ),
     ),
 )
