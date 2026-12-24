@@ -645,21 +645,33 @@ with `--source-ref refs/heads/main` and `--source-digest <main commit sha>` if
 you need it.
 
 The verifier release is gated by a lightweight `approve` job bound to the GitHub
-Environment `verifier-release`: an operator creates that environment restricted
-to the `main` branch with required reviewers set (required reviewers are
-mandatory), and the `approve` job pauses for human approval before the build and
-release jobs start. That environment is an approval gate, not a secret boundary.
-No new signing credentials are needed: the build and sign job reuses the
-repository's existing release signing credentials (the same repository secrets
-the product release workflows use, documented in
-[release-process.md](release-process.md)), and `PYPI_TOKEN` publishes the wheel.
-The build job itself declares no environment, so its Azure OIDC subject stays the
-product signing jobs' existing main-branch binding
-(`repo:farnalabs/farna-control:ref:refs/heads/main`) that the federated
-credential matches. Because the signing credentials are repository secrets
-today, a same-repo pull request workflow that edits a workflow file can read
-repository secrets (fork pull requests receive none); moving shared secrets into
-a protected environment for every release workflow is tracked under FAR-3432.
+Environment `verifier-release-approval`: restricted to the `main` branch, with
+required reviewers `farnalabs` and `farna-reviewbot` and self-review prevented.
+The `approve` job pauses once for human approval before the build and release
+jobs start. That environment is the single approval gate and carries no secrets.
+
+The signing credentials are environment-scoped, not repository secrets. The
+`verifier-release` environment holds the same nine signing secrets the product
+release workflows use (`MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`,
+`AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_DEVELOPER_ID_CERTIFICATE_P12`,
+`MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_API_KEY_P8`,
+`MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID`). It is restricted to the `main`
+branch with no required reviewers, so the verifier build and release jobs read
+the secrets without adding a second or third approval prompt. The
+repository-level copies of the signing secrets are deleted. A same-repo pull
+request workflow that edits a workflow file cannot read an environment secret: a
+job receives one only when it declares that environment, and the environment's
+protection rules must pass first. The verifier signing jobs bind
+`verifier-release`, so their Azure OIDC subject is
+`repo:farnalabs/farna-control:environment:verifier-release`, which the
+`farna-signing-ci` app registration matches; its federated credentials cover the
+main branch (kept for reference and rollback) and the `environment:release`,
+`environment:verifier-release` and `environment:release-automation` subjects.
+The full environment table is in [release-process.md](release-process.md).
+
+`PYPI_TOKEN` publishes the wheel from the `pypi` environment: restricted to the
+`main` branch, with required reviewers `farnalabs` and `farna-reviewbot` and
+self-review prevented. The publish job declares it and pauses for approval.
 Verify the released binaries with the
 [release artefact verification ladder](#release-artefact-verification-ladder).
 
@@ -670,7 +682,8 @@ checked with `twine check`, and compared against any already-published version
 by file set and SHA-256 digest. An exact published match skips the upload; a
 strict subset from a partial upload resumes with `skip-existing`; a foreign file
 or digest mismatch is refused. The upload uses the pinned
-`pypa/gh-action-pypi-publish` action and the repository secret `PYPI_TOKEN` (with
+`pypa/gh-action-pypi-publish` action and the `pypi` environment secret
+`PYPI_TOKEN` (with
 PEP 740 attestations disabled while that token is the publisher; trusted
 publishing is tracked under FAR-3011), and every path that completes the state
 check, including the skip path, verifies the published file set and SHA-256
