@@ -842,7 +842,7 @@ describe('agent management views', () => {
 
   it('surfaces compare preview errors for base and target requests', async () => {
     let mode = 'base'
-    apiGET.mockImplementation((url: string) => {
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { version_id?: string } } }) => {
       if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
       if (url === '/api/v1/agents/{agent_id}/versions') {
         return Promise.resolve({
@@ -857,8 +857,15 @@ describe('agent management views', () => {
         })
       }
       if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
-        const detail = mode === 'base' ? 'base preview failed' : 'target preview failed'
-        return Promise.resolve({ data: undefined, error: { detail } })
+        const versionId = init?.params?.path?.version_id
+        const failedVersion = mode === 'base' ? 'version-1' : 'version-2'
+        if (versionId === failedVersion) {
+          return Promise.resolve({
+            data: undefined,
+            error: { detail: mode === 'base' ? 'base preview failed' : 'target preview failed' },
+          })
+        }
+        return Promise.resolve({ data: { resolved_digest: `digest-${versionId}`, resolved_json: {}, provenance: {} } })
       }
       return Promise.resolve({ data: undefined })
     })
@@ -873,6 +880,41 @@ describe('agent management views', () => {
     await wrapper.find('[data-testid="agent-version-compare-refresh"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('target preview failed')
+    wrapper.unmount()
+  })
+
+  it('handles a compare version that no longer exists in the loaded list', async () => {
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { version_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd2', parent_version_no: 1 },
+              { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd1', parent_version_no: null },
+            ],
+            total: 2,
+            has_more: false,
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        return Promise.resolve({ data: { resolved_digest: init?.params?.path?.version_id, resolved_json: {}, provenance: {} } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      compareBaseId: string
+      compareTargetId: string
+      runCompare: () => Promise<void>
+    }
+    vm.compareBaseId = 'ghost-version'
+    vm.compareTargetId = 'version-2'
+    await vm.runCompare()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('Base:')
     wrapper.unmount()
   })
 })

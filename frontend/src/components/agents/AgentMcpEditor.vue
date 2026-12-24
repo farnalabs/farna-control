@@ -96,10 +96,10 @@
             {{ t('components.agents.AgentMcpEditor.tools_hash', { hash: safePreview(entry.toolsHash) }) }}
           </p>
           <p v-if="serverToolsChanged(entry)" class="mt-1 text-xs text-destructive" data-testid="agent-mcp-editor-tools-changed">
-            {{ t('components.agents.AgentMcpEditor.tools_changed_warning', { hash: safePreview(serverToolsHash(entry) ?? '') }) }}
+            {{ t('components.agents.AgentMcpEditor.tools_changed_warning', { hash: safePreview(serverToolsHash(entry)) }) }}
           </p>
-          <p v-if="(entry.allowedTools ?? []).length > 0" class="mt-1 text-muted-foreground">
-            {{ t('components.agents.AgentMcpEditor.allowed_tools_display', { tools: safePreview((entry.allowedTools ?? []).join(', ')) }) }}
+          <p v-if="entry.allowedTools && entry.allowedTools.length > 0" class="mt-1 text-muted-foreground">
+            {{ t('components.agents.AgentMcpEditor.allowed_tools_display', { tools: safePreview(entry.allowedTools.join(', ')) }) }}
           </p>
           <div v-if="repinToolNames(entry).length > 0" class="mt-2" data-testid="agent-mcp-editor-repin-tools">
             <p class="mb-1 text-xs font-medium">{{ t('components.agents.AgentMcpEditor.repin_tools_label') }}</p>
@@ -146,8 +146,8 @@
           <p v-if="op.mode !== 'remove' && op.tools_hash" class="mt-1 break-all font-mono text-muted-foreground">
             {{ t('components.agents.AgentMcpEditor.tools_hash', { hash: safePreview(op.tools_hash) }) }}
           </p>
-          <p v-if="op.mode !== 'remove' && (op.allowed_tools ?? []).length > 0" class="mt-1 text-muted-foreground">
-            {{ t('components.agents.AgentMcpEditor.allowed_tools_display', { tools: safePreview((op.allowed_tools ?? []).join(', ')) }) }}
+          <p v-if="op.mode !== 'remove' && op.allowed_tools && op.allowed_tools.length > 0" class="mt-1 text-muted-foreground">
+            {{ t('components.agents.AgentMcpEditor.allowed_tools_display', { tools: safePreview(op.allowed_tools.join(', ')) }) }}
           </p>
         </li>
       </ul>

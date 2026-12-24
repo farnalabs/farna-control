@@ -736,7 +736,6 @@ const previewError = ref<string | null>(null)
 const previewIsBase = ref(false)
 const previewVersionId = ref<string | null>(null)
 const parentNewerVersion = ref<ParentNewerVersion | null>(null)
-const parentNewerRecord = ref<AgentVersionResponse | null>(null)
 const parentContext = ref<ParentContext | null>(null)
 const parentAgentId = ref<string | null>(null)
 const parentAgentName = ref('')
@@ -911,10 +910,10 @@ function refreshPreview(): void {
   const versionId = previewVersionId.value
   if (!versionId) return
   if (isEdit.value || draftVersionId.value) {
-    if (agentId.value) void loadPreview(agentId.value, versionId, previewIsBase.value)
+    void loadPreview(agentId.value, versionId, previewIsBase.value)
     return
   }
-  if (selectedAgentId.value) void loadPreview(selectedAgentId.value, versionId, previewIsBase.value)
+  void loadPreview(selectedAgentId.value, versionId, previewIsBase.value)
 }
 
 async function loadSnippetCatalog(): Promise<void> {
@@ -946,7 +945,6 @@ async function loadMcpServers(): Promise<void> {
 }
 
 async function ensureResourceCatalogs(): Promise<void> {
-  if (form.kind !== 'harness') return
   await Promise.all([loadSnippetCatalog(), loadMcpServers()])
 }
 
@@ -962,10 +960,8 @@ function setParentNewerFromVersions(
       version_no: newer.version_no,
       agentName,
     }
-    parentNewerRecord.value = newer
   } else {
     parentNewerVersion.value = null
-    parentNewerRecord.value = null
   }
 }
 
@@ -973,7 +969,6 @@ function recomputeParentNewer(): void {
   const parentId = parentVersionId.value
   if (!parentId) {
     parentNewerVersion.value = null
-    parentNewerRecord.value = null
     return
   }
   const ownParent = agentVersions.value.find((version) => version.id === parentId)
@@ -982,22 +977,22 @@ function recomputeParentNewer(): void {
     setParentNewerFromVersions(form.name, agentVersions.value, ownParent.version_no)
     return
   }
-  if (parentContext.value && parentContext.value.versions.some((version) => version.id === parentId)) {
-    const parent = parentContext.value.versions.find((version) => version.id === parentId)
+  const context = parentContext.value
+  if (context && context.versions.some((version) => version.id === parentId)) {
+    const parent = context.versions.find((version) => version.id === parentId)!
     parentChecked.value = true
-    setParentNewerFromVersions(parentContext.value.agentName, parentContext.value.versions, parent?.version_no ?? null)
+    setParentNewerFromVersions(context.agentName, context.versions, parent.version_no)
     return
   }
   if (!isEdit.value) {
     const sourceParent = sourceVersions.value.find((version) => version.id === parentId)
     if (sourceParent) {
       parentChecked.value = true
-      setParentNewerFromVersions(selectedAgent.value?.name ?? form.name, sourceVersions.value, sourceParent.version_no)
+      setParentNewerFromVersions(parentAgentName.value, sourceVersions.value, sourceParent.version_no)
       return
     }
   }
   parentNewerVersion.value = null
-  parentNewerRecord.value = null
 }
 
 async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersionResponse[]> {
@@ -1029,17 +1024,18 @@ async function loadParentContext(
   targetAgentName: string,
 ): Promise<AgentVersionResponse | null> {
   const versions = await fetchAllParentVersions(targetAgentId)
+  const parentVersion = versions.find((version) => version.id === versionIdParent) ?? null
+  if (!parentVersion) {
+    parentContext.value = null
+    return null
+  }
   parentContext.value = {
     agentId: targetAgentId,
     agentName: targetAgentName,
     versionId: versionIdParent,
     versions,
   }
-  parentChecked.value = true
-  const parentVersion = versions.find((version) => version.id === versionIdParent) ?? null
-  if (parentVersion) {
-    recomputeParentNewer()
-  }
+  recomputeParentNewer()
   return parentVersion
 }
 
@@ -1109,18 +1105,12 @@ async function checkParentUpdates(): Promise<void> {
 
 async function rebaseOntoNewerParent(): Promise<void> {
   const newer = parentNewerVersion.value
-  const newerRecord = parentNewerRecord.value
   if (!newer || rebasing.value) return
   if (!canEditAgent.value) return
   submitError.value = null
   inheritanceNotice.value = null
   if (!isEdit.value) {
-    if (newerRecord && selectedAgentId.value) {
-      sourceVersions.value = sourceVersions.value.map((version) =>
-        version.id === newerRecord.id ? newerRecord : version,
-      )
-      selectedAgentVersionId.value = newer.id
-    }
+    selectedAgentVersionId.value = newer.id
     parentVersionId.value = newer.id
     basedOnParentNo.value = newer.version_no
     parentNewerVersion.value = null
@@ -1132,7 +1122,6 @@ async function rebaseOntoNewerParent(): Promise<void> {
   rebasing.value = true
   try {
     const id = agentId.value
-    if (!id) return
     const existingDraftId = draftVersionId.value
     if (existingDraftId) {
       const body = versionUpdateBody({ omitSecretRefs: true })
@@ -1148,8 +1137,7 @@ async function rebaseOntoNewerParent(): Promise<void> {
       parentVersionId.value = newer.id
       basedOnParentNo.value = newer.version_no
       parentNewerVersion.value = null
-      parentNewerRecord.value = null
-      agentVersions.value = agentVersions.value.map((version) =>
+        agentVersions.value = agentVersions.value.map((version) =>
         version.id === existingDraftId
           ? {
               ...version,
@@ -1184,7 +1172,6 @@ async function rebaseOntoNewerParent(): Promise<void> {
     parentVersionId.value = newer.id
     basedOnParentNo.value = newer.version_no
     parentNewerVersion.value = null
-    parentNewerRecord.value = null
     agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
     inheritanceNotice.value = t('views.AgentEditorView.parent_updated_notice', {
       version: newer.version_no,
@@ -1242,7 +1229,6 @@ function resetResourceState(): void {
   previewIsBase.value = false
   previewVersionId.value = null
   parentNewerVersion.value = null
-  parentNewerRecord.value = null
   parentContext.value = null
   parentAgentId.value = null
   parentAgentName.value = ''
@@ -1257,8 +1243,7 @@ function resetResourceState(): void {
 function cleanPermissions(): Record<string, AgentPermissionValue | null> {
   const result: Record<string, AgentPermissionValue | null> = {}
   for (const [key, value] of Object.entries(localPermissions.value)) {
-    if (value === null) result[key] = null
-    else if (isPermissionValue(value)) result[key] = value
+    result[key] = value === null ? null : value
   }
   return result
 }
@@ -1375,7 +1360,6 @@ const resourceValidationError = computed(() => {
       }
       continue
     }
-    if (!isPermissionValue(value)) continue
     const inherited = inheritedPermissionValue(category)
     if (isPermissionWidening(inherited, value)) {
       return t('components.agents.AgentPermissionsEditor.widening_error', {

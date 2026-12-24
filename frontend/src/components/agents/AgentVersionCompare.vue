@@ -83,7 +83,7 @@
               <span class="rounded bg-muted px-1.5 py-0.5 font-medium">{{ t('components.agents.AgentVersionCompare.badge_changed') }}</span>
               <span class="font-medium">{{ fieldLabel(item.field) }}</span>
               <span class="break-all font-mono">{{ safePreview(item.targetKey) }}</span>
-              <span class="break-all text-muted-foreground">{{ safePreview(item.before ?? '') }} → {{ safePreview(item.after ?? '') }}</span>
+              <span class="break-all text-muted-foreground">{{ safePreview(item.before) }} → {{ safePreview(item.after) }}</span>
             </li>
           </ul>
         </div>
@@ -142,7 +142,7 @@ const props = withDefaults(defineProps<{
   onRetry: null,
 })
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const { safePreview } = useAgentDisplay()
 
 const hasBoth = computed(() => Boolean(props.base && props.compare))
@@ -235,13 +235,12 @@ const changed = computed<ChangedItem[]>(() =>
     })
     .map((item) => ({
       ...item,
-      before: baseMap.value.get(item.key)?.value ?? '',
+      before: baseMap.value.get(item.key)!.value,
       after: item.value,
     })),
 )
 
 function fieldLabel(field: string): string {
-  const key = `components.agents.AgentVersionCompare.field_${field}`
-  return te(key) ? t(key) : field
+  return t(`components.agents.AgentVersionCompare.field_${field}`)
 }
 </script>

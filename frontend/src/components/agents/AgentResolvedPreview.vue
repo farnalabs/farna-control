@@ -150,8 +150,8 @@
             <p v-if="entry.toolsHash" class="mt-1 break-all font-mono text-muted-foreground">
               {{ t('components.agents.AgentResolvedPreview.tools_hash', { hash: safePreview(entry.toolsHash) }) }}
             </p>
-            <p v-if="(entry.allowedTools ?? []).length > 0" class="mt-1 text-muted-foreground">
-              {{ t('components.agents.AgentResolvedPreview.allowed_tools', { tools: safePreview((entry.allowedTools ?? []).join(', ')) }) }}
+            <p v-if="entry.allowedTools && entry.allowedTools.length > 0" class="mt-1 text-muted-foreground">
+              {{ t('components.agents.AgentResolvedPreview.allowed_tools', { tools: safePreview(entry.allowedTools.join(', ')) }) }}
             </p>
           </li>
         </ul>

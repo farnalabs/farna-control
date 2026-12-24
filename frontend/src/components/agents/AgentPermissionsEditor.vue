@@ -74,8 +74,8 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const inheritedPermissions = computed<Record<string, string>>(() => {
-  const permissions = resolvedModelOf(props.preview).permissions ?? {}
-  return permissions && typeof permissions === 'object' ? { ...permissions } : {}
+  const permissions = resolvedModelOf(props.preview).permissions
+  return permissions ? { ...permissions } : {}
 })
 
 const originMap = computed(() => {

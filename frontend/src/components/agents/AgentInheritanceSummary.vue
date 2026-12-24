@@ -192,7 +192,8 @@ function fieldLabel(field: string): string {
 
 const resolvedRebaseLabel = computed(() => {
   if (props.rebaseLabel) return props.rebaseLabel
-  if (!props.parentNewerVersion) return t('components.agents.AgentInheritanceSummary.rebase_action')
-  return t('components.agents.AgentInheritanceSummary.rebase_action_version', { version: props.parentNewerVersion.version_no })
+  return t('components.agents.AgentInheritanceSummary.rebase_action_version', {
+    version: (props.parentNewerVersion as NewerParentVersion).version_no,
+  })
 })
 </script>
