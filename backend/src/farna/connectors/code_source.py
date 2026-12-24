@@ -296,6 +296,8 @@ def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSour
         return CodeSourceMissingScopeError(f"{provider.value} token is missing required scope")
     if error_code in {"token_expired", "authentication_failed"}:
         return CodeSourceAccessDeniedError(f"{provider.value} authentication failed")
+    if error_code in {"circuit_open", "network_error", "api_error", "not_modified"}:
+        return CodeSourceProviderError(f"{provider.value} request failed ({error_code})")
     status = _status_code(exc)
     response = getattr(exc, "response", None)
     response_text = getattr(response, "text", "") if response is not None else ""
@@ -453,7 +455,7 @@ class CodeSourceAdapter:
     async def _write(self, method: str, resource: str, data: dict[str, Any]) -> dict[str, Any]:
         self._require(method)
         try:
-            return await self._connector.write(ConnectorPayload(resource=resource, data=data))
+            return await self._connector.write_code_source(ConnectorPayload(resource=resource, data=data))
         except ConnectorPermissionError:
             raise
         except Exception as exc:

@@ -1036,6 +1036,19 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    async def write_code_source(self, payload: ConnectorPayload) -> dict[str, Any]:
+        return cast(
+            _DICT_STR_ANY,
+            await self._run_with_tracing(
+                f"connector.{self._inner.connector_type}.write_code_source",
+                "write_code_source",
+                self._inner.write_code_source,
+                payload,
+                extra_attrs={_OTEL_ATTR_CONNECTOR_RESOURCE: payload.resource},
+                acl_operation=ACL_OPERATION_BY_CONNECTOR_METHOD["write"],
+            ),
+        )
+
     async def trigger_run(
         self,
         pipeline_id: str,

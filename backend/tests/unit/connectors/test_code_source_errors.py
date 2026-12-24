@@ -27,7 +27,7 @@ from farna.connectors.code_source import (
     CodeSourceValidationError,
     map_provider_error,
 )
-from farna.connectors.github import GitHubAuthError, GitHubNotFoundError, GitHubRateLimitError
+from farna.connectors.github import GitHubAuthError, GitHubCircuitOpenError, GitHubNetworkError, GitHubNotFoundError, GitHubRateLimitError
 
 _REQUEST = httpx.Request("GET", "https://example.invalid/repos/owner/repo")
 
@@ -44,6 +44,8 @@ def _status_error(status_code: int, body: str = "") -> httpx.HTTPStatusError:
         (GitHubAuthError("bad token", status_code=401, error_code="token_expired"), CodeSourceAccessDeniedError),
         (GitHubAuthError("no scope", status_code=403, error_code="insufficient_scope"), CodeSourceMissingScopeError),
         (GitHubRateLimitError("slow down", status_code=429), CodeSourceRateLimitError),
+        (GitHubCircuitOpenError("circuit open", retry_after_seconds=5.0), CodeSourceProviderError),
+        (GitHubNetworkError("transport failed"), CodeSourceProviderError),
         (_status_error(404), CodeSourceNotFoundError),
         (_status_error(401), CodeSourceAccessDeniedError),
         (_status_error(403, "scope insufficient"), CodeSourceMissingScopeError),
@@ -62,6 +64,8 @@ def _status_error(status_code: int, body: str = "") -> httpx.HTTPStatusError:
         "github-token-expired",
         "github-insufficient-scope",
         "github-rate-limit",
+        "github-circuit-open",
+        "github-network-error",
         "http-404",
         "http-401",
         "http-403-scope",

@@ -652,6 +652,17 @@ async def test_github_cursor_and_branch_write_edges() -> None:
     tag = await adapter.resolve_ref("v1.0.0")
     assert tag["commit_sha"] == "tag-sha"
 
+    def _issues_response(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"number": 2, "title": "Second issue"}])
+        return httpx.Response(200, json=[{"number": 1, "title": "First issue"}])
+
+    respx.get(f"{_GH}/repos/owner/repo/issues").mock(side_effect=_issues_response)
+    first_issues = await adapter.tracker_read(limit=1)
+    assert first_issues.items[0]["number"] == 1
+    second_issues = await adapter.tracker_read(limit=1, cursor="2")
+    assert second_issues.items[0]["number"] == 2
+
 
 @respx.mock
 async def test_gitea_listing_cursors() -> None:

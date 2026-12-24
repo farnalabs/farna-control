@@ -1374,7 +1374,10 @@ class GitHubConnector(ConnectorBase):
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "issues")
-        params = {"per_page": q.limit}
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         for key in ("state", "labels", "sort", "direction", "milestone", "assignee", "since"):
             if key in q.filters:
                 params[key] = q.filters[key]

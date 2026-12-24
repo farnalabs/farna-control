@@ -12,7 +12,7 @@ import httpx
 import pytest
 import respx
 
-from farna.connectors.base import ConnectorPermissionError
+from farna.connectors.base import ConnectorACL, ConnectorBase, ConnectorPayload, ConnectorPermissionError, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
 from farna.connectors.code_source import UnsupportedCodeSourceCapabilityError
 from farna.core.connector_hub import ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
@@ -85,6 +85,43 @@ async def test_code_source_hub_listings_use_connector_query_and_acl() -> None:
     pulls = await hub.code_source_pull_requests(ci.id, repository="repo", owner="owner", limit=2)
     assert pulls.items[0]["number"] == 7
     assert pulls.items[0]["source_branch"] == "feature"
+
+
+async def test_traced_code_source_write_bypasses_llm_output_filter() -> None:
+    from unittest.mock import MagicMock
+
+    from farna.core.connector_hub import _TracedConnector
+
+    class _ContentConnector(ConnectorBase):
+        @property
+        def connector_type(self) -> ConnectorType:
+            return ConnectorType.GITHUB
+
+        async def health_check(self) -> HealthResult:
+            return HealthResult(ok=True)
+
+        async def query(self, q: ConnectorQuery) -> ConnectorResult:
+            return ConnectorResult()
+
+        async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
+            return await self.write_code_source(payload)
+
+        async def write_code_source(self, payload: ConnectorPayload) -> dict[str, Any]:
+            return {"content": payload.data["content"], "direct": True}
+
+    tracer = MagicMock()
+    span_cm = MagicMock()
+    span_cm.__enter__ = MagicMock(return_value=MagicMock())
+    span_cm.__exit__ = MagicMock(return_value=False)
+    tracer.start_as_current_span.return_value = span_cm
+    traced = _TracedConnector(_ContentConnector(), tracer=tracer, acl=ConnectorACL(visibility="org", allowed_operations=[]))
+
+    with patch("farna.core.pipeline_engine.output_filter.filter_payload_for_injection", side_effect=AssertionError("filter must not run")):
+        result = await traced.write_code_source(
+            ConnectorPayload(resource="commit", data={"content": "import os\nos.environ['X']"}),
+        )
+    assert result["direct"] is True
+    assert result["content"].startswith("import os")
 
 
 async def test_code_source_hub_branch_creation_enforces_write_acl() -> None:

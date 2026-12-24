@@ -128,14 +128,14 @@ def test_code_source_accepts_gitlab_namespace_without_owner() -> None:
 def test_code_source_path_segment_validators() -> None:
     assert validate_code_source_ref("feature/topic") == "feature/topic"
     assert validate_code_source_number("42") == "42"
-    for bad_ref in ("", " ", "/absolute", "a?b", "a#b", "a\\b", "../x", "a/../b", "a\nb"):
+    for bad_ref in ("", " ", "/absolute", "a?b", "a#b", "a\\b", "../x", "a/../b", "a//b", "a/./b", "%2e%2e/secret", "a%2fb", "a\nb"):
         with pytest.raises(ValueError, match="ref must"):
             validate_code_source_ref(bad_ref)
-    for bad_number in ("abc", "", "1/2", "../../1"):
+    for bad_number in ("abc", "", "1/2", "../../1", "²"):
         with pytest.raises(ValueError, match="number"):
             validate_code_source_number(bad_number)
     assert validate_code_source_segment("group/subgroup", allow_slash=True) == "group/subgroup"
-    for bad_segment in ("a?b", "a#b", "../x", "a/../b", "a/b"):
+    for bad_segment in ("a?b", "a#b", "../x", "a/../b", "a/b", "%2e%2e", "a%2fb", "a/./b", "a//b"):
         with pytest.raises(ValueError, match="must not"):
             validate_code_source_segment(bad_segment)
     with pytest.raises(ValueError, match="non-empty"):
