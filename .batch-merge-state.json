@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "c5f37359d9bfcc3c1b350a54ac56560c7a3c417e",
+  "batch_head_sha": "a605cb90c5fca74562af54f53e2e2c613b533d64",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
@@ -160,13 +160,7 @@
       ],
       "number": 4680,
       "title": "fix(FAR-3455): make restore a resumable protocol completed by the next start"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-543-browser-monitoring",
       "head_sha": "ecd9793485e04250145fab9882e48c0806a51686",
@@ -180,7 +174,13 @@
       ],
       "number": 4682,
       "title": "feat(FAR-543): re-enable Browser Monitoring"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-2812-not-proven-field",
       "head_sha": "38d9c314946d781b683af2de924c342c6c1b29a5",
@@ -213,6 +213,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T02:23:20Z",
+  "updated_at": "2026-12-24T02:28:22Z",
   "version": 1
 }
