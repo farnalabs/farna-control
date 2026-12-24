@@ -499,7 +499,7 @@ async def test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance(
             run = await _load_run(session, run_id)
             assert run.work_item_refs is not None
             assert run.work_item_refs[0]["ref"] == _TICKET_REF
-            delivery = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            delivery = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
             assert delivery.status == DELIVERY_STATUS_COMPLETED
             assert delivery.ticket_ref == _TICKET_REF
             assert delivery.repository == _REPO
@@ -753,7 +753,7 @@ async def test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_pos
         assert not source_host.pull_requests
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            delivery = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            delivery = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
             assert delivery.status == "pending"
             assert delivery.lease_token is None
             decisions = (
@@ -787,7 +787,7 @@ async def test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_pos
             )
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            pending = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            pending = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
             recorded = list(pending.policy_decision_ids)
             assert len(recorded) == len(TICKET_TO_PR_WRITE_ACTIONS)
         resumed_source = _FakeSourceHost()
@@ -806,7 +806,7 @@ async def test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_pos
         assert not resumed_source.pull_requests
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            still_pending = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            still_pending = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
             assert still_pending.status == "pending"
             assert still_pending.lease_token is None
 
@@ -824,7 +824,7 @@ async def test_resume_refuses_fabricated_and_denied_policy_decisions_on_real_pos
         assert set(completed.policy_decision_ids).isdisjoint(recorded)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            final = (await session.execute(select(TicketToPrDelivery))).scalar_one()
+            final = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
             assert final.status == "completed"
             assert final.lease_token is None
     finally:
