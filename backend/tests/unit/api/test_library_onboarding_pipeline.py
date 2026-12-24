@@ -616,7 +616,7 @@ class TestOnboardingPipelineModelBackendSelection:
         assert resp.status_code == 201, resp.text
         assert get_agent_mock.await_count == 2
         assert foreign_agent.model_backend_id is None
-        assert install.resolved_manifest["onboarding_model_backend"]["bound_agent_ids"] == []
+        assert not install.resolved_manifest["onboarding_model_backend"]["bound_agent_ids"]
 
     def test_explicit_agent_backend_binding_is_not_overwritten(self, client: TestClient) -> None:
         primitive_id = uuid.uuid4()

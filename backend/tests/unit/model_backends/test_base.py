@@ -224,6 +224,60 @@ class TestOpenAICompatibleHealthCheck:
         assert result.ok is True
         assert calls[1] == "https://api.example.com/v1/models?cursor=page2"
 
+    async def test_paging_next_url_follows_to_find_configured_model(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                return httpx.Response(200, json={"data": [], "paging": {"next": "/v1/models?page=2"}})
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert calls == ["https://api.example.com/v1/models", "https://api.example.com/v1/models?page=2"]
+
+    async def test_next_page_token_is_sent_as_page_token(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(kwargs.get("params"))
+            if len(calls) == 1:
+                return httpx.Response(200, json={"data": [], "nextPageToken": "token-1"})
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert calls == [None, {"pageToken": "token-1"}]
+
+    async def test_unrecognised_next_page_payload_treats_listing_as_incomplete(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                return httpx.Response(200, json={"data": [], "next": "/v1/models?page=2"})
+            return httpx.Response(200, text="not json")
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert len(calls) == 2
+
     async def test_external_next_page_url_is_not_followed(self):
         calls = []
 
