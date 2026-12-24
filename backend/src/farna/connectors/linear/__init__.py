@@ -30,7 +30,7 @@ working client issues).
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -78,6 +78,9 @@ _RETRYABLE_STATUS = RETRYABLE_STATUSES | frozenset({500})
 _MAX_RETRIES = 3
 _BASE_DELAY = 0.5
 _MAX_DELAY = 10.0
+
+
+_MAX_COMMENT_PAGES = 100
 
 
 class _RetrySignalError(Exception):
@@ -278,32 +281,67 @@ class LinearConnector(TicketTrackerBase):
         return body if isinstance(body, str) else ""
 
     async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
-        """T2 - fetch the issue comments (read-only)."""
-        args = self._issue_args(issue_ref)
-        data = await self._graphql(
-            """
-            query ($id: ID!) {
-              issue(id: $id) {
-                comments { nodes { id body createdAt } }
-              }
-            }
-            """,
-            args,
-        )
-        issue = data.get("issue")
-        if not issue:
-            raise ValueError(f"Linear issue not found: {issue_ref}")
-        comments = issue.get("comments") or {}
-        nodes = comments.get("nodes") or []
-        return [
-            {
-                "id": node.get("id"),
-                "body": node.get("body"),
-                "created_at": node.get("createdAt"),
-            }
-            for node in nodes
-            if isinstance(node, dict)
-        ]
+        """T2 - fetch every page of an issue's comments (read-only)."""
+        base_args = self._issue_args(issue_ref)
+        collected: list[dict[str, Any]] = []
+        after: str | None = None
+        seen_cursors: set[str] = set()
+        page_count = 0
+        while True:
+            page_count += 1
+            if page_count > _MAX_COMMENT_PAGES:
+                raise ValueError("Linear comments pagination exceeded the page limit")
+            variables = dict(base_args)
+            variables["after"] = after
+            data = await self._graphql(
+                """
+                query ($id: ID!, $after: String) {
+                  issue(id: $id) {
+                    comments(first: 100, after: $after) {
+                      nodes { id body createdAt }
+                      pageInfo { hasNextPage endCursor }
+                    }
+                  }
+                }
+                """,
+                variables,
+            )
+            issue = data.get("issue")
+            if not issue:
+                raise ValueError(f"Linear issue not found: {issue_ref}")
+            raw_comments = issue.get("comments")
+            comments: Mapping[str, Any] = {} if raw_comments is None else raw_comments
+            if not isinstance(comments, Mapping):
+                raise ValueError("Linear comments response has a non-mapping comments block")
+            nodes = comments.get("nodes")
+            if not isinstance(nodes, list):
+                raise ValueError("Linear comments response has a non-list nodes payload")
+            collected.extend(
+                {
+                    "id": node.get("id"),
+                    "body": node.get("body"),
+                    "created_at": node.get("createdAt"),
+                }
+                for node in nodes
+                if isinstance(node, dict)
+            )
+            page_info = comments.get("pageInfo")
+            if page_info is None:
+                return collected
+            if not isinstance(page_info, Mapping):
+                raise ValueError("Linear comments response has a malformed pageInfo block")
+            has_next_page = page_info.get("hasNextPage")
+            if has_next_page is False:
+                return collected
+            if has_next_page is not True:
+                raise ValueError("Linear comments response has a missing or non-boolean pageInfo.hasNextPage")
+            cursor = page_info.get("endCursor")
+            if not isinstance(cursor, str) or not cursor:
+                raise ValueError("Linear comments response declares another page without a usable endCursor")
+            if cursor in seen_cursors:
+                raise ValueError("Linear comments pagination repeated an endCursor")
+            seen_cursors.add(cursor)
+            after = cursor
 
     async def update_status(self, issue_ref: str, status: str) -> dict[str, Any]:
         """T3 - scoped status update.

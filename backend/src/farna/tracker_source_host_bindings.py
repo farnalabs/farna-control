@@ -52,7 +52,6 @@ SOURCE_HOST_CONTRACT_VERSION = "1.0"
 _TRACKER_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base", "farna.connectors.ticket_tracker.base"})
 _SOURCE_HOST_BASE_MODULES: frozenset[str] = frozenset({"farna.connectors.base"})
 _SOURCE_HOST_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
-    CAPABILITY_BRANCH_CREATE: ("create_branch",),
     CAPABILITY_COMMIT_CREATE: ("write",),
     CAPABILITY_PULL_REQUEST_CREATE: ("write",),
     CAPABILITY_PULL_REQUEST_READ: ("query",),
@@ -149,12 +148,18 @@ def _tracker_capability_available(connector: Any, capability: str) -> bool:
     if capability == CAPABILITY_TICKET_WRITE:
         return _method_overridden(connector_type, "update_status", base_modules=_TRACKER_BASE_MODULES) or _supports_comment(connector)
     if capability == CAPABILITY_TICKET_LINK:
-        return _supports_comment(connector)
+        return _supports_comment(connector) and _method_overridden(connector_type, "get_comments", base_modules=_TRACKER_BASE_MODULES)
     return _method_overridden(connector_type, "list_tickets", base_modules=_TRACKER_BASE_MODULES)
 
 
 def _source_host_capability_available(connector: Any, capability: str) -> bool:
     connector_type = type(_probe_target(connector))
+    if capability == CAPABILITY_BRANCH_CREATE:
+        return _method_overridden(connector_type, "create_branch", base_modules=_SOURCE_HOST_BASE_MODULES) and _method_overridden(
+            connector_type,
+            "get_branch",
+            base_modules=_SOURCE_HOST_BASE_MODULES,
+        )
     if capability == CAPABILITY_REPO_READ:
         return _method_overridden(connector_type, "get_repository", base_modules=_SOURCE_HOST_BASE_MODULES) and _method_overridden(
             connector_type,

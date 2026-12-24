@@ -50,10 +50,14 @@ class TrackerConnectorUnboundError(TrackerAdapterError):
 _CAPABILITY_UNAVAILABLE_ERROR = "tracker.capability_unavailable"
 
 
+def _ticket_link_body(pull_request_url: str) -> str:
+    return f"Linked pull request: {pull_request_url}"
+
+
 class TrackerAdapter(PortAdapterBase):
     """Adapts a ticket-tracker connector to the tracker port contract."""
 
-    __all__ = ["manifest", "probe", "read_ticket", "write_ticket", "link_ticket", "list_work_items"]  # noqa: RUF012 - closed capability name list
+    __all__ = ["manifest", "probe", "read_ticket", "write_ticket", "link_ticket", "find_ticket_link", "list_work_items"]  # noqa: RUF012 - closed capability name list
 
     def __init__(
         self,
@@ -192,12 +196,44 @@ class TrackerAdapter(PortAdapterBase):
             commenter = getattr(connector, "comment", None)
             if not callable(commenter):
                 raise TrackerAdapterError("tracker connector does not implement comment", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
-            recorded = await commenter(issue_ref, f"Linked pull request: {pull_request_url}")
+            recorded = await commenter(issue_ref, _ticket_link_body(pull_request_url))
             payload = dict(recorded) if isinstance(recorded, Mapping) else {"result": recorded}
             payload["pull_request_url"] = pull_request_url
             return payload
 
         return cast(_DICT_STR_ANY, await self._invoke("link_ticket", _link, acl_operation="write"))
+
+    async def find_ticket_link(self, issue_ref: str, pull_request_url: str) -> dict[str, Any] | None:
+        """Find an existing linkage comment for *pull_request_url*, or ``None``."""
+        if not isinstance(issue_ref, str) or not issue_ref.strip():
+            raise TrackerInputError("tracker.find_ticket_link requires a non-empty issue reference")
+        if not isinstance(pull_request_url, str) or not pull_request_url.strip():
+            raise TrackerInputError("tracker.find_ticket_link requires a non-empty pull request URL")
+
+        async def _find(connector: Any) -> dict[str, Any] | None:
+            reader = getattr(connector, "get_comments", None)
+            if not callable(reader):
+                raise TrackerAdapterError("tracker connector does not implement get_comments", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
+            comments = await reader(issue_ref)
+            expected_body = _ticket_link_body(pull_request_url)
+            prefix = getattr(connector, "COMMENT_PREFIX", "")
+            accepted_bodies = {expected_body, f"{prefix}{expected_body}"}
+            for comment in list(comments or []):
+                if not isinstance(comment, Mapping):
+                    continue
+                body = comment.get("body")
+                if not isinstance(body, str) or body.strip() not in accepted_bodies:
+                    continue
+                comment_id = comment.get("id")
+                return {
+                    "comment_id": comment_id,
+                    "id": comment_id,
+                    "body": body,
+                    "pull_request_url": pull_request_url,
+                }
+            return None
+
+        return cast("dict[str, Any] | None", await self._invoke("find_ticket_link", _find, acl_operation="read"))
 
     async def list_work_items(self, limit: int = 20) -> list[Any]:
         """List work items when the bound tracker connector supports listing."""
