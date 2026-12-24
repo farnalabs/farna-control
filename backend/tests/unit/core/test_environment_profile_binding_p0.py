@@ -2680,7 +2680,7 @@ async def test_effective_environment_profiles_pin_and_binding_matrix(monkeypatch
     assert not any(issue.node_id == "manual" for issue in bind_result.issues)
     bound_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id == "bound"]
     assert len(bound_cap_issues) == 1
-    default_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id is None]
+    default_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id == "unbound"]
     assert len(default_cap_issues) == 1
     unbound_timeout = [issue for issue in bind_result.issues if issue.code == "SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP" and issue.node_id == "unbound"]
     assert len(unbound_timeout) == 1
@@ -3004,7 +3004,7 @@ async def test_effective_environment_profiles_frozen_team_and_agent_matrix(monke
     )
     cap_issues = [issue for issue in invalid_then_valid.issues if issue.code == "ENV_MISSING_CAPABILITIES"]
     assert len(cap_issues) == 1
-    assert cap_issues[0].node_id is None
+    assert cap_issues[0].node_id == "good-agent"
 
     duplicate_result = ValidationResult()
     await validator._check_environment_capabilities(
@@ -3021,7 +3021,7 @@ async def test_effective_environment_profiles_frozen_team_and_agent_matrix(monke
     )
     duplicate_caps = [issue for issue in duplicate_result.issues if issue.code == "ENV_MISSING_CAPABILITIES"]
     assert len(duplicate_caps) == 1
-    assert duplicate_caps[0].node_id is None
+    assert duplicate_caps[0].node_id == "good-agent"
 
 
 async def test_legacy_single_environment_profile_branches_and_scope(monkeypatch: pytest.MonkeyPatch) -> None:
