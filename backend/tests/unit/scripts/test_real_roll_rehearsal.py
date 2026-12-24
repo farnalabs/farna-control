@@ -140,6 +140,8 @@ def test_classifier_rejects_wrong_readiness_body() -> None:
         "no live saq workers on queue(s) ['system'] (sibling read failed for ['runs']), live_by_queue={}, probe_host=backend-1 (4 consecutive probes)",
         "saq worker check undeterminable: read failed for queue(s) ['system']",
         "no live saq workers on queue(s) ['system'], live_by_queue={}",
+        "no live saq workers on queue(s) ['system'], live_by_queue={}, probe_host=backend-1",
+        "no live saq workers on queue(s) ['system'], live_by_queue={}, probe_host=backend-1 (4/5 probes)",
         "database unreachable",
     ],
 )
