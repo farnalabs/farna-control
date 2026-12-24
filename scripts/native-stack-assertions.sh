@@ -426,7 +426,7 @@ ns_stop_stack() {
   fi
   local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list="" verification_rc=0 inspect_failed=0
   local status_rc=0
-  local idx=0 expected="" cmd="" status=0
+  local idx=0 expected="" cmd="" status=0 seen=" "
   local pids=()
   local pid_cmds=()
   status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null)" || status_rc=$?
@@ -476,6 +476,96 @@ print("\n".join(pids))
     fi
   fi
   if [[ "${#pids[@]}" -gt 0 ]]; then
+    local launcher_pid="" data_dir="" parent="" launcher_check=""
+    launcher_pid="$(printf '%s' "${status_json}" | python3 -c '
+import json
+import sys
+
+launcher = json.load(sys.stdin).get("launcher") or {}
+pid = launcher.get("pid") if isinstance(launcher, dict) else None
+print(pid if isinstance(pid, int) else "")
+' 2>/dev/null || true)"
+    data_dir="$(printf '%s' "${status_json}" | python3 -c '
+import json
+import sys
+
+data_dir = json.load(sys.stdin).get("data_dir")
+print(data_dir if isinstance(data_dir, str) else "")
+' 2>/dev/null || true)"
+    if [[ -n "${launcher_pid}" && -n "${data_dir}" ]]; then
+      launcher_check="$(python3 - "${launcher_pid}" "${data_dir}" <<'PY' 2>&1
+import json
+import sys
+from pathlib import Path
+
+pid = int(sys.argv[1])
+data = Path(sys.argv[2])
+lock = data.parent / (data.name + ".lock")
+try:
+    holder = json.loads(lock.read_text(encoding="utf-8"))
+except (OSError, ValueError) as exc:
+    print(f"launcher lock {lock} unreadable: {exc}")
+    sys.exit(1)
+if not isinstance(holder, dict) or holder.get("pid") != pid or not isinstance(holder.get("starttime"), int):
+    print(f"launcher lock {lock} does not identify launcher pid {pid}")
+    sys.exit(1)
+try:
+    raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    ticks = int(raw.rpartition(")")[2].split()[19])
+except (OSError, ValueError, IndexError) as exc:
+    print(f"cannot read launcher {pid} start time: {exc}")
+    sys.exit(1)
+if ticks != holder["starttime"]:
+    print(f"launcher pid {pid} start time does not match the lock holder")
+    sys.exit(1)
+PY
+)" || {
+        printf '[%s] ERROR: launcher identity could not be verified: %s\n' "${NS_LOG_TAG}" "${launcher_check}" >&2
+        verification_rc=1
+      }
+    else
+      printf '[%s] ERROR: status --json did not identify a verifiable launcher pid\n' "${NS_LOG_TAG}" >&2
+      verification_rc=1
+    fi
+    if [[ "${verification_rc}" -ne 0 ]]; then
+      pids=()
+      pid_cmds=()
+    else
+      local verified_pids=()
+      local verified_cmds=()
+      idx=0
+      for pid in ${pids[@]+"${pids[@]}"}; do
+        expected="${pid_cmds[$idx]:-}"
+        idx=$((idx + 1))
+        case "${seen}" in *" ${pid} "*) continue ;; esac
+        if [[ "${pid}" != "${launcher_pid}" ]]; then
+          if ! parent="$(ps -p "${pid}" -o ppid= 2>/dev/null)"; then
+            printf '[%s] ERROR: could not read the parent of recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+            continue
+          fi
+          parent="$(printf '%s' "${parent}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+          if [[ "${parent}" != "${launcher_pid}" ]]; then
+            printf '[%s] ERROR: recorded stack process %s is not a child of launcher %s\n' "${NS_LOG_TAG}" "${pid}" "${launcher_pid}" >&2
+            inspect_failed=1
+            continue
+          fi
+        fi
+        seen="${seen}${pid} "
+        verified_pids+=("${pid}")
+        verified_cmds+=("${expected}")
+      done
+      pids=()
+      pid_cmds=()
+      idx=0
+      for pid in ${verified_pids[@]+"${verified_pids[@]}"}; do
+        pids+=("${pid}")
+        pid_cmds+=("${verified_cmds[$idx]:-}")
+        idx=$((idx + 1))
+      done
+    fi
+  fi
+  if [[ "${#pids[@]}" -gt 0 ]]; then
     local desc=""
     if ! desc="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"; then
       printf '[%s] ERROR: could not enumerate descendant stack processes\n' "${NS_LOG_TAG}" >&2
@@ -484,6 +574,8 @@ print("\n".join(pids))
     fi
     for pid in ${desc}; do
       if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+        case "${seen}" in *" ${pid} "*) continue ;; esac
+        seen="${seen}${pid} "
         pids+=("${pid}")
         if ! cmd="$(ns_process_command "${pid}")"; then
           printf '[%s] ERROR: could not inspect descendant stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
@@ -529,6 +621,8 @@ print("\n".join(pids))
       fi
       for pid in ${desc2}; do
         if [[ "${pid}" =~ ^[0-9]+$ ]]; then
+          case "${seen}" in *" ${pid} "*) continue ;; esac
+          seen="${seen}${pid} "
           pids+=("${pid}")
           if ! cmd="$(ns_process_command "${pid}")"; then
             printf '[%s] ERROR: could not inspect descendant stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2

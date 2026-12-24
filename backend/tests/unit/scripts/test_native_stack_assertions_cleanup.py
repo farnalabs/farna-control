@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -444,6 +445,18 @@ def test_cleanup_refuses_a_path_other_than_the_claimed_workdir(tmp_path: Path) -
     assert (tmp_path / "other" / "keep").is_file()
 
 
+def _launcher_data_dir(tmp_path: Path, pid: int, *, ticks: int | None = None) -> Path:
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    raw = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
+    actual = int(raw.rpartition(")")[2].split()[19])
+    (tmp_path / "data.lock").write_text(
+        json.dumps({"pid": pid, "mode": "serve", "starttime": actual if ticks is None else ticks}),
+        encoding="utf-8",
+    )
+    return data
+
+
 def _fake_cli(tmp_path: Path, *, status_line: str, stop_exit: int) -> Path:
     cli = tmp_path / "fake-cli"
     cli.write_text(
@@ -487,9 +500,10 @@ def test_stop_stack_terminates_a_recorded_process_when_stop_fails(tmp_path: Path
         fake_sleep = fastbin / "sleep"
         fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_sleep.chmod(0o755)
+        data_dir = _launcher_data_dir(tmp_path, recorded.pid)
         _fake_cli(
             tmp_path,
-            status_line=f'printf \'{{"launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
+            status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
             stop_exit=1,
         )
         env = dict(os.environ)
@@ -522,14 +536,17 @@ def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path, 
     fake_sleep = bin_dir / "sleep"
     fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_sleep.chmod(0o755)
+    sleeper = spawn_sleep()
+    data_dir = _launcher_data_dir(tmp_path, sleeper.pid)
     _fake_cli(
         tmp_path,
-        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        status_line='printf \'{"data_dir": "%s", "launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_DATA_DIR}" "${FAKE_PS_PID}"',
         stop_exit=0,
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
+    env["FAKE_PS_PID"] = str(sleeper.pid)
+    env["FAKE_DATA_DIR"] = str(data_dir)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
@@ -569,9 +586,10 @@ def test_stop_stack_fails_when_ps_cannot_inspect_a_live_recorded_process(tmp_pat
         fake_sleep = bin_dir / "sleep"
         fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         fake_sleep.chmod(0o755)
+        data_dir = _launcher_data_dir(tmp_path, recorded.pid)
         _fake_cli(
             tmp_path,
-            status_line=f'printf \'{{"launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
+            status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {recorded.pid}}}, "components": {{}}}}\\n\'',
             stop_exit=0,
         )
         env = dict(os.environ)
@@ -602,14 +620,17 @@ def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path, spawn_sl
     fake_sleep = bin_dir / "sleep"
     fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_sleep.chmod(0o755)
+    sleeper = spawn_sleep()
+    data_dir = _launcher_data_dir(tmp_path, sleeper.pid)
     _fake_cli(
         tmp_path,
-        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        status_line='printf \'{"data_dir": "%s", "launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_DATA_DIR}" "${FAKE_PS_PID}"',
         stop_exit=0,
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
+    env["FAKE_PS_PID"] = str(sleeper.pid)
+    env["FAKE_DATA_DIR"] = str(data_dir)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
@@ -632,14 +653,17 @@ def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path, spaw
     fake_sleep = bin_dir / "sleep"
     fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     fake_sleep.chmod(0o755)
+    sleeper = spawn_sleep()
+    data_dir = _launcher_data_dir(tmp_path, sleeper.pid)
     _fake_cli(
         tmp_path,
-        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        status_line='printf \'{"data_dir": "%s", "launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_DATA_DIR}" "${FAKE_PS_PID}"',
         stop_exit=0,
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
+    env["FAKE_PS_PID"] = str(sleeper.pid)
+    env["FAKE_DATA_DIR"] = str(data_dir)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
@@ -648,3 +672,24 @@ def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path, spaw
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "rc=1", result.stdout
     assert "could not enumerate descendant stack processes" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
+def test_stop_stack_refuses_a_recycled_launcher_pid_without_signalling(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
+    sleeper = spawn_sleep()
+    data_dir = _launcher_data_dir(tmp_path, sleeper.pid)
+    raw = Path(f"/proc/{sleeper.pid}/stat").read_text(encoding="ascii")
+    actual = int(raw.rpartition(")")[2].split()[19])
+    _launcher_data_dir(tmp_path, sleeper.pid, ticks=actual + 1)
+    _fake_cli(
+        tmp_path,
+        status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {sleeper.pid}}}, "components": {{}}}}\\n\'',
+        stop_exit=0,
+    )
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "launcher identity could not be verified" in (tmp_path / "err").read_text(encoding="utf-8")
+    assert sleeper.poll() is None, "a process with a recycled launcher pid was signalled"
