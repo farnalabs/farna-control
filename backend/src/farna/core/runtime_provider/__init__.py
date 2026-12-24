@@ -32,8 +32,15 @@ from farna.util import WorkspaceNetworkValidationError, validate_workspace_netwo
 
 _log = logging.getLogger(__name__)
 
+#: Prefix shared by every runtime provider's workspace identity (Docker
+#: container names and local host workspace directories), so both tiers
+#: agree on workspace naming without concrete providers importing each
+#: other.
+WORKSPACE_DIR_PREFIX = "modulo-workspace-"
+
 # Re-export for callers that import from this module.
 __all__ = [
+    "WORKSPACE_DIR_PREFIX",
     "ArtifactTooLargeError",
     "BackendUnreachableError",
     "ExecProcess",
@@ -830,7 +837,7 @@ class RuntimeProvider(ABC):
 
         - **Identity-scoped, fail-closed**: a workspace whose identity
           marker does not EXACTLY match *identity* is never returned — two
-          Modulo deployments sharing one substrate (one E2B account, one
+          Farna Control deployments sharing one substrate (one E2B account, one
           Docker engine, one namespace) must never see, and therefore never
           destroy, each other's workspaces. A caller-supplied empty or
           whitespace identity returns no entries at all rather than
