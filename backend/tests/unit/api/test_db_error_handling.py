@@ -1012,3 +1012,23 @@ class TestInstallationBindingRefusals:
             await _run(fail())
         assert exc_info.value.status_code == status.HTTP_409_CONFLICT
         assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."
+
+    async def test_catalogue_bundle_refusal_keeps_its_named_detail(self) -> None:
+        from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError
+
+        error = CatalogueBundleStackMismatchError(
+            bundle_identifier="runtime-repository",
+            required_stack_tuple="python-uv-pytest",
+            run_stack_tuple="typescript-pnpm-vitest",
+        )
+
+        @handle_db_errors("test.catalogue_bundle_refused")
+        async def fail() -> None:
+            raise error
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+        assert exc_info.value.detail == str(error)
+        assert "runtime-repository" in exc_info.value.detail
+        assert "typescript-pnpm-vitest" in exc_info.value.detail

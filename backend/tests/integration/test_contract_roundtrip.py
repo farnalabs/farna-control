@@ -2816,6 +2816,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "agent_commands": None,
                 "required_environment_capabilities": [],
                 "connector_type_refs": [],
+                "supported_stack_tuple": "python-uv-pytest",
+                "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
             }
         ],
         "total": 1,
