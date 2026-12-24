@@ -25,8 +25,8 @@ from farna.api.routes.runs import _resolve_masked_input_payload
 from farna.capture.contract import CAPTURE_SCHEMA_VERSION, CaptureForbiddenFieldError
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.core.audit_logger import append_audit_event
+from farna.core.check_engine.evidence_layer import append_evidence
 from farna.core.crypto import generate_keypair
-from farna.core.eval_engine.evidence_layer import append_evidence
 from farna.core.evidence_pack import AUDIT_EVENTS_FILE, build_evidence_pack, decode_ndjson, verify_evidence_pack
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
