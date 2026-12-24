@@ -42,10 +42,92 @@ from farna.scim.schema import (
     SCHEMAS,
     SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
+    TYPE_REFERENCE,
     USER_SCHEMA,
     ScimAttribute,
     ScimSchema,
 )
+
+
+def _is_populated(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, (list, dict)):
+        return bool(value)
+    return True
+
+
+def _put_canonical(target: dict[Any, Any], key: Any, value: Any) -> None:
+    if key not in target:
+        target[key] = value
+        return
+    if not _is_populated(target[key]) and _is_populated(value):
+        target[key] = value
+
+
+def _canonicalise_complex_value(attribute: ScimAttribute, value: Any) -> Any:
+    if not attribute.sub_attributes:
+        return value
+    if isinstance(value, list):
+        return [canonicalize_object_keys(item, attribute.sub_attributes) if isinstance(item, Mapping) else item for item in value]
+    if isinstance(value, Mapping):
+        return canonicalize_object_keys(value, attribute.sub_attributes)
+    return value
+
+
+def canonicalize_object_keys(payload: Mapping[Any, Any], attributes: Sequence[ScimAttribute]) -> dict[Any, Any]:
+    by_lower = {attribute.name.lower(): attribute for attribute in attributes}
+    result: dict[Any, Any] = {}
+    for raw_key, raw_value in payload.items():
+        if not isinstance(raw_key, str):
+            _put_canonical(result, raw_key, raw_value)
+            continue
+        attribute = by_lower.get(raw_key.lower())
+        if attribute is None:
+            _put_canonical(result, raw_key, raw_value)
+            continue
+        _put_canonical(result, attribute.name, _canonicalise_complex_value(attribute, raw_value))
+    return result
+
+
+def canonicalize_named_keys(payload: Mapping[Any, Any], names: Mapping[str, str]) -> dict[Any, Any]:
+    result: dict[Any, Any] = {}
+    for raw_key, raw_value in payload.items():
+        if not isinstance(raw_key, str):
+            _put_canonical(result, raw_key, raw_value)
+            continue
+        _put_canonical(result, names.get(raw_key.lower(), raw_key), raw_value)
+    return result
+
+
+def canonicalize_resource_payload(
+    payload: Mapping[Any, Any],
+    schema: ScimSchema,
+    *,
+    extensions: Sequence[ScimSchema] = (),
+) -> dict[Any, Any]:
+    by_lower = {attribute.name.lower(): attribute for attribute in schema.attributes}
+    extensions_by_urn = {extension.urn.lower(): extension for extension in extensions}
+    result: dict[Any, Any] = {}
+    for raw_key, raw_value in payload.items():
+        if not isinstance(raw_key, str):
+            _put_canonical(result, raw_key, raw_value)
+            continue
+        lowered = raw_key.lower()
+        if lowered == "schemas":
+            _put_canonical(result, "schemas", raw_value)
+            continue
+        extension = extensions_by_urn.get(lowered)
+        if extension is not None:
+            value = canonicalize_object_keys(raw_value, extension.attributes) if isinstance(raw_value, Mapping) else raw_value
+            _put_canonical(result, extension.urn, value)
+            continue
+        attribute = by_lower.get(lowered)
+        if attribute is not None:
+            _put_canonical(result, attribute.name, _canonicalise_complex_value(attribute, raw_value))
+            continue
+        _put_canonical(result, raw_key, raw_value)
+    return result
 
 
 def _validation_error(detail: str, scim_type: str) -> HTTPException:
@@ -191,6 +273,8 @@ def _validate_attribute_values(
             _validate_attribute_values(attribute.sub_attributes, supplied, prefix=f"{path}.")
         elif not isinstance(supplied, str):
             raise _validation_error(f"Attribute '{path}' must be a string", SCIM_TYPE_INVALID_VALUE)
+        elif attribute.type == TYPE_REFERENCE and manager_value_from_ref(supplied) is None:
+            raise _validation_error(f"Attribute '{path}' must be a resource URI", SCIM_TYPE_INVALID_VALUE)
 
 
 def _find_key_case_insensitive(payload: Mapping[str, Any], name: str) -> Any:
@@ -325,3 +409,15 @@ def find_attribute_value(payload: Mapping[str, Any], name: str) -> Any:
 
 def _is_blank(value: Any) -> bool:
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def manager_value_from_ref(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or stripped.endswith("/"):
+        return None
+    segment = stripped.rsplit("/", 1)[-1].strip()
+    if not segment or len(segment) > SCIM_STRING_MAX_LENGTH:
+        return None
+    return segment

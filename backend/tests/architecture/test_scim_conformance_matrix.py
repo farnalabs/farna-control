@@ -86,14 +86,7 @@ REQUIRED_NON_GOAL_IDS = frozenset(
         "per-tenant-tokens",
     }
 )
-REQUIRED_KNOWN_GAP_IDS = frozenset(
-    {
-        "emails-filter-secondary",
-        "manager-ref-not-echoed",
-        "mixed-case-keys-not-remapped",
-        "single-port-spa-fallback",
-    }
-)
+REQUIRED_KNOWN_GAP_IDS: frozenset[str] = frozenset()
 
 SCIM_TEST_ROOTS = (
     Path("backend/tests/unit/scim"),
@@ -227,7 +220,6 @@ def test_declared_known_gaps_are_partial_rows() -> None:
     rows_by_id = _rows_by_id(rows)
     known_gaps = data.get("known_gaps")
     assert isinstance(known_gaps, list), "conformance-matrix.yaml must declare a known_gaps list"
-    assert known_gaps, "conformance-matrix.yaml must declare at least one known gap"
 
     seen: set[str] = set()
     for gap in known_gaps:

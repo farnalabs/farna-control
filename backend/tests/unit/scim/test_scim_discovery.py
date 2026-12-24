@@ -142,7 +142,7 @@ class TestSchemasList:
         enterprise_attributes = {attribute["name"]: attribute for attribute in enterprise["attributes"]}
         assert set(enterprise_attributes) == {"department", "division", "organization", "employeeNumber", "manager"}
         manager_sub_attributes = {sub["name"]: sub for sub in enterprise_attributes["manager"]["subAttributes"]}
-        assert set(manager_sub_attributes) == {"value", "displayName"}
+        assert set(manager_sub_attributes) == {"value", "$ref", "displayName"}
         assert manager_sub_attributes["displayName"]["mutability"] == "readOnly"
 
     def test_get_schema_by_urn(
