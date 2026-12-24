@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "batch_head_sha": "de76e2be31e3daad834418f26c0d18fda4cbbc59",
+  "batch_head_sha": "1eaaebcc9c794704d821ad61e3c435f7b5e8c239",
   "batch_id": "1798091185-31ae2f20",
   "branch": "batch/1798091185-31ae2f20",
   "checkpointed_at": "2026-12-24T05:46:39Z",
@@ -219,13 +219,7 @@
       ],
       "number": 4682,
       "title": "feat(FAR-543): re-enable Browser Monitoring"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-2812-not-proven-field",
       "head_sha": "1816377d2ef9f17bec639c99ba767f93dfb32852",
@@ -239,7 +233,13 @@
       ],
       "number": 4683,
       "title": "feat(FAR-2812): add NOT PROVEN to run summaries and evidence"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3388-ticket-pr-evidence",
       "head_sha": "79b0a968ac661f2385f2396baea0efc0d5458e18",
@@ -274,6 +274,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T06:29:19Z",
+  "updated_at": "2026-12-24T06:33:53Z",
   "version": 1
 }
