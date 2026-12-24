@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
-  "batch_head_sha": "f17363870d2986275dc78c6eb15c3a30b6d3246c",
+  "batch_head_sha": "131c2b049c0a1c42c92e841782e636836882fab9",
   "batch_id": "1798095808-75a7938c",
   "branch": "batch/1798095808-75a7938c",
   "checkpointed_at": "2026-12-24T07:03:47Z",
@@ -184,13 +184,7 @@
       ],
       "number": 4683,
       "title": "feat(FAR-2812): add NOT PROVEN to run summaries and evidence"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3388-ticket-pr-evidence",
       "head_sha": "2627910d10f95964d6228660436b5bd6bbd76292",
@@ -212,7 +206,13 @@
       ],
       "number": 4687,
       "title": "chore(deps): update javascript dependencies"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/staging-e2e-login-lockout-migration",
       "head_sha": "64d5631f47d0ce56a329801367a2dfa793fd2b0f",
@@ -275,6 +275,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T07:13:12Z",
+  "updated_at": "2026-12-24T07:14:25Z",
   "version": 1
 }
