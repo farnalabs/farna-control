@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "35bcf24babb436ffcc29853d1af3d487dada6b93",
-  "batch_head_sha": "35bcf24babb436ffcc29853d1af3d487dada6b93",
+  "batch_head_sha": "a5847823067849661d3ce80f20d958e10db5891f",
   "batch_id": "1798119028-bdf77efc",
   "branch": "batch/1798119028-bdf77efc",
-  "checkpointed_at": "2026-12-24T13:30:39Z",
+  "checkpointed_at": "2026-12-24T13:30:44Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T13:30:44Z",
+      "head_sha": "a5847823067849661d3ce80f20d958e10db5891f",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 4706
+    }
+  ],
   "created_at": "2026-12-24T13:30:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -119,12 +127,7 @@
       "title": "fix(e2e): accept environment_profile_id in canonical graph schema"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "redis-readiness-followup",
       "head_sha": "1fda6b4bf83c7d29d878494ae3f71fae20279f30",
@@ -137,8 +140,13 @@
       "title": "fix(FAR-3491): clear the store-outage timer and reset the probe streak on the grace branches"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T13:30:39Z",
+  "updated_at": "2026-12-24T13:30:44Z",
   "version": 1
 }
