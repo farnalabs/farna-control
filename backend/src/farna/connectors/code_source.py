@@ -442,7 +442,7 @@ class CodeSourceAdapter:
     async def _query(self, method: str, resource: str, filters: dict[str, Any], limit: int, cursor: str | None = None) -> ConnectorResult:
         self._require(method)
         if not 1 <= limit <= MAX_LIST_LIMIT:
-            raise ValueError(f"code-source list limit must be between 1 and {MAX_LIST_LIMIT}")
+            raise CodeSourceValidationError(f"code-source list limit must be between 1 and {MAX_LIST_LIMIT}")
         try:
             return await self._connector.query(
                 ConnectorQuery(resource=resource, filters=filters, limit=limit, cursor=cursor),

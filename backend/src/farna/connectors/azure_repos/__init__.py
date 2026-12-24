@@ -178,7 +178,9 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(records=_safe_records(body, "value"))
+                    exact_name = f"refs/heads/{ref}"
+                    refs = [item for item in _safe_records(body, "value") if item.get("name") == exact_name]
+                    return ConnectorResult(records=refs)
                 case "branches":
                     project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
                     repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
@@ -284,7 +286,8 @@ class AzureReposConnector(ConnectorBase):
                         params={"filter": f"heads/{source_ref}", "api-version": "7.0"},
                     )
                     refs_r.raise_for_status()
-                    refs = _safe_records(refs_r.json(), "value")
+                    exact_name = f"refs/heads/{source_ref}"
+                    refs = [item for item in _safe_records(refs_r.json(), "value") if item.get("name") == exact_name]
                     if not refs:
                         raise ValueError("Azure Repos source ref not found")
                     source_sha = refs[0].get("objectId", "")

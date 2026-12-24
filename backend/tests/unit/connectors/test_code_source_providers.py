@@ -537,7 +537,7 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     assert pr["source_branch"] == "feature"
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"value": [{"objectId": "base-object"}]}),
+        return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/main", "objectId": "base-object"}]}),
     )
     ref_route = respx.post(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"api-version": "7.0"}).mock(
         return_value=httpx.Response(201, json={"value": [{"name": "refs/heads/feature"}]}),
@@ -547,7 +547,7 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     assert json.loads(ref_route.calls[0].request.content)[0]["newObjectId"] == "base-object"
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/feature", "api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"value": [{"objectId": "old-object"}]}),
+        return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/feature", "objectId": "old-object"}]}),
     )
     respx.post(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pushes", params={"api-version": "7.0"}).mock(
         return_value=httpx.Response(201, json={"pushId": 1}),
@@ -560,6 +560,38 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     )
     created = await adapter.create_pull_request("Feature", "feature")
     assert created["pullRequestId"] == 4
+
+
+@respx.mock
+async def test_azure_repos_ref_lookup_requires_exact_match() -> None:
+    connector = AzureReposConnector(token="az_test", organization="myorg")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"name": "refs/heads/maintenance", "objectId": "wrong-sha"},
+                    {"name": "refs/heads/main", "objectId": "right-sha"},
+                ],
+            },
+        ),
+    )
+    resolved = await adapter.resolve_ref("main")
+    assert resolved["commit_sha"] == "right-sha"
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/absent", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/absent-other", "objectId": "other-sha"}]}),
+    )
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.resolve_ref("absent")
+
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/maintenance", "objectId": "wrong-sha"}]}),
+    )
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.create_branch("feature", from_ref="main")
 
 
 @respx.mock
@@ -603,7 +635,7 @@ async def test_azure_repos_branch_edge_cases() -> None:
         await adapter.create_branch("feature", from_ref="missing")
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"value": [{"objectId": "base-object"}]}),
+        return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/main", "objectId": "base-object"}]}),
     )
     respx.post(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"api-version": "7.0"}).mock(
         return_value=httpx.Response(201, json=[{"name": "refs/heads/feature"}]),
