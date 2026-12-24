@@ -1,4 +1,4 @@
-{{- if .Values.namespace.create }}
+{{- if and .Values.namespace.create (not .Values.saqRunnerOnly) }}
 apiVersion: v1
 kind: Namespace
 metadata:

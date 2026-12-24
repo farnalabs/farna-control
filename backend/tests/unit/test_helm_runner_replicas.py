@@ -138,3 +138,87 @@ def test_default_render_has_no_insecure_docker_endpoint_env() -> None:
         for container in containers:
             names = {entry["name"] for entry in container.get("env", [])}
             assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in names
+
+
+def _render_raw(*extra: str) -> subprocess.CompletedProcess[str]:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm is not installed, so the chart cannot be rendered here")
+    command = [helm, "template", "runner-only-test", str(_CHART)]
+    command.extend(f"--set-string={entry}" for entry in _REQUIRED[:2])
+    command.extend(extra)
+    return subprocess.run(command, check=False, capture_output=True, text=True, timeout=120)  # noqa: S603 - fixed helm command list, no shell
+
+
+def _render_raw_docs(*extra: str) -> list[dict[str, Any]]:
+    result = _render_raw(*extra)
+    assert result.returncode == 0, result.stderr
+    return [doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)]
+
+
+def test_chart_default_is_not_runner_only() -> None:
+    assert _values()["saqRunnerOnly"] is False
+
+
+def test_runner_only_render_keeps_only_runner_resources_without_admin() -> None:
+    docs = _render_raw_docs(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "saqRunner.env.FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy-b:2375",
+        "--set",
+        "saqRunner.env.FARNA_CONTROL_RUNNER_MACHINE_ID=shared-deployment",
+    )
+    kinds = [doc["kind"] for doc in docs]
+    assert sorted(kinds) == ["ConfigMap", "Deployment", "Secret", "ServiceAccount"]
+    deployments = [doc for doc in docs if doc["kind"] == "Deployment"]
+    assert len(deployments) == 1
+    deployment = deployments[0]
+    assert deployment["metadata"]["labels"]["app.kubernetes.io/component"] == "saq-runner"
+    assert deployment["spec"]["replicas"] == 1
+    env = _runner_env(deployment)
+    assert env["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy-b:2375"
+    assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == "shared-deployment"
+    assert env["FARNA_CONTROL_SKIP_BOOT_MIGRATION"] == "1"
+
+
+def test_runner_only_render_skips_migration_job_even_when_migration_values_remain_true() -> None:
+    docs = _render_raw_docs("--set", "saqRunnerOnly=true", "--set", "migration.enabled=true")
+    kinds = [doc["kind"] for doc in docs]
+    assert "Job" not in kinds
+    assert "Service" not in kinds
+    assert "PersistentVolumeClaim" not in kinds
+
+
+def test_runner_only_render_rejects_embedded_redis() -> None:
+    result = _render_raw(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "redis.embedded=true",
+        "--set",
+        "redis.password=test-redis-password",
+    )
+    assert result.returncode != 0
+    assert "redis.embedded=false" in (result.stdout + result.stderr)
+
+
+def test_runner_only_render_limits_pdb_to_the_runner_workload() -> None:
+    docs = _render_raw_docs(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "saqRunner.replicaCount=2",
+        "--set",
+        "pdb.enabled=true",
+    )
+    pdbs = [doc for doc in docs if doc["kind"] == "PodDisruptionBudget"]
+    assert len(pdbs) == 1
+    assert pdbs[0]["metadata"]["labels"]["app.kubernetes.io/component"] == "saq-runner"
+
+
+def test_default_render_still_includes_every_deployment_and_migration_job() -> None:
+    docs = _render()
+    components = sorted(doc["metadata"]["labels"]["app.kubernetes.io/component"] for doc in docs if doc.get("kind") == "Deployment")
+    assert components == ["backend", "frontend", "saq-runner", "saq-system"]
+    assert any(doc.get("kind") == "Job" for doc in docs)

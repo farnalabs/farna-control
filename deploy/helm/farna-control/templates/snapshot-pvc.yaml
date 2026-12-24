@@ -1,4 +1,4 @@
-{{- if and .Values.migration.enabled .Values.migration.snapshot.enabled (not .Values.migration.snapshot.existingClaim) }}
+{{- if and .Values.migration.enabled .Values.migration.snapshot.enabled (not .Values.migration.snapshot.existingClaim) (not .Values.saqRunnerOnly) }}
 {{- $snapshotClaim := include "farna-control.snapshotClaimName" . }}
 {{- $existingSnapshotClaim := lookup "v1" "PersistentVolumeClaim" (include "farna-control.namespace" .) $snapshotClaim }}
 {{- /*

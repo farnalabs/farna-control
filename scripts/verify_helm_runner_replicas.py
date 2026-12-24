@@ -101,22 +101,24 @@ def render_dind_manifest(
     app_namespace: str,
     image: str = DIND_LOCAL_REF,
     proxy_image: str = SOCKET_PROXY_LOCAL_REF,
+    engine_name: str = "docker-engine",
+    service_name: str = "docker-socket-proxy",
 ) -> str:
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: docker-engine
+  name: {engine_name}
   namespace: {namespace}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: docker-engine
+      app: {engine_name}
   template:
     metadata:
       labels:
-        app: docker-engine
+        app: {engine_name}
     spec:
       automountServiceAccountToken: false
       containers:
@@ -194,11 +196,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: docker-socket-proxy
+  name: {service_name}
   namespace: {namespace}
 spec:
   selector:
-    app: docker-engine
+    app: {engine_name}
   ports:
     - name: docker-proxy
       port: 2375
@@ -207,11 +209,11 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: docker-socket-proxy
+  name: {service_name}
   namespace: {app_namespace}
 spec:
   type: ExternalName
-  externalName: docker-socket-proxy.{namespace}.svc.cluster.local
+  externalName: {service_name}.{namespace}.svc.cluster.local
 """
 
 
@@ -597,10 +599,10 @@ spec:
 """
 
 
-def _common_env_block(docker_host: str) -> list[str]:
+def _common_env_block(docker_host: str, machine_id: str = MACHINE_ID) -> list[str]:
     return [
         f"    FARNA_CONTROL_DOCKER_HOST: {json.dumps(docker_host)}",
-        f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(MACHINE_ID)}",
+        f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(machine_id)}",
         '    RUNNER_CAPACITY_GATE_ENABLED: "true"',
         '    RUNNER_RECONCILER_DESTROY_ENABLED: "true"',
         '    SAQ_RUN_RETRIES: "20"',
@@ -625,8 +627,15 @@ def render_chart_values(
     postgres_port: int = 5432,
     redis_port: int = 6379,
     docker_tls: bool = False,
+    saq_runner_replica_count: int = 2,
+    machine_id: str = MACHINE_ID,
+    docker_host_override: str | None = None,
+    saq_runner_only: bool = False,
+    extra_backend_env: dict[str, str] | None = None,
+    saq_worker_concurrency: str = "3",
+    saq_runner_node_selector: dict[str, str] | None = None,
 ) -> str:
-    docker_host = DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT
+    docker_host = docker_host_override or (DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT)
     lines = [
         "namespace:",
         "  create: false",
@@ -638,34 +647,44 @@ def render_chart_values(
         "  enforce: privileged",
         "  audit: privileged",
         "  warn: privileged",
-        "postgres:",
-        f"  host: {json.dumps(f'postgres.{namespace}.svc.cluster.local')}",
-        f"  port: {postgres_port}",
-        f"  database: {json.dumps(DB_NAME)}",
-        "  username: farna_control_app",
-        f"  adminUsername: {json.dumps(DB_USER)}",
-        "  systemUsername: farna_control_system",
-        f"  password: {json.dumps(db_password)}",
-        "redis:",
-        f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
-        f"  port: {redis_port}",
-        "  db: 0",
-        "backend:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        "  admin:",
-        f"    users: {json.dumps(admin_users)}",
-        _VALUES_ENV,
-        f"    SECRET_KEY: {json.dumps(secret_key)}",
-        f"    FERNET_KEY: {json.dumps(fernet_key)}",
-        '    SAQ_AUTH_USERNAME: "proof"',
-        f"    SAQ_AUTH_PASSWORD: {json.dumps(saq_password)}",
-        *_common_env_block(docker_host),
+    ]
+    if saq_runner_only:
+        lines.append("saqRunnerOnly: true")
+    lines.extend(
+        [
+            "postgres:",
+            f"  host: {json.dumps(f'postgres.{namespace}.svc.cluster.local')}",
+            f"  port: {postgres_port}",
+            f"  database: {json.dumps(DB_NAME)}",
+            "  username: farna_control_app",
+            f"  adminUsername: {json.dumps(DB_USER)}",
+            "  systemUsername: farna_control_system",
+            f"  password: {json.dumps(db_password)}",
+            "redis:",
+            f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
+            f"  port: {redis_port}",
+            "  db: 0",
+            "backend:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(backend_repository)}",
+            f"    tag: {json.dumps(backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            "  admin:",
+            f"    users: {json.dumps(admin_users)}",
+            _VALUES_ENV,
+            f"    SECRET_KEY: {json.dumps(secret_key)}",
+            f"    FERNET_KEY: {json.dumps(fernet_key)}",
+            '    SAQ_AUTH_USERNAME: "proof"',
+            f"    SAQ_AUTH_PASSWORD: {json.dumps(saq_password)}",
+            *_common_env_block(docker_host, machine_id),
+        ]
+    )
+    for key, value in sorted((extra_backend_env or {}).items()):
+        lines.append(f"    {key}: {json.dumps(value)}")
+    runner_lines = [
         "saqRunner:",
-        "  replicaCount: 2",
+        f"  replicaCount: {saq_runner_replica_count}",
         "  affinity:",
         "    podAntiAffinity:",
         "      requiredDuringSchedulingIgnoredDuringExecution:",
@@ -676,34 +695,42 @@ def render_chart_values(
         "                values:",
         "                  - saq-runner",
         "          topologyKey: kubernetes.io/hostname",
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        _VALUES_ENV,
-        *_common_env_block(docker_host),
-        '    SAQ_WORKER_CONCURRENCY: "3"',
-        "saqSystem:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        _VALUES_ENV,
-        *_common_env_block(docker_host),
-        "frontend:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(frontend_repository)}",
-        f"    tag: {json.dumps(frontend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        "migration:",
-        "  enabled: true",
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
     ]
+    if saq_runner_node_selector:
+        runner_lines.append("  nodeSelector:")
+        runner_lines.extend(f"    {key}: {json.dumps(value)}" for key, value in sorted(saq_runner_node_selector.items()))
+    lines.extend(
+        [
+            *runner_lines,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(backend_repository)}",
+            f"    tag: {json.dumps(backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            _VALUES_ENV,
+            *_common_env_block(docker_host, machine_id),
+            f"    SAQ_WORKER_CONCURRENCY: {json.dumps(saq_worker_concurrency)}",
+            "saqSystem:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(backend_repository)}",
+            f"    tag: {json.dumps(backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            _VALUES_ENV,
+            *_common_env_block(docker_host, machine_id),
+            "frontend:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(frontend_repository)}",
+            f"    tag: {json.dumps(frontend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            "migration:",
+            "  enabled: false" if saq_runner_only else "  enabled: true",
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(backend_repository)}",
+            f"    tag: {json.dumps(backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+        ]
+    )
     if docker_tls:
         lines.extend(
             [
@@ -962,12 +989,12 @@ class RunnerReplicaHarness:
                     archive.unlink()
         return backend_repo, frontend_repo
 
-    def load_workspace_image_into_dind(self, dind_pod: str, bash_archive: Path) -> None:
+    def load_workspace_image_into_dind(self, dind_pod: str, bash_archive: Path, *, namespace: str = DIND_NAMESPACE) -> None:
         archive_bytes = bash_archive.read_bytes()
         self.kube(
             "dind-load-workspace-image",
             "-n",
-            DIND_NAMESPACE,
+            namespace,
             "exec",
             "-i",
             dind_pod,
@@ -1140,11 +1167,12 @@ class RunnerReplicaHarness:
         *,
         timeout: int,
         expected: tuple[int, ...] = (0,),
+        namespace: str = APP_NAMESPACE,
     ) -> subprocess.CompletedProcess[bytes]:
         return self.kube(
             name,
             "-n",
-            APP_NAMESPACE,
+            namespace,
             "exec",
             "-i",
             pod,
@@ -1586,10 +1614,10 @@ def _run(args: argparse.Namespace) -> int:
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy or a TLS-only remote Docker endpoint.")
+    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy, a TLS-only remote Docker endpoint, or two distinct Docker engines.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
-    parser.add_argument("--mode", choices=("socket-proxy", "tls"), default="socket-proxy", help="Docker endpoint mode: filtered socket proxy (includes crash orphan proof) or TLS-only remote engine")
+    parser.add_argument("--mode", choices=("socket-proxy", "tls", "distinct-engines"), default="socket-proxy", help="Docker endpoint topology: filtered socket proxy (includes crash orphan proof), TLS-only remote engine, or two distinct filtered socket-proxy engines across two runner releases")
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")
     parser.add_argument("--keep", action="store_true", help="leave the kind cluster in place for debugging")
     return parser.parse_args(argv)
@@ -1599,6 +1627,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         require_tools(tls=args.mode == "tls")
+        if args.mode == "distinct-engines":
+            from verify_helm_runner_replicas_distinct_engines import run_distinct_engines
+
+            return run_distinct_engines(args)
         return _run(args)
     except (HarnessError, OSError) as exc:
         print(f"helm runner replica proof could not start: {exc}", file=sys.stderr)
