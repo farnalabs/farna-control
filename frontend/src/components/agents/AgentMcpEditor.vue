@@ -260,7 +260,8 @@ function currentServerFor(entry: ResolvedMcpServerEntry): McpServerLite | null {
 
 function serverToolsHash(entry: ResolvedMcpServerEntry): string | null {
   const server = currentServerFor(entry)
-  return server?.tools_hash ?? entry.toolsHash ?? null
+  if (server) return server.tools_hash ?? null
+  return entry.toolsHash ?? null
 }
 
 function serverToolsChanged(entry: ResolvedMcpServerEntry): boolean {

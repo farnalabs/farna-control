@@ -1129,3 +1129,19 @@ def test_agent_response_coerces_version_metadata_types() -> None:
         agent.current_version_status = value
         response = AgentResponse.model_validate(agent)
         assert response.current_version_status == expected
+    valid_uuid = uuid.uuid4()
+    uuid_cases: list[tuple[object, object]] = [
+        (valid_uuid, valid_uuid),
+        (str(valid_uuid), valid_uuid),
+        ("not-a-uuid", None),
+        (5, None),
+        (None, None),
+    ]
+    for value, expected in uuid_cases:
+        agent.current_version_parent_agent_id = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_parent_agent_id == expected
+    for value, expected in str_cases:
+        agent.current_version_parent_agent_name = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_parent_agent_name == expected

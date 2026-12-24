@@ -247,6 +247,7 @@ describe('AgentMcpEditor', () => {
         inherited: [
           { mcpServerId: 'mcp-null', toolsHash: 'e'.repeat(64), origin: 'parent' },
           { mcpServerId: 'mcp-missing', toolsHash: 'f'.repeat(64), origin: 'parent' },
+          { mcpServerId: 'mcp-unknown', origin: 'parent' },
         ],
         servers,
       },
@@ -254,12 +255,17 @@ describe('AgentMcpEditor', () => {
     expect(wrapper.text()).toContain('Allowed tools: read')
     await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[0].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
-      { mcp_server_id: 'mcp-null', mode: 'repin', tools_hash: 'e'.repeat(64), allowed_tools: null },
+      { mcp_server_id: 'mcp-null', mode: 'repin', tools_hash: null, allowed_tools: null },
     ])
     await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[1].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
       { mcp_server_id: 'mcp-null', mode: 'include', tools_hash: null, allowed_tools: ['read'] },
       { mcp_server_id: 'mcp-missing', mode: 'repin', tools_hash: 'f'.repeat(64), allowed_tools: null },
+    ])
+    await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[2].trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { mcp_server_id: 'mcp-null', mode: 'include', tools_hash: null, allowed_tools: ['read'] },
+      { mcp_server_id: 'mcp-unknown', mode: 'repin', tools_hash: null, allowed_tools: null },
     ])
     const vm = wrapper.vm as unknown as {
       serverId: string

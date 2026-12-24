@@ -786,7 +786,7 @@ def test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs(ap
     assert rebased_body["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
 
     published_child = _create_harness_agent(client, engine, slug="parent-child-published")
-    _publish_version(client, published_child["id"], parent_version_id=second["id"])
+    published_child_version = _publish_version(client, published_child["id"], parent_version_id=second["id"])
     detail = client.get(f"/api/v1/agents/{published_child['id']}").json()
     assert detail["current_version_parent_no"] == 2
     assert detail["current_version_parent_agent_id"] == source["id"]
@@ -795,3 +795,19 @@ def test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs(ap
     by_id = {item["id"]: item for item in agents_list}
     assert by_id[published_child["id"]]["current_version_parent_agent_id"] == source["id"]
     assert by_id[published_child["id"]]["current_version_parent_agent_name"] == source["name"]
+
+    import asyncio
+
+    from farna.db.models.agent_version import AgentVersion
+
+    async def _orphan_parent() -> None:
+        async with _factory() as session, session.begin():
+            row = await session.get(AgentVersion, uuid.UUID(published_child_version["id"]))
+            assert row is not None
+            row.parent_version_id = uuid.uuid4()
+
+    asyncio.run(_orphan_parent())
+    orphaned = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert orphaned["current_version_parent_no"] is None
+    assert orphaned["current_version_parent_agent_id"] is None
+    assert orphaned["current_version_parent_agent_name"] is None
