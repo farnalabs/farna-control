@@ -19,10 +19,12 @@ Status vocabulary (deterministic, testable):
   chain-head mismatch (or failed in an unclassified way - fail closed).
 * ``unverified`` - no honest verdict is available: no audit events recorded
   yet, the chain exceeds the bounded verification window (truncated), or
-  concurrent appends prevented verification from stabilising (``inconclusive``),
-  with no detected break or recency lapse. A chain that has not been verified is
-  NEVER reported as ``verified``, and an inconclusive verification is never
-  reported as ``broken_chain``.
+  concurrent appends changed the observed snapshot across every retry
+  (``inconclusive``), with no detected break or recency lapse. A chain that has
+  not been verified is NEVER reported as ``verified``, and an inconclusive
+  verification is never reported as ``broken_chain``. A head/count mismatch
+  that is IDENTICAL across every fresh retry is a persistent integrity failure
+  and remains ``broken_chain``.
 
 Honesty rules:
 
@@ -42,7 +44,8 @@ different bound, or through the explicit ``gap_threshold_minutes`` argument
 (best-effort configuration, never a crash in a reconcile sweep).
 
 Alert sweep: :func:`evaluate_audit_chain_continuity_alerts` runs from the
-``dispatcher_reconcile`` cron (every 60s), one open alert per organisation in
+``dispatcher_reconcile`` cron (every 60s), discovering every organisation that
+has an audit chain head OR audit events, one open alert per organisation in
 Redis (7-day TTL backstop) so a persistent lapse notifies once per incident and
 a recovery clears the state. Open alert state is cleared only when the chain
 verifies ``verified``; an ``unverified`` result leaves any open alert in place
@@ -106,10 +109,6 @@ _DEFAULT_BUDGET_SECONDS: Final[float] = 30.0
 _HARD_TIMEOUT_SLACK_SECONDS: Final[float] = 15.0
 _STATE_WRITE_RETRY_COOLDOWN_SECONDS: Final[float] = 300.0
 _STATE_WRITE_COOLDOWN_MAX_ORGS: Final[int] = 1024
-# Per-worker guard: when the Redis state write fails AFTER a successful
-# dispatch the Redis dedup key does not exist, so without this the same
-# organisation would be notified again on every reconcile tick. Bounded by
-# pruning elapsed entries and evicting the soonest-expiring entry when full.
 _state_write_cooldowns: dict[uuid.UUID, float] = {}
 
 
@@ -332,7 +331,7 @@ def build_lapse_payload(continuity: dict[str, Any]) -> dict[str, Any]:
 
 async def _discover_orgs(factory: async_sessionmaker[AsyncSession]) -> list[uuid.UUID]:
     async with factory() as session, session.begin():
-        result = await session.execute(select(AuditChainHead.organisation_id))
+        result = await session.execute(select(AuditChainHead.organisation_id).union(select(AuditEvent.organisation_id)))
         rows = result.all()
     return [row[0] for row in rows if isinstance(row[0], uuid.UUID)]
 

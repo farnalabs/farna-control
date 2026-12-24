@@ -459,6 +459,47 @@ describe('AdminAuditView — verify chain', () => {
     expect(wrapper.text()).toContain('bad-hash')
   })
 
+  it('shows an inconclusive verification result as inconclusive rather than broken', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return {
+          data: {
+            valid: false,
+            inconclusive: true,
+            total_events: 3,
+            checked_events: 2,
+            truncated: false,
+            first_gap_index: null,
+            first_tampered_id: null,
+            chain_head_match: false,
+            chain_count_mismatch: true,
+            detail: null,
+            continuity: {
+              status: 'unverified',
+              reason: 'chain verification was inconclusive',
+              last_verified_at: null,
+              last_event_at: '2026-08-20T10:25:00Z',
+              continuous_since: null,
+              gap: null,
+              expected_activity: { active_runs: 0, gap_threshold_minutes: 60 },
+            },
+          },
+          error: undefined,
+        }
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+    await wrapper.find('[data-testid="admin-audit-verify-chain"]').trigger('click')
+    await nextTick()
+
+    const result = wrapper.find('[data-testid="admin-audit-chain-result"]')
+    expect(result.exists()).toBe(true)
+    expect(result.text()).toContain('Chain Integrity: ⚠️ Inconclusive')
+    expect(result.text()).not.toContain('Chain Integrity: ❌ Broken')
+  })
+
   it('shows the error envelope as a broken chain with the formatted detail (FAR-608 fix)', async () => {
     // verifyChain formats the error envelope via formatError, so the detail
     // message renders instead of '[object Object]'.

@@ -434,8 +434,10 @@ async def verify_chain(
     an append committing between them can make the head appear ahead of the
     snapshot; that transient mismatch is retried with fresh reads (the head
     read refreshes the session identity map) before it is reported. If every
-    attempt is invalidated by concurrent writes the result is marked
-    ``inconclusive`` rather than reported as a broken chain.
+    attempt observes a DIFFERENT snapshot the result is marked
+    ``inconclusive`` rather than reported as a broken chain; identical mismatch
+    observations across fresh retries are a persistent integrity failure and
+    stay not-valid (never ``inconclusive``).
 
     Returns a dict with:
       - valid: bool — True if the chain is intact within the checked range
@@ -449,20 +451,48 @@ async def verify_chain(
       - detail: str | None — human-readable tamper evidence when a break is
         found (expected vs actual previous_hash at the first gap), None otherwise
       - inconclusive: bool — True when retries were exhausted because the
-        snapshot did not stabilise (concurrent appends), so no failure can be
-        honestly attributed to the chain itself
+        snapshot kept changing between attempts (concurrent appends), so no
+        failure can be honestly attributed to the chain itself; a persistent
+        identical mismatch is not inconclusive
     """
     result: dict[str, Any] = {}
+    observed: list[tuple[Any, ...]] = []
     for _attempt in range(_VERIFY_SNAPSHOT_ATTEMPTS):
         result, retryable = await _verify_chain_once(session, org_id, max_events=max_events)
+        observed.append(_verify_snapshot_signature(result))
         if not retryable:
             return result
+    if len(set(observed)) > 1:
+        _log.warning(
+            "verify_chain: snapshot did not stabilise after %d attempts for org=%s — reporting inconclusive",
+            _VERIFY_SNAPSHOT_ATTEMPTS,
+            org_id,
+        )
+        return {**result, "inconclusive": True}
     _log.warning(
-        "verify_chain: snapshot did not stabilise after %d attempts for org=%s — reporting inconclusive",
+        "verify_chain: persistent chain-head/count mismatch after %d fresh attempts for org=%s",
         _VERIFY_SNAPSHOT_ATTEMPTS,
         org_id,
     )
-    return {**result, "inconclusive": True}
+    return result
+
+
+def _verify_snapshot_signature(result: dict[str, Any]) -> tuple[Any, ...]:
+    """Fields that distinguish a racing snapshot from a persistent mismatch.
+
+    Identical observations across every fresh retry mean the mismatch is real;
+    different totals/head results mean concurrent appends invalidated the
+    snapshot, so no chain break can be attributed.
+    """
+    return (
+        result.get("total_events"),
+        result.get("checked_events"),
+        result.get("truncated"),
+        result.get("first_gap_index"),
+        result.get("first_tampered_id"),
+        result.get("chain_head_match"),
+        result.get("chain_count_mismatch"),
+    )
 
 
 async def _verify_chain_once(

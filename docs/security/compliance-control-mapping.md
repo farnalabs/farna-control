@@ -230,11 +230,14 @@ deployed at the time.
    `lapse_detected` reports that recency lapse even when full-chain
    verification is truncated, while a truncated chain with no detected lapse
    is reported as `unverified`. `last_verified_at` is null while `unverified` -
-   no verdict was produced - and a retry-exhausted verification under
-   concurrent appends is `unverified`, never `broken_chain`. The `/admin/audit`
-   page renders this persistently, and a detected lapse or broken chain pages
-   admins once per incident through the `audit_chain_lapse` notification; open
-   alert state is cleared only when the chain next verifies `verified`.
+   no verdict was produced - and retry exhaustion over changing concurrent
+   snapshot observations is `unverified`, never `broken_chain`, while an
+   identical head/count mismatch across fresh retries is a persistent failure
+   reported as `broken_chain`. The `/admin/audit` page renders this persistently
+   and distinguishes an inconclusive verify result from a broken chain, and a
+   detected lapse or broken chain pages admins once per incident through the
+   `audit_chain_lapse` notification; open alert state is cleared only when the
+   chain next verifies `verified`.
 3. A single run's signed pack needs no Team licence and no manual key:
    `GET /api/v1/admin/audit/evidence-pack` (with its required `run_id`) and the
    verification key (`GET /api/v1/admin/audit/verification-key`) need only

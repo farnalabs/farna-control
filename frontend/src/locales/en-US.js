@@ -1301,6 +1301,7 @@ export default {
       "export_jsonl": "Export JSONL",
       "chain_valid": "Chain Integrity: \u2705 Valid",
       "chain_broken": "Chain Integrity: \u274c Broken",
+      "chain_inconclusive": "Chain Integrity: \u26a0\ufe0f Inconclusive",
       "events_verified": "{count} events verified",
       "chain_health_title": "Chain Health",
       "chain_health_loading": "Checking chain health...",

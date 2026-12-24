@@ -111,8 +111,8 @@
       </p>
     </BaseCard>
 
-    <Notice v-if="chainResult" :variant="chainResult.valid ? 'success' : 'danger'" :icon="false" padding="none" live="polite" class="px-4 py-3 text-sm" data-testid="admin-audit-chain-result">
-      <strong>{{ chainResult.valid ? $t('views.AdminAuditView.chain_valid') : $t('views.AdminAuditView.chain_broken') }}</strong>
+    <Notice v-if="chainResult" :variant="chainResult.valid ? 'success' : (chainResult.inconclusive ? 'warning' : 'danger')" :icon="false" padding="none" live="polite" class="px-4 py-3 text-sm" data-testid="admin-audit-chain-result">
+      <strong>{{ chainResult.valid ? $t('views.AdminAuditView.chain_valid') : (chainResult.inconclusive ? $t('views.AdminAuditView.chain_inconclusive') : $t('views.AdminAuditView.chain_broken')) }}</strong>
       <span v-if="chainResult.checked_events" class="ml-2">— {{ $t('views.AdminAuditView.events_verified', { count: chainResult.checked_events }) }}</span>
       <span v-if="chainResult.error" class="ml-2">— {{ chainResult.error }}</span>
     </Notice>
@@ -688,6 +688,7 @@ interface ChainVerification {
   chain_head_match: boolean | null
   chain_count_mismatch: boolean | null
   detail: string | null
+  inconclusive?: boolean
   continuity?: ChainContinuity | null
 }
 
@@ -823,7 +824,7 @@ interface ExportFailure {
 }
 const exportFailure = ref<ExportFailure | null>(null)
 const verifying = ref(false)
-const chainResult = ref<{ valid: boolean; checked_events?: number; error?: string } | null>(null)
+const chainResult = ref<{ valid: boolean; inconclusive?: boolean; checked_events?: number; error?: string } | null>(null)
 
 function formatActor(event: AuditEvent): string {
   // Prefer the semantic actor label the backend composed at emit time
@@ -1143,6 +1144,7 @@ async function verifyChain() {
     } else if (data) {
       chainResult.value = {
         valid: data.valid !== false,
+        inconclusive: data.inconclusive === true,
         checked_events: data.checked_events,
         error: data.detail || undefined,
       }

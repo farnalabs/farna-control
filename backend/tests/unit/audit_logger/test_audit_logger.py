@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import event as sa_event
@@ -478,8 +478,34 @@ class TestVerifyChain:
         assert result["truncated"] is False
         assert result["chain_head_match"] is True
         assert result["chain_count_mismatch"] is True
-        assert result["inconclusive"] is True
+        assert result["inconclusive"] is False
         assert call_count == 9
+
+    async def test_verify_marks_changing_snapshots_inconclusive_after_retries(self, session):
+        org_id = uuid.uuid4()
+        base = {
+            "valid": False,
+            "total_events": 2,
+            "checked_events": 1,
+            "truncated": False,
+            "first_gap_index": None,
+            "first_tampered_id": None,
+            "chain_head_match": False,
+            "chain_count_mismatch": False,
+            "detail": None,
+            "inconclusive": False,
+        }
+        results = [
+            ({**base, "total_events": 2, "checked_events": 1}, True),
+            ({**base, "total_events": 3, "checked_events": 2}, True),
+            ({**base, "total_events": 4, "checked_events": 3}, True),
+        ]
+        with patch.object(audit_mod, "_verify_chain_once", new_callable=AsyncMock, side_effect=results) as stub:
+            result = await verify_chain(session, org_id)
+
+        assert result["valid"] is False
+        assert result["inconclusive"] is True
+        assert stub.await_count == 3
 
     async def test_verify_chain_head_count_none_is_valid(self, session):
         """A head with event_count=None must not trigger a count mismatch."""

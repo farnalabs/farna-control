@@ -15,6 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -304,6 +305,34 @@ class TestEvaluateChainContinuity:
         assert "tampered-previous-hash" in gap["reason"]
         assert continuity["reason"] == gap["reason"]
 
+    async def test_chain_continuity_flags_a_persistent_head_count_mismatch_as_broken(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "persistent-count-mismatch")
+        await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+        head = (await session.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))).scalar_one()
+        head.event_count = 99
+        await session.flush()
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_BROKEN_CHAIN
+        assert continuity["last_verified_at"] == _NOW.isoformat()
+        assert continuity["gap"] is not None
+
+    async def test_chain_continuity_flags_a_tampered_newest_event_as_broken(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "tampered-newest")
+        events = await _seed_valid_chain(
+            session,
+            org_id,
+            timestamps=(_NOW - timedelta(minutes=15), _NOW - timedelta(minutes=10)),
+        )
+        await session.execute(update(AuditEvent).where(AuditEvent.id == events[-1].id).values(payload_json={"tampered": True}))
+        await session.flush()
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_BROKEN_CHAIN
+        assert continuity["gap"] is not None
+
     async def test_chain_continuity_reports_unverified_for_an_empty_chain(self, session: AsyncSession) -> None:
         org_id = await _make_org(session, "empty")
 
@@ -544,6 +573,37 @@ class TestContinuityAlertSweep:
         assert result["cleared"] == 1
         assert not notifier.calls
         assert key not in redis.store
+
+    async def test_alert_sweep_discovers_an_org_with_events_but_no_chain_head(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="No Head Org", slug="no-head-org"))
+            await session.flush()
+            await _append_chained_event(
+                session,
+                org_id,
+                event_type="run.started",
+                created_at=_NOW - timedelta(minutes=10),
+                previous_hash=None,
+            )
+
+        redis = _FakeRedis()
+        notifier = _RecordingNotifier()
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+            org_ids=None,
+        )
+
+        assert result["orgs_evaluated"] == 1
+        assert result["alerts"] == 1
+        assert len(notifier.calls) == 1
+        assert notifier.calls[0][2]["status"] == STATUS_BROKEN_CHAIN
 
     async def test_alert_sweep_skips_without_redis(self, factory: async_sessionmaker[AsyncSession]) -> None:
         notifier = _RecordingNotifier()

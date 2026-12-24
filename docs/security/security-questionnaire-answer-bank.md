@@ -283,8 +283,9 @@ verifier (`GET /api/v1/admin/audit/verify`, which checks up to 10,000 events per
 call, reports `truncated` when it stops short, and includes a `continuity`
 block showing `verified` / `lapse_detected` / `broken_chain` / `unverified`
 with last-verified and continuous-since timestamps; `last_verified_at` is null
-while `unverified` and an inconclusive verification is `unverified`, never
-`broken_chain`) and a single run's
+while `unverified` and an inconclusive verification (changing snapshots across
+retries) is `unverified`, never `broken_chain`, while a persistent head/count
+mismatch remains `broken_chain`) and a single run's
 offline-verifiable, Ed25519-signed evidence pack need only `audit.manage` and
 are available on Community. Chain continuity is also alarmed: a broken chain or
 a silence longer than the expected-activity threshold while runs are active
