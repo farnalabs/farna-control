@@ -1334,3 +1334,41 @@ async def test_unassigned_emails_match_no_emails_value_filter(
         )
         assert response.status_code == 200, response.text
         assert response.json()["totalResults"] == 0, filter_text
+
+
+async def test_emails_filter_survives_a_put_that_clears_stored_emails(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("email-put-clear")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "emails": [{"value": user_name, "type": "work", "primary": True}],
+        },
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    cleared = await scim_client.put(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+    assert cleared.status_code == 200, cleared.text
+
+    for filter_text in (
+        f'emails.value eq "{user_name}"',
+        "emails.value pr",
+        'emails.value ne "nobody@example.com"',
+    ):
+        response = await scim_client.get(
+            "/scim/v2/Users",
+            params={"filter": f'userName eq "{user_name}" and {filter_text}'},
+            headers=scim_headers(),
+        )
+        assert response.status_code == 200, response.text
+        assert [resource["id"] for resource in response.json()["Resources"]] == [user_id], filter_text

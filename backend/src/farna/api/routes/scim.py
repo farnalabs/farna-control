@@ -102,7 +102,6 @@ from farna.api.scim.patch import (
 )
 from farna.api.scim.validation import (
     canonicalize_named_keys,
-    canonicalize_object_keys,
     canonicalize_resource_payload,
     find_attribute_value,
     manager_value_from_ref,
@@ -1169,13 +1168,6 @@ class ScimName(BaseModel):
     middleName: str | None = None
     familyName: str | None = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def _canonicalize_keys(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            return data
-        return canonicalize_object_keys(data, USER_SCHEMA.find("name").sub_attributes)
-
 
 class ScimEmail(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1184,13 +1176,6 @@ class ScimEmail(BaseModel):
     type: str = "work"
     primary: bool = False
 
-    @model_validator(mode="before")
-    @classmethod
-    def _canonicalize_keys(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            return data
-        return canonicalize_object_keys(data, USER_SCHEMA.find("emails").sub_attributes)
-
 
 class ScimMemberRef(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1198,13 +1183,6 @@ class ScimMemberRef(BaseModel):
     value: str
     type: str = "User"
     ref: str | None = Field(None, alias="$ref")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _canonicalize_keys(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            return data
-        return canonicalize_object_keys(data, GROUP_SCHEMA.find("members").sub_attributes)
 
 
 class ScimUserRequest(BaseModel):
@@ -1258,13 +1236,6 @@ class ScimPatchOperation(BaseModel):
     op: str
     path: str | None = None
     value: Any = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _canonicalize_keys(cls, data: Any) -> Any:
-        if not isinstance(data, Mapping):
-            return data
-        return canonicalize_named_keys(data, _PATCH_OPERATION_KEYS)
 
 
 class ScimPatchRequest(BaseModel):

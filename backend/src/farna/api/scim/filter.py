@@ -49,7 +49,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import Boolean, ColumnElement, SQLColumnExpression, Text, and_, cast, func, not_, or_, select, true
+from sqlalchemy import Boolean, ColumnElement, SQLColumnExpression, Text, and_, case, cast, func, not_, or_, select, true
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.sql.compiler import SQLCompiler
 
@@ -520,12 +520,14 @@ class _StoredEmailsMatch(ColumnElement[bool]):
 def _stored_emails_exists(operator: str, value: str, dialect: str) -> ColumnElement[bool]:
     column = OrgMembership.scim_emails
     if dialect == "postgresql":
-        refs: Any = func.jsonb_array_elements(column).table_valued("value")
+        array_source: Any = case((func.jsonb_typeof(column) == "array", column), else_=func.jsonb_build_array())
+        refs: Any = func.jsonb_array_elements(array_source).table_valued("value")
         element: Any = refs.c.value
         raw: Any = element.op("->>")("value")
         is_text: ColumnElement[bool] = func.jsonb_typeof(element.op("->")("value")) == "string"
     else:
-        refs = func.json_each(column).table_valued("value")
+        array_source = case((func.json_type(column) == "array", column), else_=func.json("[]"))
+        refs = func.json_each(array_source).table_valued("value")
         element = refs.c.value
         raw = func.json_extract(element, "$.value")
         is_text = func.json_type(element, "$.value") == "text"
