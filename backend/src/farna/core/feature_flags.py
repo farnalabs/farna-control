@@ -2158,14 +2158,11 @@ NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
 
 async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
-    """Resolve the per-node environment-profile binding rollout flag for an organisation.
+    """Resolve the node_environment_profile_binding rollout flag for an organisation.
 
-    FAR-3512 review MAJOR 8: always go through the canonical registry resolver
-    (durable catalog kill switch + system/org/hard-disable layering). When the
-    caller already holds a request session, read the org override from THAT
-    session and pass it to the registry's layering helper so no second DB
-    connection is opened — but never short-circuit the catalog kill switch or
-    the other layers on a test ``_overrides`` entry.
+    Always goes through the registry resolver (catalog kill switch plus
+    system, organisation and hard-disable layering). A caller-held session is
+    used to read the organisation override so no second connection opens.
     """
     try:
         registry = get_registry()

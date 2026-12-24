@@ -544,14 +544,14 @@ def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step 
     node_def: dict[str, Any] | None = None,
     effective_profile: Any | None = None,
 ) -> dict[str, bool | None]:
-    """Read the node's bound capability surfaces from the FROZEN binding snapshot.
+    """Read the node's bound capability surfaces from the frozen binding snapshot.
 
-    This is the run-scoped twin of :func:`build_live_manifest`: every fact
-    (environment profile capabilities/status/network policy/provider, agent
-    required capabilities, connector allowlists/type/status) is read from the
-    run's immutable snapshot minted before the first node. No live row is read,
-    so configuration changed while a run is paused cannot alter the resumed
-    conformance decision.
+    This is the run-scoped twin of :func:`build_live_manifest`: environment
+    profile capabilities/status/network policy/provider, agent required
+    capabilities and connector allowlists/type/status are read from the run's
+    immutable snapshot minted before the first node. ``effective_profile``
+    supplies the live profile only when the snapshot has no matching frozen
+    execution-environment slot.
     """
     from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
 

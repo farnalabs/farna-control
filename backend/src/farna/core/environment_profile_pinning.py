@@ -101,13 +101,10 @@ def resolve_effective_profile_scope(
 
 
 def canonical_profile_id_text(value: Any) -> str | None:
-    """Return the canonical UUID text for a profile id; preserve unknown text.
+    """Return canonical UUID text for a profile id, preserving unknown text.
 
-    FAR-3512 review: template/import JSON can spell a UUID uppercase, braced or
-    padded. Reference guards look rows up by canonical ``str(uuid.UUID)`` so a
-    non-canonical spelling must normalise to the same key or the guard misses a
-    live reference. Non-UUID text is preserved (stripped) so malformed
-    references are still reported rather than silently dropped.
+    Template and import JSON may spell a UUID uppercase, braced or padded.
+    Non-UUID text is preserved (stripped) so malformed references are reported.
     """
     return canonical_uuid_text(value)
 
