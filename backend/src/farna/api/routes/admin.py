@@ -99,6 +99,7 @@ from farna.db.crud.publisher import (
 from farna.db.crud.publisher import (
     update_publisher as crud_update_publisher,
 )
+from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     batch_delete_old_terminal_runs,
     get_org_run_concurrency_limit,
@@ -1644,6 +1645,10 @@ async def admin_update_system_admin(
     changed = False
     try:
         async with session.begin():
+            # FAR-1825: bound the row locks in this transaction (the
+            # last-system-admin guard on revoke and the target re-read) before
+            # the first lock. A contended account row must surface 55P03.
+            await set_mutation_row_lock_timeout(session)
             await set_rls_org(session, org_id)
             account = await get_account_by_id(session, user_id)
             if account is None:
