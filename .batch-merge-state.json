@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
-  "batch_head_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
+  "batch_head_sha": "5746427b465c40d48006f60702dcc761b7f86bb3",
   "batch_id": "1798095808-75a7938c",
   "branch": "batch/1798095808-75a7938c",
-  "checkpointed_at": "2026-12-24T07:03:42Z",
+  "checkpointed_at": "2026-12-24T07:03:47Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T07:03:47Z",
+      "head_sha": "5746427b465c40d48006f60702dcc761b7f86bb3",
+      "included_count": 1,
+      "pending_count": 11,
+      "pr_number": 4658
+    }
+  ],
   "created_at": "2026-12-24T07:03:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -113,12 +121,7 @@
       "title": "feat(FAR-3432): move release signing secrets into protected environments"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3383-rules-projection",
       "head_sha": "22a41a0f5ad13a4c6f42517a22b1a3263a5fc2e4",
@@ -131,7 +134,13 @@
       ],
       "number": 4658,
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "73ea7742dc22c8ebbc01c4c03fdd374bcfe170cc",
@@ -265,6 +274,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T07:03:42Z",
+  "updated_at": "2026-12-24T07:03:47Z",
   "version": 1
 }
