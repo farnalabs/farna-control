@@ -1608,11 +1608,22 @@ to that exact bundle version and digest and agrees with the bundle's rule effect
 policy decision store. Architecture tests in
 `backend/tests/architecture/test_policy_decision_boundary.py` enforce that
 boundary. The run-mint path (`create_run`) records the control-plane decision
-through the policy decision point, and the Bundled Runner dispatch path loads
-the read-only baked bundle and enforces the recorded outcome before any job
-starts. The legacy E2B route wiring, runner-image bundle bake, snapshot bundle
-pinning and in-container enforcement ship with the follow-on FLOOR
-requirements.
+through the policy decision point and pins the read-only baked control-plane
+policy bundle in the run binding snapshot's `policy_decision` and
+`policy_enforcement` slots (identity, version, canonical digest and a read-only
+baked artefact marker). The Bundled Runner dispatch path verifies the snapshot
+pin against the baked bundle and the recorded outcome before any job starts, so
+changing the baked bundle later leaves the historical snapshot and decision rows
+unchanged and fails dispatch closed on the pin mismatch. The runner provisions
+the baked bundle into the job workspace as a read-only artefact (mode `0444` in
+a `0555` directory), refuses runner-managed writes targeting the protected path,
+and re-verifies the read-only mode and digest before and after the job command:
+a modification or replacement that lands in the workspace is recorded as a
+`policy.violation.recorded` audit event through the existing background audit
+mechanism and fails the node closed. This guard is an in-container artefact
+control, not host-compromise protection. The legacy E2B route wiring,
+runner-image bundle bake and the packaging enforcement sidecar ship with
+follow-on FLOOR requirements.
 
 ## Testing Strategy
 
