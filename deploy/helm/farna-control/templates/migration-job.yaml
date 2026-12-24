@@ -1,4 +1,4 @@
-{{- if .Values.migration.enabled }}
+{{- if and .Values.migration.enabled (not .Values.saqRunnerOnly) }}
 {{- /*
   FAR-3132 / ADR 072 Decision 3: the single migration owner on the Helm shape.
 
