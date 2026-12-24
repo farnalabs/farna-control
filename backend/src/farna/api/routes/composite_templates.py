@@ -274,7 +274,7 @@ async def _validate_sub_graph_agent_versions(
         ) from None
 
 
-async def _validate_sub_graph_environment_profiles(
+async def _validate_sub_graph_environment_profiles(  # NOSONAR S3776 - recursive sub-graph binding validation contract
     session: AsyncSession,
     *,
     org_id: uuid.UUID,

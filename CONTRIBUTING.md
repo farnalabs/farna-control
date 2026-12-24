@@ -211,7 +211,7 @@ farna-control/
 │   │       │   ├── backup.py     #   farna-control backup / restore
 │   │       │   └── migrate.py    #   farna-control migrate export / import / verify
 │   │       ├── connectors/       # External tool integrations
-│   │       ├── core/             # Pipeline engine, eval, HITL, triggers
+│   │       ├── core/             # Pipeline engine, checks, HITL, triggers
 │   │       ├── db/               # SQLAlchemy models, CRUD, migrations, RLS
 │   │       │   └── migrations/    #   Alembic migration scripts
 │   │       ├── model_backends/   # LLM provider wrappers
@@ -306,7 +306,7 @@ step modules have relaxed rules.
 - `farna.api` must not import `langgraph` directly
 - `farna.connectors` must not import `farna.api` or `farna.auth`
 - `farna.core`, `.api`, `.connectors` must not import the hosted cloud package (kept zero-coupled so the self-hosted product stands alone)
-- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `eval_engine`
+- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `check_engine`
 
 ### TypeScript / Vue (frontend)
 
@@ -336,11 +336,46 @@ pre-commit install
 pre-commit install --hook-type pre-push
 ```
 
-The pre-push gate mirrors key commands PR CI runs so a branch that fails CI is
-caught locally before the push. Tests are not included: the composed-branch validation
-(`merge-validate.yml`) runs the full suite properly, and a best-guess pre-push subset duplicates it while risking failures
-on files unrelated to the change. (PR CI does run the tests your change affects
-— `Test (Backend) affected` — but that is a selection, not a substitute.)
+The pre-push gate mirrors key static commands PR CI runs (mypy, vue-tsc,
+schema freshness, merge-conflict-with-main) so a branch that fails CI is caught
+locally before the push; the hooks themselves do not auto-run tests. The
+composed-branch validation (`merge-validate.yml`) runs the full suite properly,
+and a best-guess pre-push subset duplicates it while risking failures on files
+unrelated to the change. (PR CI does run the tests your change affects — `Test
+(Backend) affected` — but that is a selection, not a substitute.) When the
+`prepush-checklist` hook is active (opt-in marker locally, always in an E2B
+sandbox) it requires you to confirm you ran only the affected tests
+(`scripts/run_affected_tests.py --base origin/main --prepush`), the fast
+changed-lines coverage check (or, for a docs-only diff or a diff with no
+executable lines, that you ran `python3 scripts/run_coverage_gate.py --compare-branch
+origin/main` directly and saw its exemption), and the local pre-PR review; never
+run the full backend `pytest tests/unit` suite at pre-push.
+
+Local development clones can opt into the `prepush-checklist` hook, which runs
+first and requires explicit confirmation of affected tests, changed-lines
+coverage and the local pre-PR review. In local clones it enforces only when the
+marker `.git/info/prepush-checklist-enabled` exists in the clone's common git
+dir, and prints one skip note (exit 0) when absent. E2B sandbox clones
+(`HOME=/home/user`) always enforce the checklist without a marker.
+`bash scripts/setup-dev.sh` creates the marker; for an existing clone, create it
+from the clone root:
+
+```bash
+mkdir -p .git/info && printf 'prepush-checklist enabled\n' > .git/info/prepush-checklist-enabled
+```
+
+After completing all three items, push through the wrapper, which carries
+the confirmation flags `git push` cannot accept:
+
+```powershell
+python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>
+```
+
+Only pass a confirmation flag for an item you actually completed. The only
+accepted exemptions are `merge-conflict` and `deadline-safeguard`, accepted
+only in an E2B sandbox through `python3 scripts/confirmed_push.py --exempt
+<reason>`; never set an exemption yourself outside those documented pipeline
+paths.
 
 ### Commit guidelines
 

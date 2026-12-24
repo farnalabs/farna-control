@@ -17,6 +17,7 @@ unit-tests:
   - backend/tests/unit/core/test_egress_metrics.py
   - backend/tests/unit/core/pipeline_engine/test_runner_binding_env_injection.py
   - backend/tests/integration/test_egress_broker_base_cell.py
+  - backend/tests/integration/test_key_lifecycle_snapshot.py
 bdd: []
 depends-on: []
 status: partial
@@ -36,7 +37,12 @@ it against the run, the ``model-egress`` audience and expiry, resolves the
 host-side credential and injects it on the outbound upstream request. Token
 verification denies reuse from another run, from the wrong audience and after
 expiry, recording each denial in the bounded broker ledger, the structured log
-and the denied-token metric.
+and the denied-token metric. Broker token minting is gated on the run's live
+key state before any token is issued: a security-revoked run key (for example
+operator revocation), a revoked owner state or a revoked grant denies the mint
+fail-closed with `egress.broker_token_denied` (KEYS-04); a key revoked only by
+the run-teardown seal still allows a recovered run to rotate to a fresh
+credential.
 
 ## Behaviors
 
@@ -53,6 +59,17 @@ and the denied-token metric.
       token minted by one broker process is redeemable by a restarted or fresh
       broker process, and a denied replay is rejected by the consumer route
       <!-- behaviour: egress-broker-03 | tests: backend/tests/unit/api/test_egress_broker_proxy.py::test_minted_token_is_redeemed_and_host_credential_injected, backend/tests/unit/api/test_egress_broker_proxy.py::test_replayed_wrong_audience_and_expired_tokens_are_denied_and_recorded, backend/tests/unit/core/test_egress_broker.py::test_host_credentials_resolve_across_broker_instances_and_after_restart -->
+- [x] A security-revoked run key — or a revoked owner state or grant state —
+      denies a new broker token BEFORE any token is minted (fail closed), while
+      a run-teardown-seal revocation still allows a recovered run to rotate;
+      every async dispatch seam gates minting on the run's live key state and
+      propagates the typed `egress.broker_token_denied` denial before any
+      script or LLM command runs
+      <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_sandbox_command, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command -->
 - [ ] Full model-egress mediation (all endpoints, endpoint profiles and general
       egress) — deferred to EGRESS-02 / EGRESS-03 / EGRESS-04.
       <!-- behaviour: egress-broker-04 | tests: -->
+
+## QA History
+
+- 2026-12-22: Added the KEYS-04 key-state gate before broker token minting: every async dispatch seam validates the run's live key state (revoked key / revoked owner state / revoked grant state) and denies minting before any token is issued. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs (never a `ScriptFailedError` or retryable `sandbox.no_output_json`). Added unit and real-Postgres integration proofs (including the denied token-minting negative case and historical snapshot invariance).

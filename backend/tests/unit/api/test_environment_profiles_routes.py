@@ -1077,7 +1077,8 @@ class TestProfileTestEndpoint:
         assert '"event": "failed"' in body
         assert "required slot 'execution_environment' is unbound" in body
         assert "workspace.create" in body
-        assert "binding.unbound_slot" in body
+        assert "FARNA_CONTROL_DOCKER_HOST" in body
+        assert "binding.unbound_slot" not in body
         assert '"event": "provisioned"' not in body
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:
@@ -1587,6 +1588,30 @@ def test_get_hub_builds_fresh_hub() -> None:
     hub = _get_hub()
 
     assert isinstance(hub, RuntimeProviderHub)
+
+
+def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.runtime_config.key_bridge as key_bridge
+    import farna.settings as settings_module
+    from farna.api.routes import environment_profiles as routes
+
+    captured: list[int] = []
+
+    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
+        captured.append(max_local_concurrency)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(routes, "build_hub", fake_build_hub)
+    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+    routes._get_hub()
+    monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "0")
+    routes._get_hub()
+
+    assert captured == [1, 2]
 
 
 def test_egress_tier_for_provider_type_sources_aliases_and_fails_closed() -> None:

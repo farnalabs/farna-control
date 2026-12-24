@@ -89,8 +89,11 @@
 # restored. The two renames are not one atomic operation, so a process killed
 # between them leaves `current` on the old version with the new mxc/ tree in
 # place - re-running the installer re-publishes the matching tree and repairs
-# the pair. A missing or tampered executor fails the install closed before
-# `current` is touched.
+# the pair. A missing or tampered executor in a bundle that carries mxc/ (or
+# declares it in its SHA256SUMS) fails the install closed before `current` is
+# touched. A pre-MXC bundle without mxc/ still installs (provided its outer
+# SHA256SUMS verifies at least one entry) and leaves any existing installed
+# executor tree untouched (FAR-3501), matching the launcher upgrade.
 
 set -euo pipefail
 
@@ -168,6 +171,7 @@ SKIP_BACKUP=0
 MXC_STAGED_TREE=""
 MXC_BACKUP_TREE=""
 MXC_PUBLISHED=0
+MXC_TREE_ABSENT=0
 # Opt-in post-install start (FAR-3029): never automatic; only when --start is
 # passed. A start failure must NOT fail an otherwise-successful install.
 START_AFTER_INSTALL=0
@@ -493,10 +497,14 @@ sha256_of() {
 
 verify_sums_in_dir() {
   # verify_sums_in_dir <dir> — verify every file listed in <dir>/SHA256SUMS.
+  # A manifest with no verified entries (empty or blank-line-only) is rejected:
+  # iterating zero lines must never succeed, or a malformed bundle would pass
+  # with no file binding to the signed release (FAR-3501).
   # Validate every path component before invoking either checksum tool;
   # sha256sum --check follows symlinks named in the manifest.
   local dir="$1"
   local sum path actual artifact component current last_component
+  local verified=0
   local -a components
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" ]] && continue
@@ -532,7 +540,10 @@ verify_sums_in_dir() {
     [[ -f "${artifact}" && ! -L "${artifact}" ]] || die "bundle integrity check FAILED: unsafe or missing artifact path '${path}'"
     actual="$(sha256_of "${artifact}")"
     [[ "${actual}" = "${sum}" ]] || die "bundle integrity check FAILED for ${path}: expected ${sum}, got ${actual}"
+    verified=$((verified + 1))
   done < "${dir}/SHA256SUMS"
+  [[ "${verified}" -gt 0 ]] || die \
+    "malformed bundle: ${dir}/SHA256SUMS lists no entries to verify (refusing a bundle with no verified files)"
 }
 
 # The Linux MXC executor binary name (deploy/mxc/PIN.json platforms linux-x64
@@ -540,14 +551,33 @@ verify_sums_in_dir() {
 # resolver's <install_root>/mxc/<executor> path.
 MXC_EXECUTOR_NAME="lxc-exec"
 
+bundle_declares_mxc() {
+  # bundle_declares_mxc <bundle-dir> — whether the outer SHA256SUMS lists any
+  # mxc/ artifact. A pre-MXC bundle has no mxc/ directory and declares none; a
+  # bundle that declares mxc/ but lacks the directory is malformed.
+  local dir="$1"
+  grep -Eq '^[[:xdigit:]]{64}  (\./)?mxc/' "${dir}/SHA256SUMS"
+}
+
 verify_bundle_mxc() {
-  # verify_bundle_mxc <bundle-dir> — the bundle must carry the pinned MXC tree,
-  # with its own SHA256SUMS intact. A missing/empty/tampered executor fails the
-  # install closed before extraction is moved or `current` is touched.
+  # verify_bundle_mxc <bundle-dir> — a bundle carrying mxc/ must contain the
+  # pinned MXC tree with its own SHA256SUMS intact; a missing/empty/tampered
+  # executor fails the install closed before extraction is moved or `current`
+  # is touched. A bundle with no mxc/ directory and no mxc/ entry in its outer
+  # SHA256SUMS is a pre-MXC bundle and is accepted without an executor tree,
+  # provided its outer SHA256SUMS verifies at least one entry (enforced by
+  # verify_sums_in_dir).
   local dir="$1"
   local mxc_dir="${dir}/mxc"
+  if [[ ! -e "${mxc_dir}" && ! -L "${mxc_dir}" ]]; then
+    if bundle_declares_mxc "${dir}"; then
+      die "malformed bundle: the MXC executor directory mxc/ is missing although the bundle SHA256SUMS declares it (expected the pinned linux ${MXC_EXECUTOR_NAME} under mxc/)"
+    fi
+    info "pre-MXC bundle: no mxc/ executor tree in ${dir} (skipping MXC verification)"
+    return 0
+  fi
   [[ -d "${mxc_dir}" && ! -L "${mxc_dir}" ]] || die \
-    "malformed bundle: the MXC executor directory mxc/ is missing (expected the pinned linux ${MXC_EXECUTOR_NAME} under mxc/)"
+    "malformed bundle: the MXC executor directory mxc/ is not a regular directory"
   [[ -f "${mxc_dir}/${MXC_EXECUTOR_NAME}" && ! -L "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
     "malformed bundle: the required MXC executor mxc/${MXC_EXECUTOR_NAME} is missing"
   [[ -x "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
@@ -568,7 +598,12 @@ stage_mxc_tree() {
   local version_dir="$1"
   local source="${version_dir}/mxc"
   local staging="${INSTALL_ROOT}/.mxc.staging.$$"
-  [[ -d "${source}" && ! -L "${source}" ]] || die "malformed bundle: mxc/ is missing from ${version_dir}"
+  if [[ ! -e "${source}" && ! -L "${source}" ]]; then
+    MXC_TREE_ABSENT=1
+    info "pre-MXC bundle: no mxc/ executor tree to stage; leaving any existing executor tree untouched"
+    return 0
+  fi
+  [[ -d "${source}" && ! -L "${source}" ]] || die "malformed bundle: mxc/ in ${version_dir} is not a regular directory"
   rm -rf -- "${staging}"
   mkdir -p -- "${staging}"
   MXC_STAGED_TREE="${staging}"
@@ -600,6 +635,10 @@ publish_mxc_tree() {
   # once `current` points at the new bundle.
   local destination="${INSTALL_ROOT}/mxc"
   local staging="${MXC_STAGED_TREE:-}"
+  if [[ "${MXC_TREE_ABSENT}" -eq 1 ]]; then
+    info "pre-MXC bundle: leaving ${destination} untouched"
+    return 0
+  fi
   [[ -n "${staging}" ]] || die "internal error: no staged MXC tree to publish"
   if [[ -L "${destination}" ]]; then
     rm -rf -- "${staging}"
@@ -1363,9 +1402,9 @@ fi
 [[ -f "${bundle_dir}/SHA256SUMS" && ! -L "${bundle_dir}/SHA256SUMS" ]] || \
   die "malformed bundle: SHA256SUMS missing from the archive"
 stage "verify (bundle checksums)"
+verify_bundle_mxc "${bundle_dir}"
 verify_sums_in_dir "${bundle_dir}"
 info "bundle internal SHA256SUMS verified"
-verify_bundle_mxc "${bundle_dir}"
 
 # --- migrate a pre-rebrand install (FAR-2571) -------------------------------
 #

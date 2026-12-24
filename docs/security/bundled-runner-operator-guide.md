@@ -44,7 +44,8 @@ local socket. The raw socket is an operator override – prefer the proxy.
 
 **Registration matrix**: the Bundled Runner provider (`runner_docker`)
 registers when a Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
-set. An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
+set, the endpoint passes the FAR-1038 TLS gate, and the Docker provider module
+imports (`aiodocker` installed). An unrelated `FARNA_CONTROL_RUNNER_*` variable (for example
 `FARNA_CONTROL_RUNNER_MACHINE_ID`) does NOT register it (FAR-996). With no endpoint
 set, it does not register – binding a profile to it then raises a typed
 dispatch error naming `FARNA_CONTROL_DOCKER_HOST` (remediation copy), never a
@@ -185,40 +186,63 @@ self-build, record the resulting immutable digest in the profile and retain the
 exported archive or mirror as the local source of truth.
 
 Startup re-seeding never rewrites an existing profile row: if the org already
-has a Bundled Runner profile, boot-time seeding leaves it untouched, so
-re-seeding cannot advance a row's digest or policy. Only the Runners page's
-per-row apply action
+has a live profile for a registered provider, boot-time seeding leaves that
+provider's row untouched, so re-seeding cannot advance a row's digest or policy.
+Only the Runners page's per-row apply action
 (`POST /api/v1/runners/profiles/{profile_id}/apply-template`, which runs
-`apply_bundled_runner_template()`) updates a template-owned row. It writes the
-shipped first-party digest and refreshes the template-owned network defaults,
-including setting `network_policy` back to `outbound`, so re-apply the no-egress
-policy after an apply. An operator-owned mirror or self-built reference is left
-unchanged. Apply only when you intend to accept a newly shipped first-party
-digest.
+`apply_bundled_runner_template()`) updates a template-owned row, using that
+row's own provider template (Docker or Kubernetes). It writes the shipped
+first-party digest and refreshes that template's owned fields, including setting
+`network_policy` back to `outbound`, so re-apply the no-egress policy after an
+apply. An operator-owned mirror or self-built reference is left unchanged. Apply
+only when you intend to accept a newly shipped first-party digest.
 
-## 4. The seeded profile
+## 4. The seeded profiles
 
-Every org gets a **"Bundled Runner (Docker)"** environment profile at
-org-creation (owned by the org's admin account). The first tenant org is also
-re-seeded idempotently at API boot, so an install upgraded from a build that
-predates the hook gains the profile. Re-seeding never rewrites an existing
-row. A template change – including an advanced first-party image digest –
-surfaces as drift on any row the template still owns (empty, the placeholder,
-or a first-party runner reference at any digest) and is applied from the
-Runners page; a row the operator has pointed at another repository is never
-touched.
+Seeding is provider-conditional. At org-creation (owned by the org's admin
+account) the boot seed asks the shared runtime-provider registration gate which
+providers this deployment actually registers, and seeds only for those:
 
-Locked property: **`persistence_policy` is `ephemeral`** – the CRUD
-validator rejects `retained`/`cache` for `runner_docker` (dispatch
-re-checks). Runner workspaces are throwaway by design.
+- **"Bundled Runner (Docker)"** (`provider_type` `runner_docker`) when an
+  explicit Docker endpoint (`FARNA_CONTROL_DOCKER_HOST` or `DOCKER_HOST`) is
+  configured, passes the FAR-1038 TLS gate, and the Docker provider module
+  imports (`aiodocker` installed).
+- **"Kubernetes Runner"** (`provider_type` `kubernetes`) when
+  `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling, the `kubernetes-asyncio`
+  SDK is importable, and the Kubernetes provider module imports.
 
-Template drift is computed live against the shipped constants; the Runners
-page (D5) will surface per-row "shipped template updated - apply". The apply
-action refreshes template-owned fields (provider, hardening, network
-defaults) and rewrites the image reference only while the template still owns
-it (empty, the placeholder, or a first-party runner reference at any digest).
-An operator-set image reference in another repository survives and is not
-reported as drift.
+E2B registers as the profile-less default route with no shipped profile. An
+install with no registered runner provider (a default fresh install) seeds no
+environment profile, and the skip warning names the missing configuration, TLS
+remediation, unimportable provider dependency, or SDK. An E2B-only install
+also seeds no environment profile (E2B needs no profile) and logs no skip
+warning. The first tenant org is also re-seeded idempotently at API boot (an
+install upgraded from a build that predates the hook gains the profile for its
+registered providers). Re-seeding is
+idempotent per provider and never rewrites an existing row. A template change –
+including an advanced first-party image digest – surfaces as drift on any row
+the template still owns (empty, the placeholder, or a first-party runner
+reference at any digest) and is applied from the Runners page; a row the
+operator has pointed at another repository is never touched.
+
+Locked property: for `runner_docker`, **`persistence_policy` is `ephemeral`** –
+the CRUD validator rejects `retained`/`cache` (dispatch re-checks); the
+Kubernetes Runner template also ships `ephemeral`. Runner workspaces are
+throwaway by design.
+
+Template drift is computed live against each provider's own shipped constants
+(template-owned fields and `config_json`); the Runners page (D5) surfaces
+per-row "shipped template updated - apply". Only seeded runner rows participate
+— every `runner_docker` row and the `kubernetes` row named "Kubernetes Runner";
+an operator-created Kubernetes profile with another name keeps its own fields
+and is never drift or apply material (and remains an unused-profile cleanup
+candidate). The apply action resolves the row's own provider template and
+refreshes that provider's template-owned fields
+(`network_policy`, `persistence_policy` and the provider's shipped `config_json`
+keys; never operator-owned name, description, capabilities or secret refs) and
+rewrites the image reference only while the template still owns it (empty, the
+placeholder, or a first-party runner reference at any digest). An operator-set
+image reference in another repository survives and is not reported as drift.
 
 ## 5. What runs where (network shape)
 

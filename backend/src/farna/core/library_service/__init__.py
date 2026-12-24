@@ -6,7 +6,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable, Collection
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
@@ -35,6 +35,7 @@ from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 # Repeated log-name contract (S1192).
 _LOG_COMPONENT = "core.library_service"
@@ -124,11 +125,11 @@ def _parse_version_key(version: str | None) -> tuple[int, ...]:
         return (0,)
 
 
-async def _with_org_txn[T](
+async def _with_org_txn(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     org_id: uuid.UUID,
-    fn: Callable[[AsyncSession], Awaitable[T]],
-) -> T:
+    fn: Callable[[AsyncSession], Awaitable[_T]],
+) -> _T:
     """Run a write body inside a single RLS-scoped transaction.
 
     Reproduces the shared error contract of the contribution functions: a
@@ -146,11 +147,11 @@ async def _with_org_txn[T](
 # ---------------------------------------------------------------------------
 
 
-async def _scoped_execute[T](
+async def _scoped_execute(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     org_id: uuid.UUID,
-    query: Callable[[AsyncSession], Awaitable[T]],
-) -> T:
+    query: Callable[[AsyncSession], Awaitable[_T]],
+) -> _T:
     """Run a read query inside an RLS-scoped transaction.
 
     Reuses the caller's transaction when already active (``set_rls_org`` sets a

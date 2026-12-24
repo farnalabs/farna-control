@@ -13,7 +13,7 @@ from farna.db.models import Base, PipelineSnapshot, SnapshotAgentPin
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0393_snapshot_agent_pins.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0397_snapshot_agent_pins.py"
 
 
 def _load_migration() -> ModuleType:

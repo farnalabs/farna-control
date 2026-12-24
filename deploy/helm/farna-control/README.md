@@ -27,6 +27,181 @@ helm install farna-control ./deploy/helm/farna-control \
 
 The first admin is required and comes from a Secret (see [First Admin](#first-admin)). A strong plaintext password is bcrypt-hashed at seed time; a `$2b$` bcrypt hash is also accepted. Do **not** use `openssl passwd -6` (an sha512-crypt hash the seeder does not understand).
 
+## First Run: Configure an Execution Engine
+
+A fresh install has no execution engine configured. The local runtime provider is
+always registered, but it requires an MXC host executor that the container images
+do not ship, so it cannot dispatch inside this chart. Until an engine is
+configured, a profile-less pipeline resolves the default E2B route and run
+creation returns 409 with an actionable refusal naming the missing configuration.
+No runner profile is seeded for an unregistered provider. A Docker profile left
+behind after `FARNA_CONTROL_DOCKER_HOST` is later removed can still read
+`available` while a cached health-probe row is healthy — Docker profile
+availability derives from the cached probe rows, not the current
+`engine_configured` flag — so use the status strip's Docker-specific
+`engine_configured` value as the authoritative signal for such a row.
+
+Choose one engine and apply it with `helm upgrade`. Each workload reads its own
+env map, so set the variables under `backend.env`, `saqRunner.env` and
+`saqSystem.env`.
+
+### Kubernetes runtime provider (recommended on Kubernetes)
+
+```yaml
+serviceAccount:
+  automountServiceAccountToken: true
+backend:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqRunner:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+saqSystem:
+  env:
+    FARNA_CONTROL_KUBERNETES_ENABLED: "1"
+    FARNA_CONTROL_KUBERNETES_NAMESPACE: "farna-control"
+```
+
+`FARNA_CONTROL_KUBERNETES_NAMESPACE` defaults to the backend's built-in
+workspace namespace; set it to the namespace the release and the
+Role/RoleBinding live in. The chart's namespace helper uses `namespace.name`
+when set in values, otherwise the Helm release namespace (`.Release.Namespace`,
+which is `default` unless you pass `-n` or `--create-namespace` with a name;
+`values.eks.example.yaml` sets `namespace.name: farna-control`). Workspace pods
+are created there, and the Role grants access only in that namespace.
+
+Grant the ServiceAccount the namespaced Role and RoleBinding from the
+[Kubernetes guide](https://farna.dev/control/docs/kubernetes) (pods, pods/exec,
+pods/log — never a ClusterRole). After the rollout the boot seed creates the
+**Kubernetes Runner** environment profile (`provider_type: kubernetes`, pinned
+to the first-party runner image). Bind that profile to a pipeline (the pipeline
+editor's Environment profile select, or
+`PATCH /api/v1/pipelines/{pipeline_id}` with `{"environment_profile_id": "<profile id>"}`),
+then trigger the run.
+
+### Bundled Runner (Docker)
+
+Point the installation at a Docker engine and set the endpoint on all three
+workloads (`FARNA_CONTROL_DOCKER_HOST`). A non-loopback remote endpoint requires
+TLS (`DOCKER_TLS_VERIFY` / `DOCKER_CERT_PATH` + the client certs mounted in the
+pods); see `docs/security/bundled-runner-operator-guide.md` in the Farna Control
+repository.
+
+```yaml
+backend:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqRunner:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+saqSystem:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+```
+
+After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
+once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
+trigger the run.
+
+For a remote TLS endpoint, create an operator-managed Secret containing `ca.pem`,
+`cert.pem` and `key.pem`, then enable the chart mount. The chart does not generate
+or store certificate material:
+
+```yaml
+docker:
+  tls:
+    enabled: true
+    existingSecret: farna-control-docker-client
+```
+
+The chart mounts that Secret read-only at `/etc/docker/certs` into `backend`,
+`saq-runner` and `saq-system`, and sets `DOCKER_TLS_VERIFY=1` and
+`DOCKER_CERT_PATH=/etc/docker/certs` in all three workloads. The default is
+`docker.tls.enabled: false`. The live kind proof exercises this path in TLS mode
+(`--mode tls`) against a TLS-only Docker engine on port 2376 with a real proof
+CA, server certificate and client certificate: all three workloads receive the
+chart Secret mount and TLS environment, a verified TLS client reaches
+`/version` (HTTP 200), and clients without the client certificate, without the
+proof CA, or using cleartext HTTP are rejected; see [Runner replica
+proof](#runner-replica-proof-kind).
+
+#### Running multiple `saq-runner` replicas
+
+`saqRunner.replicaCount` stays **1** by default because the chart ships no
+Docker engine and many installs do not configure one. Set it explicitly to `2`
+(or more) only when the whole deployment shares one reachable Docker endpoint:
+
+```yaml
+saqRunner:
+  replicaCount: 2
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+backend:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+saqSystem:
+  env:
+    FARNA_CONTROL_DOCKER_HOST: tcp://your-docker-engine:2376
+    FARNA_CONTROL_RUNNER_MACHINE_ID: my-farna-control-deployment
+```
+
+Requirements and tradeoffs:
+
+- All three Docker-touching workloads (`backend`, `saqRunner`, `saqSystem`) must
+  point at the **same** Docker engine. Two independent engines behind one
+  deployment split the org capacity count and the orphan reconciler and are not
+  supported.
+- A non-local TCP endpoint requires TLS (`DOCKER_TLS_VERIFY=1` and
+  `DOCKER_CERT_PATH` plus the client certificates mounted into the pods). The
+  filtered `docker-socket-proxy` topology in `deploy/compose/runner.yml` is the
+  supported private-bridge model, and the kind proof runs the two runner
+  replicas behind a filtered `docker-socket-proxy` endpoint configured with the
+  compose allowlist (containers, exec, images, ping/version/info) plus
+  `EVENTS=1` for the proof's container-create observer, with no other widening.
+  The raw engine listens only on a Unix socket shared with that proxy.
+  Alternatively the TLS mode of the same proof uses chart `docker.tls` with a
+  mutually-authenticated TLS-only engine on port 2376 and no cleartext or
+  insecure-endpoint escape hatch.
+  `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
+  exists only for a trusted test bridge and must not be used on an exposed
+  endpoint.
+- Set the same `FARNA_CONTROL_RUNNER_MACHINE_ID` on all three workloads. The
+  chart does not derive one: without it each pod falls back to its hostname, so
+  the `saq-system` orphan sweep would only see its own machine id rather than
+  every runner pod's workspaces.
+- The orphan reconciler is log-only by default. Set
+  `RUNNER_RECONCILER_DESTROY_ENABLED=true` on the `saq-system` env map (the
+  proof enables it on all three workloads) when the deployment should destroy
+  abandoned workspaces carrying its machine id. The sweep is scoped by
+  `FARNA_CONTROL_RUNNER_MACHINE_ID`, so a workspace labelled with another
+  deployment's machine id is not listed or destroyed.
+- To force the two replicas onto distinct nodes, set the chart-supported
+  `saqRunner.affinity` pod anti-affinity on `kubernetes.io/hostname` (the proof
+  uses a required anti-affinity rule and records each pod's actual `nodeName`).
+- The engine must already have the dedicated workspace bridge (the chart does
+  not create Docker networks). With the default Bundled Runner profile create
+  that default bridge on the engine, or set the environment profile's
+  `config_json.workspace_network` to the bridge you created. Workspace containers
+  attach only to that bridge, never to the engine's default network.
+- Every runner replica is an independent consumer of the single `runs` Redis
+  queue. SAQ's atomic dequeue and the run claim are at-most-once, and the
+  per-organisation `sandbox_concurrency_limit` caps concurrent dispatches across
+  all replicas. Raising the replica count adds run capacity, not a higher cap.
+
+The two-replica Helm topology is proven end to end in kind by
+`scripts/helm-runner-replicas-test.sh`; see [Runner replica proof](#runner-replica-proof-kind).
+
+### E2B
+
+Set `FARNA_CONTROL_E2B_API_KEY` under `backend.env`, `saqRunner.env` and
+`saqSystem.env` and restart. E2B then registers as the default route, so a
+profile-less pipeline can create a run immediately, and you can also create an
+`e2b` environment profile to bind explicitly.
+
 ## Configuration
 
 ### External Postgres (Default)
@@ -36,9 +211,9 @@ The chart does NOT deploy Postgres by default. Farna Control requires **two dist
 | Role | Purpose | Used by |
 |------|---------|---------|
 | `farna_control_app` | Restricted runtime role — DML only, no superuser, no BYPASSRLS | `DATABASE_URL` (backend, SAQ workers) |
-| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL | `DATABASE_ADMIN_URL` (entrypoint only) |
+| `modulo` | Admin/superuser role — migrations, role bootstrap, DDL, pre-upgrade snapshot | `DATABASE_ADMIN_URL` (entrypoint and migration Job) |
 
-The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness stays 503 forever.
+The `farna_control_app` role is **created automatically** by `bootstrap_role` on startup — the operator only needs to provision the admin role with sufficient privileges (superuser or CREATEROLE + CREATEDB). A third role, `farna_control_system` (LOGIN, BYPASSRLS — see `postgres.systemUsername`), is created by the same bootstrap with the shared password; the chart wires it into `FARNA_CONTROL_SYSTEM_DATABASE_URL`, without which the `dispatcher_reconcile` system cron refuses to run and backend readiness becomes 503 after the post-start warm-up grace.
 
 Set these values:
 
@@ -99,7 +274,7 @@ The chart **fails at `helm install`** if these values are not supplied (Helm's `
 |---|---|---|
 | `backend.env.SECRET_KEY` | JWT signing key — all API tokens are signed with this | Any string >= 32 bytes. Generate with: `openssl rand -base64 32` |
 | `backend.env.FERNET_KEY` | Connector credential encryption — stored secrets are encrypted at rest with this | URL-safe base64 Fernet key, >= 32 bytes. Generate with: `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
-| `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` stays 503 forever (the backend pod never becomes Ready). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
+| `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` becomes 503 after the post-start warm-up grace (the backend pod can become Ready only during that grace). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
 | `backend.admin.existingSecret` (preferred) or `backend.admin.users` | First admin credential (`FARNA_CONTROL_USERS`). The chart fails at render if both are empty. Kubernetes is the automated path: the credential comes from your Secret, and browser first-run setup is closed (`FARNA_CONTROL_FIRST_RUN_SETUP=false`). | `existingSecret`: name of a Secret holding `FARNA_CONTROL_USERS`. `users`: `email:password` (strong plaintext, bcrypt-hashed at seed) or `email:$2b$12$hash`. See [First Admin](#first-admin). |
 
 The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_KEY_LEN = 32` in `settings.py`); the SAQ auth pair is enforced by the worker's fail-closed boot check, not Pydantic. The chart renders all of them into the Kubernetes Secret and all workloads (`backend`, `saq-runner`, `saq-system`) consume them from there.
@@ -478,11 +653,310 @@ ordering a guarantee rather than a hope. A fresh install migrates through the
 | `migration.statementTimeoutSeconds` | `1500` | Per-statement bound (`-c statement_timeout`). Must stay below `migration.activeDeadlineSeconds` (`1800`) so Postgres fails a runaway statement with a legible timeout before Kubernetes kills the Job. |
 | `migration.backoffLimit` | `2` | Job retries for a transient connection failure at start. |
 | `migration.hookDeletePolicy` | `before-hook-creation,hook-succeeded,hook-failed` | Helm hook delete policy for the Job. The default deletes it on success (`hook-succeeded`) and on failure (`hook-failed`) so a fresh-install plaintext Job spec — which carries the DB URL because the release Secret does not exist yet at pre-install — never lingers for a reader who can `get jobs` but not `get secrets`; the kind lifecycle test overrides it to keep the completed Job for its ordering check. |
+| `migration.snapshot.enabled` | `true` | Run the shared FAR-2667 pre-upgrade snapshot helper in the migration Job before Alembic. The Job uses `DATABASE_ADMIN_URL`, skips pristine/already-at-head databases, and fails before migration when the disk guard cannot fit the dump. Set false only when an external migration owner provides its own recovery point. |
+| `migration.snapshot.existingClaim` | `""` | Operator-managed PVC to mount for snapshots. Use this for GitOps, clusters without a default StorageClass, or an operator-managed claim. The claim must be writable by uid/fsGroup 1000. Empty uses the chart-created `<fullname>-snapshots` claim, mounted on install and upgrade. |
+| `migration.snapshot.size` | `10Gi` | Requested size for the chart-created snapshot PVC. Size it for `max(2 GiB, 1.25 x pg_database_size)` plus the retained snapshots. The Job refuses before migrating if free space is insufficient. |
+| `migration.snapshot.storageClass` | `""` | StorageClass for the chart-created claim; empty uses the cluster default. |
+| `migration.snapshot.accessModes` | `[ReadWriteOnce]` | Access modes for the chart-created claim. The migration Job is the only writer. |
+| `migration.snapshot.mountPath` | `/backups` | Mount path used as `FARNA_CONTROL_SNAPSHOT_DIR` inside the migration Job. |
 
-Costs and limits: a failed migration fails the hook, so the release aborts
-before any pod is rolled — the safe failure. The chart still takes **no
-pre-upgrade data snapshot** (FAR-2675); a failed migration on the Helm path has
-no built-in restore point.
+Costs and limits: a failed migration or failed snapshot fails the hook, so the
+release aborts before any pod is rolled. The snapshot is written by the single
+migration Job, not by backend or worker pods, and it uses the database owner
+connection (`DATABASE_ADMIN_URL`) rather than the NOBYPASSRLS application role.
+The disk guard requires at least `max(2 GiB, 1.25 x pg_database_size)` free plus
+the bytes of retained snapshots; retention keeps the two newest verified dumps
+plus the newest dump of the database's current schema (at most three). Size the
+claim for those retained snapshots plus restore headroom: `farna-control
+restore` needs about 2x the dump size free on the measured filesystem and writes
+one pre-restore safety dump, so a claim sized only to the snapshot guard can be
+too small to restore from. `storageClass` and `accessModes` are immutable after
+the claim is created, and increasing `size` needs a StorageClass that allows
+expansion; to change any of them, create a replacement claim and set
+`migration.snapshot.existingClaim`.
+The PVC
+is separate from Postgres and has `helm.sh/resource-policy: keep`, so it survives
+`helm rollback` and `helm uninstall` until an operator deletes it. The chart
+creates that claim as a pre-install / pre-upgrade hook at weight -20 only while
+it does not exist (lookup-gated), so it is available to the migration Job on
+every install and upgrade, including a fresh install and the first upgrade of a
+release installed before this chart version; once it exists, Helm manages it as
+an ordinary resource and never recreates it. The Job mounts the claim on install
+too: a pristine fresh install takes no dump (the helper skips it), while an
+install against an already-populated database still gets a pre-migration
+snapshot. Set `existingClaim` to use an operator-managed claim (for example
+with GitOps). See [Recovering from a failed migration
+(Kubernetes)](#recovering-from-a-failed-migration-kubernetes).
+
+### Recovering from a failed migration (Kubernetes)
+
+Kubernetes is controller-managed, so recovery is not a single-node restore. The
+migration Job's snapshot is the recovery point; `helm rollback` is only the code
+half of the recovery.
+
+**What the snapshot is and where it lives.**
+
+- The migration Job takes it before `alembic upgrade heads` on every install
+  and upgrade, only when a migration is pending and the database is not
+  pristine. It runs as the owner role (`DATABASE_ADMIN_URL`), never the
+  NOBYPASSRLS application role.
+- It is written to the snapshot PVC (`<fullname>-snapshots`, or
+  `migration.snapshot.existingClaim`) at `migration.snapshot.mountPath`
+  (`/backups`). This is a separate PVC from the database, so restoring does not
+  depend on the database volume. The Job log prints the verified path while it
+  runs, e.g.
+  `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-0.4.10-20261222-101500`;
+  the default `migration.hookDeletePolicy` deletes the Job on both success and
+  failure, so list the claim with the recovery pod in step 1 below (or run with
+  `--set migration.hookDeletePolicy=before-hook-creation` to keep the Job).
+- Each snapshot directory contains `database.sql`, `manifest.json` and
+  `backup-info.json`. Retention keeps the two newest verified snapshots plus the
+  newest snapshot of the database's current schema (at most three).
+- If the claim lacks room, the Job fails at the disk guard **before** Alembic
+  runs and prints the refusal; the database stays at its previous revision. The
+  default `migration.hookDeletePolicy` deletes the failed Job and its log, so to
+  read the refusal run the upgrade with
+  `--set migration.hookDeletePolicy=before-hook-creation` (on an upgrade the Job
+  reads its URLs from the Secret, so the retained spec carries no plaintext
+  password). Free space (delete old snapshots from the claim), expand the claim
+  where the StorageClass allows it, or create a larger claim and set
+  `migration.snapshot.existingClaim`, then retry the upgrade.
+
+**What `helm rollback` does and does not do.**
+
+- It restores the release's Kubernetes objects (Deployments, ConfigMaps, and so
+  on) to the target revision and starts those pods.
+- It does **not** restore database data or schema, and it does **not** run the
+  pre-upgrade migration Job (that hook is `pre-install,pre-upgrade` only). The
+  database stays at whatever revision it reached; an ADR-072 previous image
+  boots, skips the migration it does not own and serves the newer schema, so
+  rolling back alone is not a data recovery.
+- It does not delete the snapshot PVC (`helm.sh/resource-policy: keep`).
+
+**Order: stop writers, restore the snapshot, roll back (or scale up), verify.**
+
+In the commands below, `<fullname>` is the chart's fullname: `<release>` when
+the release name contains `farna-control` (for example a release named
+`farna-control`), otherwise `<release>-farna-control`; with `fullnameOverride`
+or `nameOverride` set, read it from the rendered chart (`helm get manifest`).
+`<mount-path>` is `migration.snapshot.mountPath` (default `/backups`).
+`<restore-image>` is the failed release's migration image (`migration.image`,
+which is the backend image by default). Add the release's `imagePullSecrets`
+entry to both recovery pods when the registry is private.
+
+1. **Find the snapshot and the target revision.** The migration Job log prints
+   the verified path while it runs, but the default `migration.hookDeletePolicy`
+   includes `hook-failed`, so Helm deletes a failed Job and its log. List the
+   snapshot claim instead (the directory is named
+   `pre-upgrade-dump-<version>-<timestamp>`):
+
+   ```bash
+   kubectl -n <namespace> apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: farna-snapshot-list
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     containers:
+       - name: list
+         image: <restore-image>
+         command: ["sh", "-c", "ls -1 <mount-path>/pre-upgrade-dump-*"]
+         securityContext:
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: snapshots
+             mountPath: <mount-path>
+             readOnly: true
+           - name: tmp
+             mountPath: /tmp
+     volumes:
+       - name: snapshots
+         persistentVolumeClaim:
+           claimName: <fullname>-snapshots
+       - name: tmp
+         emptyDir: {}
+   YAML
+   kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/farna-snapshot-list --timeout=5m
+   kubectl -n <namespace> logs farna-snapshot-list
+   kubectl -n <namespace> delete pod farna-snapshot-list
+   ```
+
+   If the claim name is `migration.snapshot.existingClaim`, mount that claim
+   instead. Find the last healthy revision with `helm history <release> -n <namespace>`.
+
+2. **Stop every writer.** A restore drops and recreates the `public` schema, so
+   no pod may be writing while it runs. Record the current replica counts, then
+   scale the release's workloads to zero:
+
+   ```bash
+   kubectl -n <namespace> get deploy -l app.kubernetes.io/instance=<release> \
+     -o custom-columns=NAME:.metadata.name,REPLICAS:.spec.replicas
+   kubectl -n <namespace> scale deploy \
+     -l app.kubernetes.io/instance=<release> --replicas=0
+   kubectl -n <namespace> delete pod \
+     -l app.kubernetes.io/component=migrate --ignore-not-found
+   kubectl -n <namespace> get pods -l app.kubernetes.io/instance=<release>
+   ```
+
+   Confirm the application pods are gone before restoring; delete any retained
+   failed migration Job pod (after reading its log) so it cannot hold the
+   snapshot claim.
+
+3. **Restore the snapshot into the Postgres service.** Run the release image
+   as a one-off pod that mounts the snapshot claim read-write and reads only
+   the Secret keys it needs (never put the owner password in a command line). This is the same `farna-control restore` command the compose
+   path runs:
+
+   ```bash
+   kubectl -n <namespace> apply -f - <<'YAML'
+   apiVersion: v1
+   kind: Pod
+   metadata:
+     name: farna-snapshot-restore
+   spec:
+     restartPolicy: Never
+     automountServiceAccountToken: false
+     imagePullSecrets:
+       - name: <your-image-pull-secret>  # omit when the backend image is public
+     securityContext:
+       runAsNonRoot: true
+       runAsUser: 1000
+       runAsGroup: 1000
+       fsGroup: 1000
+       seccompProfile:
+         type: RuntimeDefault
+     containers:
+       - name: restore
+         image: <restore-image>
+         command:
+           - farna-control
+           - restore
+           - <mount-path>/pre-upgrade-dump-<version>-<timestamp>
+           - --yes
+           - --verify-target-schema
+           - --safety-dump-dir
+           - <mount-path>
+         env:
+           - name: FARNA_CONTROL_DB
+             value: "postgres"
+           - name: DATABASE_ADMIN_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_ADMIN_URL
+           - name: DATABASE_URL
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: DATABASE_URL
+           - name: SECRET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: SECRET_KEY
+           - name: FERNET_KEY
+             valueFrom:
+               secretKeyRef:
+                 name: <fullname>-secrets
+                 key: FERNET_KEY
+         securityContext:
+           allowPrivilegeEscalation: false
+           readOnlyRootFilesystem: true
+           capabilities:
+             drop: ["ALL"]
+         volumeMounts:
+           - name: snapshots
+             mountPath: <mount-path>
+           - name: tmp
+             mountPath: /tmp
+     volumes:
+       - name: snapshots
+         persistentVolumeClaim:
+           claimName: <fullname>-snapshots
+       - name: tmp
+         emptyDir: {}
+   YAML
+   kubectl -n <namespace> wait --for=jsonpath='{.status.phase}'=Succeeded pod/farna-snapshot-restore --timeout=15m
+   kubectl -n <namespace> logs farna-snapshot-restore
+   kubectl -n <namespace> delete pod farna-snapshot-restore
+   ```
+
+   The pod takes only the Secret keys `farna-control restore` needs: the two
+   database URLs plus `SECRET_KEY` and `FERNET_KEY` for the settings loader and
+   credential check. It never mounts the whole application Secret.
+   `--verify-target-schema` accepts a target the failed upgrade migrated past
+   the snapshot, but the restore pod must run the image of the release that took
+   the snapshot (the failed upgrade's migration image), because its migration
+   tree must recognise the newer target revision. The restore writes its
+   pre-restore safety dump into `<mount-path>` (a `pre-restore-dump-*`
+   directory); delete that directory after a successful restore. Its disk
+   pre-flight requires about 2x the dump size free on the measured filesystem
+   (the snapshot claim when the database's own filesystem is not visible from
+   the pod), so size the claim for that headroom plus the retained snapshots and
+   the safety dump; pass `--target-fs` only when a path on the database volume
+   is mounted in the pod. The restore leaves the application stopped. If the
+   claim name is `migration.snapshot.existingClaim`, mount that claim instead.
+
+4. **Return to the previous release.** Roll the release back to the revision
+   that owns the restored schema (or scale the still-current release back up if
+   the upgrade never created a new revision):
+
+   ```bash
+   helm rollback <release> <previous-revision> -n <namespace> --wait --timeout 15m
+   ```
+
+   Rollback restores the previous Deployment specs, but it does not touch the
+   restored database and does not undo a manual scale-to-zero (the replica count
+   is identical in both revisions, so Helm's three-way merge leaves the live
+   zero in place). Scale each Deployment back to the counts recorded in step 2:
+
+   ```bash
+   kubectl -n <namespace> scale deploy <deployment> --replicas=<recorded-count>
+   ```
+
+   If the release was not replaced, scale the existing workloads back up the
+   same way instead of rolling back.
+
+5. **Verify.** Confirm the schema is the snapshot's revision, the pods are
+   Ready, and the API reports the previous version and healthy readiness:
+
+   ```bash
+   kubectl -n <namespace> exec deploy/<fullname>-backend -- \
+     python -c 'import os, psycopg; c=psycopg.connect(os.environ["DATABASE_ADMIN_URL"].replace("postgresql+asyncpg://","postgresql://")); print(c.execute("select version_num from alembic_version").fetchall())'
+   kubectl -n <namespace> rollout status deploy/<fullname>-backend --timeout=10m
+   kubectl -n <namespace> port-forward svc/<fullname>-backend 8000:8000 &
+   curl -s http://127.0.0.1:8000/healthz/ready | python -m json.tool
+   curl -s http://127.0.0.1:8000/api/v1/deployment | python -m json.tool
+   ```
+
+   Expected: the `alembic_version` row matches the snapshot's
+   `schema_heads`, and `/healthz/ready` reports `ok` (or `degraded` with
+   `schema_alignment` while an older pod serves a newer schema) and the
+   intended `version`.
+
+**Limits.** The snapshot PVC survives `helm rollback` and `helm uninstall`, but
+it lives in the cluster: deleting the namespace or losing the cluster loses it.
+Keep off-cluster backups (`farna-control backup`) as well. If
+`migration.snapshot.enabled` is false, or the Job failed before taking a
+snapshot, restore from that out-of-band backup instead. The kind rehearsal
+`scripts/helm-snapshot-rehearsal.sh` proves the snapshot-before-migration and
+restore chain against a real Postgres pod; it does not prove a specific
+StorageClass, an external managed database, or a full two-replica application
+rollback (see Validation Status).
 
 ### Rollout and drain
 
@@ -492,14 +966,40 @@ Each workload is sized to its own shutdown:
 |---|---|---|---|---|
 | backend | 60 | 10 | sleep 10 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 | frontend | 30 | 5 | sleep 5 | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
-| saq-runner | 180 | 0 | — | RollingUpdate |
-| saq-system | 180 | 0 | — | **Recreate** |
+| saq-runner | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
+| saq-system | 180 | 0 | — | RollingUpdate, `maxSurge 1` / `maxUnavailable 0` |
 
 The SAQ grace (180 s) sits above SAQ's own shutdown ceiling (30 s job-drain
 grace + 60 s cancellation hard deadline) plus the FAR-1627 handback, mirroring
-the Fly shape (140 s drain against a 180 s `kill_timeout`). `saq-system` uses
-`Recreate` because it owns the scheduler and every system cron; two of them at
-once would mean two schedulers, so a rollout must never overlap old and new pods.
+the Fly shape (140 s drain against a 180 s `kill_timeout`).
+
+`saq-runner` and `saq-system` expose a worker readiness probe (`GET
+/healthz/worker` on the `http-worker` port 8082, enabled by
+`FARNA_CONTROL_WORKER_READY_PORT=8082`). The worker answers 200 only once its
+own SAQ heartbeat is registered in Redis (503 while starting/draining or when
+the check cannot read Redis), and refreshes that heartbeat every 10 s until it
+exits. Combined with `maxSurge 1` / `maxUnavailable 0`, the old worker stays
+serving until the replacement's heartbeat exists, so a graceful replacement
+never leaves the gating `runs` queue confirmed-empty and `/healthz/ready` stays
+200 (FAR-3492). The backend readiness probe also waits for the one-time API
+contract index build to finish off the event loop, so a freshly Ready backend
+pod serves its first `/api/v1/...` request without a multi-second event-loop
+stall (FAR-3492).
+
+`saq-system` runs **two replicas** by default (FAR-3338) with `maxSurge 1` /
+`maxUnavailable 0`, so the scheduler, cron and reconcile loops have a hot
+standby through a rollout and after a crash. Two replicas are safe because every
+system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`cron:<function>` key, pinned by `backend/tests/unit/test_saq_worker.py`),
+`dispatcher_reconcile` takes a Redis single-flight lease (FAR-3149), and
+startup cron reconciliation preserves active/queued/due/retry registrations and
+atomically replaces a stale future schedule with the current expression
+(FAR-3338). A second replica booting mid-cron therefore neither clears the
+active job's dedupe key, drops a pending retry, nor lets a peer on the old
+expression re-add a stale schedule. The per-loop safety table and the
+two-replica concurrency proof are in
+[docs/operations/topology.md](../../../docs/operations/topology.md); never add a
+non-unique system cron or raise this replica count without those invariants.
 
 The backend and frontend each default to **two replicas** with `maxSurge 1` /
 `maxUnavailable 0`, so a rollout always keeps a ready pod serving and may run a
@@ -511,10 +1011,11 @@ the previous release's hashed assets in the new image for one release window so
 an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
-workload running at least two replicas**. At two replicas it permits one eviction
-(so a node drain can proceed) while keeping one replica serving. A one-replica
-PDB would protect nothing real and would block every node drain (the only pod
-could never be evicted), so it is deliberately absent at one replica.
+workload running at least two replicas** — backend and `saq-system` by default.
+At two replicas it permits one eviction (so a node drain can proceed) while
+keeping one replica serving. A one-replica PDB would protect nothing real and
+would block every node drain (the only pod could never be evicted), so it is
+deliberately absent at one replica.
 
 ### Chart lifecycle test
 
@@ -530,10 +1031,13 @@ properties in the real cluster, not just in `helm template`:
 - the Secret mounts and reads identically on **both** nodes (the property the
   RWO PVC could not provide), and the mounted file is read-only with a
   restrictive mode;
-- a **two-replica roll** (1 -> 2 replicas, v1 -> v2) with a live request loop
-  against the Service produces zero connection errors and zero 5xx, peaks at
-  three backend pods (`maxSurge 1`), runs the migration once (single owner), and
-  leaves a PDB that permits a drain;
+- a **two-replica roll** (backend and `saq-system` 1 -> 2 replicas, v1 -> v2)
+  with a live request loop against the backend Service produces zero connection
+  errors and zero 5xx, peaks at three backend pods (`maxSurge 1`), leaves two
+  ready `saq-system` pods, runs the migration once (single owner), and leaves a
+  PDB for each workload that permits a drain (stub images — this proves the
+  chart/rollout mechanics, not SAQ cron concurrency; that is proven by
+  `backend/tests/integration/saq/test_two_system_workers.py`);
 - deleting the Secret and upgrading **fails closed** rather than minting a new
   identity.
 
@@ -543,6 +1047,139 @@ Run it locally with:
 bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluster
 bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 ```
+
+### Runner replica proof (kind)
+
+`scripts/helm-runner-replicas-test.sh` (delegating to
+`deploy/kind/verify_helm_runner_replicas.py`, wired into
+`.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
+replicas on the chart against one runs queue and one Docker engine in a
+throwaway three-node kind cluster (one control-plane and two workers). It has
+two modes:
+
+- **`socket-proxy` (default):** builds the backend and frontend images from the
+  checkout, installs real Postgres and Redis in the cluster plus a test-only
+  privileged Docker-in-Docker engine (`docker:28-dind`, digest-pinned) paired
+  with the digest-pinned filtered `docker-socket-proxy` image in the same pod.
+  The engine listens only on a Unix socket shared with that proxy; the proxy is
+  exposed to the release namespace under the supported
+  `docker-socket-proxy:2375` name. This mode also runs the crash-induced
+  workspace-orphan proof.
+- **`tls`:** runs a TLS-only Docker engine (`--tlsverify` on port 2376, with a
+  generated CA, server certificate and client certificate, no socket proxy and
+  no cleartext TCP listener), creates the chart's `docker.tls.existingSecret`,
+  and installs the chart with `docker.tls.enabled=true` and
+  `FARNA_CONTROL_DOCKER_HOST=tcp://docker-tls-engine:2376` on all three
+  workloads, with no `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT`.
+
+Both modes create the dedicated workspace bridge and load `bash:5.2` into the
+engine, then install the chart with `saqRunner.replicaCount: 2`, a required pod
+anti-affinity on `kubernetes.io/hostname`, and a real organisation,
+environment profile, pipeline and four runs behind an org cap of two. They
+queue the runs, let the deployed `saq-system` dispatcher cron recover the
+capacity-parked rows, inject an old orphan workspace container from a runner
+pod and a foreign-machine-id container, wait for the deployed `saq-system`
+reconciler to run, and clean up any injected container that remains.
+
+The proof asserts from observed state:
+
+- the cluster has three nodes and the two `saq-runner` pods are Running and
+  Ready on two distinct `nodeName` values;
+- two distinct worker identities register in Redis and consume jobs;
+- peak live dispatch markers and peak concurrent workspace containers reach
+  and never exceed the org cap of two; one attempt is durably recorded as
+  `capacity.org` reset and the parked rows are reclaimed;
+- every run receives exactly one workspace container create, has one completed
+  attempt, and reaches `complete`, so no run is double-executed;
+- every workspace container attaches only to the dedicated workspace bridge,
+  every recorded container-create label equals the expected deployment identity
+  `helm-replica-proof`, and none remain after completion;
+- no dispatch marker remains once the runs are terminal;
+- a denied Docker API call (`GET /networks`) through the proof proxy returns
+  HTTP 403 in socket-proxy mode and is recorded in the evidence, proving the
+  proxy filter is active;
+- the injected orphan carrying the deployment machine-id label and an expired
+  creation marker is destroyed by the deployed `saq-system` reconciler (the
+  Redis reconciler stats record the sweep and its destroyed orphan), the
+  foreign-machine-id container survives, and zero injected containers remain
+  after cleanup.
+
+TLS mode additionally asserts:
+
+- the chart renders and mounts the TLS Secret into `backend`, both `saq-runner`
+  pods and `saq-system` at `/etc/docker/certs` with `DOCKER_TLS_VERIFY=1` and
+  `DOCKER_CERT_PATH=/etc/docker/certs`, and no insecure-endpoint escape hatch;
+- a verified TLS request to the engine's `/version` returns HTTP 200 with the
+  Docker version; a request without the chart-mounted client certificate, a
+  request that does not trust the proof CA, and a cleartext HTTP request are all
+  rejected;
+- the same capacity, at-most-once workspace creation, workspace network/label,
+  cleanup and injected orphan reclamation assertions hold over the TLS endpoint.
+
+Crash proof (socket-proxy mode) additionally:
+
+- seeds a real single-run pipeline whose node runs long enough to observe its
+  workspace container, confirms the container's run and machine-id labels and
+  that its SAQ job is hosted by one of the two runner pods, then force-deletes
+  that runner pod (`--grace-period=0 --force`) mid-run;
+- confirms the workspace container survives the runner pod deletion as an
+  abandoned container; the harness terminalizes the run row and revokes its
+  per-run API keys so the separate run-seal sweep cannot race the orphan
+  reconciler;
+- records a foreign-machine-id container and waits for the deployed
+  `saq-system` reconciler to destroy the crash-abandoned workspace only after
+  the configured 300s grace age (observed reclamation age 513.8s on the next
+  five-minute reconciler tick; reconciler stats `scanned: 1`,
+  `orphans_destroyed: 1`); the foreign-machine-id container survives and zero
+  proof containers remain after cleanup.
+
+The engine is never exposed over cleartext TCP in either mode (TLS mode uses
+port 2376 only; socket-proxy mode's engine listens only on a Unix socket behind
+the filtered proxy). In socket-proxy mode the filtered `docker-socket-proxy`
+container runs the compose allowlist (containers, exec, images,
+ping/version/info) plus `EVENTS=1` for the proof's container-create observer,
+with no other widening; archive/change/export/logs/top are denied (`ALLOW_*` =
+0) and a denied `GET /networks` probe through the proof proxy returns HTTP 403.
+The test fixture is a throwaway kind cluster and this is a test topology, never
+a chart default; production operators must use a TLS-protected remote engine or
+the same private filtered socket proxy pattern.
+
+Run it locally (multi-node; allow for the five-minute reconciler tick and, in
+socket-proxy mode, the 300s orphan grace age for the crash proof):
+
+```bash
+scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence
+scripts/helm-runner-replicas-test.sh --mode tls --evidence-dir /tmp/helm-runner-tls-evidence
+```
+
+CI runs the two modes as separate jobs (`runner-replicas` and `runner-tls`) in
+`.github/workflows/helm-runner-replicas.yml`. Observed locally on dev-1
+2026-12-23 (including image builds): socket-proxy mode 905s (15m) and TLS mode
+488s (8m).
+
+What this proof does and does not establish:
+
+- **Proved:** two Helm-managed runner pod replicas on two distinct kind nodes,
+  one shared filtered Docker socket proxy in front of one engine (default
+  mode), a TLS-only mutually-authenticated engine with chart `docker.tls`
+  certificate delivery and endpoint verification (TLS mode), an active proxy
+  filter in socket-proxy mode (a denied `GET /networks` returns HTTP 403), one
+  `runs` queue, the org capacity cap holding across both replicas, at-most-once
+  workspace provisioning, workspace network isolation and cleanup, the
+  capacity-retry path recovering all runs to `complete`, the deployed
+  `saq-system` orphan reconciler destroying a controlled orphan while leaving a
+  foreign-machine-id workspace untouched, and the reconciler reclaiming a real
+  workspace abandoned by force-deleting the runner pod mid-run after its
+  configured grace age while a foreign-machine-id workspace survives.
+- **Not proved:** runner replicas on separate physical machines, or replicas
+  spanning distinct Docker engines behind one deployment. Both kind nodes in
+  this proof are containers sharing one host Docker daemon, and the chart
+  exposes one `FARNA_CONTROL_DOCKER_HOST` for all `saqRunner` replicas (the
+  deployment's capacity count and orphan sweep are intentionally scoped to one
+  Docker endpoint; two independent engines are not a supported single-deployment
+  topology). The proof environment has no second physical host or reachable
+  second Docker engine to run that topology, so it is recorded as an
+  infrastructure blocker rather than claimed.
 
 ## Uninstall
 
@@ -593,7 +1230,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   multi-node Kubernetes. Two gaps found and fixed during this run: SAQ system
   auth was documented as optional (it is fail-closed required — see Required
   Values), and `FARNA_CONTROL_SYSTEM_DATABASE_URL` was not wired by the chart
-  (without it `dispatcher_reconcile` never runs and readiness never passes).
+  (without it `dispatcher_reconcile` never runs and readiness passes only during the post-start warm-up grace, then becomes 503).
 - [x] **Live EKS re-validation (FAR-2770, 2026-11-26): PASSED.** A fresh install
   migrated its database, became Ready, served `/healthz/ready`, signed in through
   the UI, created a model backend and ran a pipeline to completion, then survived
@@ -665,13 +1302,18 @@ kubectl delete namespace farna-control  # If namespace.create=true
     `/healthz/ready` was 200 `ok` again, a fresh sign-in succeeded, the pipeline
     list returned the pipeline, and the Pipelines page in the UI listed it.
 
-  Observed on this fresh install and owned separately (FAR-2803, not fixed here):
-  the boot seed logs
+  Observed on this fresh install and owned separately (FAR-2803, fixed later):
+  the boot seed logged
   `[boot] seed environment_profiles: FAILED (ProgrammingError(... new row violates row-level security policy for table "environment_profiles"))`
-  and leaves `environment_profiles` **empty** (0 rows); the 2026-11-26 run
+  and left `environment_profiles` **empty** (0 rows); the 2026-11-26 run
   reproduced this on two boots. It did not block readiness or the pipeline run
-  above (a plain agent node needs no environment profile), but a fresh install
-  ships no default environment profiles until FAR-2803 lands.
+  above (a plain agent node needs no environment profile). Current behaviour
+  (FAR-2803 + FAR-3490): the boot seed creates a runner profile only for a
+  provider the hub actually registers — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when the
+  Kubernetes runtime provider is enabled and its SDK is available — and seeds
+  none on a fresh default install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
 
   Superseded attempt (2026-11-25, FAR-2770; PR #3525): the chart installed and four
   of the five workloads ran, but the backend crash-looped on
@@ -680,28 +1322,112 @@ kubectl delete namespace farna-control  # If namespace.create=true
   pod became Ready and readiness, sign-in, model backends, runs, upgrade and
   rollback were unproven. Fixed by FAR-2777; re-validated by the 2026-11-26 run
   above.
-- [ ] **Kubernetes recovery is NOT validated (FAR-2675).** The chart takes **no**
-  pre-upgrade database snapshot (`FARNA_CONTROL_SNAPSHOT_DIR` is unset and no
-  snapshot step exists on the Helm path), so after a failed migration there is
-  nothing to restore and `helm rollback` reverts Kubernetes objects only; it does
-  not restore data. (The chart DOES ship a pre-upgrade **migration** hook — the
-  FAR-3132 Job — but that migrates, it does not snapshot.) Recovery on Kubernetes
-  has not been proven by the 2026-09-23 run or by the 2026-11-26 run. FAR-2675 is
-  open.
-- [x] **Chart lifecycle in kind (FAR-3132):** `scripts/helm-lifecycle-test.sh`
+- [x] **Kubernetes pre-upgrade snapshot wiring (FAR-2675):** the migration Job
+  runs the shared snapshot helper as the database owner before Alembic, with a
+  separate retained PVC, disk guard and bounded retention. The Job skips
+  snapshotting on an ahead database, a pristine database or when no migration is
+  pending; the workloads never snapshot. The chart README documents the
+  controller-managed restore order and the limits of an in-cluster recovery
+  point.
+- [x] **Kubernetes restore rehearsal (kind, 2026-12-22):** `scripts/helm-snapshot-rehearsal.sh`
+  on a kind cluster with a real Postgres 16 fixture and the backend image:
+  the migration Job log showed `Pre-upgrade snapshot verified:
+  <snapshot-path>` before `=== Migration Job: alembic upgrade heads ===`; the
+  snapshot manifest recorded
+  the pre-migration schema `0388_detection_only_outputs`; the upgrade reached
+  `0389_policy_decisions`; and a one-off `farna-control restore` pod returned
+  the schema to `0388_detection_only_outputs` and preserved the seeded
+  pre-upgrade marker row. The
+  rehearsal runs in the `helm-lifecycle` workflow after the chart lifecycle
+  test; the disk guard is proven by the unit tests because kind's local-path
+  StorageClass does not enforce PVC capacity.
+- [ ] **Kubernetes restore limits:** full application rollback with an external
+  managed Postgres and every supported CSI/StorageClass remains unvalidated.
+- [x] **Chart lifecycle in kind (FAR-3132, FAR-3338):** `scripts/helm-lifecycle-test.sh`
   installs, upgrades, rolls back and drains a 2-node kind cluster. Observed
-  sequence: fresh install 20 s (pre-install migration Job completed before the
-  backend pod was created), upgrade 11 s (pre-upgrade Job completed before the
-  replacement pod), rollback 3 s (image returned `:v1`, workloads Ready), node
-  drain 8 s (no one-replica PDB blocked it) and the workloads recovered.
-  `saq-system` used `Recreate`. The Job uses stub images/command in this test
-  (hermetic); the real `alembic upgrade heads` runner + timeouts are asserted by
-  `helm template` in the same script. The test overlay sets
-  `migration.hookDeletePolicy` to `before-hook-creation` only so the completed
-  Job survives for these ordering assertions (the production default additionally
-  deletes it on success and on failure). Note this moves migration OFF the backend
-  boot entrypoint onto the Job, so the "backend container ran the migration"
-  description in the 2026-11-26 run below is now historical.
+  FAR-3338 run (2026-12-20): fresh install 19 s (pre-install migration Job
+  completed before the backend pod was created), upgrade 11 s (pre-upgrade Job
+  completed before the replacement pod), rollback 3 s (image returned `:v1`,
+  workloads Ready), node drain 9 s (no one-replica PDB blocked it), and the
+  two-replica upgrade 26 s, peaking at the `maxSurge 1` bound of three
+  non-terminating pods for each of backend and saq-system (a raw `kubectl get
+  pod` count can also show a terminating pod during the roll); the request loop
+  made 963 requests with 0 errors and 0 5xx, ending with 2
+  ready backend + 2 ready saq-system replicas, one migration Job, both PDBs
+  permitting a drain, and the evidence key unchanged. That two-replica leg
+  exercises two `saq-system` pods with **stub images** — it proves the chart
+  and rollout mechanics, not SAQ cron concurrency, which is proven against real
+  Redis and two real SAQ workers in
+  `backend/tests/integration/saq/test_two_system_workers.py`. The Job uses stub
+  images/command in this test (hermetic); the real `alembic upgrade heads`
+  runner + timeouts are asserted by `helm template` in the same script. The
+  test overlay sets `migration.hookDeletePolicy` to `before-hook-creation` only
+  so the completed Job survives for these ordering assertions (the production
+  default additionally deletes it on success and on failure). Note this moves
+  migration OFF the backend boot entrypoint onto the Job, so the "backend
+  container ran the migration" description in the 2026-11-26 run below is now
+  historical.
+- [x] **Two-replica runner proof in kind (FAR-3545, FAR-3556, 2026-12-22):**
+  observed a green run of `deploy/kind/verify_helm_runner_replicas.py` on dev-1
+  on a three-node kind cluster (control-plane plus two workers) with two
+  `saq-runner` pods Running and Ready on two distinct `nodeName` values via the
+  chart's pod anti-affinity, real backend/frontend images built from the
+  checkout, real Postgres and Redis, and a test-only privileged
+  Docker-in-Docker engine behind the digest-pinned filtered
+  `docker-socket-proxy` (engine on a Unix socket only; proxy runs the compose
+  allowlist for containers/exec/images/ping/version/info plus `EVENTS=1` for
+  the proof's container-create observer, with no other widening, and denies
+  archive/change/export/logs/top; a denied `GET /networks` through the proxy
+  returned HTTP 403; workloads use `tcp://docker-socket-proxy:2375` with no
+  insecure-endpoint allowance). Both runner worker identities
+  registered and consumed jobs; peak live dispatch markers was 2 and peak
+  concurrent workspace containers was 2 (the org cap); each of the four runs
+  had one workspace container create and one completed attempt and reached
+  `complete`; one attempt was durably recorded as `capacity.org` reset and
+  parked rows were reclaimed; every workspace attached only to the dedicated
+  workspace bridge and every container create carried machine-id label
+  `helm-replica-proof`; no dispatch marker and no workspace container remained
+  after completion. An orphan container injected from a runner pod with that
+  shared machine-id label and an expired creation marker was destroyed by the
+  deployed `saq-system` reconciler (Redis reconciler stats recorded
+  `scanned: 1`, `orphans_destroyed: 1`); a foreign-machine-id container
+  survived, and zero injected containers remained after cleanup. The chart
+  default stays `saqRunner.replicaCount: 1` (see "Running multiple
+  `saq-runner` replicas"). Not covered by that 2026-12-22 run: replicas on
+  separate machines, a TLS remote engine inside this kind topology (the filtered
+  socket proxy path is proved; the TLS gate is covered by unit tests), and a
+  crash-induced workspace leak (the orphan is injected). TLS endpoint proof and
+  crash-induced orphan proof were added by the FAR-3559 runs below.
+- [x] **FAR-3559 proof extensions in kind (2026-12-23):** green local runs on
+  dev-1 of both `verify_helm_runner_replicas.py --mode tls` and default
+  `--mode socket-proxy`. TLS mode ran a 3-node kind cluster with two
+  `saq-runner` pods on distinct worker nodes against a TLS-only Docker engine on
+  port 2376 (generated proof CA, server cert and client cert; no socket proxy
+  and no plaintext TCP listener), chart-installed with `docker.tls.enabled=true`
+  and `docker.tls.existingSecret=docker-tls-client`; all three Docker workloads
+  carried `DOCKER_TLS_VERIFY=1`, `DOCKER_CERT_PATH=/etc/docker/certs`, the
+  read-only Secret mount and no insecure-endpoint allowance. Verified TLS
+  `/version` returned HTTP 200 (Docker 28.5.2); missing client certificate,
+  untrusted CA and cleartext HTTP were rejected. Capacity cap (peak markers 2,
+  peak concurrent workspaces 2), one `capacity.org` reset, one workspace create
+  per run, all four runs `complete`, dedicated bridge and shared machine-id
+  labels all held over TLS; the injected orphan was destroyed by the deployed
+  reconciler (`scanned: 1`, `orphans_destroyed: 1`) and the foreign machine-id
+  container survived with zero containers left after cleanup. The socket-proxy
+  run additionally created a real in-flight workspace, force-deleted the runner
+  pod hosting it mid-run, confirmed the workspace was abandoned with the shared
+  machine-id label, then observed the deployed `saq-system` reconciler destroy
+  it at age 513.831s (configured 300s grace, five-minute cron tick;
+  `scanned: 1`, `orphans_destroyed: 1`) while a foreign machine-id container
+  survived and cleanup left zero proof containers. The harness terminalized the
+  crashed run and revoked its per-run API key after observing the abandoned
+  workspace, so the separate run-seal sweep could not race the orphan
+  reconciler. Still NOT proved: runner replicas on separate physical machines
+  or distinct Docker engines behind one deployment. Blocker recorded: the proof
+  environment (dev-1 and GitHub-hosted CI) is one host, kind node containers
+  share its Docker daemon, and the chart intentionally exposes one
+  `FARNA_CONTROL_DOCKER_HOST` for all replicas with capacity and the orphan
+  sweep scoped to one engine.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups
@@ -715,10 +1441,21 @@ kubectl delete namespace farna-control  # If namespace.create=true
   backend image through `backend/entrypoint.sh` (the Helm chart and the root
   development `docker-compose.yml`); the production Docker Compose install was
   unaffected.
-- **FAR-2803:** boot seed for `environment_profiles` fails on a fresh install (RLS
-  rejection) and leaves the table empty; observed during the 2026-11-26 run, not
-  fixed here.
-- **FAR-2675:** pre-upgrade snapshot for the Helm path (documented as a limitation
-  in Validation Status; not implemented)
+- **FAR-2803 (fixed):** the 2026-11-26 fresh-install run observed the boot seed
+  fail for `environment_profiles` with an RLS rejection and leave the table
+  empty. Current behaviour (FAR-2803 + FAR-3490): the boot seed creates a runner
+  profile only for a registered provider — **Bundled Runner (Docker)** when a
+  Docker endpoint is set and passes TLS, **Kubernetes Runner** when Kubernetes
+  is enabled with the `kubernetes-asyncio` SDK — and seeds none on a default
+  fresh install; see
+  [First Run: Configure an Execution Engine](#first-run-configure-an-execution-engine).
+- **Kubernetes restore rehearsal:** the chart lifecycle test proves Helm PVC
+  persistence and Job wiring with a stub migration; the dedicated kind snapshot
+  rehearsal proves a real Postgres dump is written before a migration and can be
+  restored by a controller-managed one-off pod. It does not cover managed
+  Postgres, every CSI driver, or a full production application rollback.
+- **FAR-2675:** delivered; use the `migration.snapshot.*` values and the recovery
+  procedure above. Keep off-cluster backups because the snapshot PVC is still
+  cluster-local.
 - CI `helm lint` job (requires `workflow`-scoped token)
 - Redis persistence (PVC) for embedded mode

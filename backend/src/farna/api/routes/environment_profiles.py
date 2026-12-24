@@ -103,13 +103,13 @@ def _get_hub() -> RuntimeProviderHub:
     switch from local to sandboxed execution.
     """
     from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
+    from farna.settings import effective_local_concurrency, get_settings
 
     settings = get_settings()
     # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
     # override wins over the boot-time Settings value on each fresh hub.
     concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=concurrency)
+    return build_hub(max_local_concurrency=effective_local_concurrency(concurrency))
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES
@@ -419,7 +419,7 @@ async def get_profile(
     return _to_response(profile)
 
 
-async def _assert_scope_change_keeps_bindings_eligible(
+async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one documented scope-change binding eligibility contract
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,

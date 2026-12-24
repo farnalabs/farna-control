@@ -9,7 +9,7 @@
       <ErrorAlert v-else-if="loadError" :message="loadError" :on-retry="loadSettings" />
 
       <div v-else class="space-y-6">
-        <DataCard variant="bordered" padding="lg" elevation="sm" class="max-w-3xl">
+        <DataCard variant="bordered" padding="lg" elevation="sm">
           <div class="space-y-4">
             <Field id="settingsemailview-field-5" :label="$t('views.SettingsEmailView.smtp_host')">
               <Input

@@ -1,0 +1,105 @@
+name: Real-image Helm rolling-roll rehearsal
+
+# FAR-3339. This is the weekly HA falsifier. It creates a throwaway kind
+# cluster, installs real backend/frontend/worker images against real in-cluster
+# Postgres and Redis, runs real stub-model pipeline runs, and rolls the chart
+# while traffic is active. It is intentionally not a per-PR gate: the real image
+# build and kind run are expensive, but the workflow is available on demand.
+on:
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      from_tag:
+        description: "Previous stable release tag (blank = newest stable git tag)"
+        required: false
+        default: "v0.4.10"
+      evidence_retention_days:
+        description: "Days to retain the matrix/report artifact"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-roll-rehearsal
+  cancel-in-progress: false
+
+env:
+  KIND_VERSION: v0.33.0
+  KUBECTL_VERSION: v1.36.0
+  HELM_VERSION: v3.21.4
+  # Published SHA-256 digests for the pinned artifacts above.
+  HELM_SHA256: 61f88ab166748cb19604d7884cb100ae9ccb13804ddeb98e08af167eacbb6a14
+  KIND_SHA256: aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
+  KUBECTL_SHA256: 123d8c8844f46b1244c547fffb3c17180c0c26dac9890589fe7e67763298748e
+
+jobs:
+  rehearse:
+    name: real images through Helm roll
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Install helm, kind and kubectl
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          readonly HTTPS_PROTO="=https"
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o helm.tgz "https://get.helm.sh/helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          printf '%s  %s\n' "$HELM_SHA256" helm.tgz | sha256sum --check --strict -
+          tar -xzf helm.tgz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          rm -rf helm.tgz linux-amd64
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o ./kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          printf '%s  %s\n' "$KIND_SHA256" ./kind | sha256sum --check --strict -
+          chmod +x ./kind && sudo mv ./kind /usr/local/bin/kind
+          curl -fsSL --proto "$HTTPS_PROTO" --proto-redir "$HTTPS_PROTO" -o ./kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          printf '%s  %s\n' "$KUBECTL_SHA256" ./kubectl | sha256sum --check --strict -
+          chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+          helm version
+          kind version
+          kubectl version --client=true
+
+      - name: Run real-image roll rehearsal
+        shell: bash
+        timeout-minutes: 105
+        env:
+          FROM_TAG: ${{ inputs.from_tag || 'v0.4.10' }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence
+          python3 deploy/kind/real_roll_rehearsal.py \
+            --from-tag "$FROM_TAG" \
+            --evidence-dir evidence
+
+      - name: Upload rehearsal evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: real-roll-rehearsal-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: ${{ inputs.evidence_retention_days || 30 }}
+
+      - name: Summarise rehearsal
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f evidence/report.txt ]; then
+            {
+              echo "## Real-image Helm rolling-roll rehearsal"
+              echo
+              echo '```text'
+              cat evidence/report.txt
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::the rehearsal produced no report.txt; inspect the job log"
+          fi

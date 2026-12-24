@@ -32,6 +32,7 @@ from farna.api.dependencies import (
 )
 from farna.api.pagination_params import validate_page
 from farna.auth.jwt import TenantPrincipal
+from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_logger import (
     SCAN_CSV_COLUMNS,
     SCAN_KEYSET_PAGE_SIZE,
@@ -41,6 +42,7 @@ from farna.core.audit_logger import (
     stream_export_chain,
     verify_chain,
 )
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack import (
     EvidenceSigningError,
     build_evidence_pack,
@@ -466,8 +468,8 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     return retainer.finish()
 
 
-async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run:
-    """Load one run row under the ADR 070 background grant (org + contexts).
+async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, dict[str, Any] | None]:
+    """Load one run row and its minted binding snapshot under the background grant.
 
     Shared by the complete and the redacted run-record builders so the DB read
     and the 404-for-a-missing-run rule live in ONE place. The record is read
@@ -476,6 +478,10 @@ async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run
     would read the team-scoped run row team-blind and return zero rows. A run
     that does not exist in this organisation is a 404, never a pack with a silent
     gap.
+
+    The binding snapshot (SNAP-02) is read ONLY from the immutable
+    ``run_binding_snapshots`` rows — never a live adapter, binding or
+    configuration row, and never minted on this read path.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
@@ -486,7 +492,8 @@ async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Run {run_id} was not found in this organisation.",
             )
-        return run
+        snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
+        return run, render_binding_snapshot_payload(snapshots)
 
 
 async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
@@ -495,9 +502,10 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
     The pack is scoped to one run, so the run's own status/timing/cost/error and
     delivery determination travel with the audit chain: an offline auditor sees
     the outcome the events describe, covered by the same manifest signature.
+    The frozen binding snapshot values (SNAP-02) ride the same signed record.
     """
-    run = await _load_run_row(settings, org_id, run_id)
-    return {RUN_RECORD_FILE: encode_run_record(run)}
+    run, binding_snapshot = await _load_run_record_source(settings, org_id, run_id)
+    return {RUN_RECORD_FILE: encode_run_record(run, binding_snapshot=binding_snapshot)}
 
 
 async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID, classes: frozenset[str]) -> tuple[dict[str, bytes], set[str]]:
@@ -508,8 +516,8 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
     ``redaction`` descriptor. Uses the SAME any-depth walk as the event-payload
     redaction.
     """
-    run = await _load_run_row(settings, org_id, run_id)
-    record = build_run_record(run)
+    run, binding_snapshot = await _load_run_record_source(settings, org_id, run_id)
+    record = build_run_record(run, binding_snapshot=binding_snapshot)
     redacted, redacted_fields = redact_run_record(record, classes)
     return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields
 

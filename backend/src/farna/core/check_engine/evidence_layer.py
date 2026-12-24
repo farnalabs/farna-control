@@ -49,7 +49,7 @@ from farna.db.models.evidence import Evidence
 KEY_NAMESPACE_OWNERSHIP: dict[str, set[str]] = {
     "check": {"check_"},
     "system_state": {"connector_", "sandbox_", "capability_"},
-    "run": {"node_"},
+    "run": {"node_", "ticket_to_pr_"},
     # FAR-939 chunk 12 (CO-6): opened for the human-gate decision grounding
     # rows — key ``gate_decision_<policy_gate_id>`` (§3.4). Any other
     # producer writing under ``policy_gate`` must use the same prefix

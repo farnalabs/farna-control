@@ -18,7 +18,7 @@ from sqlalchemy.engine import make_url
 
 from farna.migration_gate import classify_file, classify_stop
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0395_bundled_runner_capabilities.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0400_bundled_runner_capabilities.py"
 
 
 def _load_migration() -> ModuleType:

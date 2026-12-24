@@ -93,6 +93,7 @@ from collections.abc import Callable, Iterable, Iterator
 from typing import Any, Final, NamedTuple
 
 from farna.db import alignment
+from farna.launcher import restore as restore_protocol
 from farna.launcher import upgrade
 
 # ---------------------------------------------------------------------------
@@ -104,6 +105,14 @@ SNAPSHOT_DIR_PREFIX: Final[str] = upgrade.SNAPSHOT_PREFIX
 SNAPSHOT_MANIFEST: Final[str] = upgrade.SNAPSHOT_MANIFEST_NAME
 SNAPSHOT_IN_PROGRESS: Final[str] = upgrade.SNAPSHOT_IN_PROGRESS_NAME
 RETENTION_RETAIN: Final[int] = upgrade.RETENTION_COUNT
+RESTORE_MARKER_FILENAME: Final[str] = restore_protocol.RESTORE_MARKER_FILENAME
+RESTORE_MARKER_SCHEMA_VERSION: Final[int] = restore_protocol.RESTORE_MARKER_SCHEMA_VERSION
+RESTORE_MARKER_PHASES: Final[frozenset[str]] = restore_protocol.RESTORE_PHASES
+RESTORE_COMMIT_SENTINEL_TABLE: Final[str] = restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE
+#: The ordered post-commit steps after the replay commit (D4), imported from
+#: the shipped restore protocol so the model's step counter cannot drift from
+#: the order production records.
+POST_COMMIT_STEPS: Final[tuple[str, ...]] = restore_protocol.POST_COMMIT_STEPS
 ALIGNMENT_STATE_AHEAD: Final[str] = alignment.STATE_AHEAD
 ALIGNMENT_STATE_OK: Final[str] = alignment.STATE_OK
 ALIGNMENT_EXIT_DATABASE_AHEAD: Final[int] = alignment.EXIT_DATABASE_AHEAD
@@ -627,15 +636,15 @@ VARIANTS: Final[dict[str, Variant]] = {
 # ---------------------------------------------------------------------------
 # Generic exhaustive exploration.
 # ---------------------------------------------------------------------------
-def _explore[StateT](
-    initial: Iterable[StateT],
-    successors: Callable[[StateT], Iterable[tuple[str, StateT]]],
-) -> tuple[tuple[StateT, ...], tuple[tuple[StateT, str, StateT], ...]]:
+def _explore(
+    initial: Iterable[Any],
+    successors: Callable[[Any], Iterable[tuple[str, Any]]],
+) -> tuple[tuple[Any, ...], tuple[tuple[Any, str, Any], ...]]:
     """BFS to exhaustion over a finite state graph, recording every edge once."""
-    seen: list[StateT] = []
-    known: set[StateT] = set()
-    queue: deque[StateT] = deque()
-    edges: list[tuple[StateT, str, StateT]] = []
+    seen: list[Any] = []
+    known: set[Any] = set()
+    queue: deque[Any] = deque()
+    edges: list[tuple[Any, str, Any]] = []
     for state in initial:
         if state not in known:
             known.add(state)
@@ -963,13 +972,7 @@ PHASE_RESTORE_DONE: Final[str] = "rollback_between_restore_and_rollback_helper"
 PHASE_RESTORE_HEALTHY: Final[str] = "restore_healthy"
 PHASE_RESTORE_PIN_REFUSED: Final[str] = "pin_refused"
 
-#: The ordered post-commit steps after the replay commit (D4).
-POST_COMMIT_STEPS: Final[tuple[str, ...]] = (
-    "checkpoint_reinsertion",
-    "credential_reencryption",
-    "posture_rerun",
-    "data_dir_adoption",
-)
+#: The ordered post-commit steps (D4) are imported from production above.
 
 RESTORE_CELL_PHASES: Final[frozenset[str]] = frozenset({PHASE_RESTORE_BEFORE_COMMIT, PHASE_RESTORE_AFTER_COMMIT, PHASE_RESTORE_DONE})
 
@@ -1436,18 +1439,18 @@ def _restore_goal(state: RestoreState) -> bool:
     return state.phase == PHASE_RESTORE_IDLE and RELEASE_SCHEMA[state.current] == state.schema
 
 
-def _shortest_operator_cost[StateT](
-    start: StateT,
-    edges: tuple[tuple[StateT, str, StateT], ...],
-    goal: Callable[[StateT], bool],
+def _shortest_operator_cost(
+    start: Any,
+    edges: tuple[tuple[Any, str, Any], ...],
+    goal: Callable[[Any], bool],
     max_operator_actions: int,
 ) -> int | None:
     """Minimum number of operator edges on a path to a goal, or None if unreachable/beyond the cap."""
-    adjacency: dict[StateT, list[tuple[str, StateT]]] = {}
+    adjacency: dict[Any, list[tuple[str, Any]]] = {}
     for src, action, dst in edges:
         adjacency.setdefault(src, []).append((action, dst))
-    best: dict[tuple[StateT, int], int] = {}
-    queue: deque[tuple[StateT, int, int]] = deque([(start, 0, 0)])
+    best: dict[tuple[Any, int], int] = {}
+    queue: deque[tuple[Any, int, int]] = deque([(start, 0, 0)])
     best[(start, 0)] = 0
     while queue:
         node, used, steps = queue.popleft()
@@ -1589,6 +1592,10 @@ __all__ = [
     "OPERATOR_ACTIONS",
     "POST_COMMIT_STEPS",
     "RECOVERY_TABLE",
+    "RESTORE_COMMIT_SENTINEL_TABLE",
+    "RESTORE_MARKER_FILENAME",
+    "RESTORE_MARKER_PHASES",
+    "RESTORE_MARKER_SCHEMA_VERSION",
     "RETENTION_RETAIN",
     "SNAPSHOT_DIR_PREFIX",
     "SNAPSHOT_IN_PROGRESS",

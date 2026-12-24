@@ -47,6 +47,8 @@ from farna.scim.schema import (
     ScimAttribute,
     ScimSchema,
     bound_display_name,
+    find_schema_by_urn,
+    strip_schema_urn_prefix,
 )
 
 #: RFC 7644 PATCH verbs, matched case-insensitively.
@@ -186,6 +188,7 @@ class GroupPatchTarget:
     list_member_ids: Callable[[], Awaitable[list[uuid.UUID]]]
     add_member: Callable[[uuid.UUID], Awaitable[None]]
     remove_member: Callable[[uuid.UUID], Awaitable[None]]
+    resolve_members: Callable[[Sequence[str]], Awaitable[list[uuid.UUID]]] | None = None
     set_external_id: Callable[[str | None], Awaitable[None]] | None = None
 
 
@@ -403,23 +406,17 @@ def _expand_nested_schema_object(
 
 
 def _nested_schema_for_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> ScimSchema | None:
-    lowered = raw_path.strip().lower()
-    for candidate in (schema, *extensions):
-        if lowered == candidate.urn.lower():
-            return candidate
-    return None
+    return find_schema_by_urn((schema, *extensions), raw_path)
 
 
 def _strip_schema_urn(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> tuple[str, ScimSchema | None, str | None]:
     """Strip a leading schema URN prefix; return (remainder, owning extension, extension_urn)."""
-    normalized = raw_path.strip()
-    lowered = normalized.lower()
-    for candidate in (schema, *extensions):
-        urn_prefix = f"{candidate.urn.lower()}:"
-        if lowered.startswith(urn_prefix):
-            extension_urn = candidate.urn if candidate.extension else None
-            return normalized[len(urn_prefix) :], candidate, extension_urn
-    return normalized, None, None
+    stripped = strip_schema_urn_prefix((schema, *extensions), raw_path)
+    if stripped is None:
+        return raw_path.strip(), None, None
+    candidate, remainder = stripped
+    extension_urn = candidate.urn if candidate.extension else None
+    return remainder, candidate, extension_urn
 
 
 def _resolve_attribute(
@@ -535,7 +532,7 @@ def _validate_remove_value(path: PatchPath, raw_value: Any) -> Any:
     if raw_value is not None:
         raise patch_error(f"Removing '{path.raw}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
     if path.target.required:
-        raise patch_error(f"Attribute '{path.raw}' is required and cannot be removed", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute '{path.raw}' is required and cannot be removed", SCIM_TYPE_MUTABILITY)
     return None
 
 
@@ -861,7 +858,7 @@ async def _apply_group_members(target: GroupPatchTarget, operation: ParsedOperat
     if operation.op == "remove":
         await _remove_group_members(target, operation.value)
         return
-    desired = _member_ids(operation.value)
+    desired = await _resolve_target_members(target, _member_values(operation.value))
     if operation.op == "add":
         await _add_group_members(target, desired)
         return
@@ -884,6 +881,19 @@ async def _remove_group_members(target: GroupPatchTarget, value: Any) -> None:
         member_ids = _member_ids(value)
     for member_id in member_ids:
         await target.remove_member(member_id)
+
+
+async def _resolve_target_members(target: GroupPatchTarget, raw_values: Sequence[str]) -> list[uuid.UUID]:
+    """Resolve requested member values through the caller's strict resolver.
+
+    The route supplies ``resolve_members`` so PATCH add/replace share the exact
+    org-scoped validation that create and full replace use, and a mixed
+    valid/invalid request is refused before any member is mutated. Engine-level
+    callers without a resolver fall back to UUID parsing only.
+    """
+    if target.resolve_members is not None:
+        return await target.resolve_members(raw_values)
+    return _member_ids([{"value": raw_value} for raw_value in raw_values])
 
 
 async def _add_group_members(target: GroupPatchTarget, member_ids: Sequence[uuid.UUID]) -> None:
@@ -909,6 +919,21 @@ def _entry_matches_filter(value_filter: ValueFilter, entry: Mapping[str, Any]) -
     if actual is None:
         return False
     return str(actual).lower() == value_filter.value.lower()
+
+
+def _member_values(values: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Validate member UUID syntax and return first-seen raw values (deduped)."""
+    raw_values: list[str] = []
+    seen: set[uuid.UUID] = set()
+    for member in values:
+        raw = member["value"]
+        parsed = parse_member_uuid(raw)
+        if parsed is None:
+            raise patch_error(f"Invalid member value '{raw}'", SCIM_TYPE_INVALID_VALUE)
+        if parsed not in seen:
+            seen.add(parsed)
+            raw_values.append(str(raw))
+    return raw_values
 
 
 def _member_ids(values: Sequence[Mapping[str, Any]]) -> list[uuid.UUID]:

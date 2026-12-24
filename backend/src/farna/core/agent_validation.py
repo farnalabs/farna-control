@@ -26,8 +26,9 @@ from typing import Any, cast
 from farna.core.agent_composition import AgentCompositionError
 from farna.core.model_class_registry import (
     ModelClassResolutionError,
-    _model_for_class,
     _read_registry,
+    _resolve_model_class_for_node,
+    gateway_declaration_from_registry,
 )
 from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_HARNESS_UNSUPPORTED,
@@ -139,15 +140,18 @@ def resolve_model_class_model_id(
         cleaned = validate_model_class_shape_definition(model_class, subject=subject)
     except AgentVersionDefinitionError as exc:
         raise _raise_validation_error(exc) from exc
+    effective_registry_path = registry_path if registry_path is not None else get_settings().model_class_registry_path
     try:
-        registry = _read_registry(registry_path if registry_path is not None else get_settings().model_class_registry_path)
-        return _model_for_class(registry, cleaned, subject)
+        registry = _read_registry(effective_registry_path)
+        gateway = gateway_declaration_from_registry(registry, identifier=str(effective_registry_path))
+        resolution = _resolve_model_class_for_node(gateway, registry, cleaned, subject, endpoint=gateway.identifier)
     except ModelClassResolutionError as exc:
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
         raise AgentVersionValidationError(
             AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
             f"{subject} model_class {cleaned!r} could not be resolved: {detail}",
         ) from exc
+    return resolution.served_identity
 
 
 def validate_agent_version_definition(

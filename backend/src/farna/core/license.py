@@ -70,9 +70,11 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Any, TypeVar
 
 from farna.core.registry.crypto import verify_signature
+
+_T = TypeVar("_T")
 
 #: Fixed delivery grace after ``expires_at``, in days.
 #:
@@ -723,7 +725,7 @@ async def _session_in_transaction(session: Any) -> bool:
     return bool(in_tx)
 
 
-async def _run_in_transaction[T](session: Any, operation: Callable[[], Awaitable[T]]) -> T:
+async def _run_in_transaction(session: Any, operation: Callable[[], Awaitable[_T]]) -> _T:  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     """Run ``operation`` inside the caller's transaction, or a fresh one.
 
     ``AsyncSession`` is yielded by the API with ``autobegin=False``, so a bare

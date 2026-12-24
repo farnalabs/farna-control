@@ -71,8 +71,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
+from croniter import croniter
 from redis import asyncio as aioredis
-from saq import CronJob, Worker
+from saq import CronJob, Job, Status, Worker
 from saq.queue.redis import RedisQueue
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -140,6 +141,20 @@ _RETENTION_AUDIT_LOG_KEY = "saq.retention_cleanup.audit_failed"
 # guard must agree with the worker on exactly which port has to be free.
 _SYSTEM_WEB_HOST = policy.SYSTEM_WORKER_HEALTH_HOST
 _SYSTEM_WEB_PORT = policy.SYSTEM_WORKER_HEALTH_PORT
+
+# FAR-3492: opt-in worker readiness HTTP endpoint. The Kubernetes chart sets
+# FARNA_CONTROL_WORKER_READY_PORT=8082 and probes GET /healthz/worker so a new
+# saq-runner/saq-system pod is Ready only once its SAQ worker heartbeat exists
+# in Redis. Left unset elsewhere (Fly serves its own worker health endpoint on
+# 8082 from deploy/fly/entrypoint.sh; compose/launcher do not need this).
+_WORKER_READY_PORT_ENV = "FARNA_CONTROL_WORKER_READY_PORT"
+_WORKER_READY_HOST = "0.0.0.0"  # noqa: S104  # nosec B104 - kubelet probes arrive on the pod IP; the readiness listener must bind all interfaces
+_WORKER_READY_PATH = "/healthz/worker"
+_WORKER_READY_CHECK_TIMEOUT_SECONDS = 2.0
+_WORKER_HEARTBEAT_REFRESH_SECONDS = 10.0
+_WORKER_HEARTBEAT_TTL_SECONDS = 90
+_WORKER_READY_CTX_RUNNER = "_worker_ready_runner"
+_WORKER_READY_CTX_HEARTBEAT = "_worker_heartbeat_task"
 
 
 class SystemWorkerBindError(RuntimeError):
@@ -371,6 +386,79 @@ def _check_redis_connection(_redis_client: aioredis.Redis, max_retries: int = 3)
         sync_client.close()
 
 
+# Two-replica system-worker HA: atomically REPLACE one stale unique-cron
+# registration with the current cron expression, never touching a job a live
+# worker owns. A queued job is about to run, an active job is currently
+# executing (SAQ keeps an active job in ``incomplete`` with score 0 and in the
+# ``active`` list until ``_finish``), and a retrying job sits in ``incomplete``
+# with a future score (``RedisQueue._retry`` sets score=now+delay while the
+# stored job keeps attempts>=1 and its original ``scheduled``). Removing any of
+# those registrations would let the next ``schedule()`` enqueue a SECOND job
+# under the same key while the first still runs or retries.
+#
+# The replacement writes the current-expression job payload and its next
+# scheduled score in ONE Lua script, so there is no window in which the key is
+# absent for a peer still running the OLD expression's 1s ``schedule()`` loop
+# to re-add the stale schedule (SAQ's enqueue dedupes on the key, so the peer's
+# stale enqueue is refused once the refreshed registration exists). LPOS checks
+# run in the same script so a concurrent BLMOVE cannot move a job from
+# ``queued`` to ``active`` between a check and a write. A due registration
+# (incomplete score <= now, not yet promoted because the schedule lock is held)
+# is also kept so its epoch runs rather than being dropped.
+_RECONCILE_CRON_REGISTRATION_LUA = """
+local job_id = KEYS[1]
+if redis.call('LPOS', KEYS[2], job_id) or redis.call('LPOS', KEYS[3], job_id) then
+    return 0
+end
+local score = redis.call('ZSCORE', KEYS[4], job_id)
+if not score then
+    return 0
+end
+if tonumber(score) <= tonumber(ARGV[1]) then
+    return 0
+end
+local raw = redis.call('GET', job_id)
+if raw then
+    local ok, job = pcall(cjson.decode, raw)
+    if ok and type(job) == 'table' then
+        local attempts = tonumber(job['attempts'] or 0)
+        local job_scheduled = tonumber(job['scheduled'])
+        if attempts >= 1 or (job_scheduled and job_scheduled ~= tonumber(score)) then
+            return 0
+        end
+    end
+end
+redis.call('SET', job_id, ARGV[2])
+redis.call('ZADD', KEYS[4], ARGV[3], job_id)
+return 1
+"""
+
+
+def _cron_job_payload(queue: RedisQueue, cron_job: CronJob[Any], function_name: str, scheduled: int) -> bytes | str:
+    """Serialize the current-expression registration for a unique system cron.
+
+    Mirrors ``Worker.schedule()``'s ``queue.enqueue(function, scheduled=...,
+    **kwargs)`` job shape so the refreshed registration is identical to one a
+    worker would create, only at the CURRENT expression's next occurrence.
+    """
+    job_fields: dict[str, Any] = {
+        "function": function_name,
+        "key": f"cron:{function_name}",
+        "scheduled": scheduled,
+        "status": Status.QUEUED,
+        "queued": int(time.time() * 1000),
+        "queue": queue,
+    }
+    for field_name in ("timeout", "heartbeat", "retries", "ttl"):
+        value = getattr(cron_job, field_name, None)
+        if value is not None:
+            job_fields[field_name] = value
+    kwargs = getattr(cron_job, "kwargs", None)
+    if kwargs:
+        job_fields["kwargs"] = kwargs
+    return queue.serialize(Job(**job_fields))
+
+
 async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[CronJob[Any]]) -> None:
     """Self-heal stale unique-cron registrations on system-worker startup.
 
@@ -384,16 +472,30 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
     registered (as happened to ``metrics_dump``: ``0 1 * * *`` -> ``*/10 * * * *``),
     the stale schedule silently survives restarts and the job never re-aligns.
 
-    This runs ONCE on startup (before ``worker.start()``) and clears each
-    configured UNIQUE cron's persisted Redis registration (job hash + ``incomplete``
-    zset member + ``queued`` list member) so SAQ's ``schedule()`` loop re-enqueues
-    it with the CURRENT cron expression within ~1s at its correct next occurrence.
+    This runs ONCE on startup (before ``worker.start()``) and ATOMICALLY
+    replaces each configured UNIQUE cron's stale future-scheduled registration
+    with one for the CURRENT cron expression at its correct next occurrence.
+    Replacing in one Lua script (rather than clear-then-re-enqueue) means a peer
+    replica still running the old expression cannot re-add the stale schedule in
+    the gap: its enqueue dedupes against the refreshed ``incomplete`` entry.
+
+    Multi-replica safe: two system-worker replicas run this at the
+    same time, and a starting replica runs it while its peer may be mid-cron.
+    A registration that is in ``active`` (executing), in ``queued`` (due and
+    about to be dequeued), in a pending retry state (``incomplete`` with a
+    future score and a stored job whose ``attempts >= 1`` or whose ``scheduled``
+    differs from that score), or already due in ``incomplete`` (score <= now,
+    awaiting promotion) is LEFT ALONE — the Lua script checks all of these
+    atomically before replacing. Only a stale future-scheduled fresh
+    registration is refreshed; an owned/due/retry registration finishes and its
+    next ``schedule()`` tick computes from the current expression. Clearing an
+    active job's registration would delete its dedupe key and let the next
+    ``schedule()`` enqueue a duplicate concurrent execution, which is the exact
+    race HA must not have; deleting a retry registration would silently drop
+    that retry.
+
     It is idempotent and fail-open: a Redis hiccup must NEVER block worker boot, so
     a cron that errors during reconciliation is logged and skipped.
-
-    A cron that is CURRENTLY executing lives in ``active``, not ``incomplete`` — so
-    removing its incomplete/queued entries is a harmless no-op and it re-registers on
-    finish. ``active`` is intentionally untouched.
     """
     for cron_job in cron_jobs:
         if not getattr(cron_job, "unique", False):
@@ -401,17 +503,33 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
         function = getattr(cron_job, "function", None)
         if function is None:
             continue
-        key = f"cron:{function.__qualname__}"
+        function_name = function.__qualname__
+        key = f"cron:{function_name}"
         job_id = queue.job_id(key)
-        incomplete = queue.namespace("incomplete")
+        active = queue.namespace("active")
         queued = queue.namespace("queued")
+        incomplete = queue.namespace("incomplete")
         try:
-            async with queue.redis.pipeline() as pipe:
-                pipe.delete(job_id)
-                pipe.zrem(incomplete, job_id)
-                pipe.lrem(queued, 0, job_id)
-                await pipe.execute()
-            _log.info("saq.reconcile_cron_registrations.cleared", extra={"key": key})
+            scheduled = int(croniter(cron_job.cron, datetime.now(UTC)).get_next())
+            payload = _cron_job_payload(queue, cron_job, function_name, scheduled)
+            refreshed = await queue.redis.eval(
+                _RECONCILE_CRON_REGISTRATION_LUA,
+                4,
+                job_id,
+                active,
+                queued,
+                incomplete,
+                time.time(),
+                payload,
+                scheduled,
+            )
+            if refreshed:
+                _log.info(
+                    "saq.reconcile_cron_registrations.refreshed",
+                    extra={"key": key, "scheduled": scheduled},
+                )
+            else:
+                _log.info("saq.reconcile_cron_registrations.skipped_owned_or_due", extra={"key": key})
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2385,14 +2503,7 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — single-sourced from ``takeover_redispatch``.
-
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queues the workers actually
-    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
-    same queue, so the derivation lives there and is imported here rather than
-    duplicated.
-    """
+    """System worker queue — single-sourced from ``takeover_redispatch``."""
     from farna.core.takeover_redispatch import system_queue_name
 
     return system_queue_name(get_settings().saq_runs_queue)
@@ -2415,7 +2526,10 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
         # Redis broker, and hold a non-relaying Redis subscription. Flows
         # through both the custom system-web runner and the plain SAQ CLI;
         # SAQ awaits async lifecycle callbacks.
-        "startup": _startup_event_bus_hook,
+        # FAR-3492: the worker heartbeat refresher runs in every shape (so a
+        # draining worker stays visible in Redis), and the opt-in readiness
+        # endpoint is a no-op unless FARNA_CONTROL_WORKER_READY_PORT is set.
+        "startup": [_startup_event_bus_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
         # FAR-1627: on worker shutdown (SIGTERM drain -> cancel -> stop), hand
         # every still-in-flight run back for re-dispatch instead of letting it
         # wait out the 30-minute heartbeat TTL. Runs AFTER job cancellation by
@@ -2476,6 +2590,153 @@ async def _after_process_hook(ctx: dict[str, Any]) -> None:
     from farna.core.error_tracking.saq_hooks import after_process
 
     await after_process(ctx)
+
+
+def _worker_ready_port() -> int | None:
+    """Return the configured worker readiness port, or None when disabled.
+
+    A malformed value is a boot configuration error (fail hard, never fall
+    back to a default port that could silently expose a different listener).
+    """
+    raw = os.environ.get(_WORKER_READY_PORT_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be an integer port, got {raw!r}") from exc
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be within 1..65535, got {port}")
+    return port
+
+
+async def _worker_heartbeat_registered(worker: Worker[Any]) -> tuple[bool, str]:
+    """Whether *worker* currently has a live SAQ heartbeat entry in Redis.
+
+    This is the same source of truth ``/healthz/ready`` (_check_saq_workers)
+    reads: the ``saq:{queue}:stats`` sorted set counts an entry live while its
+    score is in the future. The handler fails closed (not-ready) when the
+    queue cannot be read — a readiness probe must never report ready on an
+    unknown state.
+    """
+    event = getattr(worker, "event", None)
+    if event is None:
+        return False, "worker has not started"
+    if event.is_set():
+        return False, "worker is shutting down"
+    try:
+        info = await asyncio.wait_for(worker.queue.info(), timeout=_WORKER_READY_CHECK_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("saq_worker.readiness_heartbeat_check_failed: %s", exc)
+        return False, "heartbeat check failed"
+    workers = info.get("workers") if isinstance(info, dict) else None
+    if isinstance(workers, dict) and worker.id in workers:
+        return True, "worker heartbeat registered"
+    return False, "worker heartbeat not registered"
+
+
+async def _refresh_worker_heartbeat(worker: Worker[Any]) -> None:
+    """Keep the worker's SAQ heartbeat live until the process exits.
+
+    SAQ's own ``worker_info`` upkeep sleeps between refreshes and stops on
+    SIGTERM, so a graceful drain can let the stats entry expire while the
+    worker is still alive and finishing in-flight jobs — during which the
+    replacement pod may not have registered yet. Refreshing every 10s (TTL
+    90s) keeps the deployment's runs-queue heartbeat continuous through the
+    drain, the same way the startup readiness probe keeps a replacement pod
+    not-Ready until its own heartbeat exists.
+    """
+    while True:
+        try:
+            await worker.worker_info(ttl=_WORKER_HEARTBEAT_TTL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("saq_worker.heartbeat_refresh_failed", exc_info=True)
+        await asyncio.sleep(_WORKER_HEARTBEAT_REFRESH_SECONDS)
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    """Retrieve a background task's exception so it is never silent."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _log.warning("saq_worker.readiness_task_failed: %s", exc)
+
+
+def _build_worker_ready_app(worker: Worker[Any]) -> Any:
+    """Build the aiohttp app that serves GET /healthz/worker for one worker."""
+    from aiohttp import web
+
+    async def _ready(_request: Any) -> Any:
+        ok, detail = await _worker_heartbeat_registered(worker)
+        return web.json_response(
+            {
+                "status": "ready" if ok else "not-ready",
+                "detail": detail,
+                "queue": getattr(worker.queue, "name", ""),
+            },
+            status=200 if ok else 503,
+        )
+
+    app = web.Application()
+    app.router.add_get(_WORKER_READY_PATH, _ready)
+    return app
+
+
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
+
+    Runs unconditionally (not only when the Kubernetes readiness endpoint is
+    enabled) so a draining worker stays visible in Redis in every deployment
+    shape, including Fly and compose.
+    """
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
+    heartbeat.add_done_callback(_consume_task_result)
+    ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
+
+
+async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: serve the opt-in worker readiness endpoint."""
+    port = _worker_ready_port()
+    if port is None:
+        return
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    from aiohttp import web
+
+    runner = web.AppRunner(_build_worker_ready_app(worker), access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, host=_WORKER_READY_HOST, port=port)
+    try:
+        await site.start()
+    except Exception:
+        await runner.cleanup()
+        raise
+    ctx[_WORKER_READY_CTX_RUNNER] = runner
+
+
+async def _stop_worker_readiness(ctx: dict[str, Any]) -> None:
+    """Stop the worker heartbeat refresher and readiness endpoint (fail-open)."""
+    heartbeat = ctx.pop(_WORKER_READY_CTX_HEARTBEAT, None)
+    if heartbeat is not None and not heartbeat.done():
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
+    runner = ctx.pop(_WORKER_READY_CTX_RUNNER, None)
+    if runner is None:
+        return
+    try:
+        await runner.cleanup()
+    except Exception:
+        _log.warning("saq_worker.readiness_server_cleanup_failed", exc_info=True)
 
 
 async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
@@ -2631,8 +2892,9 @@ async def _startup_event_bus_hook_impl(_ctx: dict[str, Any]) -> None:
 
 
 async def _shutdown_hooks(_ctx: dict[str, Any]) -> None:
-    """SAQ shutdown hook: hand runs back and flush the OTel providers."""
+    """SAQ shutdown hook: hand runs back, stop readiness, and flush OTel."""
     await _shutdown_handoff_hook(_ctx)
+    await _stop_worker_readiness(_ctx)
     try:
         from farna.otel_bridge import shutdown_otel
 
@@ -3273,7 +3535,7 @@ def _runs_worker_settings(queue_name: str) -> dict[str, Any]:
     """
     return {
         **_base_worker_settings(queue_name, _runs_functions()),
-        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook],
+        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
     }
 
 
@@ -3346,6 +3608,18 @@ async def _start_system_worker(
         await worker.queue.connect()
         await reconcile_cron_registrations(cast(RedisQueue, worker.queue), worker.cron_jobs)
         await worker.start()
+        # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
+        # over aiohttp's graceful-exit handler, so when SIGTERM stops the
+        # worker the web app keeps serving forever and the process only dies
+        # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
+        # the real-image roll rehearsal measured the system worker stuck for
+        # the full grace period). Raise aiohttp's GracefulExit once the worker
+        # has drained so run_app tears the web app down and the process exits
+        # cleanly. A startup failure raises out of worker.start() instead and
+        # takes the except path below (non-zero exit, never a graceful exit).
+        from aiohttp.web import GracefulExit
+
+        raise GracefulExit
     except asyncio.CancelledError:
         raise
     except Exception as exc:

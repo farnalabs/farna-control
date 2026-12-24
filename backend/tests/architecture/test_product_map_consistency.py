@@ -433,6 +433,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
         "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/DashboardNotificationsPanel.vue",
         "frontend/src/components/dashboard/DashboardSystemOverview.vue",
     ),
@@ -636,9 +637,12 @@ OWNED_PAGES = {
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
+        "frontend/src/components/runs/RunCapabilityDeltas.vue",
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunNotProven.vue",
+        "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
         "frontend/src/components/shared/ErrorAlert.vue",
@@ -810,6 +814,7 @@ OWNED_PAGES = {
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents": "frontend/src/views/AgentCatalogueView.vue",
     # FAR-2901: one form view serves the agent create and edit routes.
     "/agents/new": "frontend/src/views/AgentEditorView.vue",
     "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",

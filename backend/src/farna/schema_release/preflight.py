@@ -151,7 +151,12 @@ class PreflightReport:
             [
                 f"Pre-upgrade backup: {self.backup.detail}",
                 "  Recovery:        restore from that backup; never downgrade the schema. This command does not verify restorability.",
-                "Next step:         see docs/upgrade-process.md. Helm runs migrations through the single migration step (the migration Job per ADR 072), not each pod's boot; if this chart still migrates in the pod entrypoint, take an out-of-band backup first (the chart takes no snapshot).",
+                (
+                    "Next step:         see docs/upgrade-process.md. Helm runs migrations through the single migration step (the migration Job per ADR 072), not each pod's boot; "
+                    "the current chart's migration Job takes a pre-upgrade snapshot on its separate migration.snapshot.* PVC "
+                    "(recovery: see the chart README, Recovering from a failed migration (Kubernetes)). "
+                    "Only a legacy chart that still migrates in the pod entrypoint or has snapshotting disabled has no chart-owned recovery point - there, take an out-of-band backup first."
+                ),
             ]
         )
         if self.is_warning and not self.strict:

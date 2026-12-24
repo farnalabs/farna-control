@@ -49,14 +49,23 @@ _BOB = uuid.UUID("00000000-0000-0000-0000-000000000011")
 _CAROL = uuid.UUID("00000000-0000-0000-0000-000000000012")
 _BANNED = uuid.UUID("00000000-0000-0000-0000-000000000013")
 _WEIRD = uuid.UUID("00000000-0000-0000-0000-000000000014")
+_DELETED = uuid.UUID("00000000-0000-0000-0000-000000000019")
 _ENG = uuid.UUID("00000000-0000-0000-0000-000000000020")
 _SALES = uuid.UUID("00000000-0000-0000-0000-000000000021")
 _ENG_OPS = uuid.UUID("00000000-0000-0000-0000-000000000022")
 
 _TABLES = [Organisation.__table__, Account.__table__, OrgMembership.__table__, Team.__table__]
 
-#: Every address the seeded org knows, active means a LIVE membership.
-_ACTIVE_MEMBERS = {"alice@example.com", "bob@example.com", "banned@example.com", "weird%_@example.com"}
+_VISIBLE_EMAILS = {
+    "alice@example.com",
+    "bob@example.com",
+    "carol@example.com",
+    "banned@example.com",
+    "weird%_@example.com",
+}
+_EFFECTIVELY_ACTIVE = {"alice@example.com", "bob@example.com", "weird%_@example.com"}
+_EFFECTIVELY_INACTIVE = {"carol@example.com", "banned@example.com"}
+_ALL_MEMBERSHIP_EMAILS = _VISIBLE_EMAILS | {"deleted@example.com"}
 
 #: Injection-shaped inputs that MUST be treated as data, never as SQL. A mix of
 #: statement terminators, boolean tautologies, SQL keywords and LIKE wildcards.
@@ -89,12 +98,19 @@ def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bo
     )
 
 
-def _membership(account_id: uuid.UUID, *, deactivated_at: datetime | None = None, scim_external_id: str | None = None) -> OrgMembership:
+def _membership(
+    account_id: uuid.UUID,
+    *,
+    deactivated_at: datetime | None = None,
+    scim_deleted_at: datetime | None = None,
+    scim_external_id: str | None = None,
+) -> OrgMembership:
     return OrgMembership(
         organisation_id=_ORG_ID,
         account_id=account_id,
         role="runner",
         deactivated_at=deactivated_at,
+        scim_deleted_at=scim_deleted_at,
         scim_external_id=scim_external_id,
     )
 
@@ -118,10 +134,9 @@ async def _seed(session: AsyncSession) -> None:
         session.add(_account(_ALICE, "alice@example.com", "Alice Smith"))
         session.add(_account(_BOB, "bob@example.com", "Bob Jones"))
         session.add(_account(_CAROL, "carol@example.com", "Carol White"))
-        # Globally banned (accounts.active=False) but a LIVE membership: SCIM
-        # ``active`` is membership-scoped, so this user must read as active.
         session.add(_account(_BANNED, "banned@example.com", "Banned User", active=False))
         session.add(_account(_WEIRD, "weird%_@example.com", "Weird Percent"))
+        session.add(_account(_DELETED, "deleted@example.com", "Deleted User"))
         session.add(_membership(_ALICE, scim_external_id="ext-alice"))
         session.add(_membership(_BOB, scim_external_id="ext-bob"))
         session.add(
@@ -133,6 +148,14 @@ async def _seed(session: AsyncSession) -> None:
         )
         session.add(_membership(_BANNED, scim_external_id="ext-banned"))
         session.add(_membership(_WEIRD, scim_external_id="ext-weird"))
+        session.add(
+            _membership(
+                _DELETED,
+                deactivated_at=datetime(2025, 1, 1, tzinfo=UTC),
+                scim_deleted_at=datetime(2025, 1, 1, tzinfo=UTC),
+                scim_external_id="ext-deleted",
+            )
+        )
         session.add(_team(_ENG, "Engineering", scim_external_id="ext-eng"))
         session.add(_team(_SALES, "Sales", scim_external_id="ext-sales"))
         session.add(_team(_ENG_OPS, "Engine Ops", scim_external_id="ext-eng-ops"))
@@ -434,7 +457,7 @@ class TestInjectionIsData:
         assert not await _matched_emails(session, "userName eq \"' OR '1'='1\"")
         # ...and the accounts table is still intact.
         result = await session.execute(select(Account.email))
-        assert len(result.scalars().all()) == 5
+        assert len(result.scalars().all()) == 6
 
 
 # ── User filter semantics against real rows ──────────────────────────
@@ -449,29 +472,27 @@ class TestUserFilterSemantics:
             ('id eq "00000000-0000-0000-0000-000000000010"', {"alice@example.com"}),
             ('displayName eq "Alice Smith"', {"alice@example.com"}),
             ('emails.value eq "alice@example.com"', {"alice@example.com"}),
-            ('userName ne "alice@example.com"', (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"}),
+            ('userName ne "alice@example.com"', _ALL_MEMBERSHIP_EMAILS - {"alice@example.com"}),
             ('userName co "ali"', {"alice@example.com"}),
             ('userName sw "ali"', {"alice@example.com"}),
             ('displayName ew "Smith"', {"alice@example.com"}),
             ('externalId eq "ext-alice"', {"alice@example.com"}),
             ('externalId eq "EXT-ALICE"', {"alice@example.com"}),
-            ("externalId pr", _ACTIVE_MEMBERS | {"carol@example.com"}),
+            ("externalId pr", _ALL_MEMBERSHIP_EMAILS),
             (
                 'externalId ne "ext-alice"',
-                (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"},
+                _ALL_MEMBERSHIP_EMAILS - {"alice@example.com"},
             ),
-            ("active pr", _ACTIVE_MEMBERS | {"carol@example.com"}),
-            # active is MEMBERSHIP-scoped: the globally-banned user with a live
-            # membership is active; the live account with a tombstone is not.
-            ("active eq true", _ACTIVE_MEMBERS),
-            ('active eq "true"', _ACTIVE_MEMBERS),
-            ("active eq false", {"carol@example.com"}),
-            ('active eq "false"', {"carol@example.com"}),
-            ("active ne false", _ACTIVE_MEMBERS),
-            ("not (active eq true)", {"carol@example.com"}),
-            ('id ne "00000000-0000-0000-0000-000000000010"', (_ACTIVE_MEMBERS - {"alice@example.com"}) | {"carol@example.com"}),
+            ("active pr", _ALL_MEMBERSHIP_EMAILS),
+            ("active eq true", _EFFECTIVELY_ACTIVE),
+            ('active eq "true"', _EFFECTIVELY_ACTIVE),
+            ("active eq false", _EFFECTIVELY_INACTIVE | {"deleted@example.com"}),
+            ('active eq "false"', _EFFECTIVELY_INACTIVE | {"deleted@example.com"}),
+            ("active ne false", _EFFECTIVELY_ACTIVE),
+            ("not (active eq true)", _EFFECTIVELY_INACTIVE | {"deleted@example.com"}),
+            ('id ne "00000000-0000-0000-0000-000000000010"', _ALL_MEMBERSHIP_EMAILS - {"alice@example.com"}),
             ('userName eq "alice@example.com" or userName eq "bob@example.com"', {"alice@example.com", "bob@example.com"}),
-            ('userName co "example.com" and active eq false', {"carol@example.com"}),
+            ('userName co "example.com" and active eq false', _EFFECTIVELY_INACTIVE | {"deleted@example.com"}),
             (
                 '(userName eq "alice@example.com" or userName eq "bob@example.com") and displayName sw "Alice"',
                 {"alice@example.com"},
@@ -507,12 +528,13 @@ class TestUserFilterSemantics:
     async def test_user_filter_matches(self, session: AsyncSession, filter_text: str, expected: set[str]) -> None:
         assert await _matched_emails(session, filter_text) == expected
 
-    async def test_active_ignores_the_global_account_ban(self, session: AsyncSession) -> None:
-        # banned@example.com carries accounts.active=False but a live membership.
+    async def test_active_is_the_conjunction_of_global_flag_and_live_membership(self, session: AsyncSession) -> None:
         active = await _matched_emails(session, "active eq true")
-        assert "banned@example.com" in active
-        deactivated = await _matched_emails(session, "active eq false")
-        assert "banned@example.com" not in deactivated
+        assert "banned@example.com" not in active
+        assert "carol@example.com" not in active
+        inactive = await _matched_emails(session, "active eq false")
+        assert "banned@example.com" in inactive
+        assert "carol@example.com" in inactive
 
     async def test_display_name_filter_matches_the_rendered_stored_override(self, session: AsyncSession) -> None:
         async with session.begin():
@@ -599,39 +621,39 @@ class TestCrudFilterWiring:
         assert [account.email for account in items] == ["alice@example.com"]
         assert total == 1
 
-    async def test_list_users_without_filter_returns_live_set(self, session: AsyncSession) -> None:
-        """FAR-3228: a tombstoned membership is not a listed SCIM resource."""
+    async def test_list_users_without_filter_returns_visible_set(self, session: AsyncSession) -> None:
+        """FAR-3549: a SCIM-deleted membership is excluded; deactivated is visible."""
         async with session.begin():
             items, total = await scim_list_users(session, _ORG_ID)
-        assert {account.email for account in items} == _ACTIVE_MEMBERS
-        assert total == 4
-        assert "carol@example.com" not in {account.email for account in items}
+        assert {account.email for account in items} == _VISIBLE_EMAILS
+        assert total == 5
+        assert "deleted@example.com" not in {account.email for account in items}
 
-    async def test_list_users_active_filter_is_membership_scoped(self, session: AsyncSession) -> None:
-        """FAR-3228: the filter applies to the live set only, never a tombstone.
-
-        ``active eq false`` still compiles to a membership-tombstone predicate
-        (see ``TestUserFilterSemantics``), but the list's live-set exclusion
-        intersects it away, so a deprovisioned user cannot be resurrected by a
-        filter. ``active eq true`` returns the live members, including the
-        globally banned account whose membership is live.
-        """
+    async def test_list_users_active_filter_uses_effective_active(self, session: AsyncSession) -> None:
+        """FAR-3549: active eq false matches deactivated/banned; eq true excludes them."""
         tombstoned = parse_user_filter("active eq false")
         live = parse_user_filter("active eq true")
         async with session.begin():
-            dead_items, dead_total = await scim_list_users(session, _ORG_ID, filter_expression=tombstoned)
-            live_items, live_total = await scim_list_users(session, _ORG_ID, filter_expression=live)
-        assert not dead_items
-        assert dead_total == 0
-        assert {account.email for account in live_items} == _ACTIVE_MEMBERS
-        assert live_total == 4
+            inactive_items, inactive_total = await scim_list_users(session, _ORG_ID, filter_expression=tombstoned)
+            active_items, active_total = await scim_list_users(session, _ORG_ID, filter_expression=live)
+        assert {account.email for account in inactive_items} == _EFFECTIVELY_INACTIVE
+        assert inactive_total == 2
+        assert {account.email for account in active_items} == _EFFECTIVELY_ACTIVE
+        assert active_total == 3
 
     async def test_list_users_filter_does_not_resurrect_a_tombstoned_user(self, session: AsyncSession) -> None:
-        expression = parse_user_filter('userName eq "carol@example.com"')
+        expression = parse_user_filter('userName eq "deleted@example.com"')
         async with session.begin():
             items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
         assert not items
         assert total == 0
+
+    async def test_list_users_filter_finds_a_deactivated_visible_user(self, session: AsyncSession) -> None:
+        expression = parse_user_filter('userName eq "carol@example.com"')
+        async with session.begin():
+            items, total = await scim_list_users(session, _ORG_ID, filter_expression=expression)
+        assert [account.email for account in items] == ["carol@example.com"]
+        assert total == 1
 
     async def test_list_groups_applies_the_filter(self, session: AsyncSession) -> None:
         expression = parse_group_filter('displayName co "Eng"')

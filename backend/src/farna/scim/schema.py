@@ -295,6 +295,23 @@ def _match(attributes: tuple[ScimAttribute, ...], name: str) -> ScimAttribute | 
     return next((attribute for attribute in attributes if attribute.name.lower() == lowered), None)
 
 
+def find_schema_by_urn(schemas: Sequence[ScimSchema], raw_urn: str) -> ScimSchema | None:
+    """Resolve a schema by its URN case-insensitively; None when unknown."""
+    lowered = raw_urn.strip().lower()
+    return next((candidate for candidate in schemas if candidate.urn.lower() == lowered), None)
+
+
+def strip_schema_urn_prefix(schemas: Sequence[ScimSchema], raw_path: str) -> tuple[ScimSchema, str] | None:
+    """Split a leading schema-URN prefix from a path into the owning schema and remainder."""
+    normalized = raw_path.strip()
+    lowered = normalized.lower()
+    for candidate in schemas:
+        prefix = f"{candidate.urn.lower()}:"
+        if lowered.startswith(prefix):
+            return candidate, normalized[len(prefix) :]
+    return None
+
+
 # ── Attribute constructors ───────────────────────────────────────────
 #
 # The constructors exist only to keep the definitions below readable: one line
@@ -516,7 +533,7 @@ USER_SCHEMA = ScimSchema(
         _string("timezone", "The User's time zone, in the IANA Time Zone Database format.", implemented=False, note=_NOT_STORED),
         _boolean(
             "active",
-            "Whether the User's membership in this organisation is live (membership-scoped, never the account-global operator ban).",
+            "Whether the User is active: the account-global flag AND a live org membership (not deactivated).",
         ),
         _complex(
             "emails",

@@ -11,6 +11,7 @@ from typing import Any
 
 from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
 from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
+from farna.util.uuid import canonical_uuid_text
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
@@ -118,17 +119,7 @@ def canonical_profile_id_text(value: Any) -> str | None:
     Template and import JSON may spell a UUID uppercase, braced or padded.
     Non-UUID text is preserved (stripped) so malformed references are reported.
     """
-    if value is None:
-        return None
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    text = str(value).strip()
-    if not text:
-        return None
-    try:
-        return str(uuid.UUID(text))
-    except (AttributeError, TypeError, ValueError):
-        return text
+    return canonical_uuid_text(value)
 
 
 def _profile_id_text(value: Any) -> str | None:
@@ -141,7 +132,7 @@ def _binding_node_field(node: Any, field_name: str) -> Any:
     return getattr(node, field_name, None)
 
 
-async def validate_node_environment_profile_bindings(
+async def validate_node_environment_profile_bindings(  # NOSONAR S3776 - ordered validation contract across node types, workspaces and nested composites
     session: Any,
     nodes: list[Any],
     org_id: uuid.UUID,
@@ -268,7 +259,7 @@ async def validate_node_environment_profile_bindings(
             )
 
 
-def validate_effective_environment_profile_capabilities(
+def validate_effective_environment_profile_capabilities(  # NOSONAR S3776 - single documented capability/workspace validation contract
     *,
     node_id: str,
     scope_source: str | None,

@@ -57,7 +57,7 @@ _FIXTURE_TABLES = (
     *_NEW_TABLES,
 )
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0390_farna_agent_schema.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0396_farna_agent_schema.py"
 
 
 def _load_migration() -> ModuleType:
@@ -211,7 +211,7 @@ def test_new_tables_are_declared_org_global_in_tenant_scope() -> None:
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
     assert module.revision == "0390_farna_agent_schema"
-    assert module.down_revision == "0389_node_environment_profile_pins"
+    assert module.down_revision == "0393_login_lockouts"
     assert tuple(module._NEW_TABLES) == _NEW_TABLES
 
 

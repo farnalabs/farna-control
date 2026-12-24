@@ -1,9 +1,11 @@
 """Bundled Runner shipped template constants (FAR-590, D4).
 
-The single source of truth for the "Bundled Runner (Docker)" seeded
-EnvironmentProfile template: provider type, the pinned runner image
-reference, hardening + network preset, and the LOCKED ``ephemeral``
-persistence policy.
+The single source of truth for the seeded runner EnvironmentProfile templates
+(the Docker "Bundled Runner (Docker)" and "Kubernetes Runner" rows): provider
+types, the pinned runner image reference, hardening + network preset, and the
+LOCKED ``ephemeral`` persistence policy. Both seeded templates share the
+first-party runner image and hardening preset, so they participate in live
+template drift and ``apply-template`` through one field set each.
 
 This module lives in the DB layer so both the org-creation seeding hook
 (``db.seed``) and the shipped-template drift helper can consume it without a
@@ -85,6 +87,10 @@ BUNDLED_RUNNER_CAPABILITIES: tuple[str, ...] = (
     BUNDLED_RUNNER_HARNESS_CAPABILITY,
     BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY,
 )
+KUBERNETES_RUNNER_PROVIDER_TYPE = "kubernetes"
+KUBERNETES_RUNNER_PROFILE_NAME = "Kubernetes Runner"
+
+SEEDED_RUNNER_PROVIDER_TYPES: frozenset[str] = frozenset({BUNDLED_RUNNER_PROVIDER_TYPE, KUBERNETES_RUNNER_PROVIDER_TYPE})
 
 #: The dedicated bridge network every workspace container joins at
 #: create-time (ADR 029 / FAR-1020). Compose installs declare it in
@@ -179,11 +185,15 @@ _TEMPLATE_NETWORK: dict[str, Any] = {
     "workspace_network": BUNDLED_RUNNER_WORKSPACE_NETWORK,
 }
 
-TEMPLATE_CONFIG_JSON: dict[str, Any] = {
-    "template": "bundled-runner-docker",
+_TEMPLATE_SHARED_CONFIG: dict[str, Any] = {
     **_TEMPLATE_HARDENING,
     **_TEMPLATE_NETWORK,
     "timeout_seconds": 3600,
+}
+
+TEMPLATE_CONFIG_JSON: dict[str, Any] = {
+    "template": "bundled-runner-docker",
+    **_TEMPLATE_SHARED_CONFIG,
 }
 
 #: The complete shipped template of template-owned fields (drift source).
@@ -203,6 +213,70 @@ TEMPLATE_OWNED_FIELDS: dict[str, Any] = {
     "config_json": TEMPLATE_CONFIG_JSON,
 }
 
+#: Kubernetes Runner template-owned config. Defined separately from the
+#: Docker template (own ``template`` identifier, same shared hardening/timeout
+#: preset, NO Docker-only ``workspace_network`` bridge key — Kubernetes pods
+#: run in the cluster namespace, not a Docker bridge) so neither provider's
+#: template is a blind copy of the other and each participates in live
+#: template drift and ``apply-template`` against its OWN shipped field set.
+KUBERNETES_TEMPLATE_CONFIG_JSON: dict[str, Any] = {
+    "template": "kubernetes-runner",
+    **_TEMPLATE_HARDENING,
+    "timeout_seconds": _TEMPLATE_SHARED_CONFIG["timeout_seconds"],
+}
+
+#: Kubernetes Runner template-owned fields. The Kubernetes provider enforces
+#: the same pod hardening in code and honours the shared ``memory_mb`` /
+#: ``timeout_seconds`` defaults, so the seeded Kubernetes profile carries the
+#: same shipped preset and participates in live template drift and
+#: ``apply-template`` alongside the Docker row.
+KUBERNETES_TEMPLATE_OWNED_FIELDS: dict[str, Any] = {
+    "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
+    "network_policy": "outbound",
+    "persistence_policy": "ephemeral",
+    "config_json": KUBERNETES_TEMPLATE_CONFIG_JSON,
+}
+
+_TEMPLATE_OWNED_FIELDS_BY_PROVIDER: dict[str, dict[str, Any]] = {
+    BUNDLED_RUNNER_PROVIDER_TYPE: TEMPLATE_OWNED_FIELDS,
+    KUBERNETES_RUNNER_PROVIDER_TYPE: KUBERNETES_TEMPLATE_OWNED_FIELDS,
+}
+
+
+def is_seeded_runner_profile(provider_type: str | None, name: str | None = None) -> bool:
+    """Whether a profile row is one of the seeded shipped-runner templates.
+
+    ``runner_docker`` is system-seeded only (the form does not offer it for
+    manual creation), so its provider type identifies the seeded row.
+    ``kubernetes`` profiles ARE operator-creatable through the environment
+    profile form, so a Kubernetes row is template-owned only when it carries
+    the seeded ``Kubernetes Runner`` name — an operator-created Kubernetes
+    profile keeps its own fields and is never drift/apply/housekeeping-exempt
+    material.
+    """
+    if provider_type == BUNDLED_RUNNER_PROVIDER_TYPE:
+        return True
+    return provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE and name == KUBERNETES_RUNNER_PROFILE_NAME
+
+
+def template_owned_fields_for_profile(
+    provider_type: str | None,
+    name: str | None = None,
+) -> dict[str, Any] | None:
+    """Return the shipped template-owned field set for a seeded runner row.
+
+    ``runner_docker`` -> the "Bundled Runner (Docker)" template;
+    ``kubernetes`` with the seeded ``Kubernetes Runner`` name -> the
+    "Kubernetes Runner" template. Every other provider type, an
+    operator-created Kubernetes profile with another name (or ``None``) is
+    not a seeded runner template and returns ``None``. Shared by
+    ``template_drift_fields`` and ``apply_bundled_runner_template`` so drift
+    and apply can never resolve a different template for one row.
+    """
+    if not is_seeded_runner_profile(provider_type, name):
+        return None
+    return _TEMPLATE_OWNED_FIELDS_BY_PROVIDER.get(provider_type or "")
+
 
 def build_bundled_runner_profile_values() -> dict[str, Any]:
     """Shipped template values for seeding (org-creation + startup re-seed)."""
@@ -220,9 +294,33 @@ def build_bundled_runner_profile_values() -> dict[str, Any]:
     }
 
 
+def build_kubernetes_runner_profile_values() -> dict[str, Any]:
+    """Shipped template values for the Kubernetes workspace runner profile.
+
+    Carries the same shared hardening/timeout preset and pinned first-party
+    runner image as the Docker template, without the Docker-only
+    ``workspace_network`` bridge key (Kubernetes pods run in the cluster
+    namespace). A release advance reaches it through live drift and
+    ``apply-template`` too.
+    """
+    return {
+        "name": KUBERNETES_RUNNER_PROFILE_NAME,
+        "description": ("Run agent workspaces as Kubernetes pods in this cluster using the first-party runner-opencode image (provider_type 'kubernetes')."),
+        "provider_type": KUBERNETES_RUNNER_PROVIDER_TYPE,
+        "image_ref": BUNDLED_RUNNER_IMAGE_REF,
+        "capabilities_json": [],
+        "config_json": KUBERNETES_TEMPLATE_CONFIG_JSON,
+        "network_policy": "outbound",
+        "initialisation_strategy": "git_clone",
+        "secret_refs_json": [],
+        "persistence_policy": "ephemeral",
+    }
+
+
 def template_drift_fields(
     *,
     provider_type: str | None,
+    name: str | None,
     image_ref: str | None,
     network_policy: str | None,
     persistence_policy: str | None,
@@ -231,9 +329,13 @@ def template_drift_fields(
     """Compute template drift from RAW FIELD VALUES (DB-layer pure function).
 
     Returns ``{"is_seeded": bool, "drifted": bool, "drifted_fields": [..]}``.
-    Lives in the DB layer so the crud apply helper (FAR-591 D5) and the
-    core-side live drift helper share ONE implementation — the core
-    ``template_drift_status`` delegates here.
+    The seeded ``runner_docker`` row and a ``kubernetes`` row carrying the
+    seeded ``Kubernetes Runner`` name are template rows, each checked against
+    its own shipped field set; an operator-created ``kubernetes`` profile with
+    another name is NOT seeded and reports no drift. Lives in the DB layer so
+    the crud apply helper (FAR-591 D5) and the core-side live drift helper
+    share ONE implementation — the core ``template_drift_status`` delegates
+    here.
 
     ``image_ref`` participates only while the template still owns it (empty, the
     release placeholder digest, or a first-party runner reference at any
@@ -243,8 +345,10 @@ def template_drift_fields(
     operator-set BYO image in another repository is not drift and is never
     reported as a "shipped template updated" state.
     """
-    if provider_type != BUNDLED_RUNNER_PROVIDER_TYPE:
-        # Only template-shaped runner_docker rows participate in drift.
+    owned = template_owned_fields_for_profile(provider_type, name)
+    if owned is None:
+        # Only seeded runner rows (the Docker row, or a Kubernetes row with
+        # the seeded Kubernetes Runner name) participate in drift.
         return {"is_seeded": False, "drifted": False, "drifted_fields": []}
     drifted_fields: list[str] = []
     # The template may only ADVANCE a reference. When the shipped constant is
@@ -253,12 +357,12 @@ def template_drift_fields(
     # is not a drift key in that state.
     if shipped_image_ref_is_real_pin() and is_template_owned_image_ref(image_ref) and image_ref != BUNDLED_RUNNER_IMAGE_REF:
         drifted_fields.append("image_ref")
-    if network_policy != TEMPLATE_OWNED_FIELDS["network_policy"]:
+    if network_policy != owned["network_policy"]:
         drifted_fields.append("network_policy")
-    if persistence_policy != "ephemeral":
+    if persistence_policy != owned["persistence_policy"]:
         drifted_fields.append("persistence_policy")
     cfg = config_json or {}
-    shipped = TEMPLATE_OWNED_FIELDS["config_json"]
+    shipped = owned["config_json"]
     for key, value in shipped.items():
         if cfg.get(key) != value:
             drifted_fields.append(f"config_json.{key}")
