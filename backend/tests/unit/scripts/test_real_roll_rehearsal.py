@@ -144,6 +144,16 @@ def test_classifier_rejects_wrong_readiness_body() -> None:
         "no live saq workers on queue(s) ['system'], live_by_queue={}, probe_host=backend-1 (4/5 probes)",
         "database unreachable",
     ],
+    ids=[
+        "runs-queue-only",
+        "runs-and-system-queue",
+        "sibling-read-failed",
+        "undeterminable-wording",
+        "missing-probe-host",
+        "missing-probes-suffix",
+        "degraded-probes-suffix",
+        "unrelated-detail",
+    ],
 )
 def test_classifier_rejects_non_system_queue_or_other_wording(detail: str) -> None:
     body = _v0410_readiness_503_body()
