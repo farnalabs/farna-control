@@ -80,7 +80,7 @@ READINESS_DEFECT_TICKET = "FAR-3507"
 KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS = frozenset({"v0.4.10"})
 FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT = frozenset({"v0.4.10"})
 _OLD_SYSTEM_QUEUE_WORDING_RE = re.compile(r"^no live saq workers on queue\(s\) \[(?P<queues>[^\]]*)\]")
-_PROBE_HOST_RE = re.compile(r", probe_host=(?P<host>\S+)\s*$")
+_PROBE_HOST_RE = re.compile(r", probe_host=(?P<host>\S+)")
 _SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_.])system(?:$|[-_.])")
 
 

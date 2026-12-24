@@ -70,7 +70,7 @@ _DEFAULT_BODY = object()
 
 
 def _v0410_readiness_503_body(**overrides: Any) -> dict[str, Any]:
-    detail = "no live saq workers on queue(s) ['system'], live_by_queue={'runs': {'backend-1'}, 'system': set()}, probe_host=backend-1"
+    detail = "no live saq workers on queue(s) ['system'], live_by_queue={'runs': {'backend-1'}, 'system': set()}, probe_host=backend-1 (4 consecutive probes)"
     body: dict[str, Any] = {
         "status": "unavailable",
         "version": "0.4.10",
@@ -109,12 +109,13 @@ def test_classifier_attributes_pre_fix_from_system_queue_readiness_503() -> None
     assert result["status"] == 503
     assert result["probe_host"] == "backend-1"
     assert "['system']" in result["detail"]
+    assert "(4 consecutive probes)" in result["detail"]
 
 
 @pytest.mark.parametrize("queue_name", ["system", "staging-system", "system-prod", "farna_control_system"])
 def test_classifier_accepts_system_queue_name_forms(queue_name: str) -> None:
     body = _v0410_readiness_503_body()
-    body["checks"]["saq_workers"]["detail"] = f"no live saq workers on queue(s) ['{queue_name}'], live_by_queue={{}}, probe_host=backend-1"
+    body["checks"]["saq_workers"]["detail"] = f"no live saq workers on queue(s) ['{queue_name}'], live_by_queue={{}}, probe_host=backend-1 (5 consecutive probes)"
 
     assert _classify(body=body) is not None
 
@@ -134,9 +135,9 @@ def test_classifier_rejects_wrong_readiness_body() -> None:
 @pytest.mark.parametrize(
     "detail",
     [
-        "no live saq workers on queue(s) ['runs'], live_by_queue={}, probe_host=backend-1",
-        "no live saq workers on queue(s) ['runs', 'system'], live_by_queue={}, probe_host=backend-1",
-        "no live saq workers on queue(s) ['system'] (sibling read failed for ['runs']), live_by_queue={}, probe_host=backend-1",
+        "no live saq workers on queue(s) ['runs'], live_by_queue={}, probe_host=backend-1 (4 consecutive probes)",
+        "no live saq workers on queue(s) ['runs', 'system'], live_by_queue={}, probe_host=backend-1 (4 consecutive probes)",
+        "no live saq workers on queue(s) ['system'] (sibling read failed for ['runs']), live_by_queue={}, probe_host=backend-1 (4 consecutive probes)",
         "saq worker check undeterminable: read failed for queue(s) ['system']",
         "no live saq workers on queue(s) ['system'], live_by_queue={}",
         "database unreachable",
@@ -215,6 +216,22 @@ def test_values_dict_omits_worker_readiness_probe_for_pre_worker_ready_from() ->
     assert values["saqSystem"]["readinessProbe"] is None
     assert "v0.4.10" in _MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT
     assert len(_MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT) == 1
+
+    default_values = _MODULE._values_dict(
+        backend_repo="r/backend",
+        backend_tag="v0.4.10",
+        frontend_repo="r/frontend",
+        frontend_tag="v0.4.10",
+        password="p",
+        secret_key="s" * 32,
+        fernet_key="f" * 32,
+        saq_password="q",
+        admin_password="a",
+        evidence_key_pem="k",
+    )
+
+    assert "readinessProbe" not in default_values["saqRunner"]
+    assert "readinessProbe" not in default_values["saqSystem"]
 
 
 def _rehearsal_for_classification() -> Any:

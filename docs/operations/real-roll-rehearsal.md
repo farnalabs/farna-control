@@ -36,7 +36,7 @@ Releases before FAR-3507 gated API readiness on the SAQ system worker: a `GET /h
 The rehearsal attributes such a 503 to the known FROM-side defect instead of counting it as a candidate failure only when ALL of these hold:
 
 - it is a `GET /healthz/ready` HTTP 503;
-- the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording naming only system queue(s) (for example `system` or `staging-system`), the FROM release's own `version`, and a `probe_host` that is one of the FROM backend pod names captured before the roll;
+- the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording with the `(N consecutive probes)` suffix naming only system queue(s) (for example `system` or `staging-system`; a `(sibling read failed for [...])` problem is not classified), the FROM release's own `version`, and a `probe_host` that is one of the FROM backend pod names captured before the roll;
 - the FROM release is in the explicit allowlist `KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS` (currently `{"v0.4.10"}`); and
 - the response arrived while FROM-image pods could still be serving: both the rollout-completion and last-FROM-pod-gone timestamps are known and the response precedes both (a missing bound fails closed).
 
