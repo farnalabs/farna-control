@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "ce306a7954c0b65a46449480d300597352f29b54",
-  "batch_head_sha": "ce306a7954c0b65a46449480d300597352f29b54",
+  "batch_head_sha": "9e2e56c8292ec46e0686b52aa568caaa618a9c57",
   "batch_id": "1798125263-670bf53a",
   "branch": "batch/1798125263-670bf53a",
   "checkpointed_at": "2026-12-24T15:14:36Z",
@@ -113,12 +113,7 @@
       "title": "improve: record audit event when Fernet key rotation fails"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3551-patch-semantics",
       "head_sha": "343962eae4d2fdb36fb64efe82ad61bb587e3ed7",
@@ -132,7 +127,13 @@
       ],
       "number": 4709,
       "title": "fix(FAR-3551): support SCIM extension-root PATCH and unassign on remove"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3456-schema-pin",
       "head_sha": "fb3ed5d0649e84cb21a2ee6323fe26fab0e27785",
@@ -148,6 +149,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T15:14:41Z",
+  "updated_at": "2026-12-24T15:19:39Z",
   "version": 1
 }
