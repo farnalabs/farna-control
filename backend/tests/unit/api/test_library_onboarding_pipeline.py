@@ -494,6 +494,219 @@ class TestOnboardingPipelineFailureMapping:
         assert resp.status_code == expected_status, resp.text
 
 
+def _backend_row(
+    *,
+    backend_id: uuid.UUID,
+    org_id: uuid.UUID = _ORG_ID,
+    status_value: str = "active",
+    tier: str = "native",
+    credentials: bytes = b"ciphertext",
+    visibility: str = "org",
+    owner_team_id: uuid.UUID | None = None,
+) -> MagicMock:
+    backend = MagicMock()
+    backend.id = backend_id
+    backend.organisation_id = org_id
+    backend.status = status_value
+    backend.tier = tier
+    backend.credentials_ciphertext = credentials
+    backend.visibility = visibility
+    backend.owner_team_id = owner_team_id
+    return backend
+
+
+class TestOnboardingPipelineModelBackendSelection:
+    """FAR-3567: the selected onboarding backend is validated and bound to the install."""
+
+    def test_selected_backend_is_validated_and_bound_to_unbound_installed_agents(
+        self,
+        client: TestClient,
+    ) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+        agent_id = uuid.uuid4()
+        install = _install_record()
+        installed_entities = [
+            {"entity_type": "agent", "entity_id": str(agent_id)},
+            {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
+        ]
+        bound_agent = MagicMock()
+        bound_agent.organisation_id = _ORG_ID
+        bound_agent.model_backend_id = None
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=installed_entities,
+            pipeline=_pipeline_row("Onboarding Pipeline"),
+        )
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(backend_id=backend_id),
+            ) as get_backend,
+            patch(
+                "farna.api.routes.library.get_agent",
+                new_callable=AsyncMock,
+                return_value=bound_agent,
+            ) as get_agent_mock,
+            install_patch as install_call,
+            entities_patch,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert get_backend.await_args.args[1] == backend_id
+        get_agent_mock.assert_awaited_once()
+        assert bound_agent.model_backend_id == backend_id
+        assert install_call.await_args.kwargs["primitive_id"] == primitive_id
+
+    def test_explicit_agent_backend_binding_is_not_overwritten(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+        explicit_backend_id = uuid.uuid4()
+        agent_id = uuid.uuid4()
+        install = _install_record()
+        installed_entities = [
+            {"entity_type": "agent", "entity_id": str(agent_id)},
+            {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
+        ]
+        bound_agent = MagicMock()
+        bound_agent.organisation_id = _ORG_ID
+        bound_agent.model_backend_id = explicit_backend_id
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=installed_entities,
+            pipeline=_pipeline_row("Onboarding Pipeline"),
+        )
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(backend_id=backend_id),
+            ),
+            patch(
+                "farna.api.routes.library.get_agent",
+                new_callable=AsyncMock,
+                return_value=bound_agent,
+            ),
+            install_patch,
+            entities_patch,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert bound_agent.model_backend_id == explicit_backend_id
+
+    def test_omitted_backend_skips_validation_and_binding(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        install = _install_record()
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=_pipeline_entity(pipeline_id),
+            pipeline=_pipeline_row("Onboarding Pipeline"),
+        )
+        with (
+            patch("farna.api.routes.library.get_model_backend", new_callable=AsyncMock) as get_backend,
+            patch("farna.api.routes.library.get_agent", new_callable=AsyncMock) as get_agent_mock,
+            install_patch,
+            entities_patch,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline"},
+            )
+
+        assert resp.status_code == 201, resp.text
+        get_backend.assert_not_awaited()
+        get_agent_mock.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("backend_factory", "expected_code"),
+        [
+            (lambda backend_id: None, "model_backend_not_found"),
+            (
+                lambda backend_id: _backend_row(backend_id=backend_id, org_id=uuid.uuid4()),
+                "model_backend_not_found",
+            ),
+            (
+                lambda backend_id: _backend_row(
+                    backend_id=backend_id,
+                    visibility="team",
+                    owner_team_id=uuid.uuid4(),
+                ),
+                "model_backend_not_found",
+            ),
+            (
+                lambda backend_id: _backend_row(backend_id=backend_id, status_value="disabled"),
+                "model_backend_inactive",
+            ),
+            (
+                lambda backend_id: _backend_row(backend_id=backend_id, tier="in_dev"),
+                "model_backend_unusable",
+            ),
+            (
+                lambda backend_id: _backend_row(backend_id=backend_id, credentials=b""),
+                "model_backend_unusable",
+            ),
+        ],
+        ids=["missing", "other-org", "team-private", "inactive", "in-dev", "no-credentials"],
+    )
+    def test_invalid_backend_is_rejected_with_a_typed_error_before_any_write(
+        self,
+        client: TestClient,
+        backend_factory: Any,
+        expected_code: str,
+    ) -> None:
+        primitive_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=backend_factory(backend_id),
+            ),
+            patch(
+                "farna.api.routes.library.install_library_item",
+                new_callable=AsyncMock,
+            ) as install_call,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 422, resp.text
+        body = resp.json()
+        assert body["code"] == expected_code
+        assert isinstance(body["detail"], str)
+        install_call.assert_not_awaited()
+
+
 class TestOnboardingPipelineCarriesTheTierMapping:
     """FAR-2973: the install step's tier -> backend binding reaches the install."""
 

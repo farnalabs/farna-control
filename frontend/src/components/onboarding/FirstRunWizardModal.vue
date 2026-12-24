@@ -56,7 +56,6 @@
         :runner-readiness="runnerReadiness"
         :dismissing="store.dismissing"
         :dismiss-error="store.error"
-        :model-step-enabled="props.modelStepEnabled"
         @run="handleRun"
         @dismiss="handleDismiss"
         @update:saving="formSaving = $event"
@@ -130,12 +129,6 @@ const emit = defineEmits<{
   (e: 'goal-continue', goal: FirstRunGoal): void
 }>()
 
-const props = withDefaults(defineProps<{
-  modelStepEnabled?: boolean
-}>(), {
-  modelStepEnabled: false,
-})
-
 const dialogId = useId()
 const { t } = useI18n()
 const store = useFirstRunOnboardingStore()
@@ -165,6 +158,7 @@ const {
 const spec = ref(t('components.onboarding.FirstRunWizard.default_spec'))
 const started = ref(false)
 const goalChosen = ref(false)
+const modelBackendId = ref<string | null>(null)
 const modelBackendName = ref<string | null>(null)
 const formSaving = ref(false)
 const actionError = ref<string | null>(null)
@@ -236,10 +230,11 @@ function onDocumentKeydown(event: KeyboardEvent): void {
   requestClose()
 }
 
-function handleRun(payload: { modelBackendName: string | null }): void {
+function handleRun(payload: { modelBackendId: string | null; modelBackendName: string | null }): void {
+  modelBackendId.value = payload.modelBackendId
   modelBackendName.value = payload.modelBackendName
   started.value = true
-  void startFirstRun(spec.value)
+  void startFirstRun(spec.value, payload.modelBackendId)
 }
 
 function handleGoalContinue(goal: FirstRunGoal): void {
@@ -249,7 +244,7 @@ function handleGoalContinue(goal: FirstRunGoal): void {
 }
 
 function handleRetry(): void {
-  void startFirstRun(spec.value)
+  void startFirstRun(spec.value, modelBackendId.value)
 }
 
 function handleRetryAudit(): void {
@@ -331,6 +326,7 @@ watch(
       started.value = false
       goalChosen.value = false
       store.setSelectedGoal(null)
+      modelBackendId.value = null
       modelBackendName.value = null
       formSaving.value = false
       actionError.value = null
@@ -343,6 +339,7 @@ watch(
     started.value = false
     goalChosen.value = false
     store.setSelectedGoal(null)
+    modelBackendId.value = null
     modelBackendName.value = null
     formSaving.value = false
     actionError.value = null

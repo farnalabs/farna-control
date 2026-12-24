@@ -16103,6 +16103,11 @@ export interface components {
              * @description Overrides the template's default description
              */
             description?: string | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id for a materialised companion agent.
+             */
+            model_backend_id?: string | null;
         };
         /** CreateReportRequest */
         CreateReportRequest: {
@@ -19927,6 +19932,11 @@ export interface components {
             tier_backend_mapping?: {
                 [key: string]: string;
             } | null;
+            /**
+             * Model Backend Id
+             * @description The organisation's active model backend id selected in the onboarding model step.
+             */
+            model_backend_id?: string | null;
         };
         /**
          * OnboardingPipelineResponse

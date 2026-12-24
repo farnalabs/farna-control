@@ -906,6 +906,57 @@ def test_create_pipeline_from_simplest_workflow_asks_which_backend_when_several_
     create_pipeline_mock.assert_not_awaited()
 
 
+def test_create_pipeline_with_selected_backend_skips_the_multi_backend_choice_refusal(client: TestClient) -> None:
+    """FAR-3567: an operator-selected backend completes the companion-agent create."""
+    from farna.core.library_service import _BUILTIN_BY_ID
+
+    workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    agent_primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
+    pipeline = _make_pipeline()
+    pipeline.name = "Simplest Workflow"
+    selected_id = uuid.uuid4()
+    selected = MagicMock()
+    selected.id = selected_id
+    selected.organisation_id = _ORG_ID
+    selected.status = "active"
+    selected.tier = "native"
+    selected.credentials_ciphertext = b"ciphertext"
+    selected.visibility = "org"
+    selected.owner_team_id = None
+    several = PageResult(
+        items=[MagicMock(id=selected_id), MagicMock(id=uuid.uuid4())],
+        total=2,
+        page=1,
+        page_size=2,
+    )
+    created_agent = MagicMock()
+    created_agent.id = uuid.uuid4()
+
+    with (
+        patch("farna.api.routes.library.get_primitive", return_value=workflow),
+        patch("farna.api.routes.library.create_pipeline", return_value=pipeline),
+        patch("farna.api.routes.library._resolve_agent_id_for_slug", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=agent_primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=selected)) as get_backend_mock,
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=several)) as list_backends_mock,
+        patch("farna.api.routes.library.get_library_primitive", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.library.create_agent", new=AsyncMock(return_value=created_agent)) as create_agent_mock,
+        patch("farna.api.routes.library.append_audit_event", new=AsyncMock()),
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{workflow.id}/create-pipeline",
+            json={"model_backend_id": str(selected_id)},
+        )
+
+    assert resp.status_code == 201, resp.text
+    get_backend_mock.assert_awaited()
+    list_backends_mock.assert_not_awaited()
+    assert create_agent_mock.await_args.kwargs["model_backend_id"] == selected_id
+
+
 def test_create_pipeline_from_workflow_never_duplicates_an_ambiguous_agent_name(client: TestClient) -> None:
     """FAR-2891: an ambiguous same-name agent is never duplicated.
 

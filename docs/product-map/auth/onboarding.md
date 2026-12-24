@@ -9,8 +9,13 @@ unit-tests:
   - backend/tests/unit/api/test_onboarding.py
   - backend/tests/unit/api/test_onboarding_first_run.py
   - backend/tests/unit/api/test_model_backend_health_check_classification.py
+  - backend/tests/unit/api/test_library_onboarding_pipeline.py
+  - backend/tests/unit/api/test_library_endpoint.py
   - frontend/src/__tests__/components/OnboardingModelStep.spec.ts
   - frontend/src/__tests__/components/FirstRunWizardActionScreen.modelStep.spec.ts
+  - frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts
+  - frontend/src/__tests__/components/FirstRunWizardModal.spec.ts
+  - frontend/src/__tests__/useFirstRun.spec.ts
 bdd:
   - backend/tests/bdd/features/onboarding/sdlc_onboarding.feature
 depends-on:
@@ -102,10 +107,16 @@ ready. Unhealthy results carry a `reason_code` (`invalid_credentials`, `rate_lim
 `model_not_found`, `unreachable`, `timeout`, `unknown`; classified in
 `backend/src/farna/model_backends/health.py`) and show specific recovery copy with
 Retry and Choose another actions; `not_applicable` is shown truthfully as unverified.
-The step is wired into `FirstRunWizardActionScreen` behind the explicit
-`modelStepEnabled` prop (default false, threaded from `FirstRunWizardModal`), leaving
-the existing first-run flow unchanged by default. Credentials stay out of emitted
-events, URLs, logs and persisted onboarding state.
+The step is the live model UI in `FirstRunWizardActionScreen` (always rendered,
+threaded from `FirstRunWizardModal`). The selected active backend id is carried through
+the action screen and modal into `useFirstRun`, sent as `model_backend_id` on
+`POST /api/v1/libraries/{id}/onboarding-pipeline`, validated server-side (same-org,
+active, usable, typed `model_backend_not_found` / `model_backend_inactive` /
+`model_backend_unusable` refusals) and bound to the materialised agents.
+`POST /api/v1/libraries/{id}/create-pipeline` accepts the same optional selection so
+an organisation with several model backends can complete the companion-agent create
+on the chosen backend instead of hitting `model_backend_choice_required`. Credentials
+stay out of emitted events, URLs, logs and persisted onboarding state.
 
 ## Known Gaps
 

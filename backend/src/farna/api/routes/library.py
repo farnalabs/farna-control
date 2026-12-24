@@ -121,7 +121,7 @@ from farna.core.workflow_import_export import (
     resolve_schema,
     suggest_import_name,
 )
-from farna.db.crud.agent import create_agent, list_agents_by_name
+from farna.db.crud.agent import create_agent, get_agent, list_agents_by_name
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -710,6 +710,13 @@ class CreatePipelineFromTemplateRequest(BaseModel):
         None,
         max_length=2000,
         description="Overrides the template's default description",
+    )
+    # FAR-3567: when a workflow materialises a companion agent, the caller may
+    # name the active backend it should use so an organisation with several
+    # configured backends can create the pipeline without the choice-refusal.
+    model_backend_id: uuid.UUID | None = Field(
+        default=None,
+        description="The organisation's active model backend id for a materialised companion agent.",
     )
 
 
@@ -2382,6 +2389,7 @@ async def _bind_template_agent_slugs(
     pipeline_nodes: list[dict[str, Any]],
     *,
     account_id: uuid.UUID,
+    model_backend_id: uuid.UUID | None = None,
 ) -> int:
     """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
 
@@ -2425,6 +2433,7 @@ async def _bind_template_agent_slugs(
                     org_id=org_id,
                     account_id=account_id,
                     slug=slug,
+                    model_backend_id=model_backend_id,
                 )
             resolved_by_slug[slug] = agent_id
         agent_id = resolved_by_slug[slug]
@@ -2439,9 +2448,58 @@ async def _bind_template_agent_slugs(
 _CODE_MODEL_BACKEND_REQUIRED = "model_backend_required"
 _CODE_MODEL_BACKEND_CHOICE_REQUIRED = "model_backend_choice_required"
 _CODE_TEMPLATE_AGENT_INVALID = "template_agent_invalid"
+# FAR-3567: a caller-selected model backend that cannot be used to bind an
+# onboarding or companion-agent pipeline. Distinct codes so a client can branch
+# on the failure without parsing the prose.
+_CODE_MODEL_BACKEND_NOT_FOUND = "model_backend_not_found"
+_CODE_MODEL_BACKEND_INACTIVE = "model_backend_inactive"
+_CODE_MODEL_BACKEND_UNUSABLE = "model_backend_unusable"
 # The page an operator uses to configure a model backend. Named in the refusal
 # so the message is actionable without reading the API docs.
 _TEMPLATE_MODEL_BACKENDS_PATH = "/admin/model-backends"
+
+
+def _model_backend_selection_error(code: str, detail: str) -> HTTPException:
+    """Build the typed 422 refusal for an unusable selected model backend."""
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={"error": code, "detail": detail},
+    )
+
+
+async def _validate_selected_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    model_backend_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+) -> uuid.UUID:
+    """Validate a caller-selected backend before any write.
+
+    Same-org (never crosses the tenant boundary, and a team-private backend
+    hidden from this caller is answered as not found), active (status
+    ``active``) and usable (not an ``in_dev`` tier and carrying credentials).
+    Every refusal carries a typed ``error`` code so clients branch on the
+    code, never on the prose.
+    """
+    backend = await get_model_backend(session, model_backend_id)
+    team_hidden = backend is not None and backend.visibility == "team" and backend.owner_team_id != caller_team_id
+    if backend is None or backend.organisation_id != org_id or team_hidden:
+        raise _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_NOT_FOUND,
+            "The selected model backend was not found in this organisation; choose an active model backend.",
+        )
+    if backend.status != "active":
+        raise _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_INACTIVE,
+            "The selected model backend is not active; choose an active model backend.",
+        )
+    if backend.tier == "in_dev" or not backend.credentials_ciphertext:
+        raise _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_UNUSABLE,
+            "The selected model backend is not usable; choose an active model backend with credentials.",
+        )
+    return backend.id
 
 
 def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
@@ -2468,6 +2526,7 @@ async def _select_template_agent_model_backend(
     org_id: uuid.UUID,
     primitive_name: str,
     declared_model_backend_id: uuid.UUID | None = None,
+    preferred_model_backend_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Choose the model backend a materialised companion agent will use.
 
@@ -2482,6 +2541,14 @@ async def _select_template_agent_model_backend(
     The listing excludes ``in_dev``-tier rows exactly as the UI's model-backend
     list does, so the backend count the operator sees is the count used here.
     """
+    if preferred_model_backend_id is not None:
+        preferred = await get_model_backend(session, preferred_model_backend_id)
+        if preferred is not None and preferred.organisation_id == org_id and preferred.status == "active" and preferred.tier != "in_dev" and preferred.credentials_ciphertext:
+            return preferred.id
+        raise _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_UNUSABLE,
+            "The selected model backend is not usable; choose an active model backend with credentials.",
+        )
     if declared_model_backend_id is not None:
         declared = await get_model_backend(session, declared_model_backend_id)
         if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
@@ -2588,6 +2655,7 @@ async def _materialise_template_agent(
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     slug: str,
+    model_backend_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     """Create the org's companion agent for a workflow's sibling-agent slug.
 
@@ -2658,11 +2726,12 @@ async def _materialise_template_agent(
             detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
         ) from exc
 
-    model_backend_id = await _select_template_agent_model_backend(
+    selected_model_backend_id = await _select_template_agent_model_backend(
         session,
         org_id=org_id,
         primitive_name=primitive_name,
         declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
+        preferred_model_backend_id=model_backend_id,
     )
     description = entry.get("description")
     if not isinstance(description, str) or not description:
@@ -2682,7 +2751,7 @@ async def _materialise_template_agent(
         name=primitive_name,
         prompt_template=prompt_template,
         description=description,
-        model_backend_id=model_backend_id,
+        model_backend_id=selected_model_backend_id,
         input_schema_id=_template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id"),
         output_schema_id=_template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id"),
         connector_type_refs=_template_agent_connector_refs(entry.get("connector_type_refs")),
@@ -2938,6 +3007,13 @@ async def create_pipeline_from_template_endpoint(
         # from a stale or deleted source.
         async with session.begin():
             await _set_rls_context(session, principal)
+            if req.model_backend_id is not None:
+                await _validate_selected_model_backend(
+                    session,
+                    org_id=principal.organisation_id,
+                    model_backend_id=req.model_backend_id,
+                    caller_team_id=getattr(principal, "team_id", None),
+                )
 
             primitive = await get_primitive(session, principal.organisation_id, primitive_id)
             if primitive is None:
@@ -2973,6 +3049,7 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
                 graph_nodes,
                 account_id=principal.account_id,
+                model_backend_id=req.model_backend_id,
             )
 
             # FAR-2887: a template's connector binding names a TYPE, never a
@@ -3938,6 +4015,14 @@ class OnboardingPipelineRequest(BaseModel):
         default=None,
         description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
+    # FAR-3567: the active model backend the onboarding model step health-checked
+    # and selected. Bound to the agents the install materialises so an
+    # organisation with more than one backend finishes onboarding on the chosen
+    # backend instead of running an unbound agent or guessing.
+    model_backend_id: uuid.UUID | None = Field(
+        default=None,
+        description="The organisation's active model backend id selected in the onboarding model step.",
+    )
 
 
 class OnboardingPipelineResponse(BaseModel):
@@ -3990,6 +4075,33 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
+async def _bind_installed_agents_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    installed_entities: list[dict[str, Any]],
+    model_backend_id: uuid.UUID,
+) -> None:
+    """Bind the selected backend onto every unbound agent the install owns.
+
+    Only an agent with no ``model_backend_id`` is filled: an explicit binding a
+    bundle already declared is preserved, while the onboarding starter agent
+    (created unbound from a legacy workflow) receives the operator's selected
+    backend so the first run resolves it.
+    """
+    for entity in installed_entities:
+        if entity.get("entity_type") != "agent":
+            continue
+        try:
+            agent_id = uuid.UUID(str(entity.get("entity_id")))
+        except (TypeError, ValueError):
+            continue
+        agent = await get_agent(session, agent_id)
+        if agent is not None and agent.organisation_id == org_id and agent.model_backend_id is None:
+            agent.model_backend_id = model_backend_id
+    await session.flush()
+
+
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -4006,6 +4118,13 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
+        if req.model_backend_id is not None:
+            await _validate_selected_model_backend(
+                session,
+                org_id=org_id,
+                model_backend_id=req.model_backend_id,
+                caller_team_id=getattr(principal, "team_id", None),
+            )
         # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
         # deliberately UNGATED for exactly the same reason the collection
         # install / uninstall / update-preview / upgrade routes are: the
@@ -4025,6 +4144,13 @@ async def _install_onboarding_pipeline_in_transaction(
         )
         install = result.install
         installed_entities = await _load_installed_entities(session, install.install_id)
+        if req.model_backend_id is not None:
+            await _bind_installed_agents_model_backend(
+                session,
+                org_id=org_id,
+                installed_entities=installed_entities,
+                model_backend_id=req.model_backend_id,
+            )
         readiness = await compute_readiness(session, install.install_id)
         pipeline_id = _onboarding_pipeline_id(installed_entities)
         pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)

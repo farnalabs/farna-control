@@ -57,7 +57,6 @@ function mountScreen(over: Record<string, unknown> = {}) {
       dismissing: false,
       dismissError: null,
       spec: 'Explain the first run.',
-      modelStepEnabled: true,
       ...over,
     },
   })
@@ -94,7 +93,7 @@ afterEach(() => {
 })
 
 describe('FirstRunWizardActionScreen model step seam', () => {
-  it('renders the model step instead of the legacy inline form when the flag is enabled', async () => {
+  it('renders the live model step instead of the legacy inline form', async () => {
     const wrapper = mountScreen()
     await settle()
 
@@ -125,19 +124,22 @@ describe('FirstRunWizardActionScreen model step seam', () => {
 
     await wrapper.find('[data-testid="first-run-wizard-run"]').trigger('click')
     await settle()
-    expect(wrapper.emitted('run')).toEqual([[{ modelBackendName: 'My OpenAI' }]])
+    expect(wrapper.emitted('run')).toEqual([[{ modelBackendId: 'backend-1', modelBackendName: 'My OpenAI' }]])
   })
 
-  it('keeps the existing first-run surface unchanged when the flag is off', async () => {
+  it('keeps the live model step on the action screen with no off-by-default legacy path', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
+      if (url === '/api/v1/model-backends') {
+        return { data: { items: [existingBackend], total: 1, page: 1, page_size: 100 }, error: undefined }
+      }
       return { data: null, error: undefined }
     })
-    const wrapper = mountScreen({ modelStepEnabled: false })
+    const wrapper = mountScreen({ modelBackendConfigured: true })
     await settle()
 
-    expect(wrapper.find('[data-testid="first-run-wizard-model-step"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-step"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-state"]').text()).toBe('Configured')
+    expect(wrapper.find('[data-testid="first-run-wizard-presets-retry"]').exists()).toBe(false)
   })
 })
