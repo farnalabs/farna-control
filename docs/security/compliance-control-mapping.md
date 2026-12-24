@@ -229,9 +229,12 @@ deployed at the time.
    `FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES`) while runs are active;
    `lapse_detected` reports that recency lapse even when full-chain
    verification is truncated, while a truncated chain with no detected lapse
-   is reported as `unverified`. The `/admin/audit` page renders this
-   persistently, and a detected lapse or broken chain pages admins once per
-   incident through the `audit_chain_lapse` notification.
+   is reported as `unverified`. `last_verified_at` is null while `unverified` -
+   no verdict was produced - and a retry-exhausted verification under
+   concurrent appends is `unverified`, never `broken_chain`. The `/admin/audit`
+   page renders this persistently, and a detected lapse or broken chain pages
+   admins once per incident through the `audit_chain_lapse` notification; open
+   alert state is cleared only when the chain next verifies `verified`.
 3. A single run's signed pack needs no Team licence and no manual key:
    `GET /api/v1/admin/audit/evidence-pack` (with its required `run_id`) and the
    verification key (`GET /api/v1/admin/audit/verification-key`) need only

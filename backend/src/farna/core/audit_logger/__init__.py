@@ -120,8 +120,16 @@ def _apply_filters(
 
 
 async def get_chain_head(session: AsyncSession, org_id: uuid.UUID) -> AuditChainHead | None:
-    """Return the current chain head for an org."""
-    result = await session.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))
+    """Return the current chain head for an org.
+
+    ``populate_existing=True`` forces SQLAlchemy to overwrite any
+    ``AuditChainHead`` already held in this session's identity map. Without it a
+    second SELECT in the same session (verification retries, or an evidence
+    preload followed by a concurrent append) silently returns the cached
+    pre-append head and verification compares fresh events against a stale head.
+    """
+    statement = select(AuditChainHead).where(AuditChainHead.organisation_id == org_id).execution_options(populate_existing=True)
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
 
 
@@ -394,6 +402,7 @@ def _make_verify_result(
     chain_head_match: bool | None = None,
     chain_count_mismatch: bool | None = None,
     detail: str | None = None,
+    inconclusive: bool = False,
 ) -> dict[str, Any]:
     return {
         "valid": valid,
@@ -405,6 +414,7 @@ def _make_verify_result(
         "chain_head_match": chain_head_match,
         "chain_count_mismatch": chain_count_mismatch,
         "detail": detail,
+        "inconclusive": inconclusive,
     }
 
 
@@ -422,8 +432,10 @@ async def verify_chain(
     Read-only: the head is read without a row lock, so verification never
     blocks an append. The count/events/head reads are separate statements, so
     an append committing between them can make the head appear ahead of the
-    snapshot; that transient mismatch is retried before it is reported as a
-    break.
+    snapshot; that transient mismatch is retried with fresh reads (the head
+    read refreshes the session identity map) before it is reported. If every
+    attempt is invalidated by concurrent writes the result is marked
+    ``inconclusive`` rather than reported as a broken chain.
 
     Returns a dict with:
       - valid: bool — True if the chain is intact within the checked range
@@ -436,13 +448,21 @@ async def verify_chain(
       - chain_count_mismatch: bool | None
       - detail: str | None — human-readable tamper evidence when a break is
         found (expected vs actual previous_hash at the first gap), None otherwise
+      - inconclusive: bool — True when retries were exhausted because the
+        snapshot did not stabilise (concurrent appends), so no failure can be
+        honestly attributed to the chain itself
     """
     result: dict[str, Any] = {}
     for _attempt in range(_VERIFY_SNAPSHOT_ATTEMPTS):
         result, retryable = await _verify_chain_once(session, org_id, max_events=max_events)
         if not retryable:
             return result
-    return result
+    _log.warning(
+        "verify_chain: snapshot did not stabilise after %d attempts for org=%s — reporting inconclusive",
+        _VERIFY_SNAPSHOT_ATTEMPTS,
+        org_id,
+    )
+    return {**result, "inconclusive": True}
 
 
 async def _verify_chain_once(
@@ -454,7 +474,8 @@ async def _verify_chain_once(
     count_result = await session.execute(select(func.count(AuditEvent.id)).where(AuditEvent.organisation_id == org_id))
     total_events = count_result.scalar() or 0
 
-    result = await session.execute(select(AuditEvent).where(AuditEvent.organisation_id == org_id).order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc()).limit(max_events))
+    events_stmt = select(AuditEvent).where(AuditEvent.organisation_id == org_id).order_by(AuditEvent.created_at.asc(), AuditEvent.id.asc()).limit(max_events).execution_options(populate_existing=True)
+    result = await session.execute(events_stmt)
     events = list(result.scalars())
 
     if not events:

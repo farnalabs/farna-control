@@ -85,7 +85,9 @@
       <dl v-else-if="chainHealth" class="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
         <div>
           <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_last_verified') }}</dt>
-          <dd data-testid="admin-audit-chain-health-last-verified">{{ formatTimestamp(chainHealth.last_verified_at) }}</dd>
+          <dd data-testid="admin-audit-chain-health-last-verified">
+            {{ chainHealth.last_verified_at ? formatTimestamp(chainHealth.last_verified_at) : $t('views.AdminAuditView.chain_health_not_available') }}
+          </dd>
         </div>
         <div>
           <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_last_event') }}</dt>

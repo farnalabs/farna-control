@@ -11046,13 +11046,15 @@ async def _sweep_audit_chain_continuity(redis_client: AsyncRedis, summary: dict[
         summary["audit_chain_continuity_alerts"] = continuity_alerts.get("alerts", 0)
         summary["audit_chain_continuity_cleared"] = continuity_alerts.get("cleared", 0)
         summary["audit_chain_continuity_failed"] = continuity_alerts.get("notify_failed", 0)
-        if continuity_alerts.get("alerts") or continuity_alerts.get("cleared"):
+        summary["audit_chain_continuity_budget_exhausted"] = bool(continuity_alerts.get("budget_exhausted", False))
+        if continuity_alerts.get("alerts") or continuity_alerts.get("cleared") or summary["audit_chain_continuity_budget_exhausted"]:
             _log.info(
                 "dispatcher_reconcile.audit_chain_continuity",
                 extra={
                     "orgs_evaluated": continuity_alerts.get("orgs_evaluated", 0),
                     "alerts": continuity_alerts.get("alerts", 0),
                     "cleared": continuity_alerts.get("cleared", 0),
+                    "budget_exhausted": summary["audit_chain_continuity_budget_exhausted"],
                 },
             )
     except asyncio.CancelledError:

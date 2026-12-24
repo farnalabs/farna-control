@@ -61,6 +61,7 @@ def _tables() -> list[Any]:
 @pytest.fixture(autouse=True)
 def _clear_gap_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", raising=False)
+    continuity_module._state_write_cooldowns.clear()
 
 
 @pytest.fixture
@@ -309,6 +310,7 @@ class TestEvaluateChainContinuity:
         continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
 
         assert continuity["status"] == STATUS_UNVERIFIED
+        assert continuity["last_verified_at"] is None
         assert continuity["last_event_at"] is None
         assert continuity["continuous_since"] is None
         assert continuity["gap"] is None
@@ -325,6 +327,7 @@ class TestEvaluateChainContinuity:
         continuity = await evaluate_chain_continuity(session, org_id, now=_NOW, max_events=1)
 
         assert continuity["status"] == STATUS_UNVERIFIED
+        assert continuity["last_verified_at"] is None
         assert continuity["continuous_since"] is None
         assert continuity["gap"] is None
         assert "truncated" in str(continuity["reason"])
@@ -364,6 +367,31 @@ class TestEvaluateChainContinuity:
         )
 
         assert continuity["status"] == STATUS_UNVERIFIED
+
+    async def test_chain_continuity_treats_an_inconclusive_verification_as_unverified(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "inconclusive")
+        await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        continuity = await evaluate_chain_continuity(
+            session,
+            org_id,
+            now=_NOW,
+            verify_result={
+                "valid": False,
+                "total_events": 2,
+                "truncated": False,
+                "first_gap_index": None,
+                "chain_head_match": False,
+                "chain_count_mismatch": True,
+                "detail": None,
+                "inconclusive": True,
+            },
+        )
+
+        assert continuity["status"] == STATUS_UNVERIFIED
+        assert continuity["last_verified_at"] is None
+        assert continuity["gap"] is None
+        assert "inconclusive" in str(continuity["reason"])
 
     async def test_chain_continuity_uses_env_gap_threshold(
         self,
@@ -612,6 +640,29 @@ class _RaisingFactory:
 
 
 class TestContinuityFailClosedAndFailureArms:
+    async def test_chain_continuity_flags_a_non_truncated_head_or_count_mismatch_as_broken(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "head-mismatch")
+        await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        continuity = await evaluate_chain_continuity(
+            session,
+            org_id,
+            now=_NOW,
+            verify_result={
+                "valid": False,
+                "total_events": 1,
+                "truncated": False,
+                "first_gap_index": None,
+                "chain_head_match": False,
+                "chain_count_mismatch": False,
+                "detail": None,
+                "inconclusive": False,
+            },
+        )
+
+        assert continuity["status"] == STATUS_BROKEN_CHAIN
+        assert "integrity failure" in str(continuity["reason"])
+
     async def test_chain_continuity_fails_closed_on_an_unclassified_verify_failure(self, session: AsyncSession) -> None:
         org_id = await _make_org(session, "unclassified")
 
@@ -663,17 +714,20 @@ class TestContinuityFailClosedAndFailureArms:
     async def test_alert_sweep_marks_budget_exhausted(
         self,
         factory: async_sessionmaker[AsyncSession],
+        caplog: pytest.LogCaptureFixture,
     ) -> None:
-        result = await evaluate_audit_chain_continuity_alerts(
-            factory=factory,
-            redis_client=_FakeRedis(),  # type: ignore[arg-type]
-            notifier=_RecordingNotifier(),
-            now=_NOW,
-            org_ids=[uuid.uuid4()],
-            budget_seconds=0.0,
-        )
+        with caplog.at_level("WARNING", logger="farna.core.audit_logger.continuity"):
+            result = await evaluate_audit_chain_continuity_alerts(
+                factory=factory,
+                redis_client=_FakeRedis(),  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+                org_ids=[uuid.uuid4()],
+                budget_seconds=0.0,
+            )
 
         assert result["budget_exhausted"] is True
+        assert any("audit_chain_continuity_alerts.budget_exhausted" in message for message in caplog.messages)
 
     async def test_alert_sweep_handles_a_redis_read_failure(
         self,
@@ -717,6 +771,38 @@ class TestContinuityFailClosedAndFailureArms:
         assert result["dispatched"] == 1
         assert result["state_unavailable"] == 1
 
+    async def test_alert_sweep_cooldown_prevents_repeat_notify_after_state_write_failure(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cooldown Org", slug="cooldown-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        redis = _SetFailingRedis()
+        notifier = _RecordingNotifier()
+        first = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+            org_ids=[org_id],
+        )
+        second = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW + timedelta(minutes=1),
+            org_ids=[org_id],
+        )
+
+        assert first["dispatched"] == 1
+        assert second["dispatched"] == 0
+        assert second["cooldown_suppressed"] == 1
+        assert len(notifier.calls) == 1
+
     async def test_alert_sweep_handles_a_redis_delete_failure(
         self,
         factory: async_sessionmaker[AsyncSession],
@@ -739,6 +825,30 @@ class TestContinuityFailClosedAndFailureArms:
 
         assert result["cleared"] == 0
         assert result["state_unavailable"] == 1
+
+
+def test_cooldown_helpers_expire_and_bound_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    org_first = uuid.uuid4()
+    org_second = uuid.uuid4()
+    assert continuity_module._cooldown_active(uuid.uuid4(), 0.0) is False
+
+    stale_org = uuid.uuid4()
+    continuity_module._state_write_cooldowns[stale_org] = 50.0
+    continuity_module._record_state_write_failure(org_first, 100.0)
+    assert stale_org not in continuity_module._state_write_cooldowns
+    assert continuity_module._cooldown_active(org_first, 150.0) is True
+    assert continuity_module._cooldown_active(org_first, 500.0) is False
+    assert org_first not in continuity_module._state_write_cooldowns
+
+    continuity_module._record_state_write_failure(org_first, 100.0)
+    continuity_module._record_state_write_failure(org_second, 101.0)
+    assert continuity_module._cooldown_active(org_first, 150.0) is True
+    assert continuity_module._cooldown_active(org_second, 150.0) is True
+
+    monkeypatch.setattr(continuity_module, "_STATE_WRITE_COOLDOWN_MAX_ORGS", 1)
+    org_third = uuid.uuid4()
+    continuity_module._record_state_write_failure(org_third, 102.0)
+    assert continuity_module._state_write_cooldowns == {org_third: 402.0}
 
 
 def test_resolve_gap_threshold_minutes_returns_an_explicit_positive_value() -> None:
@@ -973,13 +1083,13 @@ class TestContinuityAlertSweepEdgeArms:
         assert result["alerts"] == 0
         assert result["cleared"] == 0
 
-    async def test_alert_sweep_clears_state_when_an_unverified_chain_has_no_gap(
+    async def test_alert_sweep_keeps_state_when_an_unverified_chain_has_no_gap(
         self,
         factory: async_sessionmaker[AsyncSession],
     ) -> None:
         org_id = uuid.uuid4()
         async with factory() as session, session.begin():
-            session.add(Organisation(id=org_id, name="Cleared Head Org", slug="cleared-head-org"))
+            session.add(Organisation(id=org_id, name="Kept Head Org", slug="kept-head-org"))
             await session.flush()
             session.add(
                 AuditChainHead(
@@ -1003,8 +1113,41 @@ class TestContinuityAlertSweepEdgeArms:
             org_ids=[org_id],
         )
 
-        assert result["cleared"] == 1
-        assert key not in redis.store
+        assert result["cleared"] == 0
+        assert key in redis.store
+
+    async def test_alert_sweep_keeps_a_broken_chain_alert_open_while_unverified(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Broken Kept Org", slug="broken-kept-org"))
+            await session.flush()
+            session.add(
+                AuditChainHead(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    last_event_hash="",
+                    last_event_id=None,
+                    event_count=0,
+                )
+            )
+            await session.flush()
+
+        redis = _FakeRedis()
+        key = audit_chain_state_key(org_id)
+        redis.store[key] = '{"status":"broken_chain"}'
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["cleared"] == 0
+        assert key in redis.store
 
     async def test_alert_sweep_holds_for_a_verified_org_without_open_state(
         self,

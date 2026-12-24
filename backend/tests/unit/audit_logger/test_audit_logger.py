@@ -3,12 +3,17 @@
 import asyncio
 import logging
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Self
+from pathlib import Path
+from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import event as sa_event
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.auth.jwt import TenantPrincipal
 from farna.core import audit_logger as audit_mod
@@ -29,7 +34,9 @@ from farna.core.audit_logger import (
     stream_export_chain,
     verify_chain,
 )
-from farna.db.models.audit_event import AuditChainHead
+from farna.db.models.audit_event import AuditChainHead, AuditEvent
+from farna.db.models.base import Base
+from farna.db.models.organisation import Organisation
 
 ORG_ID = "00000000-0000-0000-0000-000000000001"
 EVENT_ID = "00000000-0000-0000-0000-000000000002"
@@ -471,6 +478,8 @@ class TestVerifyChain:
         assert result["truncated"] is False
         assert result["chain_head_match"] is True
         assert result["chain_count_mismatch"] is True
+        assert result["inconclusive"] is True
+        assert call_count == 9
 
     async def test_verify_chain_head_count_none_is_valid(self, session):
         """A head with event_count=None must not trigger a count mismatch."""
@@ -558,41 +567,6 @@ class TestVerifyChain:
         assert result["checked_events"] == 0
         assert result["total_events"] == 3
 
-    async def test_verify_retries_a_concurrent_append_and_reports_valid(self, session):
-        org_id = uuid.uuid4()
-        event_id1 = uuid.uuid4()
-        event_id2 = uuid.uuid4()
-        h1 = _compute_event_hash("e1", None, None, None, {}, None, None, str(event_id1), str(org_id), "t1")
-        h2 = _compute_event_hash("e2", None, None, None, {}, None, h1, str(event_id2), str(org_id), "t2")
-        e1 = _make_event(event_id=event_id1, org_id=org_id, event_type="e1", previous_hash=None, created_at_val="t1")
-        e2 = _make_event(event_id=event_id2, org_id=org_id, event_type="e2", previous_hash=h1, created_at_val="t2")
-        head = MagicMock()
-        head.last_event_hash = h2
-        head.event_count = 2
-        results = [
-            _scalar_result(1),
-            _scalars_result([e1]),
-            _head_result(head),
-            _scalar_result(2),
-            _scalars_result([e1, e2]),
-            _head_result(head),
-        ]
-        call_count = 0
-
-        async def _execute(*a, **kw):
-            nonlocal call_count
-            result = results[min(call_count, len(results) - 1)]
-            call_count += 1
-            return result
-
-        session.execute = _execute
-
-        result = await verify_chain(session, org_id)
-
-        assert result["valid"] is True
-        assert result["chain_head_match"] is True
-        assert call_count == 6
-
     async def test_verify_does_not_take_a_write_lock_on_the_head(self, session):
         org_id = uuid.uuid4()
         event_id = uuid.uuid4()
@@ -621,37 +595,227 @@ class TestVerifyChain:
         assert result["valid"] is True
         assert "FOR UPDATE" not in " ".join(statements).upper()
 
-    async def test_verify_retries_a_truncated_chain_after_a_concurrent_append(self, session):
+
+_RACE_TABLES = ("organisations", "audit_events", "audit_chain_heads")
+_RACE_T1 = datetime(2026, 3, 10, 11, 55, 0)
+_RACE_T2 = datetime(2026, 3, 10, 11, 58, 0)
+_RACE_T3 = datetime(2026, 3, 10, 11, 59, 0)
+
+
+class _ConcurrentAppendSession:
+    """Real-session proxy that runs a separate-session commit before chosen calls.
+
+    Every statement still executes against the real SQLite database through the
+    wrapped AsyncSession; the hooks only decide WHEN another session's append
+    commits, so the identity map and fresh-read behaviour are exercised for real.
+    """
+
+    def __init__(self, inner: AsyncSession, hooks: dict[int, Callable[[], Awaitable[None]]]) -> None:
+        self._inner = inner
+        self._hooks = hooks
+        self.calls = 0
+
+    async def execute(self, *args: Any, **kwargs: Any) -> Any:
+        self.calls += 1
+        hook = self._hooks.get(self.calls)
+        if hook is not None:
+            await hook()
+        return await self._inner.execute(*args, **kwargs)
+
+
+async def _race_maker(tmp_path: Path) -> tuple[Any, async_sessionmaker[AsyncSession]]:
+    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'audit-race.db'}")
+
+    @sa_event.listens_for(engine.sync_engine, "connect")
+    def _pragmas(dbapi_connection: Any, _record: Any) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.close()
+
+    async with engine.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[table for table in Base.metadata.sorted_tables if table.name in _RACE_TABLES],
+            )
+        )
+    return engine, async_sessionmaker(engine, expire_on_commit=False)
+
+
+async def _seed_race_chain(
+    maker: async_sessionmaker[AsyncSession],
+    org_id: uuid.UUID,
+    *,
+    timestamps: tuple[datetime, ...],
+) -> tuple[list[uuid.UUID], list[str]]:
+    event_ids: list[uuid.UUID] = []
+    hashes: list[str] = []
+    previous: str | None = None
+    async with maker() as seed_session, seed_session.begin():
+        seed_session.add(Organisation(id=org_id, name="Race Org", slug=f"race-{org_id.hex[:8]}"))
+        await seed_session.flush()
+        for index, created_at in enumerate(timestamps):
+            event_id = uuid.uuid4()
+            event = AuditEvent(
+                id=event_id,
+                organisation_id=org_id,
+                event_type=f"e{index + 1}",
+                payload_json={},
+                previous_hash=previous,
+                created_at=created_at,
+            )
+            seed_session.add(event)
+            await seed_session.flush()
+            event_hash = _compute_event_hash(
+                f"e{index + 1}",
+                None,
+                None,
+                None,
+                {},
+                None,
+                previous,
+                event_id,
+                org_id,
+                created_at.isoformat(),
+            )
+            event_ids.append(event_id)
+            hashes.append(event_hash)
+            previous = event_hash
+        seed_session.add(
+            AuditChainHead(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                last_event_hash=hashes[-1],
+                last_event_id=event_ids[-1],
+                event_count=len(event_ids),
+            )
+        )
+    return event_ids, hashes
+
+
+async def _append_race_event(
+    maker: async_sessionmaker[AsyncSession],
+    org_id: uuid.UUID,
+    *,
+    event_id: uuid.UUID,
+    event_type: str,
+    created_at: datetime,
+    previous_hash: str,
+) -> str:
+    async with maker() as writer, writer.begin():
+        writer.add(
+            AuditEvent(
+                id=event_id,
+                organisation_id=org_id,
+                event_type=event_type,
+                payload_json={},
+                previous_hash=previous_hash,
+                created_at=created_at,
+            )
+        )
+        await writer.flush()
+        event_hash = _compute_event_hash(
+            event_type,
+            None,
+            None,
+            None,
+            {},
+            None,
+            previous_hash,
+            event_id,
+            org_id,
+            created_at.isoformat(),
+        )
+        head = (await writer.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))).scalar_one()
+        head.last_event_hash = event_hash
+        head.last_event_id = event_id
+        head.event_count = (head.event_count or 0) + 1
+    return event_hash
+
+
+class TestVerifyChainConcurrentSession:
+    async def test_verify_retries_a_concurrent_append_and_reports_valid(self, tmp_path: Path) -> None:
+        engine, maker = await _race_maker(tmp_path)
         org_id = uuid.uuid4()
-        event_id1 = uuid.uuid4()
-        e1 = _make_event(event_id=event_id1, org_id=org_id, event_type="e1", previous_hash=None, created_at_val="t1")
-        head = MagicMock()
-        head.last_event_hash = "later-event-hash"
-        head.event_count = 3
-        results = [
-            _scalar_result(2),
-            _scalars_result([e1]),
-            _head_result(head),
-            _scalar_result(3),
-            _scalars_result([e1]),
-            _head_result(head),
-        ]
-        call_count = 0
+        _, hashes = await _seed_race_chain(maker, org_id, timestamps=(_RACE_T1,))
+        h1 = hashes[0]
+        append_ids = [uuid.uuid4(), uuid.uuid4()]
+        h2 = _compute_event_hash("e2", None, None, None, {}, None, h1, append_ids[0], org_id, _RACE_T2.isoformat())
 
-        async def _execute(*a, **kw):
-            nonlocal call_count
-            result = results[min(call_count, len(results) - 1)]
-            call_count += 1
-            return result
+        async def append_second() -> None:
+            await _append_race_event(
+                maker,
+                org_id,
+                event_id=append_ids[0],
+                event_type="e2",
+                created_at=_RACE_T2,
+                previous_hash=h1,
+            )
 
-        session.execute = _execute
+        async def append_third() -> None:
+            await _append_race_event(
+                maker,
+                org_id,
+                event_id=append_ids[1],
+                event_type="e3",
+                created_at=_RACE_T3,
+                previous_hash=h2,
+            )
 
-        result = await verify_chain(session, org_id, max_events=1)
+        try:
+            async with maker() as inner:
+                # Preload the head into the session identity map (the evidence
+                # index does exactly this before calling verify).
+                preloaded = await get_chain_head(inner, org_id)
+                assert preloaded is not None
+                assert preloaded.event_count == 1
+                proxy = _ConcurrentAppendSession(inner, {2: append_second, 4: append_third})
 
-        assert result["truncated"] is True
-        assert result["valid"] is False
-        assert result["chain_count_mismatch"] is False
-        assert call_count == 6
+                result = await verify_chain(proxy, org_id)  # type: ignore[arg-type]
+
+                assert result["valid"] is True
+                assert result["inconclusive"] is False
+                assert result["chain_head_match"] is True
+                assert result["chain_count_mismatch"] is False
+                assert result["checked_events"] == 3
+                assert proxy.calls == 6
+        finally:
+            await engine.dispose()
+
+    async def test_verify_refreshes_the_head_and_stops_retrying_a_truncated_chain(self, tmp_path: Path) -> None:
+        engine, maker = await _race_maker(tmp_path)
+        org_id = uuid.uuid4()
+        _, hashes = await _seed_race_chain(maker, org_id, timestamps=(_RACE_T1, _RACE_T2))
+        h2 = hashes[1]
+        append_id = uuid.uuid4()
+
+        async def append_third() -> None:
+            await _append_race_event(
+                maker,
+                org_id,
+                event_id=append_id,
+                event_type="e3",
+                created_at=_RACE_T3,
+                previous_hash=h2,
+            )
+
+        try:
+            async with maker() as inner:
+                preloaded = await get_chain_head(inner, org_id)
+                assert preloaded is not None
+                assert preloaded.event_count == 2
+                proxy = _ConcurrentAppendSession(inner, {2: append_third})
+
+                result = await verify_chain(proxy, org_id, max_events=1)  # type: ignore[arg-type]
+
+                assert result["truncated"] is True
+                assert result["valid"] is False
+                assert result["chain_head_match"] is False
+                assert result["chain_count_mismatch"] is False
+                assert result["inconclusive"] is False
+                assert proxy.calls == 6
+        finally:
+            await engine.dispose()
 
 
 class TestExportChain:

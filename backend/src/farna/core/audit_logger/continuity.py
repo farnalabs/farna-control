@@ -18,15 +18,18 @@ Status vocabulary (deterministic, testable):
 * ``broken_chain`` - ``verify_chain`` reported a chain break / tampered event /
   chain-head mismatch (or failed in an unclassified way - fail closed).
 * ``unverified`` - no honest verdict is available: no audit events recorded
-  yet, or the chain exceeds the bounded verification window (truncated) with no
-  detected break or recency lapse. A chain that has not been verified is NEVER
-  reported as ``verified``.
+  yet, the chain exceeds the bounded verification window (truncated), or
+  concurrent appends prevented verification from stabilising (``inconclusive``),
+  with no detected break or recency lapse. A chain that has not been verified is
+  NEVER reported as ``verified``, and an inconclusive verification is never
+  reported as ``broken_chain``.
 
 Honesty rules:
 
-* ``last_verified_at`` is stamped only when verification actually ran (this
-  evaluation is computed on read; nothing is persisted), so the field is the
-  time of the evaluation that produced the result.
+* ``last_verified_at`` is stamped only when verification produced a verdict
+  (this evaluation is computed on read; nothing is persisted), so the field is
+  the time of the evaluation that produced the result and is ``None`` for an
+  ``unverified`` chain.
 * ``continuous_since`` is the earliest event timestamp ONLY when the chain
   verified intact and untruncated; otherwise it is ``None`` rather than a
   claim of continuity from the origin.
@@ -41,9 +44,13 @@ different bound, or through the explicit ``gap_threshold_minutes`` argument
 Alert sweep: :func:`evaluate_audit_chain_continuity_alerts` runs from the
 ``dispatcher_reconcile`` cron (every 60s), one open alert per organisation in
 Redis (7-day TTL backstop) so a persistent lapse notifies once per incident and
-a recovery clears the state. A failed notifier dispatch never writes the state
-(so the next tick retries); a notifier/Redis failure is a WARNING and a
-counter, never a raised exception into the reconcile tick.
+a recovery clears the state. Open alert state is cleared only when the chain
+verifies ``verified``; an ``unverified`` result leaves any open alert in place
+(it never claims recovery without a verdict). A failed notifier dispatch never
+writes the state (so the next tick retries); a notifier/Redis failure is a
+WARNING and a counter, never a raised exception into the reconcile tick, and a
+Redis state write that fails after a successful dispatch applies a bounded
+in-process cooldown so the same worker does not re-notify every tick.
 """
 
 from __future__ import annotations
@@ -97,6 +104,13 @@ _STATE_TTL_SECONDS: Final[int] = 7 * 24 * 60 * 60
 _NOTIFY_TIMEOUT_SECONDS: Final[float] = 10.0
 _DEFAULT_BUDGET_SECONDS: Final[float] = 30.0
 _HARD_TIMEOUT_SLACK_SECONDS: Final[float] = 15.0
+_STATE_WRITE_RETRY_COOLDOWN_SECONDS: Final[float] = 300.0
+_STATE_WRITE_COOLDOWN_MAX_ORGS: Final[int] = 1024
+# Per-worker guard: when the Redis state write fails AFTER a successful
+# dispatch the Redis dedup key does not exist, so without this the same
+# organisation would be notified again on every reconcile tick. Bounded by
+# pruning elapsed entries and evicting the soonest-expiring entry when full.
+_state_write_cooldowns: dict[uuid.UUID, float] = {}
 
 
 def resolve_gap_threshold_minutes(explicit: int | None = None) -> int:
@@ -167,10 +181,12 @@ async def _read_active_run_count(session: AsyncSession, org_id: uuid.UUID) -> in
 
 
 def _break_detected(verify_result: dict[str, Any], *, truncated: bool) -> bool:
-    """Whether a not-valid verify result names an actual integrity break."""
-    first_gap_index = verify_result.get("first_gap_index")
-    if first_gap_index is not None:
-        return True
+    """Whether a not-valid verify result names an actual integrity break.
+
+    The first-gap case is handled by the caller before this helper; this names
+    the head/count mismatch evidence that remains when the event window itself
+    is untruncated and internally intact.
+    """
     if truncated:
         return False
     return verify_result.get("chain_head_match") is False or verify_result.get("chain_count_mismatch") is True
@@ -202,13 +218,15 @@ def _status_for_verify_result(
     """Return (status, reason, gap) from a verify result and recency context."""
     valid = bool(verify_result.get("valid"))
     truncated = bool(verify_result.get("truncated", False))
+    inconclusive = bool(verify_result.get("inconclusive", False))
     total_events = int(verify_result.get("total_events") or 0)
     detail = verify_result.get("detail")
 
-    if not valid and _break_detected(verify_result, truncated=truncated):
+    first_gap_observed = verify_result.get("first_gap_index") is not None
+    if not valid and (first_gap_observed or (not inconclusive and _break_detected(verify_result, truncated=truncated))):
         reason = str(detail) if detail else "audit chain verification reported an integrity failure"
         return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
-    if not valid and not truncated:
+    if not valid and not truncated and not inconclusive:
         reason = str(detail) if detail else "audit chain verification failed without a classified break"
         return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
 
@@ -218,6 +236,13 @@ def _status_for_verify_result(
     if active_runs > 0 and last_event_at is not None and (now - last_event_at) > timedelta(minutes=threshold_minutes):
         gap = _lapse_gap(last_event_at=last_event_at, now=now, active_runs=active_runs, threshold_minutes=threshold_minutes)
         return STATUS_LAPSE_DETECTED, str(gap["reason"]), gap
+
+    if inconclusive and not valid:
+        return (
+            STATUS_UNVERIFIED,
+            "chain verification was inconclusive: the chain head did not stabilise across verification retries (concurrent appends)",
+            None,
+        )
 
     if not valid:
         return (
@@ -267,10 +292,11 @@ async def evaluate_chain_continuity(
         threshold_minutes=threshold,
     )
     continuous_since = _iso(first_event_at) if status == STATUS_VERIFIED else None
+    last_verified_at = _iso(resolved_now) if status != STATUS_UNVERIFIED else None
     return {
         "status": status,
         "reason": reason,
-        "last_verified_at": _iso(resolved_now),
+        "last_verified_at": last_verified_at,
         "last_event_at": _iso(last_event_at),
         "continuous_since": continuous_since,
         "gap": gap,
@@ -346,6 +372,28 @@ async def _dispatch_lapse(
         return False
 
 
+def _cooldown_active(org_id: uuid.UUID, mono_now: float) -> bool:
+    """Whether a post-dispatch Redis write failure still suppresses re-notify."""
+    expires_at = _state_write_cooldowns.get(org_id)
+    if expires_at is None:
+        return False
+    if mono_now >= expires_at:
+        _state_write_cooldowns.pop(org_id, None)
+        return False
+    return True
+
+
+def _record_state_write_failure(org_id: uuid.UUID, mono_now: float) -> None:
+    """Bound and record a cooldown after a successful dispatch whose state write failed."""
+    elapsed = [key for key, expires_at in _state_write_cooldowns.items() if expires_at <= mono_now]
+    for key in elapsed:
+        del _state_write_cooldowns[key]
+    while len(_state_write_cooldowns) >= _STATE_WRITE_COOLDOWN_MAX_ORGS:
+        oldest = min(_state_write_cooldowns, key=_state_write_cooldowns.__getitem__)
+        del _state_write_cooldowns[oldest]
+    _state_write_cooldowns[org_id] = mono_now + _STATE_WRITE_RETRY_COOLDOWN_SECONDS
+
+
 async def _apply_org(
     redis_client: AsyncRedis,
     notifier: Any,
@@ -369,6 +417,11 @@ async def _apply_org(
     if status in GAP_STATUSES:
         if state is not None:
             return "hold"
+        mono_now = time.monotonic()
+        if _cooldown_active(org_id, mono_now):
+            summary["cooldown_suppressed"] += 1
+            _log.info("audit_chain_continuity_alerts.state_write_cooldown", extra={"org_id": str(org_id)})
+            return "hold"
         summary["alerts"] += 1
         payload = build_lapse_payload(continuity)
         delivered = await _dispatch_lapse(notifier, org_id=org_id, payload=payload, summary=summary)
@@ -390,14 +443,17 @@ async def _apply_org(
             raise
         except Exception:
             summary["state_unavailable"] += 1
+            _record_state_write_failure(org_id, mono_now)
             _log.warning("audit_chain_continuity_alerts.state_write_failed", exc_info=True)
+        else:
+            _state_write_cooldowns.pop(org_id, None)
         _log.warning(
             "audit_chain_continuity_alerts.lapse_detected",
             extra={"org_id": str(org_id), "status": status, "reason": payload["reason"]},
         )
         return "notify"
 
-    if status not in GAP_STATUSES and state is not None:
+    if status == STATUS_VERIFIED and state is not None:
         try:
             await redis_client.delete(key)
         except asyncio.CancelledError:
@@ -439,6 +495,7 @@ async def evaluate_audit_chain_continuity_alerts(
         "org_errors": 0,
         "read_failed": 0,
         "state_unavailable": 0,
+        "cooldown_suppressed": 0,
         "budget_exhausted": False,
     }
     if redis_client is None:
@@ -471,7 +528,7 @@ async def evaluate_audit_chain_continuity_alerts(
             extra={"bound_seconds": budget_seconds + _HARD_TIMEOUT_SLACK_SECONDS},
         )
 
-    if summary["alerts"] or summary["cleared"] or summary["org_errors"]:
+    if summary["alerts"] or summary["cleared"] or summary["org_errors"] or summary["budget_exhausted"]:
         _log.info("audit_chain_continuity_alerts.sweep", extra=dict(summary))
     return summary
 
@@ -503,6 +560,13 @@ async def _run_sweep(
     for org_id in candidate_orgs:
         if time.monotonic() - started >= budget_seconds:
             summary["budget_exhausted"] = True
+            _log.warning(
+                "audit_chain_continuity_alerts.budget_exhausted",
+                extra={
+                    "orgs_evaluated": summary["orgs_evaluated"],
+                    "orgs_remaining": len(candidate_orgs) - summary["orgs_evaluated"],
+                },
+            )
             break
         try:
             async with factory() as session, session.begin():

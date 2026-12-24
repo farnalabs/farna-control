@@ -18,9 +18,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
-from sqlalchemy import event
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.compliance import evidence_index as evidence_index_module
@@ -1349,6 +1350,75 @@ class TestAuditChainContinuityMarker:
 
         assert marker["continuity_status"] == "unverified"
         assert marker["continuity_gap"] is False
+
+    async def test_a_concurrent_append_between_preload_and_verify_stays_verified_with_no_gap(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'evidence-race.db'}")
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def _pragmas(dbapi_connection: object, _record: object) -> None:
+            cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.close()
+
+        async with engine.begin() as conn:
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_tables()))
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        try:
+            async with maker() as seed_session:
+                org_id = await self._seed_verified_chain(seed_session, "race-verified-chain")
+                await seed_session.commit()
+            original_get_chain_head = evidence_index_module.get_chain_head
+
+            async def preload_then_append(session: AsyncSession, organisation_id: uuid.UUID) -> AuditChainHead | None:
+                head = await original_get_chain_head(session, organisation_id)
+                assert head is not None
+                created_at = (_BASE_TIME + timedelta(minutes=10)).replace(tzinfo=None)
+                event_id = uuid.uuid4()
+                new_hash = compute_event_hash(
+                    event_type="run.event_race",
+                    actor_user_id=None,
+                    resource_type=None,
+                    resource_id=None,
+                    payload_json={},
+                    request_id=None,
+                    previous_hash=head.last_event_hash,
+                    event_id=event_id,
+                    organisation_id=organisation_id,
+                    created_at=created_at.isoformat(),
+                )
+                async with maker() as writer, writer.begin():
+                    writer.add(
+                        AuditEvent(
+                            id=event_id,
+                            organisation_id=organisation_id,
+                            event_type="run.event_race",
+                            payload_json={},
+                            previous_hash=head.last_event_hash,
+                            created_at=created_at,
+                        )
+                    )
+                    await writer.flush()
+                    await writer.execute(update(AuditChainHead).where(AuditChainHead.organisation_id == organisation_id).values(last_event_hash=new_hash, last_event_id=event_id, event_count=3))
+                return head
+
+            monkeypatch.setattr(evidence_index_module, "get_chain_head", preload_then_append)
+            async with maker() as reader:
+                index = await build_evidence_index(reader, org_id)
+
+            entry = _by_type(index)[ARTIFACT_AUDIT_CHAIN]
+            assert entry.status == STATUS_PRESENT
+            assert entry.detail["continuity_status"] == STATUS_VERIFIED
+            assert entry.detail["continuity_gap"] is False
+            assert entry.detail["continuity"]["last_verified_at"] is not None
+            async with maker() as checker:
+                latest_head = (await checker.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))).scalar_one()
+                assert latest_head.event_count == 3
+        finally:
+            await engine.dispose()
 
     async def test_an_empty_period_still_carries_the_org_continuity_marker(self, session: AsyncSession) -> None:
         seeded = await _seed_full_org(session)
