@@ -209,8 +209,8 @@
       "title": "feat(FAR-3388): record governed ticket-to-PR evidence with idempotent triggers"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T01:48:40Z",
+  "updated_at": "2026-12-24T01:48:46Z",
   "version": 1
 }
