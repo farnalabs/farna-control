@@ -64,6 +64,7 @@ RESTORE_PHASES: Final[frozenset[str]] = frozenset({RESTORE_PHASE_REPLAYING, REST
 SCHEMA_PIN_FILENAME: Final[str] = "schema-pin.json"
 SCHEMA_PIN_SCHEMA_VERSION: Final[int] = 1
 SCHEMA_PIN_STATE_PINNED: Final[str] = "pinned"
+SCHEMA_PIN_STATE_CLEARED: Final[str] = "cleared"
 
 #: The ordered post-commit steps (D4). A restore records them in this order and
 #: a resume completes only the steps not yet recorded.
@@ -97,6 +98,7 @@ __all__ = [
     "RESTORE_PHASE_REPLAYING",
     "SCHEMA_PIN_FILENAME",
     "SCHEMA_PIN_SCHEMA_VERSION",
+    "SCHEMA_PIN_STATE_CLEARED",
     "SCHEMA_PIN_STATE_PINNED",
     "RestoreProtocolError",
     "SchemaPinError",
@@ -360,14 +362,9 @@ def begin_restore(
 
 
 def mark_replay_committed(data_dir: Path, *, committed_at: float | None = None) -> Path:
-    """Update the marker AFTER the replay commit committed and record the pin.
+    """Advance the marker past the replay commit and record the schema pin.
 
-    A restore that replayed a database dump records the restored database's
-    recorded revision as the durable schema pin BEFORE the marker leaves
-    ``replaying``: a crash between the two is recovered by the next start (the
-    still-``replaying`` marker re-runs this function), and a marker already
-    past ``replaying`` is left untouched. A JSON-export-only restore (no dump)
-    changes no schema, so it records no pin.
+    Idempotent: a marker already past ``replaying`` is left untouched.
     """
     path = marker_path(data_dir)
     marker = _read_raw(path)
@@ -476,7 +473,7 @@ def _validate_schema_pin(payload: Any, path: Path) -> dict[str, Any]:
     if isinstance(schema_version, bool) or schema_version != SCHEMA_PIN_SCHEMA_VERSION:
         raise SchemaPinError(f"schema pin record {path} has unsupported schema_version {schema_version!r}")
     state = payload.get("state")
-    if state != SCHEMA_PIN_STATE_PINNED:
+    if state not in (SCHEMA_PIN_STATE_PINNED, SCHEMA_PIN_STATE_CLEARED):
         raise SchemaPinError(f"schema pin record {path} has invalid state {state!r}")
     pinned_revision = payload.get("pinned_revision")
     if not isinstance(pinned_revision, str) or not pinned_revision:
@@ -495,12 +492,7 @@ def _validate_schema_pin(payload: Any, path: Path) -> dict[str, Any]:
     return payload
 
 
-def load_schema_pin(data_dir: Path) -> dict[str, Any] | None:
-    """Read and validate the schema pin; ``None`` when no pin exists.
-
-    Raises :class:`SchemaPinError` on a corrupt or invalid record — the boot
-    fails closed because an unreadable pin cannot prove the migration ceiling.
-    """
+def _read_schema_pin(data_dir: Path) -> dict[str, Any] | None:
     path = schema_pin_path(data_dir)
     if not path.exists():
         return None
@@ -513,6 +505,14 @@ def load_schema_pin(data_dir: Path) -> dict[str, Any] | None:
     return _validate_schema_pin(decoded, path)
 
 
+def load_schema_pin(data_dir: Path) -> dict[str, Any] | None:
+    """The active schema pin record, or ``None`` when no pin is active."""
+    record = _read_schema_pin(data_dir)
+    if record is None or record["state"] != SCHEMA_PIN_STATE_PINNED:
+        return None
+    return record
+
+
 def record_schema_pin(
     data_dir: Path,
     *,
@@ -521,12 +521,7 @@ def record_schema_pin(
     backup_dir: str,
     pinned_at: float | None = None,
 ) -> Path:
-    """Record *pinned_revision* as the durable migration ceiling (idempotent).
-
-    Called by the restore protocol with the revision the RESTORED database
-    records after the replay commit. Re-recording the same restore's pin is a
-    no-op so a crash recovery never churns the record.
-    """
+    """Record *pinned_revision* as the durable migration ceiling (idempotent)."""
     from farna.launcher.upgrade import _write_private_json
 
     safe_marker_id = validate_marker_id(restore_marker_id)
@@ -534,7 +529,7 @@ def record_schema_pin(
         raise SchemaPinError("a schema pin needs a non-empty restored revision")
     path = schema_pin_path(data_dir)
     try:
-        existing = load_schema_pin(data_dir)
+        existing = _read_schema_pin(data_dir)
     except SchemaPinError:
         existing = None
     if existing is not None and existing["pinned_revision"] == pinned_revision and existing["restore_marker_id"] == safe_marker_id and existing["backup_dir"] == backup_dir:
@@ -554,28 +549,29 @@ def record_schema_pin(
 
 
 def clear_schema_pin(data_dir: Path) -> bool:
-    """Remove the schema pin; ONLY an explicit forward upgrade may call this.
+    """Clear the active post-restore schema pin; returns whether one was cleared."""
+    from farna.launcher.upgrade import _write_private_json
 
-    A boot reads the pin (never clears it) so a plain restart cannot lift the
-    restored migration ceiling. Returns whether a pin record was removed.
-    """
     path = schema_pin_path(data_dir)
     try:
-        path.unlink()
-    except FileNotFoundError:
+        record = _read_schema_pin(data_dir)
+    except SchemaPinError:
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+    if record is None or record["state"] != SCHEMA_PIN_STATE_PINNED:
         return False
+    cleared = dict(record)
+    cleared["state"] = SCHEMA_PIN_STATE_CLEARED
+    _validate_schema_pin(cleared, path)
+    _write_private_json(path, cleared)
     return True
 
 
 def restored_database_revision(db_url: str) -> str:
-    """The revision the RESTORED database records after the replay commit.
-
-    Reuses the shared database revision reader
-    (``farna.launcher.upgrade._database_revisions(strict=True)``) and fails
-    CLOSED: an unreadable database or anything other than exactly one recorded
-    revision raises :class:`SchemaPinError`, so a restore never silently skips
-    recording its migration ceiling.
-    """
+    """The restored database's recorded revision; fails closed unless exactly one is recorded."""
     from farna.launcher import upgrade
 
     try:

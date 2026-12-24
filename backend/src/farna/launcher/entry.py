@@ -298,7 +298,10 @@ def run_start(
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
-    _assert_schema_pin_allows_start(effective_data_dir)
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(effective_data_dir):
+        _assert_schema_pin_allows_start(effective_data_dir)
     fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
         _reexec_previous_release(

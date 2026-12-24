@@ -1447,7 +1447,10 @@ def clear_restore_schema_pin(data_dir: Path, *, reason: str) -> bool:
     """
     from farna.launcher import restore
 
-    removed = restore.clear_schema_pin(data_dir)
+    try:
+        removed = restore.clear_schema_pin(data_dir)
+    except OSError as exc:
+        raise UpgradeError(f"could not clear the post-restore schema pin in {data_dir}: {exc}") from exc
     if removed:
         _log.warning("upgrade.schema_pin_cleared data_dir=%s reason=%s", data_dir, reason)
     else:

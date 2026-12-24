@@ -367,9 +367,12 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # and the port is then legitimately held by our own worker.
     resolved_dir = _resolve_data_dir(data_dir)
     if check_upgrade_marker:
+        from farna.launcher import restore as restore_module
+
         try:
             entry_module._assert_upgrade_marker_allows_start(resolved_dir, recover=False)
-            entry_module._assert_schema_pin_allows_start(resolved_dir)
+            if not restore_module.restore_is_pending(resolved_dir):
+                entry_module._assert_schema_pin_allows_start(resolved_dir)
         except entry_module.SchemaPinRefusedError as exc:
             click.echo(f"error: {exc}", err=True)
             ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
@@ -1123,7 +1126,7 @@ def upgrade_forward(ctx: click.Context, data_dir: Path | None, detach: bool) -> 
     resolved_dir = _resolve_data_dir(data_dir)
     try:
         cleared = upgrade_module.clear_restore_schema_pin(resolved_dir, reason="explicit forward upgrade")
-    except OSError as exc:
+    except (OSError, upgrade_module.UpgradeError) as exc:
         raise click.ClickException(f"could not clear the post-restore schema pin in {resolved_dir}: {exc}") from exc
     if cleared:
         click.echo(f"post-restore schema pin cleared ({resolved_dir}) — migrating this release forward")

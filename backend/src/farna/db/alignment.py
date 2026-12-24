@@ -462,30 +462,22 @@ class SchemaPinReport:
 
 
 def evaluate_schema_pin(pinned_revision: str) -> SchemaPinReport:
-    """Would this release migrate the database schema ABOVE *pinned_revision*?
+    """Whether this release would migrate the database schema above *pinned_revision*.
 
-    The mirror-image of :func:`evaluate_alignment`: where the alignment report
-    compares the database's recorded release/revision with this image (a database
-    ahead of the image skips the migration it does not own), this compares this
-    image's own migration head with the restored schema pin (an image whose head
-    is above the pin must not migrate the restored schema forward). It reuses
-    the SAME release migration-tree primitives (:func:`release_revision_ids`,
-    :func:`release_head`) and raises :class:`AlignmentCheckError` when the tree
-    cannot be read, so the caller fails closed on an unproven ceiling.
-
-    A pin this release does not ship (an older release booted after a newer
-    schema was restored) is not above the pin: its own head is behind the
-    restored schema and it never migrates past it.
+    Returns :data:`STATE_PIN_REFUSED` when this release's migration head is above
+    the pin and :data:`STATE_OK` when it is at or behind it. Raises
+    :class:`AlignmentCheckError` when the release migration tree cannot be read
+    or its head cannot be resolved.
     """
     pinned = pinned_revision.strip() if isinstance(pinned_revision, str) else ""
     if not pinned:
         raise AlignmentCheckError("the schema pin records no restored revision")
     release_revisions = release_revision_ids()
     head = release_head()
-    if pinned not in release_revisions:
-        return SchemaPinReport(state=STATE_OK, pinned_revision=pinned, release_head=head, message=None)
     if head is None:
         raise AlignmentCheckError(f"could not read this release's migration head to compare against the schema pin {pinned}")
+    if pinned not in release_revisions:
+        return SchemaPinReport(state=STATE_OK, pinned_revision=pinned, release_head=head, message=None)
     if head == pinned:
         return SchemaPinReport(state=STATE_OK, pinned_revision=pinned, release_head=head, message=None)
     return SchemaPinReport(

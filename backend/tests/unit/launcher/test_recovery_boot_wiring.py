@@ -112,6 +112,7 @@ def test_vocabulary_and_constants_are_imported_from_production() -> None:
     assert restore_protocol.SCHEMA_PIN_FILENAME == "schema-pin.json"
     assert restore_protocol.SCHEMA_PIN_SCHEMA_VERSION == 1
     assert restore_protocol.SCHEMA_PIN_STATE_PINNED == "pinned"
+    assert restore_protocol.SCHEMA_PIN_STATE_CLEARED == "cleared"
     assert alignment.STATE_PIN_REFUSED == "pin_refused"
     assert alignment.EXIT_SCHEMA_PIN_REFUSED == 77
     assert alignment.FORWARD_UPGRADE_COMMAND == "farna-control upgrade forward"

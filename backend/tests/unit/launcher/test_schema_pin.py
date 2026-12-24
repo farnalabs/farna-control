@@ -174,7 +174,8 @@ def test_explicit_forward_upgrade_clears_the_pin_and_migrates(
     assert result.exit_code == 0, result.output
     assert "schema pin cleared" in result.output
     assert restore.load_schema_pin(data_dir) is None
-    assert not restore.schema_pin_path(data_dir).exists()
+    cleared = json.loads(restore.schema_pin_path(data_dir).read_text(encoding="utf-8"))
+    assert cleared["state"] == restore.SCHEMA_PIN_STATE_CLEARED
     assert booted == [data_dir]
 
 
@@ -298,6 +299,15 @@ def test_clear_schema_pin_reports_whether_a_pin_was_removed(tmp_path: Path) -> N
     _record_pin(data_dir, "rev-1")
     assert restore.clear_schema_pin(data_dir) is True
     assert restore.load_schema_pin(data_dir) is None
+    assert restore.clear_schema_pin(data_dir) is False
+    _record_pin(data_dir, "rev-2", marker_id="b" * 32)
+    active = restore.load_schema_pin(data_dir)
+    assert active is not None
+    assert active["state"] == restore.SCHEMA_PIN_STATE_PINNED
+    assert active["pinned_revision"] == "rev-2"
+    _write_pin_raw(data_dir, {"bad": True})
+    assert restore.clear_schema_pin(data_dir) is True
+    assert not restore.schema_pin_path(data_dir).exists()
 
 
 @pytest.mark.parametrize(
@@ -305,7 +315,7 @@ def test_clear_schema_pin_reports_whether_a_pin_was_removed(tmp_path: Path) -> N
     [
         ({"schema_version": 2}, "unsupported schema_version"),
         ({"schema_version": True}, "unsupported schema_version"),
-        ({"state": "cleared"}, "invalid state"),
+        ({"state": "bogus"}, "invalid state"),
         ({"pinned_revision": ""}, "no pinned_revision"),
         ({"pinned_revision": 5}, "no pinned_revision"),
         ({"pinned_at": "now"}, "non-numeric pinned_at"),
@@ -388,6 +398,8 @@ def test_evaluate_schema_pin_allows_a_release_that_does_not_ship_the_pin(
     monkeypatch.setattr(alignment, "release_head", lambda: None)
     with pytest.raises(alignment.AlignmentCheckError, match="could not read this release's migration head"):
         alignment.evaluate_schema_pin("only_rev")
+    with pytest.raises(alignment.AlignmentCheckError, match="could not read this release's migration head"):
+        alignment.evaluate_schema_pin("an_unshipped_revision")
 
     def _unreadable() -> frozenset[str]:
         raise alignment.AlignmentCheckError("tree unreadable")
@@ -478,6 +490,99 @@ def test_a_resumed_restore_that_records_the_pin_refuses_in_the_same_boot(
     assert pin["pinned_revision"] == older
     assert "restore-resume" in order
     assert "secrets" not in order
+
+
+@pytest.mark.usefixtures("_reset_launcher_settings")
+def test_a_pending_restore_completes_before_a_preexisting_pin_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.cli import backup as backup_mod
+    from tests.unit.launcher.test_entry import _install_boot_mocks
+
+    older, _head = _older_revision_and_head()
+    order: list[str] = []
+    _install_boot_mocks(monkeypatch, order)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    archive = _archive_with_dump(tmp_path)
+    data_dir = _begin_protocol(tmp_path, archive)
+    _record_pin(data_dir, older)
+    monkeypatch.setattr(restore, "restored_database_revision", lambda _url: older)
+
+    def _resume(data_dir_arg: Path, *, bin_dir: Path | None = None) -> bool:
+        order.append("restore-resume")
+        restore.mark_replay_committed(data_dir_arg)
+        return True
+
+    monkeypatch.setattr(backup_mod, "complete_pending_restore", _resume)
+
+    with pytest.raises(entry.SchemaPinRefusedError, match="SCHEMA PIN REFUSED"):
+        entry.run_start(data_dir)
+
+    marker = restore.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore.RESTORE_PHASE_POST_COMMIT
+    assert "restore-resume" in order
+    assert "secrets" not in order
+    pin = restore.load_schema_pin(data_dir)
+    assert pin is not None
+    assert pin["pinned_revision"] == older
+
+
+@pytest.mark.usefixtures("_reset_launcher_settings")
+def test_a_pending_post_commit_restore_completes_before_the_pin_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.cli import backup as backup_mod
+    from tests.unit.launcher.test_entry import _install_boot_mocks
+
+    older, _head = _older_revision_and_head()
+    order: list[str] = []
+    _install_boot_mocks(monkeypatch, order)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    archive = _archive_with_dump(tmp_path)
+    data_dir = _begin_protocol(tmp_path, archive)
+    monkeypatch.setattr(restore, "restored_database_revision", lambda _url: older)
+    restore.mark_replay_committed(data_dir)
+
+    def _resume(_data_dir_arg: Path, *, bin_dir: Path | None = None) -> bool:
+        order.append("restore-resume")
+        return True
+
+    monkeypatch.setattr(backup_mod, "complete_pending_restore", _resume)
+
+    with pytest.raises(entry.SchemaPinRefusedError, match="SCHEMA PIN REFUSED"):
+        entry.run_start(data_dir)
+
+    assert "restore-resume" in order
+    assert "secrets" not in order
+    pin = restore.load_schema_pin(data_dir)
+    assert pin is not None
+    assert pin["pinned_revision"] == older
+
+
+def test_clearing_the_pin_before_a_resumed_commit_is_not_undone_by_the_resume(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    older, _head = _older_revision_and_head()
+    archive = _archive_with_dump(tmp_path)
+    data_dir = _begin_protocol(tmp_path, archive)
+    _record_pin(data_dir, older)
+    assert upgrade.clear_restore_schema_pin(data_dir, reason="explicit forward upgrade") is True
+    assert restore.load_schema_pin(data_dir) is None
+    monkeypatch.setattr(restore, "restored_database_revision", lambda _url: older)
+
+    restore.mark_replay_committed(data_dir)
+
+    marker = restore.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore.RESTORE_PHASE_POST_COMMIT
+    assert restore.load_schema_pin(data_dir) is None
+    assert entry._assert_schema_pin_allows_start(data_dir) is None
 
 
 def test_assert_schema_pin_allows_start_branches(
