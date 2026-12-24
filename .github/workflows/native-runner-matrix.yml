@@ -61,6 +61,13 @@ on:
       - "backend/src/farna/launcher/entry.py"
       - "backend/src/farna/launcher/supervisor.py"
       - "backend/src/farna/launcher/config_source.py"
+      - "backend/src/farna/composition_root/selection.py"
+      - "backend/src/farna/core/runtime_provider/hub.py"
+      - "backend/src/farna/core/bundled_runner/profile.py"
+      - "backend/src/farna/core/bundled_runner/health_probe.py"
+      - "backend/src/farna/core/pipeline_engine/node_runner.py"
+      - "backend/src/farna/core/pipeline_engine/node_provider_seams.py"
+      - "backend/src/farna/db/bundled_runner_template.py"
       - "deploy/mxc/PIN.json"
       - "deploy/docker/runner-opencode.Dockerfile"
 

@@ -57,10 +57,12 @@ RUN_IDS_FILE="${WORKDIR}/matrix-run-ids"
 
 cleanup() {
   local rc=$?
+  local stop_failed=0
   trap - EXIT
   if [[ "${STARTED}" -eq 1 && "${NATIVE_MATRIX_KEEP_RUNNING:-0}" != "1" ]]; then
     if ! ns_stop_stack "${CLI}"; then
       printf '[native-matrix] ERROR: could not verify/stop every recorded stack process\n' >&2
+      stop_failed=1
       if [ "${rc}" -eq 0 ]; then rc=1; fi
     fi
   fi
@@ -71,7 +73,9 @@ cleanup() {
       printf '[native-matrix] ERROR: could not remove every workspace container created by this run\n' >&2
       if [ "${rc}" -eq 0 ]; then rc=1; fi
     fi
-    if ! ns_cleanup_workdir "${WORKDIR}"; then
+    if [[ "${stop_failed}" -ne 0 ]]; then
+      printf '[native-matrix] ERROR: retaining workdir %s for diagnosis because the stack could not be verified stopped\n' "${WORKDIR}" >&2
+    elif ! ns_cleanup_workdir "${WORKDIR}"; then
       if [ "${rc}" -eq 0 ]; then rc=1; fi
     fi
   fi

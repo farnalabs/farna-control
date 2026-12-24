@@ -855,8 +855,10 @@ def _extract_shell_function(script: Path, name: str) -> str:
 )
 def test_cleanup_promotes_helper_failures_to_nonzero(tmp_path: Path, script_name: str, stub_env_names: dict[str, str]) -> None:
     cleanup = _extract_shell_function(REPO_ROOT / "scripts" / "linux" / script_name, "cleanup")
-    stubs = "\n".join(f'{name}() {{ return "${{{env_name}:-0}}"; }}' for name, env_name in stub_env_names.items())
+    calls_file = tmp_path / "calls"
+    stubs = "\n".join(f'{name}() {{ printf "%s\\n" "{name}" >> "{calls_file.as_posix()}"; return "${{{env_name}:-0}}"; }}' for name, env_name in stub_env_names.items())
     for failing in (None, *stub_env_names):
+        calls_file.unlink(missing_ok=True)
         env = dict(os.environ)
         for name, env_name in stub_env_names.items():
             env[env_name] = "1" if name == failing else "0"
@@ -864,6 +866,11 @@ def test_cleanup_promotes_helper_failures_to_nonzero(tmp_path: Path, script_name
         result = _run(tmp_path, body, env=env)
         expected = 0 if failing is None else 1
         assert result.returncode == expected, f"{script_name} failing={failing}: {result.stdout}{result.stderr}"
+        calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.is_file() else []
+        if failing == "ns_stop_stack":
+            assert "ns_cleanup_workdir" not in calls, f"{script_name} removed the workdir after stop verification failed: {calls}"
+        else:
+            assert "ns_cleanup_workdir" in calls, f"{script_name} did not clean the workdir: {calls}"
 
 
 def test_native_runner_matrix_requires_preconditions_when_required() -> None:
