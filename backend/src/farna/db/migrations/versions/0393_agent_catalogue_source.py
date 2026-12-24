@@ -19,12 +19,12 @@ Nullable with no server default, so ``ADD COLUMN`` is metadata-only on Postgres
 
 Downgrade
 ---------
-Drops ``catalogue_source``, restoring the exact pre-0393 shape. **DATA LOSS**
-for every catalogue provenance recorded after this migration. Renumbered from
-``0392_agent_catalogue_source`` after ``0392_node_environment_profile_pins``
-landed on main.
+Drops ``catalogue_source``, restoring the exact pre-0392 shape. **DATA LOSS**
+for every catalogue provenance recorded after this migration. The filename
+prefix was moved to 0393 to keep a unique numeric slot while the shipped
+revision id stays ``0392_agent_catalogue_source``.
 
-Revision ID: 0393_agent_catalogue_source
+Revision ID: 0392_agent_catalogue_source
 Revises: 0392_node_environment_profile_pins
 Create Date: 2026-12-22
 """
@@ -35,7 +35,7 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0393_agent_catalogue_source"
+revision: str = "0392_agent_catalogue_source"
 down_revision: str | None = "0392_node_environment_profile_pins"
 branch_labels = None
 depends_on = None
