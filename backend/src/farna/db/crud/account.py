@@ -55,9 +55,71 @@ async def get_account_by_email(session: AsyncSession, email: str) -> Account | N
     return result.scalar_one_or_none()
 
 
-async def get_account_by_id(session: AsyncSession, account_id: uuid.UUID) -> Account | None:
-    result = await session.execute(select(Account).where(Account.id == account_id))
+async def get_account_by_id(
+    session: AsyncSession,
+    account_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> Account | None:
+    statement = select(Account).where(Account.id == account_id)
+    if for_update:
+        statement = statement.execution_options(populate_existing=True).with_for_update()
+    result = await session.execute(statement)
     return result.scalar_one_or_none()
+
+
+async def is_demo_account(session: AsyncSession, account: Account) -> bool:
+    """Positively identify the demo account (shared by the CLI and admin API).
+
+    The demo seed (``farna.db.seed_demo``) identifies its account two ways, and
+    both are reachable from the CLI and the admin API:
+
+    * the configured demo email (``farna.core.demo.demo_login_config`` — the very
+      ``FARNA_CONTROL_DEMO_USER`` value ``_seed_demo_account`` looks up), and
+    * membership in the demo organisation (slug ``demo``), which is where the
+      seed places that account and stays true even after the demo feature is
+      switched off.
+
+    Either marker means the boot seed will force ``is_system_admin`` back off on
+    the next run (``_seed_demo_account``), so granting the flag would be silently
+    reverted — refusing is the honest answer. A demo feature that is disabled
+    seeds nothing, so there is no active demo account to protect in that case;
+    the org-membership marker still catches an account left behind by an earlier
+    enabled seed.
+
+    The demo-org membership probe binds RLS to the demo org; a caller that
+    continues on the same transaction after a ``False`` result must restore its
+    own org scope.
+    """
+    from farna.core.demo import DEMO_ORG_SLUG, demo_login_config
+    from farna.db.models.org_membership import OrgMembership
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+    from farna.settings import get_settings
+
+    email = account.email
+    if email is not None:
+        try:
+            config = demo_login_config(get_settings())
+        except Exception:
+            _logger.warning("db.crud.account.demo_config_read_failed", exc_info=True)
+            config = None
+        if config is not None and email == config[0]:
+            return True
+
+    demo_org_id = (await session.execute(select(Organisation.id).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one_or_none()
+    if demo_org_id is None:
+        return False
+    await set_rls_org(session, demo_org_id)
+    membership = (
+        await session.execute(
+            select(OrgMembership.id).where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == demo_org_id,
+            )
+        )
+    ).first()
+    return membership is not None
 
 
 async def create_account(

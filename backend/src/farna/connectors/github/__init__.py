@@ -9,7 +9,7 @@ import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NoReturn, cast
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 
@@ -26,6 +26,7 @@ from farna.connectors._retry_headers import (
     should_retry_status,
 )
 from farna.connectors._safe_int import safe_int as _safe_int
+from farna.connectors._safe_page import bounded_page
 from farna.connectors.base import (
     CompensationContext,
     CompensationOperation,
@@ -38,6 +39,8 @@ from farna.connectors.base import (
     ConnectorType,
     HealthResult,
     health_check_failure,
+    validate_code_source_number,
+    validate_code_source_ref,
 )
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.core.ssrf import pinned_async_client_sync
@@ -47,6 +50,17 @@ from farna.core.ssrf import pinned_async_client_sync
 #: the API's credential-verification warning (FAR-1762) — spell it once.
 DEFAULT_BASE_URL = "https://api.github.com"
 _API_VERSION = "2022-11-28"
+
+
+def _cursor_page(cursor: str | None) -> int | None:
+    if not cursor:
+        return None
+    if cursor.isdigit():
+        return int(cursor)
+    page_values = parse_qs(urlparse(cursor).query).get("page")
+    if page_values and page_values[0].isdigit():
+        return int(page_values[0])
+    return None
 
 
 def _search_total(body: dict[str, Any]) -> int | None:
@@ -712,7 +726,7 @@ class GitHubConnector(ConnectorBase):
 
     async def _resolve_commit_sha(self, owner_repo: str, ref: str, resource: str) -> str:
         """Resolve a ref (branch/tag/SHA) to a commit SHA via the commits API."""
-        safe_ref = _validate_git_ref(ref, resource)
+        safe_ref = validate_code_source_ref(_validate_git_ref(ref, resource))
         commit_r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(safe_ref, safe='/')}")
         commit_body = self._parse_json_object(commit_r)
         commit_sha = commit_body.get("sha")
@@ -1018,7 +1032,7 @@ class GitHubConnector(ConnectorBase):
             ) from exc
 
     def _parse_json_object(self, response: httpx.Response) -> dict[str, Any]:
-        return cast("dict[str, Any]", self._parse_json(response))
+        return cast(dict[str, Any], self._parse_json(response))
 
     @staticmethod
     def _parse_scopes_from_headers(response: httpx.Response) -> set[str]:
@@ -1291,6 +1305,9 @@ class GitHubConnector(ConnectorBase):
     async def query(self, q: ConnectorQuery) -> ConnectorResult:
         handlers: dict[str, Callable[[ConnectorQuery], Awaitable[ConnectorResult]]] = {
             "repos": self._query_repos,
+            "repo": self._query_repo,
+            "ref": self._query_ref,
+            "branches": self._query_branches,
             "file": self._query_file,
             "tree": self._query_tree,
             "pulls": self._query_pulls,
@@ -1316,9 +1333,35 @@ class GitHubConnector(ConnectorBase):
         return await handler(q)
 
     async def _query_repos(self, q: ConnectorQuery) -> ConnectorResult:
-        r = await self._call_api("GET", "/user/repos", params={"per_page": q.limit})
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
+        r = await self._call_api("GET", "/user/repos", params=params)
         data: list[dict[str, Any]] = self._parse_json(r)
         return self._paginated_result(data, r)
+
+    async def _query_repo(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "repo"), "repo")
+        r = await self._call_api("GET", f"/repos/{owner_repo}")
+        return self._result([self._parse_json_object(r)], r)
+
+    async def _query_ref(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "ref"), "ref")
+        ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
+        r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(ref, safe='/')}")
+        info = self._parse_json_object(r)
+        return self._result([{"ref": ref, "sha": info.get("sha")}], r)
+
+    async def _query_branches(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "branches"), "branches")
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
+        r = await self._call_api("GET", f"/repos/{owner_repo}/branches", params=params)
+        branches: list[dict[str, Any]] = self._parse_json(r)
+        return self._paginated_result(branches, r)
 
     async def _query_file(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "file")
@@ -1347,12 +1390,16 @@ class GitHubConnector(ConnectorBase):
         if path_filter is not None:
             path_prefix = path_filter.rstrip("/") + "/"
             entries = [e for e in entries if e.get("path", "").startswith(path_prefix)]
-        return self._result(entries, tree_r, total=len(entries))
+        page, next_cursor = bounded_page(entries, q.cursor, q.limit)
+        return self._result(page, tree_r, total=len(entries), next_cursor=next_cursor)
 
     async def _query_pulls(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "pulls"), "pulls")
         state = q.filters.get("state", "open")
         params: dict[str, Any] = {"state": state, "per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         for key in ("sort", "direction", "base", "head"):
             if key in q.filters:
                 value = q.filters[key]
@@ -1366,7 +1413,7 @@ class GitHubConnector(ConnectorBase):
     async def _query_pull(self, q: ConnectorQuery) -> ConnectorResult:
         """Fetch a single PR object (title/state/merged/html_url — FAR-737 badge enrichment)."""
         owner_repo = self._require_filter(q.filters, "repo", "pull")
-        pull_number = self._require_filter(q.filters, "pull_number", "pull")
+        pull_number = validate_code_source_number(self._require_filter(q.filters, "pull_number", "pull"))
         r = await self._call_api("GET", f"/repos/{owner_repo}/pulls/{pull_number}")
         return self._result([self._parse_json(r)], r)
 
@@ -1394,7 +1441,10 @@ class GitHubConnector(ConnectorBase):
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "issues")
-        params = {"per_page": q.limit}
+        params: dict[str, Any] = {"per_page": q.limit}
+        page = _cursor_page(q.cursor)
+        if page is not None:
+            params["page"] = page
         for key in ("state", "labels", "sort", "direction", "milestone", "assignee", "since"):
             if key in q.filters:
                 params[key] = q.filters[key]
@@ -1491,7 +1541,7 @@ class GitHubConnector(ConnectorBase):
     async def _query_rate_limit(self, _q: ConnectorQuery) -> ConnectorResult:
         r = await self._call_api("GET", "/rate_limit")
         body = self._parse_json_object(r)
-        resources = cast("dict[str, Any]", body.get("resources", {}))
+        resources = cast(dict[str, Any], body.get("resources", {}))
         return self._result([resources], r, total=1)
 
     async def _query_branch_protection(self, q: ConnectorQuery) -> ConnectorResult:
@@ -1646,6 +1696,7 @@ class GitHubConnector(ConnectorBase):
             "pr_label": self._write_pr_label,
             "issue_assign": self._write_issue_assign,
             "commit_status": self._write_commit_status,
+            "branch": self._write_branch,
         }
         handler = handlers.get(payload.resource)
         if handler is None:
@@ -1768,6 +1819,14 @@ class GitHubConnector(ConnectorBase):
     def _tree_blob_entry(path: str, sha: str | None) -> dict[str, Any]:
         """Build a single Git tree blob entry dict."""
         return {"path": path, "mode": "100644", "type": "blob", "sha": sha}
+
+    async def _write_branch(self, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = self._require_write_filter(payload.data, "repo", "branch")
+        branch = payload.data.get("branch")
+        if not isinstance(branch, str) or not branch.strip():
+            raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
+        from_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
+        return cast(dict[str, Any], await self.create_branch(owner_repo, branch, from_ref=from_ref))
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         owner_repo = self._require_write_filter(payload.data, "repo", "file")
