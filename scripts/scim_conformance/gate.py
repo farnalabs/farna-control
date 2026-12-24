@@ -73,6 +73,7 @@ try:
         capability_support,
         classify_outcomes,
         format_suite_report,
+        is_reference_display_only_mismatch,
         media_type_problems,
         send_with_retry,
         supported_capabilities_declared_unsupported,
@@ -92,6 +93,7 @@ except ImportError:
         capability_support,
         classify_outcomes,
         format_suite_report,
+        is_reference_display_only_mismatch,
         media_type_problems,
         send_with_retry,
         supported_capabilities_declared_unsupported,
@@ -210,12 +212,16 @@ class GateOutcome:
 
 def _outcome_from_result(result: Any) -> CheckOutcome:
     status = result.status.name if hasattr(result.status, "name") else str(result.status)
+    reason = result.reason or ""
+    if status in {"ERROR", "CRITICAL"} and is_reference_display_only_mismatch(result.title, getattr(result, "data", None)):
+        status = "SUCCESS"
+        reason = f"Accepted server-filled read-only reference displayName for '{result.attribute}' (RFC 7643 section 2.4)"
     return CheckOutcome(
         title=result.title or "",
         status=status,
         resource_type=result.resource_type,
         attribute=result.attribute,
-        reason=result.reason or "",
+        reason=reason,
     )
 
 

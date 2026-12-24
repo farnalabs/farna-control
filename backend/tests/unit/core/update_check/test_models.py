@@ -69,7 +69,7 @@ def test_is_affected_true_when_uncomparable() -> None:
 
 
 def test_config_round_trips() -> None:
-    config = UpdateCheckConfig(enabled=True, feed_url="https://mirror.example/feed", interval_seconds=7200)
+    config = UpdateCheckConfig(auto_check_enabled=True, feed_url="https://mirror.example/feed", interval_seconds=7200)
     assert UpdateCheckConfig.from_dict(config.to_dict()) == config
 
 
@@ -79,9 +79,9 @@ def test_config_from_dict_non_dict_is_default_off(raw: object) -> None:
 
 
 def test_config_from_dict_rejects_a_bad_interval() -> None:
-    config = UpdateCheckConfig.from_dict({"enabled": True, "feed_url": "https://x.test/feed", "interval_seconds": 0})
+    config = UpdateCheckConfig.from_dict({"auto_check_enabled": True, "feed_url": "https://x.test/feed", "interval_seconds": 0})
     assert config.interval_seconds == 86400
-    assert config.enabled is True
+    assert config.auto_check_enabled is True
 
 
 def test_advisory_view_to_dict_carries_affected() -> None:
@@ -92,7 +92,8 @@ def test_advisory_view_to_dict_carries_affected() -> None:
 def test_status_to_dict_includes_all_fields() -> None:
     status = UpdateCheckStatus(
         running_version="0.4.6",
-        enabled=False,
+        egress_allowed=False,
+        auto_check_enabled=False,
         feed_url="",
         interval_seconds=86400,
         last_check_at=None,
@@ -101,10 +102,12 @@ def test_status_to_dict_includes_all_fields() -> None:
         latest_version=None,
         update_available=None,
         state="disabled",
-        message="Update check disabled, latest unknown",
+        message="Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown",
     )
     payload = status.to_dict()
     assert payload["state"] == "disabled"
+    assert payload["egress_allowed"] is False
+    assert payload["auto_check_enabled"] is False
     assert payload["latest_version"] is None
     assert not payload["advisories"]
 

@@ -382,3 +382,83 @@ def test_validate_list_response_accepts_and_rejects_envelopes() -> None:
     invalid = {"schemas": ["wrong"], "Resources": {}, "totalResults": "0"}
     problems = gate_core.validate_list_response("text/html", invalid)
     assert len(problems) == 4
+
+
+_EXTENSION_URN = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
+
+
+class _Dumpable:
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def model_dump(self) -> dict[str, Any]:
+        return dict(self._payload)
+
+
+def _reference_payload(display_name: str | None = None) -> dict[str, Any]:
+    manager: dict[str, Any] = {"value": "manager-id", "$ref": "https://example.test/scim/v2/Users/manager-id"}
+    if display_name is not None:
+        manager["displayName"] = display_name
+    return {"department": "Platform", "manager": manager}
+
+
+@pytest.mark.parametrize("title", ["check_add_attribute", "check_replace_attribute"])
+@pytest.mark.parametrize("actual_key", ["modify_actual", "actual"])
+def test_reference_display_only_mismatch_accepts_a_server_filled_reference_display_name(title: str, actual_key: str) -> None:
+    data = {
+        "urn": _EXTENSION_URN,
+        "expected": _Dumpable(_reference_payload()),
+        actual_key: _Dumpable(_reference_payload("Manager Name")),
+    }
+
+    assert gate_core.is_reference_display_only_mismatch(title, data)
+
+
+@pytest.mark.parametrize(
+    ("title", "data"),
+    [
+        (
+            "check_add_attribute",
+            {"expected": _reference_payload(), "modify_actual": {**_reference_payload("Manager Name"), "department": "Other"}},
+        ),
+        (
+            "check_add_attribute",
+            {"expected": {"displayName": None}, "modify_actual": {"displayName": "Name"}},
+        ),
+        (
+            "check_add_attribute",
+            {"expected": {"manager": {"value": "a"}}, "modify_actual": {"manager": {"value": "b", "displayName": "M"}}},
+        ),
+        (
+            "check_add_attribute",
+            {"expected": _reference_payload("Old"), "modify_actual": _reference_payload("New")},
+        ),
+        (
+            "check_add_attribute",
+            {"expected": _reference_payload(), "modify_actual": {"department": "Platform"}},
+        ),
+        (
+            "check_add_attribute",
+            {"expected": _reference_payload(), "actual": [_reference_payload("Manager Name")]},
+        ),
+        (
+            "object_query",
+            {"expected": _reference_payload(), "modify_actual": _reference_payload("Manager Name")},
+        ),
+        ("check_add_attribute", {"expected": _reference_payload()}),
+        ("check_add_attribute", None),
+    ],
+    ids=[
+        "another-field-differs",
+        "extra-display-name-outside-reference",
+        "reference-value-differs",
+        "nested-display-name-differs",
+        "actual-missing-reference",
+        "list-versus-object",
+        "unrelated-title",
+        "expected-without-actual",
+        "no-result-data",
+    ],
+)
+def test_reference_display_only_mismatch_rejects_any_other_difference(title: str, data: Any) -> None:
+    assert not gate_core.is_reference_display_only_mismatch(title, data)

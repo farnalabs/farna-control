@@ -49,7 +49,9 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, SQLColumnExpression, Text, and_, cast, func, not_, or_, true
+from sqlalchemy import Boolean, ColumnElement, SQLColumnExpression, Text, and_, case, cast, func, not_, or_, select, true
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
@@ -106,6 +108,7 @@ class _Attribute:
     kind: str
     column: SQLColumnExpression[Any]
     unassigned_marker: str | None = None
+    stored_emails: bool = False
 
     @property
     def operators(self) -> frozenset[str]:
@@ -116,11 +119,11 @@ class _Attribute:
 
 #: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
 #: the stored membership override when present, else the account display name,
-#: excluding an explicitly unassigned marker), ``emails.value`` (the account
-#: email only, excluding an explicitly unassigned marker; additional stored
-#: SCIM emails are not matched), ``active`` (global ``accounts.active`` AND a
-#: live membership, excluding an explicitly unassigned marker), ``externalId``
-#: (membership-scoped IdP identifier) and ``id``.
+#: excluding an explicitly unassigned marker), ``emails.value`` (every stored
+#: SCIM email value, falling back to the account email only when no stored list
+#: exists, excluding an explicitly unassigned marker), ``active`` (global
+#: ``accounts.active`` AND a live membership, excluding an explicitly unassigned
+#: marker), ``externalId`` (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "username": _Attribute("userName", _KIND_TEXT, Account.email),
@@ -130,7 +133,13 @@ _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
             func.coalesce(OrgMembership.scim_display_name, Account.display_name),
             unassigned_marker=UNASSIGNED_DISPLAY_NAME,
         ),
-        "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email, unassigned_marker=UNASSIGNED_EMAILS),
+        "emails.value": _Attribute(
+            "emails.value",
+            _KIND_TEXT,
+            Account.email,
+            unassigned_marker=UNASSIGNED_EMAILS,
+            stored_emails=True,
+        ),
         "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at, unassigned_marker=UNASSIGNED_ACTIVE),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Account.id),
@@ -453,35 +462,105 @@ def _present(attribute: _Attribute) -> ColumnElement[bool]:
         # ``active`` is present for every listed membership except one that
         # explicitly unassigned it.
         predicate: ColumnElement[bool] = true()
+    elif attribute.stored_emails:
+        predicate = _emails_predicate(attribute, "pr", "")
     elif attribute.kind == _KIND_TEXT:
         # RFC 7644 ``pr`` means "not null AND not empty".
-        predicate = and_(attribute.column.is_not(None), attribute.column != "")
+        predicate = _column_text_predicate(attribute.column, "pr", "")
     else:
         predicate = attribute.column.is_not(None)
     return _guarded_by_unassigned(attribute, predicate)
 
 
 def _text_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnElement[bool]:
-    column = attribute.column
+    if attribute.stored_emails:
+        return _guarded_by_unassigned(attribute, _emails_predicate(attribute, operator, value))
+    return _guarded_by_unassigned(attribute, _column_text_predicate(attribute.column, operator, value))
+
+
+def _column_text_predicate(column: SQLColumnExpression[Any], operator: str, value: str) -> ColumnElement[bool]:
     lowered = value.lower()
+    if operator == "pr":
+        return and_(column.is_not(None), column != "")
     if operator == "eq":
         # caseExact=false for the string attributes in the allowlist, so equality
         # is case-insensitive; ``lower()`` keeps ``%``/``_`` as literal data.
-        predicate: ColumnElement[bool] = func.lower(column) == lowered
-    elif operator == "ne":
+        return func.lower(column) == lowered
+    if operator == "ne":
         # ``<>`` follows SQL three-valued logic: a NULL column value yields
         # UNKNOWN and is excluded, not returned by ``ne``. This is intentional;
         # the allowlisted text columns are NOT NULL today, and if one becomes
         # nullable (for example a service account's NULL email) this choice is
         # pinned by test_ne_excludes_null_rows rather than changing silently.
-        predicate = func.lower(column) != lowered
-    elif operator == "co":
-        predicate = column.icontains(value, autoescape=True)
-    elif operator == "sw":
-        predicate = column.istartswith(value, autoescape=True)
+        return func.lower(column) != lowered
+    if operator == "co":
+        return column.icontains(value, autoescape=True)
+    if operator == "sw":
+        return column.istartswith(value, autoescape=True)
+    return column.iendswith(value, autoescape=True)
+
+
+def _emails_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnElement[bool]:
+    stored = _StoredEmailsMatch(operator, value)
+    has_stored = _StoredEmailsMatch("pr", "")
+    fallback = _column_text_predicate(attribute.column, operator, value)
+    return or_(stored, and_(not_(has_stored), fallback))
+
+
+class _StoredEmailsMatch(ColumnElement[bool]):
+    inherit_cache = False
+    type = Boolean()
+
+    def __init__(self, operator: str, value: str) -> None:
+        super().__init__()
+        self.operator = operator
+        self.value = value
+
+
+def _stored_emails_exists(operator: str, value: str, dialect: str) -> ColumnElement[bool]:
+    column = OrgMembership.scim_emails
+    if dialect == "postgresql":
+        array_source: Any = case((func.jsonb_typeof(column) == "array", column), else_=func.jsonb_build_array())
+        refs: Any = func.jsonb_array_elements(array_source).table_valued("value")
+        element: Any = refs.c.value
+        raw: Any = element.op("->>")("value")
+        is_text: ColumnElement[bool] = func.jsonb_typeof(element.op("->")("value")) == "string"
     else:
-        predicate = column.iendswith(value, autoescape=True)
-    return _guarded_by_unassigned(attribute, predicate)
+        array_source = case((func.json_type(column) == "array", column), else_=func.json("[]"))
+        refs = func.json_each(array_source).table_valued("value")
+        element = refs.c.value
+        raw = func.json_extract(element, "$.value")
+        is_text = func.json_type(element, "$.value") == "text"
+    usable: ColumnElement[bool] = and_(is_text, raw.is_not(None), func.trim(raw) != "")
+    lowered = func.lower(raw)
+    if operator == "pr":
+        match = usable
+    elif operator == "eq":
+        match = and_(usable, lowered == value.lower())
+    elif operator == "ne":
+        match = and_(usable, lowered != value.lower())
+    elif operator == "co":
+        match = and_(usable, lowered.contains(value.lower(), autoescape=True))
+    elif operator == "sw":
+        match = and_(usable, lowered.startswith(value.lower(), autoescape=True))
+    else:
+        match = and_(usable, lowered.endswith(value.lower(), autoescape=True))
+    return select(1).select_from(refs).where(match).correlate(OrgMembership).exists()
+
+
+@compiles(_StoredEmailsMatch, "postgresql")
+def _compile_stored_emails_postgresql(element: _StoredEmailsMatch, compiler: SQLCompiler, **kw: Any) -> str:
+    return compiler.process(_stored_emails_exists(element.operator, element.value, "postgresql"), **kw)
+
+
+@compiles(_StoredEmailsMatch, "sqlite")
+def _compile_stored_emails_sqlite(element: _StoredEmailsMatch, compiler: SQLCompiler, **kw: Any) -> str:
+    return compiler.process(_stored_emails_exists(element.operator, element.value, "sqlite"), **kw)
+
+
+@compiles(_StoredEmailsMatch)
+def _compile_stored_emails_default(element: _StoredEmailsMatch, compiler: SQLCompiler, **kw: Any) -> str:
+    return compiler.process(_stored_emails_exists(element.operator, element.value, "postgresql"), **kw)
 
 
 def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> ColumnElement[bool]:
