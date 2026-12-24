@@ -139,12 +139,14 @@ async def _seed_member(
     account: Account,
     role: str = "runner",
     deactivated: bool = False,
+    scim_deleted_at: datetime | None = None,
 ) -> OrgMembership:
     membership = OrgMembership(
         account_id=account.id,
         organisation_id=org_id,
         role=role,
         deactivated_at=datetime(2026, 2, 1, tzinfo=UTC) if deactivated else None,
+        scim_deleted_at=scim_deleted_at,
     )
     session.add(membership)
     await session.flush()
@@ -890,6 +892,38 @@ async def test_delete_member_deactivates_and_revokes_access(sqlite_session: Asyn
     assert blacklisted is True
     assert revoked[0] is not None
     assert revoked[1] == "operator"
+
+
+@pytest.mark.anyio
+async def test_delete_member_clears_stale_scim_deleted_marker(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        member = await _seed_account(sqlite_session, email="member@example.com", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(
+            sqlite_session,
+            org_id=ORG_A,
+            account=member,
+            role="runner",
+            scim_deleted_at=datetime(2026, 3, 1, tzinfo=UTC),
+        )
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{member.id}")
+
+    assert resp.status_code == 204
+    async with sqlite_session.begin():
+        row = (
+            await sqlite_session.execute(
+                select(OrgMembership.deactivated_at, OrgMembership.scim_deleted_at).where(
+                    OrgMembership.account_id == member.id,
+                    OrgMembership.organisation_id == ORG_A,
+                )
+            )
+        ).one()
+    assert row[0] is not None
+    assert row[1] is None
 
 
 @pytest.mark.anyio
