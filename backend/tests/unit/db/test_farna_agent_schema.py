@@ -291,6 +291,27 @@ async def test_agent_null_slugs_allowed(db: AsyncEngine) -> None:
     assert count == 2
 
 
+async def test_agent_slug_is_unique_among_live_rows(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+        first_agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await _seed_agent(conn, org_id, account_id, "reviewer")
+    async with db.begin() as conn:
+        agents_table = Base.metadata.tables["agents"]
+        await conn.execute(agents_table.update().where(agents_table.c.id == first_agent_id).values(deleted_at=datetime(2026, 1, 1, tzinfo=UTC)))
+        await _seed_agent(conn, org_id, account_id, "reviewer")
+    async with db.connect() as conn:
+        live_count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agents WHERE organisation_id = :oid AND slug = 'reviewer' AND deleted_at IS NULL"),
+                {"oid": org_id.hex},
+            )
+        ).scalar_one()
+    assert live_count == 1
+
+
 async def test_snippet_kind_check_rejects_unknown_value(db: AsyncEngine) -> None:
     async with db.begin() as conn:
         org_id, _account_id = await _seed_org_and_account(conn)
@@ -686,6 +707,7 @@ def test_composite_fk_columns_are_declared_on_models() -> None:
 def test_unique_indexes_exist_in_metadata() -> None:
     agent_indexes = {index.name for index in Base.metadata.tables["agents"].indexes}
     assert "uq_agents_id_organisation_id" in agent_indexes
+    assert "uq_agents_org_slug_live" in agent_indexes
     mcp_server_indexes = {index.name for index in Base.metadata.tables["mcp_servers"].indexes}
     assert "uq_mcp_servers_id_organisation_id" in mcp_server_indexes
     snippet_indexes = {index.name for index in Base.metadata.tables["snippets"].indexes}

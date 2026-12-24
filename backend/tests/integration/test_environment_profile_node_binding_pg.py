@@ -1,7 +1,7 @@
 """FAR-3512 real-Postgres integration coverage for per-node environment-profile binding.
 
 Proves the contracts unit doubles cannot:
-- migration 0392_node_environment_profile_pins added the nullable JSONB pin column and snapshot mint writes it;
+- migration 0388 added the nullable JSONB pin column and snapshot mint writes it;
 - the shared team-blind guard reads a team-private profile owned by another team
   under real RLS (template validation accepts it; pipeline team mismatch refuses it);
 - pipeline clone copies the pins and rollback strips server-only node stamps;

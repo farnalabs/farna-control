@@ -242,10 +242,6 @@ _R1_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
     "variant_groups": frozenset({"degraded_checks"}),
 }
 
-_CHECK_ENFORCED_NULLABLE_COLUMNS: dict[str, frozenset[str]] = {
-    "agents": frozenset({"kind"}),
-}
-
 # 0386 R1 legacy constraints and FKs retained on shared tables until R2.
 _R1_LEGACY_FKS: dict[str, frozenset[str]] = {
     "policy_gate_decisions": frozenset({"fk_policy_gate_decisions_eval_org"}),
@@ -339,9 +335,7 @@ def _is_benign_migration_managed(diff: tuple[Any, ...]) -> bool:
     if kind == "modify_nullable":
         # 0386 R1 adds the new Check columns nullable on existing tables; the
         # ORM declares their final NOT NULL contract (R2 contraction later).
-        if inner[3] in _R1_NULLABLE_COLUMNS.get(inner[2], frozenset()):
-            return True
-        return inner[3] in _CHECK_ENFORCED_NULLABLE_COLUMNS.get(inner[2], frozenset())
+        return inner[3] in _R1_NULLABLE_COLUMNS.get(inner[2], frozenset())
     if kind == "remove_fk":
         # The audit-chain FKs on the trigger-maintained columns — per-table.
         if inner[1].table.name in _AUDIT_CHAIN_FK_COLUMNS and bool({col.name for col in inner[1].columns} <= _AUDIT_CHAIN_FK_COLUMNS[inner[1].table.name]):
