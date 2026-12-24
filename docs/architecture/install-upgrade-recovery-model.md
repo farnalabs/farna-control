@@ -56,8 +56,7 @@ seconds, behind a hard `60 s` ceiling.
   `RETENTION_COUNT`;
 - `farna.launcher.restore`: `RESTORE_MARKER_FILENAME`, `RESTORE_MARKER_SCHEMA_VERSION`,
   `RESTORE_PHASES`, `POST_COMMIT_STEPS`, `RESTORE_COMMIT_SENTINEL_TABLE`,
-  `RESTORE_DUMP_FILENAME`, `SCHEMA_PIN_FILENAME`, `SCHEMA_PIN_SCHEMA_VERSION`,
-  `SCHEMA_PIN_STATE_PINNED`;
+  `SCHEMA_PIN_FILENAME`, `SCHEMA_PIN_SCHEMA_VERSION`, `SCHEMA_PIN_STATE_PINNED`;
 - `farna.db.alignment`: `STATE_AHEAD`, `STATE_OK`, `STATE_PIN_REFUSED`,
   `EXIT_DATABASE_AHEAD`, `EXIT_SCHEMA_PIN_REFUSED`, `FORWARD_UPGRADE_COMMAND`.
 
@@ -299,15 +298,20 @@ boot files:
   `supervisor.collect_status` surfaces the credential-free marker readout
   (`restore_status`), including `mixed_key_pending`.
   **D5 schema pin (shipped):** `mark_replay_committed` records the restored
-  database's recorded revision (read after the replay commit by
+  database's recorded revision (read after the replay commit through the shared
+  `upgrade._database_revisions(strict=True)` reader by
   `restored_database_revision`) as `<data-dir>/schema-pin.json`
-  (`record_schema_pin`, state `pinned`) BEFORE the marker leaves `replaying`;
-  an export-only restore (no `database.sql`) records no pin.   `schema_pin_path`, `load_schema_pin` and `clear_schema_pin` own the record.
-  `backend/src/farna/launcher/entry.py` `_assert_schema_pin_allows_start` runs
-  first in `run_start` (before the upgrade-marker fallback can re-exec an older
-  release), reads the pin through `alignment.evaluate_schema_pin` and raises
-  `SchemaPinRefusedError` (exit `EXIT_SCHEMA_PIN_REFUSED` = 77, listed in the
-  systemd unit's `RestartPreventExitStatus` rendered by
+  (`record_schema_pin`, state `pinned`) BEFORE the marker leaves `replaying`; an export-only restore (no `database.sql`)
+  records no pin. `schema_pin_path`, `load_schema_pin` and `clear_schema_pin`
+  own the record. `backend/src/farna/launcher/entry.py`
+  `_assert_schema_pin_allows_start` runs first in `run_start` (before the
+  upgrade-marker fallback can re-exec an older release) AND again in
+  `_run_foreground` immediately after `_complete_pending_restore_before_boot`,
+  so a pending restore resumed by the next start records its pin before the
+  same boot can migrate and then refuses above it. It reads the pin through
+  `alignment.evaluate_schema_pin` and raises `SchemaPinRefusedError` (exit
+  `EXIT_SCHEMA_PIN_REFUSED` = 77, listed in the systemd unit's
+  `RestartPreventExitStatus` rendered by
   `backend/src/farna/launcher/service.py`'s `render_unit`) without ever writing
   or clearing the pin; `backend/src/farna/cli/main.py`
   `start --check-upgrade-marker` runs the same gate as the systemd pre-start
@@ -322,9 +326,8 @@ boot files:
   `evaluate_schema_pin` is the mirror-image ceiling check: it compares this
   release's own migration head with the restored pin using the same
   `release_revision_ids`/`release_head` primitives and returns
-  `STATE_PIN_REFUSED` when the head would migrate above the pin, so a restore's
-  ceiling is never undone by a silent forward migration.
-
+  `STATE_PIN_REFUSED` when the head would migrate above the pin, so a restored
+  ceiling is refused rather than migrated past.
 ## 11. How to run it
 
 From `backend/`:

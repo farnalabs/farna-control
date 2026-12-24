@@ -9,9 +9,10 @@ only an explicit forward upgrade clears it and lets the boot migrate forward.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any
 
 import pytest
 from click.testing import CliRunner
@@ -71,7 +72,7 @@ def _archive_with_dump(root: Path, *, with_dump: bool = True) -> Path:
     archive = root / "archive"
     archive.mkdir(parents=True, exist_ok=True)
     if with_dump:
-        (archive / restore.RESTORE_DUMP_FILENAME).write_bytes(b"-- dump\n")
+        (archive / "database.sql").write_bytes(b"-- dump\n")
     return archive
 
 
@@ -89,6 +90,13 @@ def _begin_protocol(tmp_path: Path, archive: Path) -> Path:
         target_fernet_key_hash="target-hash",
     )
     return data_dir
+
+
+@pytest.fixture
+def _reset_launcher_settings() -> Iterator[None]:
+    from tests.unit.launcher.test_launcher_shared import launcher_state_reset
+
+    yield from launcher_state_reset()
 
 
 # ---------------------------------------------------------------------------
@@ -302,6 +310,7 @@ def test_clear_schema_pin_reports_whether_a_pin_was_removed(tmp_path: Path) -> N
         ({"pinned_revision": 5}, "no pinned_revision"),
         ({"pinned_at": "now"}, "non-numeric pinned_at"),
         ({"pinned_at": True}, "non-numeric pinned_at"),
+        ({"pinned_at": float("nan")}, "non-finite pinned_at"),
         ({"restore_marker_id": "short"}, "invalid restore_marker_id"),
         ({"backup_dir": ""}, "no backup_dir"),
     ],
@@ -313,6 +322,7 @@ def test_clear_schema_pin_reports_whether_a_pin_was_removed(tmp_path: Path) -> N
         "revision-int",
         "pinned-at-str",
         "pinned-at-bool",
+        "pinned-at-nan",
         "marker-id",
         "backup-dir",
     ],
@@ -365,7 +375,6 @@ def test_evaluate_schema_pin_refuses_a_release_head_above_the_pin() -> None:
 
 
 def test_evaluate_schema_pin_allows_a_release_that_does_not_ship_the_pin(
-    tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     unshipped = alignment.evaluate_schema_pin("a_revision_this_release_does_not_ship")
@@ -393,87 +402,70 @@ def test_evaluate_schema_pin_allows_a_release_that_does_not_ship_the_pin(
 # ---------------------------------------------------------------------------
 
 
-class _FakeCursor:
-    def __init__(self, script: Any) -> None:
-        self._script = script
-        self._result: Any = None
+def _patch_recorded_revisions(monkeypatch: pytest.MonkeyPatch, revisions: list[str] | Exception) -> None:
+    def _reader(_url: str, *, strict: bool = False) -> list[str]:
+        if isinstance(revisions, Exception):
+            raise revisions
+        return revisions
 
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        return False
-
-    def execute(self, sql: str) -> None:
-        self._result = self._script(sql)
-
-    def fetchone(self) -> Any:
-        return self._result
-
-    def fetchall(self) -> Any:
-        return self._result
-
-
-class _FakeConnection:
-    def __init__(self, cursor: _FakeCursor) -> None:
-        self._cursor = cursor
-
-    def __enter__(self) -> Self:
-        return self
-
-    def __exit__(self, *exc: object) -> bool:
-        return False
-
-    def cursor(self) -> _FakeCursor:
-        return self._cursor
-
-
-def _fake_psycopg(monkeypatch: pytest.MonkeyPatch, script: Any) -> None:
-    import psycopg
-
-    def _connect(*_args: Any, **_kwargs: Any) -> _FakeConnection:
-        return _FakeConnection(_FakeCursor(script))
-
-    monkeypatch.setattr(psycopg, "connect", _connect)
+    monkeypatch.setattr(upgrade, "_database_revisions", _reader)
 
 
 def test_restored_database_revision_reads_the_single_recorded_revision(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_psycopg(
-        monkeypatch,
-        lambda sql: (True,) if "to_regclass" in sql else [None, ("",), ("0394_restored",)],
-    )
+    _patch_recorded_revisions(monkeypatch, ["0394_restored"])
     assert restore.restored_database_revision("postgresql://owner:pw@localhost/db") == "0394_restored"
 
 
 def test_restored_database_revision_fails_closed_on_missing_or_ambiguous_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _fake_psycopg(monkeypatch, lambda _sql: (False,))
-    with pytest.raises(restore.SchemaPinError, match="no alembic_version table"):
-        restore.restored_database_revision("postgresql://owner@localhost/db")
-
-    _fake_psycopg(monkeypatch, lambda sql: None if "to_regclass" in sql else [])
-    with pytest.raises(restore.SchemaPinError, match="no alembic_version table"):
-        restore.restored_database_revision("postgresql://owner@localhost/db")
-
-    _fake_psycopg(monkeypatch, lambda sql: (True,) if "to_regclass" in sql else [])
+    _patch_recorded_revisions(monkeypatch, [])
     with pytest.raises(restore.SchemaPinError, match="no alembic revision"):
         restore.restored_database_revision("postgresql://owner@localhost/db")
 
-    _fake_psycopg(monkeypatch, lambda sql: (True,) if "to_regclass" in sql else [("rev-a",), ("rev-b",)])
+    _patch_recorded_revisions(monkeypatch, ["rev-a", "rev-b"])
     with pytest.raises(restore.SchemaPinError, match="2 alembic revisions"):
         restore.restored_database_revision("postgresql://owner@localhost/db")
 
 
 def test_restored_database_revision_fails_closed_on_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    import psycopg
-
-    def _connect(*_args: Any, **_kwargs: Any) -> Any:
-        raise psycopg.OperationalError("connection refused")
-
-    monkeypatch.setattr(psycopg, "connect", _connect)
+    _patch_recorded_revisions(monkeypatch, upgrade.UpgradeError("connection refused"))
     with pytest.raises(restore.SchemaPinError, match="could not read the restored database"):
         restore.restored_database_revision("postgresql://owner@localhost/db")
+
+
+@pytest.mark.usefixtures("_reset_launcher_settings")
+def test_a_resumed_restore_that_records_the_pin_refuses_in_the_same_boot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.cli import backup as backup_mod
+    from tests.unit.launcher.test_entry import _install_boot_mocks
+
+    older, _head = _older_revision_and_head()
+    order: list[str] = []
+    _install_boot_mocks(monkeypatch, order)
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("REDIS_URL", raising=False)
+    archive = _archive_with_dump(tmp_path)
+    data_dir = _begin_protocol(tmp_path, archive)
+    monkeypatch.setattr(restore, "restored_database_revision", lambda _url: older)
+
+    def _resume(data_dir_arg: Path, *, bin_dir: Path | None = None) -> bool:
+        order.append("restore-resume")
+        restore.mark_replay_committed(data_dir_arg)
+        return True
+
+    monkeypatch.setattr(backup_mod, "complete_pending_restore", _resume)
+
+    with pytest.raises(entry.SchemaPinRefusedError, match="SCHEMA PIN REFUSED"):
+        entry.run_start(data_dir)
+
+    pin = restore.load_schema_pin(data_dir)
+    assert pin is not None
+    assert pin["pinned_revision"] == older
+    assert "restore-resume" in order
+    assert "secrets" not in order
 
 
 def test_assert_schema_pin_allows_start_branches(

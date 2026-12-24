@@ -3318,8 +3318,6 @@ class TestNativeRestoreServesItsOwnBundledTarget:
                 order.append("connect")
 
             monkeypatch.setattr(backup_mod, "_run_psql", _run_psql)
-            # The post-restore schema pin reads the restored database's recorded
-            # revision; the listener is not a Postgres server, so stub the reader.
             from farna.launcher import restore as restore_protocol
 
             monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")

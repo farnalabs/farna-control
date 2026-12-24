@@ -291,13 +291,13 @@ def run_start(
     ``stop_event`` is set. ``clear_degraded`` removes a persisted
     terminal-degraded record before the boot (the resume path).
     ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
-    target release, which the marker gate must let through.
+    target release, which the marker gate must let through. Raises
+    :class:`SchemaPinRefusedError` when this release would migrate the database
+    schema above the post-restore schema pin.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
-    # The post-restore schema pin is checked BEFORE the upgrade-marker fallback
-    # so a re-exec to an older release can never bypass the restored ceiling.
     _assert_schema_pin_allows_start(effective_data_dir)
     fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
@@ -656,19 +656,6 @@ def _perform_upgrade_fallback(
 
 
 def _assert_schema_pin_allows_start(data_dir: Path) -> None:
-    """Refuse a boot whose migration head is above the post-restore schema pin.
-
-    Decision D5 in the install/upgrade recovery model: a restore records the
-    restored database's revision as a durable migration ceiling; any boot
-    refuses to migrate above it, and the pin is cleared ONLY by an explicit
-    forward upgrade command. This gate READS the pin through the shared
-    alignment evaluation (:func:`farna.db.alignment.evaluate_schema_pin`,
-    the mirror of the ahead-of-database check) and never writes or clears it —
-    a plain boot can never lift the ceiling.
-
-    Raises :class:`SchemaPinRefusedError` (a :class:`BootError`) on a corrupt
-    pin, an unreadable release migration tree, or a release head above the pin.
-    """
     from farna.db import alignment
     from farna.launcher import restore
 
@@ -915,6 +902,7 @@ def _run_foreground(
             # the boot runs on the completed restore (a mixed-key database
             # never serves).
             _complete_pending_restore_before_boot(data_dir, effective_bin_dir)
+            _assert_schema_pin_allows_start(data_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
             # FAR-3070: establish the Docker endpoint BEFORE the API serves and

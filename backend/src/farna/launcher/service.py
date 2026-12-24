@@ -353,11 +353,7 @@ def render_unit(executable: Path) -> str:
         # EXIT_DATABASE_AHEAD (78) is a retained compatibility export: the
         # ADR 072 reporter no longer exits it on skew. Keep it listed as a
         # prevented restart status so an install still able to surface the
-        # legacy refusal is left FAILED instead of restarting into it. The
-        # post-restore schema-pin refusal (EXIT_SCHEMA_PIN_REFUSED) is also a
-        # deliberate hard stop (migrating above the restored ceiling needs an
-        # explicit forward upgrade), so systemd leaves the unit FAILED and
-        # never restart-loops the boot gate.
+        # legacy refusal is left FAILED instead of restarting into it.
         f"RestartPreventExitStatus={int(EXIT_DATABASE_AHEAD)} {int(EXIT_SCHEMA_PIN_REFUSED)}",
         "KillSignal=SIGTERM",
         "TimeoutStopSec=90s",

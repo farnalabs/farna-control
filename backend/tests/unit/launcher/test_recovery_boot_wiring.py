@@ -472,7 +472,7 @@ def test_d5_restore_pin_vocabulary_and_refusal_state_are_shipped(tmp_path: Path,
     older = next(revision for revision in sorted(alignment.release_revision_ids()) if revision != head)
     archive = tmp_path / "archive"
     archive.mkdir()
-    (archive / restore_protocol.RESTORE_DUMP_FILENAME).write_bytes(b"-- dump\n")
+    (archive / "database.sql").write_bytes(b"-- dump\n")
     data_dir = tmp_path / "data"
     restore_protocol.begin_restore(
         data_dir,
@@ -518,6 +518,11 @@ def test_d5_a_boot_cannot_clear_the_pin_and_only_forward_upgrade_clears_it() -> 
     assert perform_source.index("clear_restore_schema_pin(") < perform_source.index("boot_runner(")
     assert "_assert_schema_pin_allows_start" in start_source
     assert start_source.index("_assert_schema_pin_allows_start(resolved_dir)") < start_source.index("ctx.exit(0)")
+    foreground_source = inspect.getsource(entry_module._run_foreground)
+    resume_at = foreground_source.index("_complete_pending_restore_before_boot(")
+    recheck_at = foreground_source.index("_assert_schema_pin_allows_start(data_dir)", resume_at)
+    secrets_at = foreground_source.index("secrets_file.load_or_create(", resume_at)
+    assert resume_at < recheck_at < secrets_at
 
 
 # ---------------------------------------------------------------------------

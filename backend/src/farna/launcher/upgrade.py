@@ -474,14 +474,15 @@ def _database_size_bytes(db_url: str, *, timeout_seconds: int = 15) -> int:
     return int(row[0])
 
 
-def _database_revisions(db_url: str, *, timeout_seconds: int = 15) -> list[str]:
+def _database_revisions(db_url: str, *, timeout_seconds: int = 15, strict: bool = False) -> list[str]:
     """The revisions recorded in the target database's ``alembic_version``.
 
     This is the DATABASE side of the pre-upgrade decision: retained snapshots
     are compared against it, and it is what the snapshot records as the schema
     it captured (the dump's contents, not the code's heads). An absent table is
     a fresh database — ``[]`` — while any read failure reads as ``["unknown"]``
-    so the caller fails closed instead of guessing.
+    so the caller fails closed instead of guessing. ``strict`` re-raises that
+    read failure instead (the post-restore schema pin needs the reason).
     """
     import psycopg
 
@@ -497,6 +498,8 @@ def _database_revisions(db_url: str, *, timeout_seconds: int = 15) -> list[str]:
             cur.execute("SELECT version_num FROM alembic_version")
             rows = cur.fetchall()
     except Exception as exc:
+        if strict:
+            raise UpgradeError(f"could not read the database's recorded revisions: {exc}") from exc
         _log.warning("upgrade.database_revisions_unreadable error=%s", exc)
         return ["unknown"]
     return sorted({str(row[0]) for row in rows if row and row[0]})
@@ -3527,10 +3530,6 @@ def perform_upgrade(
             tarball=tarball,
             version=version,
         )
-        # Explicit forward upgrade (D5): the ONLY path that clears a post-restore
-        # schema pin. Done after the verified pre-upgrade snapshot exists and
-        # BEFORE the new release boots — the new release's own boot refuses to
-        # migrate above the pin otherwise.
         clear_restore_schema_pin(data_dir, reason=f"explicit forward upgrade {previous_version} -> {version}")
 
         # -- The DESTRUCTIVE phase (stages 4-8) ---------------------------

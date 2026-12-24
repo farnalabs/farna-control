@@ -247,8 +247,6 @@ def test_complete_pending_restore_refuses_a_corrupt_marker(tmp_path: Path) -> No
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
     )
-    # Overwrite in place so the marker keeps the owner-only ACL the protocol
-    # gave it; the corruption under test is the malformed JSON body.
     (data_dir / restore_protocol.RESTORE_MARKER_FILENAME).write_text("{not-json", encoding="utf-8")
     with pytest.raises(click.ClickException, match="not valid JSON"):
         backup_mod.complete_pending_restore(data_dir)
