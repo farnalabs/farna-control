@@ -11,7 +11,7 @@ job in `contracts.py`:
   `commit.create`, plus `push` and `pr.create` only when `open_pr=True`.
 - `review-a-pr`: `pr.review` only.
 - `deliver-a-ticket`: `repository.read`, `contents.write`, `branch.create`,
-  `commit.create`, `push`, `pr.create`.
+  `commit.create`, plus `push` and `pr.create` only when `open_pr=True`.
 
 Over-scoped credentials raise `CredentialScopeError`. The granted set is never
 downgraded. `FORBIDDEN_DELIVERY_SCOPES` names the merge, tag, release, workflow,

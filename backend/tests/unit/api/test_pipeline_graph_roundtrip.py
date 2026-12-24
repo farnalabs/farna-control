@@ -1250,6 +1250,25 @@ class TestOnboardingJobPolicySaveGuard:
         assert fetched.status_code == 200, fetched.text
         assert fetched.json()["config_json"] == _VALID_ONBOARDING_POLICY
 
+    async def test_patch_graph_and_config_freezes_new_policy_in_snapshot(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        resp = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _VALID_ONBOARDING_POLICY, "graph_json": _build_graph_payload()},
+        )
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snapshots = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars())
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+        assert pipeline is not None
+        assert pipeline.config_json == _VALID_ONBOARDING_POLICY
+        assert snapshots
+        assert snapshots[-1].config_json == _VALID_ONBOARDING_POLICY
+
     async def test_pipeline_create_validates_and_persists_config_json(
         self,
         asgi_client: AsyncClient,

@@ -48,6 +48,9 @@ def test_custom_default_branch_is_rejected() -> None:
     with pytest.raises(BranchSafetyError):
         assert_not_default_branch("release", defaults=["release"])
     assert_not_default_branch("release", defaults=["main"])
+    with pytest.raises(BranchSafetyError):
+        assert_not_default_branch("release", defaults="release")
+    assert_not_default_branch("feature", defaults="main")
 
 
 @pytest.mark.parametrize(

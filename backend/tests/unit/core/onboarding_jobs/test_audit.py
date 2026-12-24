@@ -97,6 +97,50 @@ def test_audit_scrubs_secrets_and_host_paths() -> None:
     assert details["credential_scopes"] == ("<host-path>", "<host-path>", "<host-path>", "https://[REDACTED]forge.test")
 
 
+def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
+    event = build_audit_event(
+        AuditEventType.AUTHENTICATED,
+        job=JobKind.FIND_AND_FIX,
+        details={
+            "credential_identity": "bot",
+            "target": "src/home/app.py",
+            "credential_scopes": (
+                "feature/Users/x",
+                "docs/root/guide.md",
+                "/etc/passwd",
+                "/var/log/app.log",
+                "/opt/tool/bin",
+                "/tmp/scratch",
+            ),
+        },
+        occurred_at=_AWARE,
+    )
+    details = dict(event.details)
+    assert details["target"] == "src/home/app.py"
+    assert details["credential_scopes"] == ("feature/Users/x", "docs/root/guide.md", "<host-path>", "<host-path>", "<host-path>", "<host-path>")
+
+
+def test_audit_accepts_frozenset_scopes_from_validator() -> None:
+    from farna.core.onboarding_jobs import JobKind as ScopeJobKind
+    from farna.core.onboarding_jobs import validate_credential_scopes
+
+    scopes = validate_credential_scopes(ScopeJobKind.REVIEW_A_PR, {"pr.review"})
+    event = build_audit_event(
+        AuditEventType.CREDENTIAL_SCOPE,
+        job=JobKind.REVIEW_A_PR,
+        details={"credential_identity": "bot", "credential_scopes": scopes},
+        occurred_at=_AWARE,
+    )
+    assert dict(event.details)["credential_scopes"] == ("pr.review",)
+    unsorted_event = build_audit_event(
+        AuditEventType.CREDENTIAL_SCOPE,
+        job=JobKind.REVIEW_A_PR,
+        details={"credential_identity": "bot", "credential_scopes": {"push", "pr.create"}},
+        occurred_at=_AWARE,
+    )
+    assert dict(unsorted_event.details)["credential_scopes"] == ("pr.create", "push")
+
+
 def test_audit_changed_paths_must_be_repository_relative_sequences() -> None:
     with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": "src/a.py"}, occurred_at=_AWARE)

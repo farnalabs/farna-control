@@ -64,7 +64,7 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.REFUSAL: frozenset({"refusal_reason"}),
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
-_HOST_PATH = re.compile(r"""(?:/home/|/Users/|/root/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"']*""")
+_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._/-])/(?:home|Users|root|etc|var|opt|tmp)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"']*""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,6 +84,8 @@ def _scrub_value(value: Any) -> Any:
         return _scrub_string(value)
     if isinstance(value, bool | int):
         return value
+    if isinstance(value, set | frozenset):
+        return tuple(sorted((_scrub_value(item) for item in value), key=str))
     if isinstance(value, Sequence) and not isinstance(value, bytes):
         return tuple(_scrub_value(item) for item in value)
     raise AuditContractError(f"audit detail value must be a string, number, boolean or sequence: {type(value).__name__}")

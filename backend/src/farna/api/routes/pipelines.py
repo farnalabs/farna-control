@@ -4952,6 +4952,9 @@ async def _apply_pipeline_update_payload(
             updates=updates,
         )
         if has_graph and req.graph_json is not None:
+            if "config_json" in updates:
+                locked.config_json = updates["config_json"]
+                await session.flush()
             # A ``graph_json``-inside-``PATCH`` save is an explicit save: it
             # records the FAR-1810 edit snapshot (it always has — the flag used
             # to be hard-coded inside ``_apply_graph_update``). It declares no

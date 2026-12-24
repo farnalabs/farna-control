@@ -5,25 +5,34 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
 DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
-_CREDENTIAL_PATTERNS = (
-    re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
-    re.compile(r"""(?i)(["']?(?:[A-Za-z0-9_-]*token|password|secret|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s,;"'}]+"""),
-    re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@"),
+_CREDENTIAL_KEY = r"""["']?(?:[A-Za-z0-9_-]*(?:token|password|secret|api[_-]?key))["']?\s*[:=]\s*"""
+_CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = (
+    (
+        re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+"),
+        lambda match: f"{match.group(1)}[REDACTED]",
+    ),
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), lambda match: f"{match.group(1)}[REDACTED]"),
+    (
+        re.compile(rf"""(?i)({_CREDENTIAL_KEY})(["'])(?:[^"'\\]|\\.)*\2"""),
+        lambda match: f"{match.group(1)}{match.group(2)}[REDACTED]{match.group(2)}",
+    ),
+    (re.compile(rf"""(?i)({_CREDENTIAL_KEY})[^\s"']+"""), lambda match: f"{match.group(1)}[REDACTED]"),
+    (re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@"), lambda match: f"{match.group(1)}[REDACTED]"),
 )
-_TOKEN_PREFIXES = re.compile(r"(?<![A-Za-z0-9])(?:ghp_|github_pat_|sk-|xoxb-)[A-Za-z0-9_-]+")
+_TOKEN_PREFIXES = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+")
 
 
 def _neutralise_markers(value: str) -> str:
-    return value.replace(DATA_START, "<\\untrusted-data>").replace(DATA_END, "<\\/untrusted-data>")
-
-
-def _replace_secret(match: re.Match[str]) -> str:
-    return f"{match.group(1)}[REDACTED]"
+    return re.sub(
+        r"(?i)</?untrusted-data>",
+        lambda match: "<\\/untrusted-data>" if match.group(0).lower().startswith("</") else "<\\untrusted-data>",
+        value,
+    )
 
 
 def data_boundary(value: str, *, label: str = "content") -> str:
@@ -35,8 +44,8 @@ def data_boundary(value: str, *, label: str = "content") -> str:
 def redact_secrets(value: str) -> str:
     """Remove token-like credential values from text bound for audit."""
     result = value
-    for pattern in _CREDENTIAL_PATTERNS:
-        result = pattern.sub(_replace_secret, result)
+    for pattern, replacement in _CREDENTIAL_PATTERNS:
+        result = pattern.sub(replacement, result)
     return _TOKEN_PREFIXES.sub("[REDACTED]", result)
 
 

@@ -38,7 +38,8 @@ def assert_valid_ref_name(branch: str) -> None:
 def assert_not_default_branch(branch: str, defaults: Iterable[str] = _DEFAULT_BRANCHES) -> None:
     """Fail closed if a branch could write to a default branch."""
     assert_valid_ref_name(branch)
-    if branch.strip().lower() in {item.strip().lower() for item in defaults}:
+    default_names = {defaults.strip().lower()} if isinstance(defaults, str) else {item.strip().lower() for item in defaults}
+    if branch.strip().lower() in default_names:
         raise BranchSafetyError(f"writes to default branch are forbidden: {branch!r}")
 
 
