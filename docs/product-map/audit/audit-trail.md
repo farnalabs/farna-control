@@ -99,9 +99,12 @@ guarded against tampering at both the ORM and the database layer.
       user, and resource
       <!-- behaviour: audit-trail-04 | tests: backend/tests/unit/api/test_audit.py::test_list_returns_paginated_events, backend/tests/unit/api/test_audit.py::test_list_with_cursor_pagination, backend/tests/unit/api/test_audit.py::test_list_with_event_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_user_id_filter, backend/tests/unit/api/test_audit.py::test_list_with_entity_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_date_range -->
 - [x] `GET /api/v1/admin/audit/verify` recomputes and reports per-org chain
-      integrity with an event count, and carries an additive `continuity` block
-      (status / last_verified_at / last_event_at / continuous_since / gap /
-      expected_activity) produced by the single server-side continuity evaluator
+      integrity with an event count, marks a verification whose retries were
+      exhausted by concurrent appends as `inconclusive` (never a chain break),
+      and carries an additive `continuity` block (status / last_verified_at /
+      last_event_at / continuous_since / gap / expected_activity; `last_verified_at`
+      is null while `unverified`) produced by the single server-side continuity
+      evaluator
       <!-- behaviour: audit-trail-05 | tests: backend/tests/unit/api/test_audit.py::test_verify_returns_valid, backend/tests/unit/api/test_audit.py::test_verify_event_count_field, backend/tests/unit/api/test_audit.py::test_verify_surfaces_chain_break_detail, backend/tests/unit/api/test_audit.py::test_verify_includes_the_additive_continuity_block -->
 - [x] `GET /api/v1/admin/audit/export` streams a paginated CSV export
       (items/total/page/page_size) honoring the same filters – compliance
