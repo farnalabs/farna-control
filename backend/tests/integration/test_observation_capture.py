@@ -56,6 +56,7 @@ from farna.db.rls import set_rls_org
 from farna.model_backends.base import ModelBackendBase
 from farna.model_backends.stub.backend import StubModelBackend
 from farna.settings import get_settings
+from tests.helpers.run_binding import seed_bound_local_profile
 
 pytestmark = pytest.mark.integration
 
@@ -203,6 +204,7 @@ async def _seed_pipeline_for_create_run(db_engine: AsyncEngine) -> tuple[uuid.UU
         await session.flush()
         session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Capture Credential Pipeline", account_id=account_id))
         await session.flush()
+        profile_id = await seed_bound_local_profile(session, org_id=org_id, account_id=account_id)
         session.add(
             PipelineSnapshot(
                 id=snapshot_id,
@@ -216,6 +218,7 @@ async def _seed_pipeline_for_create_run(db_engine: AsyncEngine) -> tuple[uuid.UU
                 model_backend_pins_json=[],
                 config_json={},
                 run_context_defaults={},
+                environment_profile_id=profile_id,
             )
         )
         await session.commit()
@@ -439,6 +442,7 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
         await session.flush()
         session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Real Run Credential Pipeline", account_id=account_id))
         await session.flush()
+        profile_id = await seed_bound_local_profile(session, org_id=org_id, account_id=account_id)
         session.add(
             PipelineSnapshot(
                 id=snapshot_id,
@@ -452,6 +456,7 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
                 model_backend_pins_json=[],
                 config_json={},
                 run_context_defaults={},
+                environment_profile_id=profile_id,
             )
         )
         await session.commit()
@@ -645,7 +650,7 @@ async def test_real_postgres_seeded_credential_absent_from_every_durable_record_
             session,
             third,
             guardrail_block=f"blocked with {_SEEDED_CREDENTIAL}",
-            blocking_eval_name="credential-test",
+            blocking_check_name="credential-test",
             executed_nodes={},
         )
         await FeedbackManager(session, org_id).create_feedback_record(

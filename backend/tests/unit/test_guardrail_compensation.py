@@ -304,7 +304,7 @@ async def test_compensate_blocked_run_scrubs_credentials_from_summary(audit_patc
             session,
             run,
             guardrail_block=f"Guardrail blocked: leaked {seeded}",
-            blocking_eval_name="secret",
+            blocking_check_name="secret",
         )
     assert seeded not in str(summary)
     assert seeded not in str(run.blocked_partial_summary)

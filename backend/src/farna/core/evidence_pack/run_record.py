@@ -151,10 +151,10 @@ def build_run_record(
         "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
         "run_classification": _json_or_none(getattr(run, "run_classification", None)),
     }
+    scrubbed, _changed = scrub_run_record_credentials(record)
     rendered_snapshot = _json_or_none(binding_snapshot)
     if rendered_snapshot is not None:
-        record["binding_snapshot"] = rendered_snapshot
-    scrubbed, _changed = scrub_run_record_credentials(record)
+        scrubbed["binding_snapshot"] = rendered_snapshot
     return scrubbed
 
 
