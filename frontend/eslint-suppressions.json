@@ -204,11 +204,6 @@
       "count": 19
     }
   },
-  "src/__tests__/SchemaInferenceView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 48
-    }
-  },
   "src/__tests__/SchemaListView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
