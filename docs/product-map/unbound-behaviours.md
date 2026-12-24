@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 485  Feature: 152  Module (weak): 227
+Node: 487  Feature: 152  Module (weak): 227
 
 ### Weak (module-only) bindings
 
