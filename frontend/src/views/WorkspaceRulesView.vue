@@ -271,7 +271,6 @@ const { t } = useI18n()
 const state = ref<WorkspaceRulesResponse | null>(null)
 const loading = ref(false)
 const unavailable = ref(false)
-let requestId = 0
 
 const DRIFT_KEYS: Record<string, string> = {
   in_sync: 'views.WorkspaceRulesView.drift_in_sync',
@@ -308,12 +307,10 @@ function outputSourceLabel(kind: string): string {
 }
 
 async function load(): Promise<void> {
-  const current = ++requestId
   loading.value = true
   unavailable.value = false
   try {
     const { data, error } = await api.GET('/api/v1/workspace-rules')
-    if (current !== requestId) return
     if (error || !data) {
       state.value = null
       unavailable.value = true
@@ -321,11 +318,10 @@ async function load(): Promise<void> {
     }
     state.value = data
   } catch {
-    if (current !== requestId) return
     state.value = null
     unavailable.value = true
   } finally {
-    if (current === requestId) loading.value = false
+    loading.value = false
   }
 }
 

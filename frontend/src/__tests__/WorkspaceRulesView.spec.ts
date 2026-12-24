@@ -209,6 +209,72 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     expect(wrapper.find('[data-testid="workspace-rules-content"]').exists()).toBe(true)
   })
 
+  it('renders the empty detection-only outputs state', async () => {
+    const wrapper = await mountWith(workspaceRules({ detection_only_outputs: [] }))
+
+    expect(wrapper.get('[data-testid="workspace-rules-detection-only-outputs-empty"]').text()).toBe(
+      'No detection-only hook or projected rule outputs are recorded.',
+    )
+    expect(wrapper.find('[data-testid="workspace-rules-detection-only-output-row"]').exists()).toBe(false)
+  })
+
+  it('falls back for unknown drift states, missing document paths and unknown output kinds', async () => {
+    const base = workspaceRules()
+    const wrapper = await mountWith(
+      workspaceRules({
+        drift: { ...base.drift, state: 'unknown_state', label: 'Unknown' },
+        compiled_artefact: {
+          ...base.compiled_artefact,
+          documents: [{ content: 'Document without a target path.' }],
+        },
+        detection_only_outputs: [
+          {
+            source_kind: 'unknown_source',
+            output: {},
+            summary: null,
+            author: 'unknown-author',
+            provenance_class: 'reported',
+            detection_only: true,
+            label: 'detection-only',
+          },
+        ],
+      }),
+    )
+
+    expect(wrapper.get('[data-testid="workspace-rules-drift-state"]').text()).toBe('Compiled stale')
+    expect(wrapper.get('[data-testid="workspace-rules-document-content"]').text()).toBe('Document without a target path.')
+    const row = wrapper.get('[data-testid="workspace-rules-detection-only-output-row"]')
+    expect(row.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Unknown output')
+    expect(row.get('[data-testid="workspace-rules-detection-only-output-provenance"]').text()).toBe('Reported')
+    expect(row.get('[data-testid="workspace-rules-detection-only-output-label"]').text()).toBe('Detection only')
+  })
+
+  it('handles an absent drift state and an output without a source kind', async () => {
+    const base = workspaceRules()
+    const wrapper = await mountWith(
+      workspaceRules({
+        drift: { ...base.drift, state: undefined, label: 'Unknown' },
+        detection_only_outputs: [{ ...base.detection_only_outputs[0], source_kind: undefined }],
+      }),
+    )
+
+    expect(wrapper.get('[data-testid="workspace-rules-drift-state"]').text()).toBe('Compiled stale')
+    expect(wrapper.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Unknown output')
+  })
+
+  it('renders the unavailable state when the request rejects and recovers on retry', async () => {
+    apiMocks.workspaceRules
+      .mockRejectedValueOnce(new Error('network down'))
+      .mockResolvedValueOnce(ok(workspaceRules()))
+    const wrapper = mount(WorkspaceRulesView)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="workspace-rules-unavailable"]').exists()).toBe(true)
+    await wrapper.get('[data-testid="workspace-rules-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="workspace-rules-content"]').exists()).toBe(true)
+  })
+
   it('renders an unavailable state and fetches again on retry', async () => {
     apiMocks.workspaceRules
       .mockResolvedValueOnce({ data: null, error: { detail: 'unavailable' } })
