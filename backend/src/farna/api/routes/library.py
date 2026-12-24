@@ -2483,7 +2483,7 @@ async def _validate_selected_model_backend(
     code, never on the prose.
     """
     backend = await get_model_backend(session, model_backend_id)
-    team_hidden = backend is not None and backend.visibility == "team" and backend.owner_team_id != caller_team_id
+    team_hidden = backend is not None and team_boundary_blocked(caller_team_id, backend.owner_team_id)
     if backend is None or backend.organisation_id != org_id or team_hidden:
         raise _model_backend_selection_error(
             _CODE_MODEL_BACKEND_NOT_FOUND,

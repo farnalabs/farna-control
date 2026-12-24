@@ -15,6 +15,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -654,14 +655,6 @@ class TestOnboardingPipelineModelBackendSelection:
                 "model_backend_not_found",
             ),
             (
-                lambda backend_id: _backend_row(
-                    backend_id=backend_id,
-                    visibility="team",
-                    owner_team_id=uuid.uuid4(),
-                ),
-                "model_backend_not_found",
-            ),
-            (
                 lambda backend_id: _backend_row(backend_id=backend_id, status_value="disabled"),
                 "model_backend_inactive",
             ),
@@ -674,7 +667,7 @@ class TestOnboardingPipelineModelBackendSelection:
                 "model_backend_unusable",
             ),
         ],
-        ids=["missing", "other-org", "team-private", "inactive", "in-dev", "no-credentials"],
+        ids=["missing", "other-org", "inactive", "in-dev", "no-credentials"],
     )
     def test_invalid_backend_is_rejected_with_a_typed_error_before_any_write(
         self,
@@ -706,6 +699,34 @@ class TestOnboardingPipelineModelBackendSelection:
         assert body["code"] == expected_code
         assert isinstance(body["detail"], str)
         install_call.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_team_scoped_key_cannot_select_another_teams_backend(self) -> None:
+        from farna.api.routes.library import _validate_selected_model_backend
+
+        backend_id = uuid.uuid4()
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(
+                    backend_id=backend_id,
+                    visibility="team",
+                    owner_team_id=uuid.uuid4(),
+                ),
+            ),
+            pytest.raises(HTTPException) as excinfo,
+        ):
+            await _validate_selected_model_backend(
+                AsyncMock(),
+                org_id=_ORG_ID,
+                model_backend_id=backend_id,
+                caller_team_id=uuid.uuid4(),
+            )
+
+        assert excinfo.value.status_code == 422
+        assert isinstance(excinfo.value.detail, dict)
+        assert excinfo.value.detail["error"] == "model_backend_not_found"
 
 
 class TestOnboardingPipelineCarriesTheTierMapping:
