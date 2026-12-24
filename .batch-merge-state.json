@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "647b2d73d34f67e36d1d73142a909a66097eec2a",
-  "batch_head_sha": "c3d80e71f25a7e2817b73c946e64c896ec2cf37b",
+  "batch_head_sha": "5024da503852ae6b5c13c2b33c3a09029c802b76",
   "batch_id": "1798152804-da004d4d",
   "branch": "batch/1798152804-da004d4d",
-  "checkpointed_at": "2026-12-24T22:53:48Z",
+  "checkpointed_at": "2026-12-24T22:53:52Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -27,6 +27,13 @@
       "included_count": 3,
       "pending_count": 1,
       "pr_number": 4742
+    },
+    {
+      "checkpointed_at": "2026-12-24T22:53:52Z",
+      "head_sha": "5024da503852ae6b5c13c2b33c3a09029c802b76",
+      "included_count": 4,
+      "pending_count": 0,
+      "pr_number": 4743
     }
   ],
   "created_at": "2026-12-24T22:53:25Z",
@@ -196,13 +203,7 @@
       ],
       "number": 4742,
       "title": "fix(FAR-3586): match the secret probe to the real verifier release plumbing"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3481-xdist-windows",
       "head_sha": "4139d18872e4d1665f05430ed3b8f93d5bbdbc19",
@@ -215,8 +216,13 @@
       "title": "fix(FAR-3481): make test-style scanner wrapper reliable under xdist on Windows"
     }
   ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T22:53:48Z",
+  "updated_at": "2026-12-24T22:53:52Z",
   "version": 1
 }
