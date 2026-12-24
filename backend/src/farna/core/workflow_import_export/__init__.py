@@ -25,6 +25,7 @@ from sqlalchemy import case, select
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.agent_version_transfer import export_agent_version_fields as _export_agent_version_fields
 from farna.core.agent_version_transfer import materialize_agent_version
@@ -137,6 +138,7 @@ class _ImportContext:
     warnings: list[str]
     owner_team_id: uuid.UUID | None = None
     overrides: _ImportOverrides = field(default_factory=_ImportOverrides)
+    secret_use_allowed: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -1536,6 +1538,7 @@ async def materialize_import(
     schema_version_overrides: dict[str, str] | None = None,
     connector_instance_overrides: dict[str, str] | None = None,
     warnings: list[str] | None = None,
+    secret_use_allowed: bool = False,
 ) -> dict[str, Any]:
     """Create pipeline, agents, schemas, and edges from an import bundle.
 
@@ -1565,8 +1568,21 @@ async def materialize_import(
             schema_versions=schema_version_overrides or {},
             connector_instances=connector_instance_overrides or {},
         ),
+        secret_use_allowed=secret_use_allowed,
     )
     sections = _resolve_bundle_sections(bundle, pipeline_name_override)
+
+    # FAR-3531: deny a bundle that declares any agent secret reference (even a
+    # remove) unless the caller effectively holds secret.use — fail closed
+    # BEFORE any schema/agent/pipeline write, not only when a version row is
+    # materialised.
+    if not secret_use_allowed and any(isinstance(agent, dict) and agent.get("secret_refs") for agent in sections.agents_data):
+        raise PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role=resolve_required(SECRET_USE_PERMISSION),
+            actual_role=None,
+            reason="not_granted",
+        )
 
     # FAR-1846: reject a bundle that smuggles a sandbox-only field onto a
     # non-sandbox node BEFORE anything is materialised. The schema and agent
@@ -2248,6 +2264,7 @@ async def _materialize_agent_version(
         ad=ad,
         resolved_agent_fields=resolved_agent_fields or _resolved_agent_version_fields(agent, ad),
         warnings=ctx.warnings,
+        secret_use_allowed=ctx.secret_use_allowed,
     )
 
 

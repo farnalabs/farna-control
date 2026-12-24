@@ -68,6 +68,11 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
+# FAR-3531 minimal key for library/bundle imports carrying agent secret
+# references. The sibling FAR-3523 branch introduces the full secret.use
+# registry/enforcement; this branch predates it, so it defines the same key and
+# operator floor and integration reconciles the duplicate as a no-op.
+SECRET_USE_PERMISSION = "secret.use"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -145,6 +150,9 @@ PERMISSIONS: dict[str, str] = {
     "system_map.binding.delete": "operator",
     # secrets
     "secret.manage": "operator",
+    # FAR-3531 minimal key (sibling FAR-3523 adds full enforcement); operator
+    # floor and delegable so grant-bearing keys can be explicitly allowed/denied.
+    SECRET_USE_PERMISSION: "operator",
     # triggers
     "trigger.create": "operator",
     "trigger.update": "operator",
@@ -675,6 +683,37 @@ def assert_org_role(
             actual_role=role,
             reason="insufficient",
         )
+
+
+def has_effective_permission(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> bool:
+    """Return whether ``role`` intersect ``grants`` effectively holds *permission*.
+
+    Fail-closed helper for conditional service-layer gates: the live org role
+    must meet the permission's registry floor AND the credential grant-set (if
+    any) must permit it. Pass ``kill_switch_eligible=False`` for sensitive
+    checks that must not be lifted by the org authz-enforce kill switch.
+    """
+    required = resolve_required(permission)
+
+    def _role_check() -> bool:
+        try:
+            assert_org_role(
+                role,
+                required,
+                permission,
+                kill_switch_eligible=kill_switch_eligible,
+            )
+        except PermissionDenied:
+            return False
+        return True
+
+    return grants_and_role(grants, permission, _role_check)
 
 
 def _clamp_role(minted_role: str, live_role: str | None) -> str:

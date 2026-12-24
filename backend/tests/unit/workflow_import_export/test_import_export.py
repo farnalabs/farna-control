@@ -3374,3 +3374,25 @@ async def test_current_agent_version_loads_refs_and_snippets() -> None:
             "config_json": {},
         }
     ]
+
+
+async def test_materialize_import_denies_versioned_agent_secret_refs_without_secret_use(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    _patch_crud(monkeypatch)
+    bundle = _make_bundle(
+        pipeline={"name": "Secret Import", "graph_nodes_json": [], "retry_policy": {}},
+        agents=[
+            {
+                "id": str(uuid.uuid4()),
+                "name": "Secret Agent",
+                "prompt_template": "pt",
+                "kind": "harness",
+                "agent_version": 1,
+                "agent_version_status": "draft",
+                "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+            }
+        ],
+    )
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await materialize_import(_FakeSession(), _ORG_ID, _ACCOUNT_ID, bundle)

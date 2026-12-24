@@ -719,3 +719,29 @@ class TestTemplateAgentInvalidVersionPreflight:
         assert issues[0].code == "bundle_unbuildable"
         assert "invalid agent_version" in issues[0].detail
         assert "Bad Template Agent" in issues[0].detail
+
+
+class TestPreflightSecretUsePermission:
+    async def test_preflight_resolves_secret_use_when_not_supplied(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "manual"}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(preflight_mod, "has_effective_permission", MagicMock(return_value=True))
+        report = await preflight_bundle(MagicMock(), _ORG_ID, primitive, viewer_team_id=None, role="operator", grants=None)
+        assert report.installable
+        preflight_mod.has_effective_permission.assert_called_once()
+        explicit = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            primitive,
+            viewer_team_id=None,
+            role="operator",
+            grants=frozenset({"pipeline.create"}),
+            secret_use_allowed=False,
+        )
+        assert explicit.installable
+        assert preflight_mod.has_effective_permission.call_count == 1

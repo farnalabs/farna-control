@@ -42,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library.risk_tiered_review import (
     INSTALL_CONFIG_KEY,
@@ -2398,6 +2399,25 @@ async def _find_live_install_for_slug(
     return (await session.execute(existing_stmt)).scalars().first()
 
 
+def _bundle_declares_secret_refs(bundle: dict[str, Any]) -> bool:
+    """True when any bundle agent entry declares secret_refs (including remove)."""
+    agents = bundle.get("agents") if isinstance(bundle, dict) else None
+    if not isinstance(agents, list):
+        return False
+    return any(isinstance(agent, dict) and agent.get("secret_refs") for agent in agents)
+
+
+def _enforce_bundle_secret_use(bundle: dict[str, Any], secret_use_allowed: bool) -> None:
+    if secret_use_allowed or not _bundle_declares_secret_refs(bundle):
+        return
+    raise PermissionDenied(
+        permission=SECRET_USE_PERMISSION,
+        required_role=resolve_required(SECRET_USE_PERMISSION),
+        actual_role=None,
+        reason="not_granted",
+    )
+
+
 async def _materialise_install(
     session: AsyncSession,
     *,
@@ -2411,6 +2431,7 @@ async def _materialise_install(
     tier_backend_mapping: TierBackendMapping | None = None,
     owner_team_id: uuid.UUID | None = None,
     licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
+    secret_use_allowed: bool = False,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2426,6 +2447,7 @@ async def _materialise_install(
     FAR-2971: ``check`` pins are materialised HERE too (after the import gives us
     the pipeline id) as real ``checks`` rows bound to that pipeline.
     """
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # Triggers are materialised HERE (after ``materialize_import`` gives us the
     # pipeline id), not by the import engine — pop them so the engine's bundle
     # contract is unchanged.
@@ -2466,6 +2488,7 @@ async def _materialise_install(
             # org-scoped — a content leak past the very boundary the install
             # record declares.
             owner_team_id=owner_team_id,
+            secret_use_allowed=secret_use_allowed,
         )
     except Exception:
         logger.exception(
@@ -2591,6 +2614,7 @@ async def install_collection(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
@@ -2653,6 +2677,7 @@ async def install_collection(
     # on its own content in addition to those on its pins; both are installed.
     bundle = _build_bundle_from_pins(resolved_pins)
     bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
 
     # 3b. Freeze the install-time tier → backend mapping BEFORE any write: an
     # unknown tier or blank backend id must refuse the install, not leave a
@@ -2728,6 +2753,7 @@ async def install_collection(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
     )
     return CollectionInstallResult(install=install, already_installed=False)
 
@@ -2805,6 +2831,7 @@ async def install_library_item(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2882,6 +2909,7 @@ async def install_library_item(
         return already_installed
 
     bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # FAR-2841: apply the caller's trigger choices BEFORE validation, so a
     # suppressed trigger is neither validated nor materialised and a preset is
     # part of the declaration the validator checks.
@@ -2942,6 +2970,7 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
 
@@ -2969,6 +2998,7 @@ async def install_collection_batch(
     *,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
 ) -> list[CollectionInstallBatchItem]:
     """Install N library bundles and report an independent outcome per bundle.
 
@@ -3005,6 +3035,7 @@ async def install_collection_batch(
                     created_by,
                     collection_id,
                     owner_team_id=owner_team_id,
+                    secret_use_allowed=secret_use_allowed,
                 )
                 install = result.install
                 # FAR-2883: the boundary covers a FRESH install too, not only a
@@ -3028,6 +3059,11 @@ async def install_collection_batch(
                 )
             )
             continue
+        except PermissionDenied:
+            # Permission refusals are NOT per-item failures: the caller lacks
+            # secret.use for the whole request. Roll back the current item and
+            # abort the batch so the route maps it to 403.
+            raise
         except Exception as exc:
             # This is the ONE place a batch swallows an error: each bundle is
             # independently atomic, and the alternative (abort the whole

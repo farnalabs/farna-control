@@ -370,11 +370,9 @@ Rules the CLI enforces:
   at config load. Any declared agent secret reference (including a remove) requires the
   caller's effective `secret.use` permission before planning or writing: apply fetches
   `GET /api/v1/auth/permissions`, fails closed when the lookup is unavailable or
-  malformed, and blocks the agent when `secret.use` is absent. In this base release
-  `secret.use` is not yet in the permission registry and the permission endpoint only
-  accepts a JWT, so an operator API key without a verifiable `secret.use` grant is
-  denied rather than silently allowed; the separate secret-use work adds the
-  permission. After that gate, plan-time vault-key validation calls `list_secrets`
+  malformed, and blocks the agent when `secret.use` is absent. The permission is operator-level and
+  delegable to an explicit grant-bearing credential; an operator API key without the
+  grant is denied rather than silently allowed. After that gate, plan-time vault-key validation calls `list_secrets`
   (requiring `secret.manage`) and blocks a missing key or unavailable listing. A
   server-side permission refusal (HTTP 403) fails the entity with a message naming the
   missing scope, and apply never grandfathers a new secret-reference write.

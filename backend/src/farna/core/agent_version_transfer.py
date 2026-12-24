@@ -20,6 +20,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core import agent_version_service as avs
 from farna.core.agent_composition import (
     AGENT_KINDS,
@@ -767,16 +768,25 @@ async def plan_agent_version_import(
     *,
     created_by: uuid.UUID | None,
     resolved_agent_fields: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
 ) -> AgentVersionImportPlan | None:
     """Validate one agent entry and return its write-ready version plan.
 
     Returns ``None`` for a legacy inline agent entry (no versioned fields).
     Raises ValueError with a clear message for any malformed definition,
     unresolved reference, profile violation, secret-key miss or immutable
-    version conflict.
+    version conflict, and ``PermissionDenied`` when the entry declares secret
+    references without the caller's effective ``secret.use`` permission.
     """
     if not is_versioned_agent_entry(ad):
         return None
+    if ad.get("secret_refs") and not secret_use_allowed:
+        raise PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role=resolve_required(SECRET_USE_PERMISSION),
+            actual_role=None,
+            reason="not_granted",
+        )
     raw_version = ad.get("agent_version")
     if raw_version is None:
         raise ValueError(f"Agent '{agent_name}' declares versioned content without a positive agent_version")
@@ -971,6 +981,7 @@ async def materialize_agent_version(
     resolved_agent_fields: Mapping[str, Any] | None = None,
     warnings: list[str] | None = None,
     plan: AgentVersionImportPlan | None = None,
+    secret_use_allowed: bool = False,
 ) -> AgentVersion | None:
     """Validate and materialise a portable or library-imported agent version."""
     if plan is None:
@@ -981,6 +992,7 @@ async def materialize_agent_version(
             ad,
             created_by=created_by,
             resolved_agent_fields=resolved_agent_fields,
+            secret_use_allowed=secret_use_allowed,
         )
     if plan is None:
         return None

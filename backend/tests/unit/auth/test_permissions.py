@@ -262,3 +262,16 @@ class TestRegistryValidation:
                 else:
                     with pytest.raises(PermissionDenied):
                         assert_org_role(role, PERMISSIONS[key], key)
+
+
+def test_secret_use_minimal_key_and_effective_permission_helper() -> None:
+    from farna.auth.permissions import SECRET_USE_PERMISSION, has_effective_permission
+
+    assert SECRET_USE_PERMISSION == "secret.use"
+    assert PERMISSIONS[SECRET_USE_PERMISSION] == "operator"
+    assert is_delegable(SECRET_USE_PERMISSION) is True
+    assert has_effective_permission("operator", None, SECRET_USE_PERMISSION, kill_switch_eligible=False) is True
+    assert has_effective_permission("admin", frozenset({SECRET_USE_PERMISSION}), SECRET_USE_PERMISSION) is True
+    assert has_effective_permission("operator", frozenset({"library.manage"}), SECRET_USE_PERMISSION) is False
+    assert has_effective_permission("viewer", frozenset({SECRET_USE_PERMISSION}), SECRET_USE_PERMISSION) is False
+    assert has_effective_permission("runner", None, SECRET_USE_PERMISSION) is False

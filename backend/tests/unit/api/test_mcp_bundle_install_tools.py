@@ -821,3 +821,78 @@ class TestGrantBundleAgentsErrorPaths:
         result = await library_mod.grant_bundle_agents(install_id=str(uuid.uuid4()))
 
         assert result["error"] == "server_error"
+
+
+class TestInstallBundleSecretUsePermission:
+    @pytest.mark.parametrize(
+        ("grants", "expected"),
+        [(frozenset(), False), (frozenset({"secret.use"}), True)],
+        ids=["no-grant", "secret-use-grant"],
+    )
+    async def test_install_forwards_effective_secret_use_permission(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+        grants: frozenset[str],
+        expected: bool,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        _ctx_key_grants.set(grants)
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["status"] == "installed"
+        assert library_mod.install_library_item.await_args.kwargs["secret_use_allowed"] is expected
+
+    async def test_permission_denied_returns_insufficient_scope(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        monkeypatch.setattr(
+            library_mod,
+            "install_library_item",
+            AsyncMock(
+                side_effect=PermissionDenied(
+                    permission="secret.use",
+                    required_role="operator",
+                    actual_role=None,
+                    reason="not_granted",
+                )
+            ),
+        )
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result["error"] == "insufficient_scope"
+        assert "secret.use" in result["detail"]
+
+    @pytest.mark.parametrize(
+        ("grants", "expected"),
+        [(frozenset(), False), (frozenset({"secret.use"}), True)],
+        ids=["no-grant", "secret-use-grant"],
+    )
+    async def test_preflight_forwards_effective_secret_use_permission(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+        grants: frozenset[str],
+        expected: bool,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        report = _report(installable=True)
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        preflight_mock = AsyncMock(return_value=report)
+        monkeypatch.setattr(library_mod, "_preflight_bundle_primitive", preflight_mock)
+        _ctx_key_grants.set(grants)
+
+        await library_mod.preflight_bundle(bundle="my-bundle")
+
+        assert preflight_mock.await_args.kwargs["secret_use_allowed"] is expected

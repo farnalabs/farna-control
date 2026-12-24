@@ -343,7 +343,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
     # Harness example (Farna Agents versioned agent + snippets)
     # -----------------------------------------------------------------------
     _make_native(
-        pid="00000000-0000-0000-0000-0000000000A1",
+        pid="00000000-0000-0000-0000-0000000000B1",
         primitive_type="agent",
         name="Harness Agent Starter",
         slug="harness-agent-starter",

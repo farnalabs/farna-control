@@ -18,6 +18,7 @@ import pytest_asyncio
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
+from farna.auth.permissions import PermissionDenied
 from farna.core import agent_version_service as avs
 from farna.core.agent_snippet_service import create_snippet_service
 from farna.core.agent_version_transfer import (
@@ -122,6 +123,7 @@ async def test_materialize_publishes_harness_version_and_exports_portable_fields
         agent=agent,
         ad=ad,
         resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
     )
     assert version is not None
     assert version.status == "published"
@@ -177,6 +179,7 @@ async def test_export_direct_children_fallback_covers_draft_rows(session: AsyncS
         ad=ad,
         resolved_agent_fields={"kind": "harness"},
         warnings=warnings,
+        secret_use_allowed=True,
     )
     assert version is not None
     assert version.status == "draft"
@@ -304,7 +307,7 @@ async def test_plan_validation_errors(
 ) -> None:
     ad = _ad(**{"agent_version_status": "draft", **overrides})
     with pytest.raises(ValueError, match=match):
-        await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID)
+        await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID, secret_use_allowed=True)
 
 
 async def test_harness_publish_requires_approved_mcp_and_resolvable_model(
@@ -401,12 +404,19 @@ async def test_plan_auto_snippet_refs_and_secret_validation(session: AsyncSessio
         secret_refs=[{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
     )
     ad.pop("snippet_refs")
-    plan = await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID)
+    plan = await plan_agent_version_import(session, ORG_ID, "Agent", ad, created_by=ACCOUNT_ID, secret_use_allowed=True)
     assert plan is not None
     assert len(plan.snippet_rows) == 2
     assert plan.snippet_rows[0]["target_key"] == "review-role"
     with pytest.raises(ValueError, match="secret_refs must be a list"):
-        await plan_agent_version_import(session, ORG_ID, "Agent", _ad(agent_version_status="draft", secret_refs="x"), created_by=ACCOUNT_ID)
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Agent",
+            _ad(agent_version_status="draft", secret_refs="x"),
+            created_by=ACCOUNT_ID,
+            secret_use_allowed=True,
+        )
 
 
 async def test_plan_mcp_remove_mode_and_unresolved_server(session: AsyncSession) -> None:
@@ -488,6 +498,7 @@ async def test_plan_rejects_unsatisfiable_composition_operations(session: AsyncS
                 "Agent",
                 _ad(agent_version_status="draft", **overrides_kwargs),
                 created_by=ACCOUNT_ID,
+                secret_use_allowed=True,
             )
 
 
@@ -630,6 +641,7 @@ async def test_seeded_harness_example_materializes_as_draft(session: AsyncSessio
         agent=agent,
         ad=dict(seed.content_json or {}),
         resolved_agent_fields={"kind": "harness"},
+        secret_use_allowed=True,
     )
     assert version is not None
     assert version.status == "draft"
@@ -854,6 +866,7 @@ async def test_secret_ref_rows_missing_key_field_monkeypatched(session: AsyncSes
             "S",
             _minimal_ad(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://X"}]),
             created_by=ACCOUNT_ID,
+            secret_use_allowed=True,
         )
 
 
@@ -991,6 +1004,7 @@ async def test_plan_is_org_scoped_for_snippets_mcp_and_secrets(session: AsyncSes
             "Scoped",
             _minimal_ad(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://FOREIGN_KEY"}]),
             created_by=ACCOUNT_ID,
+            secret_use_allowed=True,
         )
 
 
@@ -1207,3 +1221,65 @@ async def test_composition_validator_private_missing_records(session: AsyncSessi
             [],
             [],
         )
+
+
+async def test_plan_requires_secret_use_permission_for_secret_refs(session: AsyncSession) -> None:
+    await seed_secret(session, "API_KEY")
+    include_ad = _minimal_ad(
+        snippet_refs=[],
+        files=[],
+        mcp_servers=[],
+        secret_refs=[{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+    )
+    remove_ad = _minimal_ad(
+        snippet_refs=[],
+        files=[],
+        mcp_servers=[],
+        secret_refs=[{"env_var": "API_KEY", "mode": "remove"}],
+    )
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await plan_agent_version_import(session, ORG_ID, "Denied", include_ad, created_by=ACCOUNT_ID)
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        await plan_agent_version_import(session, ORG_ID, "Denied", remove_ad, created_by=ACCOUNT_ID)
+    assert (
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Allowed",
+            include_ad,
+            created_by=ACCOUNT_ID,
+            secret_use_allowed=True,
+        )
+        is not None
+    )
+    assert (
+        await plan_agent_version_import(
+            session,
+            ORG_ID,
+            "Allowed draft",
+            _minimal_ad(snippet_refs=[], files=[], mcp_servers=[], secret_refs=[]),
+            created_by=ACCOUNT_ID,
+            secret_use_allowed=False,
+        )
+        is not None
+    )
+
+
+async def test_preflight_reports_secret_use_required_issue(session: AsyncSession) -> None:
+    from farna.core.library_service import preflight
+
+    await seed_secret(session, "API_KEY")
+    bundle = {
+        "agents": [
+            _minimal_ad(
+                snippet_refs=[],
+                files=[],
+                mcp_servers=[],
+                secret_refs=[{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+            )
+        ]
+    }
+    denied = await preflight._agent_definition_issues(session, ORG_ID, bundle, secret_use_allowed=False)
+    assert any(issue.code == "secret_use_required" for issue in denied)
+    allowed = await preflight._agent_definition_issues(session, ORG_ID, bundle, secret_use_allowed=True)
+    assert not allowed

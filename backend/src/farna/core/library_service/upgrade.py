@@ -859,6 +859,8 @@ async def _reconcile_agent_version(
     content: dict[str, Any],
     created_by: uuid.UUID | None,
     warnings: list[str],
+    *,
+    secret_use_allowed: bool = False,
 ) -> bool:
     """Materialise a newly-versioned pin definition onto the installed agent.
 
@@ -906,6 +908,7 @@ async def _reconcile_agent_version(
             content,
             created_by=created_by,
             resolved_agent_fields=resolved_fields,
+            secret_use_allowed=secret_use_allowed,
         )
     except ValueError as exc:
         warnings.append(f"Agent entity {agent.id} version {raw_version} could not be reconciled; skipped: {exc}")
@@ -934,6 +937,7 @@ async def _reconcile_agent_entity(
     warnings: list[str],
     *,
     created_by: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
 
@@ -972,7 +976,15 @@ async def _reconcile_agent_entity(
             output_slug = fields["output_schema_slug"]
             if isinstance(output_slug, str) and output_slug in schema_slug_map:
                 agent.output_schema_id = schema_slug_map[output_slug]
-            if not await _reconcile_agent_version(session, org_id, agent, content, created_by, warnings):
+            if not await _reconcile_agent_version(
+                session,
+                org_id,
+                agent,
+                content,
+                created_by,
+                warnings,
+                secret_use_allowed=secret_use_allowed,
+            ):
                 raise _AgentReconcileSkipError
     except _AgentReconcileSkipError:
         return False
@@ -1015,6 +1027,7 @@ class _CollectionReconciler:
         *,
         created_by: uuid.UUID,
         pipeline_id: str | None,
+        secret_use_allowed: bool = False,
     ) -> None:
         self._session = session
         self._org_id = org_id
@@ -1024,6 +1037,7 @@ class _CollectionReconciler:
         self._new_fingerprints = new_fingerprints
         self._created_by = created_by
         self._pipeline_id = pipeline_id
+        self._secret_use_allowed = secret_use_allowed
         self.warnings: list[str] = []
         self.reconciled: list[dict[str, str]] = []
         self.preserved: list[dict[str, str]] = []
@@ -1173,6 +1187,7 @@ class _CollectionReconciler:
                 self._schema_map,
                 self.warnings,
                 created_by=self._created_by,
+                secret_use_allowed=self._secret_use_allowed,
             )
             if ok:
                 await self._fingerprint_and_record("agent", ent["entity_id"], slug)
@@ -1221,6 +1236,7 @@ class _CollectionReconciler:
             self._schema_map,
             self.warnings,
             created_by=self._created_by,
+            secret_use_allowed=self._secret_use_allowed,
         )
 
     async def _reconcile_embedded_schema(self, ent: dict[str, Any], slug: str, eid: uuid.UUID, new_prim: LibraryPrimitive) -> bool:
@@ -1335,6 +1351,8 @@ async def upgrade_collection(
     created_by: uuid.UUID,
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
+    *,
+    secret_use_allowed: bool = False,
 ) -> dict[str, Any]:
     """Upgrade an installed collection to its newest published version.
 
@@ -1390,6 +1408,7 @@ async def upgrade_collection(
         new_fingerprints,
         created_by=created_by,
         pipeline_id=(install.resolved_manifest or {}).get("pipeline_id"),
+        secret_use_allowed=secret_use_allowed,
     )
     await reconciler.reconcile_delta(delta)
 

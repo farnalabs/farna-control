@@ -4,6 +4,7 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -1507,3 +1508,59 @@ def test_template_agent_declared_backend_parses_only_a_uuid(value: Any, expected
         assert result == uuid.UUID(value)
     else:
         assert result is None
+
+
+@pytest.mark.asyncio
+async def test_materialise_template_agent_requires_secret_use_for_secret_refs() -> None:
+    from farna.api.routes.library import _materialise_template_agent
+    from farna.auth.permissions import PermissionDenied
+
+    primitive = MagicMock()
+    primitive.id = uuid.uuid4()
+    primitive.name = "Secret Template Agent"
+    primitive.description = ""
+    primitive.content_json = {
+        "prompt_template": "Prompt",
+        "secret_refs": [{"env_var": "API_KEY", "mode": "include", "secret_key": "secretref://API_KEY"}],
+    }
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    with (
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.library._select_template_agent_model_backend", new=AsyncMock(return_value=uuid.uuid4())),
+        patch("farna.api.routes.library.get_library_primitive", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.library.create_agent", new=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))) as create_agent_mock,
+        patch("farna.api.routes.library.append_audit_event", new=AsyncMock()),
+    ):
+        with pytest.raises(PermissionDenied, match=r"secret\.use"):
+            await _materialise_template_agent(AsyncMock(), org_id=org_id, account_id=account_id, slug="secret-agent")
+        create_agent_mock.assert_not_awaited()
+        created = await _materialise_template_agent(
+            AsyncMock(),
+            org_id=org_id,
+            account_id=account_id,
+            slug="secret-agent",
+            secret_use_allowed=True,
+        )
+    assert created is not None
+    create_agent_mock.assert_awaited_once()
+
+
+def test_create_pipeline_from_template_permission_denied_is_403(client: TestClient) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    primitive_id = uuid.uuid4()
+    primitive = _make_primitive(pid=primitive_id)
+    with (
+        patch("farna.api.routes.library.get_primitive", return_value=primitive),
+        patch(
+            "farna.api.routes.library._bind_template_agent_slugs",
+            new=AsyncMock(side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted")),
+        ),
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/libraries/{primitive_id}/create-pipeline", json={})
+    assert resp.status_code == 403
+    assert "secret.use" in resp.json()["detail"]

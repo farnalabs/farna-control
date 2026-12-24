@@ -34,7 +34,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.permissions import grants_permit, resolve_required
+from farna.auth.permissions import (
+    SECRET_USE_PERMISSION,
+    PermissionDenied,
+    grants_permit,
+    has_effective_permission,
+    resolve_required,
+)
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.agent_version_transfer import plan_agent_version_import, validate_agent_entry_content_pins
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
@@ -333,6 +339,8 @@ async def _agent_definition_issues(
     session: AsyncSession,
     org_id: uuid.UUID,
     bundle: dict[str, Any],
+    *,
+    secret_use_allowed: bool = False,
 ) -> list[PreflightIssue]:
     """Validate every versioned agent definition the bundle would materialise.
 
@@ -357,7 +365,10 @@ async def _agent_definition_issues(
                 agent_name,
                 agent,
                 created_by=uuid.uuid4(),
+                secret_use_allowed=secret_use_allowed,
             )
+        except PermissionDenied as exc:
+            issues.append(PreflightIssue(code="secret_use_required", detail=str(exc)))
         except ValueError as exc:
             issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
     return issues
@@ -375,6 +386,7 @@ async def preflight_bundle(
     viewer_team_id: uuid.UUID | None,
     role: str | None,
     grants: frozenset[str] | None,
+    secret_use_allowed: bool | None = None,
 ) -> BundlePreflightReport:
     """Report whether *primitive* is installable, and the gaps around it.
 
@@ -409,6 +421,13 @@ async def preflight_bundle(
         )
 
     permission_shortfall = _permission_shortfall(role, grants)
+    if secret_use_allowed is None:
+        secret_use_allowed = has_effective_permission(
+            role,
+            grants,
+            SECRET_USE_PERMISSION,
+            kill_switch_eligible=False,
+        )
     # Only the permission the install surfaces ENFORCE blocks: the REST
     # onboarding/batch routes and the ``install_bundle`` tool all gate on
     # ``pipeline.create``. The rest of the union stays informational (surfaced
@@ -454,7 +473,14 @@ async def preflight_bundle(
         )
         pending_connector_requirements = _build_connector_checklist(bundle)
         slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
-        issues.extend(await _agent_definition_issues(session, org_id, bundle))
+        issues.extend(
+            await _agent_definition_issues(
+                session,
+                org_id,
+                bundle,
+                secret_use_allowed=secret_use_allowed,
+            )
+        )
         if _declares_environment_profile_bindings(nodes):
             try:
                 await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)

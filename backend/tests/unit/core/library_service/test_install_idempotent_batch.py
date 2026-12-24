@@ -409,3 +409,35 @@ async def test_batch_treats_domain_errors_as_per_item_failures(failed_type: type
         outcomes = await install_collection_batch(session, _ORG_ID, _USER_ID, [uuid.uuid4(), uuid.uuid4()])
 
     assert [item.outcome for item in outcomes] == ["installed", "failed"]
+
+
+class TestInstallCollectionBatchPermission:
+    async def test_secret_use_permission_denied_aborts_batch(self) -> None:
+        from farna.auth.permissions import PermissionDenied
+
+        session = _BatchSession()
+        ids = [uuid.uuid4(), uuid.uuid4()]
+        denied = PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted")
+        with (
+            patch.object(
+                install_mod,
+                "install_library_item",
+                new=AsyncMock(side_effect=denied),
+            ),
+            pytest.raises(PermissionDenied, match=r"secret\.use"),
+        ):
+            await install_collection_batch(session, _ORG_ID, _USER_ID, ids)
+        assert session.begin_nested.call_count == 1
+
+
+def test_bundle_secret_use_enforcement_helper() -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    assert install_mod._bundle_declares_secret_refs({"agents": [{"name": "No refs", "secret_refs": []}]}) is False
+    assert install_mod._bundle_declares_secret_refs({"agents": [{"name": "Refs", "secret_refs": [{"env_var": "API_KEY"}]}]}) is True
+    assert install_mod._bundle_declares_secret_refs({"agents": ["bad"]}) is False
+    assert install_mod._bundle_declares_secret_refs({}) is False
+    install_mod._enforce_bundle_secret_use({"agents": []}, False)
+    install_mod._enforce_bundle_secret_use({"agents": [{"secret_refs": [{"mode": "remove"}]}]}, True)
+    with pytest.raises(PermissionDenied, match=r"secret\.use"):
+        install_mod._enforce_bundle_secret_use({"agents": [{"secret_refs": [{"mode": "remove"}]}]}, False)
