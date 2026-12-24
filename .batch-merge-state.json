@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "dec0cf3d5f6b6fd6ff0856f7c132bb500df098f3",
+  "batch_head_sha": "49ff05eae7e94488078c11f8410cae81cb0a2d22",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
@@ -123,13 +123,7 @@
       ],
       "number": 4659,
       "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "2746fff85e45210447ae8a27dabb2c1a3439bbb0",
@@ -141,7 +135,13 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3383-rules-projection",
       "head_sha": "123e20f8fc1575f2afceb66e6a03ac6a2499f05c",
@@ -213,6 +213,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T01:55:21Z",
+  "updated_at": "2026-12-24T02:00:59Z",
   "version": 1
 }
