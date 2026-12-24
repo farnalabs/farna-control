@@ -51,6 +51,24 @@ class SourceHostConnectorUnboundError(SourceHostAdapterError):
 
 
 _EMPTY_RESULT_ERROR = "source_host.empty_result"
+_CAPABILITY_UNAVAILABLE_ERROR = "source_host.capability_unavailable"
+
+
+def _pull_request_matches(raw: Any, repo: str, head: str, base: str) -> bool:
+    """Return True when *raw* is an open PR from *head* into *base* on *repo*."""
+    if not isinstance(raw, Mapping):
+        return False
+    head_block = raw.get("head")
+    base_block = raw.get("base")
+    if not isinstance(head_block, Mapping) or not isinstance(base_block, Mapping):
+        return False
+    head_repo = head_block.get("repo")
+    base_repo = base_block.get("repo")
+    if isinstance(head_repo, Mapping) and head_repo.get("full_name") not in (None, repo):
+        return False
+    if isinstance(base_repo, Mapping) and base_repo.get("full_name") not in (None, repo):
+        return False
+    return head_block.get("ref") == head and base_block.get("ref") == base
 
 
 class SourceHostAdapter(PortAdapterBase):
@@ -146,7 +164,7 @@ class SourceHostAdapter(PortAdapterBase):
     async def _read_repository_metadata(connector: Any, repo: str) -> dict[str, Any]:
         reader = getattr(connector, "get_repository", None)
         if not callable(reader):
-            raise SourceHostAdapterError("source-host connector does not implement get_repository", error_code="source_host.capability_unavailable")
+            raise SourceHostAdapterError("source-host connector does not implement get_repository", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
         repository = await reader(repo)
         if not isinstance(repository, Mapping):
             raise SourceHostAdapterError("source-host repository read returned a non-mapping record", error_code=_EMPTY_RESULT_ERROR)
@@ -178,7 +196,7 @@ class SourceHostAdapter(PortAdapterBase):
         async def _read(connector: Any) -> dict[str, Any] | None:
             reader = getattr(connector, "get_branch", None)
             if not callable(reader):
-                raise SourceHostAdapterError("source-host connector does not implement get_branch", error_code="source_host.capability_unavailable")
+                raise SourceHostAdapterError("source-host connector does not implement get_branch", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
             found = await reader(repo, branch)
             if found is None:
                 return None
@@ -197,7 +215,7 @@ class SourceHostAdapter(PortAdapterBase):
         async def _find(connector: Any) -> dict[str, Any] | None:
             querier = getattr(connector, "query", None)
             if not callable(querier):
-                raise SourceHostAdapterError("source-host connector does not implement query", error_code="source_host.capability_unavailable")
+                raise SourceHostAdapterError("source-host connector does not implement query", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
             owner = repo.split("/", 1)[0]
             result = await querier(
                 ConnectorQuery(
@@ -205,20 +223,8 @@ class SourceHostAdapter(PortAdapterBase):
                     filters={"repo": repo, "state": "open", "base": base, "head": f"{owner}:{head}"},
                 ),
             )
-            for raw in list(result.records):
-                if not isinstance(raw, Mapping):
-                    continue
-                head_block = raw.get("head")
-                base_block = raw.get("base")
-                if not isinstance(head_block, Mapping) or not isinstance(base_block, Mapping):
-                    continue
-                head_repo = head_block.get("repo")
-                base_repo = base_block.get("repo")
-                if isinstance(head_repo, Mapping) and head_repo.get("full_name") not in (None, repo):
-                    continue
-                if isinstance(base_repo, Mapping) and base_repo.get("full_name") not in (None, repo):
-                    continue
-                if head_block.get("ref") == head and base_block.get("ref") == base:
+            for raw in result.records:
+                if _pull_request_matches(raw, repo, head, base):
                     return dict(raw)
             return None
 
@@ -249,7 +255,7 @@ class SourceHostAdapter(PortAdapterBase):
         async def _branch(connector: Any) -> dict[str, Any]:
             creator = getattr(connector, "create_branch", None)
             if not callable(creator):
-                raise SourceHostAdapterError("source-host connector does not implement create_branch", error_code="source_host.capability_unavailable")
+                raise SourceHostAdapterError("source-host connector does not implement create_branch", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
             created = await creator(repo, branch, from_ref=from_ref)
             return dict(created) if isinstance(created, Mapping) else {"result": created}
 

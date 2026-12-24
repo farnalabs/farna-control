@@ -19,6 +19,7 @@ from farna.core.runtime_provider.docker import (
     _DEPLOYMENT_IDENTITY_LABEL,
     DockerRuntimeProvider,
 )
+from farna.core.runtime_provider.workspace_naming import WORKSPACE_DIR_PREFIX
 from farna.util import WorkspaceNetworkValidationError
 
 
@@ -161,6 +162,17 @@ async def test_create_workspace(
     mock_container.start.assert_awaited_once()
     assert isinstance(ref, str)
     assert provider._workspaces[ref] == "cntnr-12345"
+
+
+async def test_create_workspace_names_container_with_brand_neutral_shared_prefix(
+    provider: DockerRuntimeProvider,
+    spec: WorkspaceSpec,
+    mock_docker_client: MagicMock,
+) -> None:
+    ref = await provider.create_workspace(spec)
+
+    assert WORKSPACE_DIR_PREFIX == "farna-workspace-"
+    assert mock_docker_client.containers.create.call_args[1]["name"] == f"{WORKSPACE_DIR_PREFIX}{ref}"
 
 
 async def test_create_workspace_with_env_labels(
