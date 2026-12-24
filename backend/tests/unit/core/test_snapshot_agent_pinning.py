@@ -1732,13 +1732,20 @@ def test_node_patch_model_can_set_and_clear_agent_version_id() -> None:
 
 
 class _StrictVersionSession:
-    def __init__(self, *, versions: list[Any] | None = None, agents: list[Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        versions: list[Any] | None = None,
+        agents: list[Any] | None = None,
+        profile: Any = None,
+    ) -> None:
         self.versions = list(versions or [])
         self.agents = list(agents or [])
+        self.profile = profile
         self.queries: list[tuple[str, dict[str, Any]]] = []
 
     async def get(self, model: Any, ident: Any) -> Any:
-        return None
+        return self.profile
 
     async def execute(self, statement: Any) -> _Rows:
         sql = str(statement)
@@ -2044,15 +2051,28 @@ async def test_legacy_version_pin_capability_matrix() -> None:
 async def test_validate_entrypoints_thread_agent_pins_json(monkeypatch: pytest.MonkeyPatch) -> None:
     validator = GraphValidator()
     captured: dict[str, Any] = {}
+    env_captured: dict[str, Any] = {}
 
     async def capture_pins(graph_json: Any, session: Any, result: Any, **kwargs: Any) -> None:
         captured.clear()
-        captured.update({"graph_json": graph_json, "session": session, **kwargs})
+        captured.update({"graph_json": graph_json, "session": session, "result": result, **kwargs})
+
+    async def capture_env(environment_profile_id: Any, graph_json: Any, session: Any, result: Any, **kwargs: Any) -> None:
+        env_captured.clear()
+        env_captured.update(
+            {
+                "environment_profile_id": environment_profile_id,
+                "graph_json": graph_json,
+                "session": session,
+                "result": result,
+                **kwargs,
+            }
+        )
 
     monkeypatch.setattr(validator, "_check_agent_version_pins", capture_pins)
     monkeypatch.setattr(validator, "_check_connector_bindings", AsyncMock())
     monkeypatch.setattr(validator, "_check_model_backends", AsyncMock())
-    monkeypatch.setattr(validator, "_check_environment_capabilities", AsyncMock())
+    monkeypatch.setattr(validator, "_check_environment_capabilities", capture_env)
     monkeypatch.setattr(validator, "_check_unknown_graph_fields", lambda *a, **k: None)
     monkeypatch.setattr(validator, "_check_topology", lambda *a, **k: None)
     monkeypatch.setattr(validator, "_check_edges", lambda *a, **k: None)
@@ -2087,19 +2107,30 @@ async def test_validate_entrypoints_thread_agent_pins_json(monkeypatch: pytest.M
         organisation_id=ORG,
     )
     await validator.validate(snapshot, "session-sentinel")  # type: ignore[arg-type]
+    assert captured["graph_json"] == snapshot.graph_json
+    assert captured["session"] == "session-sentinel"
+    assert isinstance(captured["result"], ValidationResult)
     assert captured["agent_pins_json"] == pins
     assert captured["org_id"] == ORG
+    assert env_captured["graph_json"] == snapshot.graph_json
+    assert env_captured["agent_pins_json"] == pins
 
+    definition = {"nodes": []}
     await validator.validate_definition(
-        {"nodes": []},
+        definition,
         "session-sentinel",  # type: ignore[arg-type]
         connector_bindings=[],
         model_backend_pins=[],
         agent_pins_json=pins,
         org_id=ORG,
     )
+    assert captured["graph_json"] == definition
+    assert captured["session"] == "session-sentinel"
+    assert isinstance(captured["result"], ValidationResult)
     assert captured["agent_pins_json"] == pins
     assert captured["org_id"] == ORG
+    assert env_captured["graph_json"] == definition
+    assert env_captured["agent_pins_json"] == pins
 
     run_validator = GraphValidator()
     for name in (
@@ -2121,10 +2152,490 @@ async def test_validate_entrypoints_thread_agent_pins_json(monkeypatch: pytest.M
         "_check_model_backends",
         "_check_composite_nodes",
         "_check_parameter_references",
-        "_check_environment_capabilities",
     ):
         monkeypatch.setattr(run_validator, name, AsyncMock())
+    monkeypatch.setattr(run_validator, "_check_environment_capabilities", capture_env)
     monkeypatch.setattr(run_validator, "_check_agent_version_pins", capture_pins)
     await run_validator.validate_for_run(snapshot, {}, "session-sentinel")  # type: ignore[arg-type]
+    assert captured["graph_json"] == snapshot.graph_json
+    assert captured["session"] == "session-sentinel"
+    assert isinstance(captured["result"], ValidationResult)
     assert captured["agent_pins_json"] == pins
     assert captured["org_id"] == ORG
+    assert env_captured["graph_json"] == snapshot.graph_json
+    assert env_captured["agent_pins_json"] == pins
+
+
+async def test_load_agent_versions_selects_agent_version_columns_and_skips_idless_rows() -> None:
+    from farna.core.graph_validator import _load_agent_versions_for_validation
+
+    version = _version()
+    session = _StrictVersionSession(versions=[version])
+    loaded = await _load_agent_versions_for_validation(session, ORG, {VERSION_ID})
+    assert loaded == {VERSION_ID: version}
+    assert session.queries[0][0].startswith("SELECT agent_versions.")
+
+    class _IdlessSession:
+        async def execute(self, statement: Any) -> _Rows:
+            return _Rows([SimpleNamespace()])
+
+    assert await _load_agent_versions_for_validation(_IdlessSession(), ORG, {VERSION_ID}) == {}
+
+
+async def test_agent_version_pins_skips_non_dict_and_unpinned_nodes_without_stopping() -> None:
+    validator = GraphValidator()
+    non_dict_result = ValidationResult()
+    await validator._check_agent_version_pins([], _StrictVersionSession(), non_dict_result)  # type: ignore[arg-type]
+    assert non_dict_result.issues == []
+
+    graph = {
+        "nodes": [
+            "not-a-node",
+            {"id": "unpinned", "node_type": "manual"},
+            {"id": NODE_ID, "node_type": "manual", "agent_version_id": str(VERSION_ID)},
+        ]
+    }
+    result = ValidationResult()
+    await validator._check_agent_version_pins(graph, _StrictVersionSession(), result)
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            NODE_AGENT_VERSION_INVALID,
+            f"Node '{NODE_ID}' declares agent_version_id, which is only allowed on sandbox_agent and agent nodes",
+            NODE_ID,
+        )
+    ]
+
+
+async def test_agent_version_pins_snapshot_missing_message_and_matching_agent_id() -> None:
+    validator = GraphValidator()
+    missing_node = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    pins = build_agent_pins_summary({})
+    result = ValidationResult()
+    graph = {"nodes": [{"id": missing_node, "node_type": "sandbox_agent", "agent_version_id": str(VERSION_ID)}]}
+    await validator._check_agent_version_pins(graph, _StrictVersionSession(), result, agent_pins_json=pins)
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            AGENT_VERSION_PIN_MISSING,
+            f"Node '{missing_node}' pins agent_version_id '{VERSION_ID}' but the snapshot has no agent pin for it",
+            missing_node,
+        )
+    ]
+
+    version = _version(id=uuid.uuid4(), agent_id=AGENT_ID)
+    live_result = ValidationResult()
+    live_graph = {"nodes": [_node(agent_version_id=str(version.id), agent_id=str(version.agent_id))]}
+    await validator._check_agent_version_pins(live_graph, _StrictVersionSession(versions=[version]), live_result)
+    assert live_result.issues == []
+
+
+async def test_agent_version_pins_threads_org_to_version_loader(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.graph_validator as gv
+
+    calls: list[tuple[Any, Any, Any]] = []
+
+    async def loader(session: Any, org_id: Any, ids: Any) -> dict[Any, Any]:
+        calls.append((session, org_id, ids))
+        return {}
+
+    monkeypatch.setattr(gv, "_load_agent_versions_for_validation", loader)
+    result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node(agent_version_id=str(VERSION_ID))]},
+        "session-sentinel",  # type: ignore[arg-type]
+        result,
+        org_id=ORG,
+    )
+    assert calls == [("session-sentinel", ORG, {VERSION_ID})]
+    assert result.issues[0].code == AGENT_VERSION_NOT_FOUND
+
+
+async def test_agent_version_pins_harness_error_messages_and_node_ids() -> None:
+    version_id = uuid.uuid4()
+    version = _version(id=version_id, kind="harness", harness=None, model_class=None)
+    result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node(agent_version_id=str(version_id))]},
+        _StrictVersionSession(versions=[version]),
+        result,
+    )
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            AGENT_VERSION_HARNESS_UNSUPPORTED,
+            f"Node '{NODE_ID}' pins harness version '{version_id}' with no harness target",
+            NODE_ID,
+        ),
+        (
+            AGENT_VERSION_MODEL_CLASS_MISSING,
+            f"Node '{NODE_ID}' pins harness version '{version_id}' with no model class",
+            NODE_ID,
+        ),
+    ]
+
+
+async def test_effective_profile_agent_pin_node_key_and_pin_lookup() -> None:
+    profile = _profile(capabilities_json=[])
+    bound_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    pins = build_agent_pins_summary({"None": {"agent_version_id": str(uuid.uuid4()), "kind": "inline_llm", "capabilities": ["gpu"]}})
+    graph = {
+        "nodes": [
+            {"id": bound_id, "node_type": "sandbox_agent", "environment_profile_id": str(profile.id)},
+            {"node_type": "sandbox_agent", "agent_version_id": str(VERSION_ID)},
+        ]
+    }
+    session = _StrictVersionSession(profile=profile)
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result, agent_pins_json=pins)
+    assert result.issues == []
+
+
+async def test_effective_profile_capabilities_continue_across_default_nodes() -> None:
+    profile = _profile(capabilities_json=[])
+    bound_id = "44444444-4444-4444-8444-444444444440"
+    node_c = "44444444-4444-4444-8444-444444444441"
+    node_a = "44444444-4444-4444-8444-444444444442"
+    node_b = "44444444-4444-4444-8444-444444444443"
+    version_id = uuid.uuid4()
+    version = _version(
+        id=version_id,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=["gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["gpu"]},
+    )
+    agent = SimpleNamespace(id=uuid.uuid4(), name="Capability Agent", required_environment_capabilities=["gpu"])
+    graph = {
+        "nodes": [
+            {"id": bound_id, "node_type": "sandbox_agent", "environment_profile_id": str(profile.id)},
+            {"id": node_c, "node_type": "sandbox_agent", "agent_version_id": str(uuid.uuid4())},
+            {"id": node_a, "node_type": "sandbox_agent", "agent_version_id": str(version_id)},
+            {"id": node_b, "node_type": "sandbox_agent", "agent_id": str(agent.id)},
+        ]
+    }
+    session = _StrictVersionSession(profile=profile, versions=[version], agents=[agent])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
+    cap_issues = [i for i in result.issues if i.code == "ENV_MISSING_CAPABILITIES"]
+    assert [(i.code, i.message, i.node_id) for i in cap_issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent version '{version_id}' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            node_a,
+        ),
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent 'Capability Agent' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            node_b,
+        ),
+    ]
+
+
+async def test_legacy_profile_version_capabilities_message_and_org_query() -> None:
+    profile = _profile(capabilities_json=[])
+    version_id = uuid.uuid4()
+    version = _version(
+        id=version_id,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=["gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["gpu"]},
+    )
+    agent = SimpleNamespace(id=AGENT_ID, name="Legacy Agent", required_environment_capabilities=["gpu"])
+    graph = {"nodes": [_node(agent_version_id=str(version_id), agent_id=str(AGENT_ID))]}
+    session = _StrictVersionSession(profile=profile, versions=[version], agents=[agent])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result, org_id=ORG)
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent version '{version_id}' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            NODE_ID,
+        )
+    ]
+    version_queries = [sql for sql, _ in session.queries if "agent_versions" in sql]
+    assert version_queries
+    assert "agent_versions.organisation_id =" in version_queries[0]
+
+
+async def test_legacy_profile_version_error_without_node_id() -> None:
+    profile = _profile(capabilities_json=[])
+    version_id = uuid.uuid4()
+    version = _version(
+        id=version_id,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=["gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["gpu"]},
+    )
+    graph = {"nodes": [{"node_type": "sandbox_agent", "agent_version_id": str(version_id)}]}
+    session = _StrictVersionSession(profile=profile, versions=[version])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent version '{version_id}' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            None,
+        )
+    ]
+
+
+async def test_legacy_profile_missing_node_id_does_not_lookup_none_pin() -> None:
+    profile = _profile(capabilities_json=[])
+    pins = build_agent_pins_summary({"None": {"agent_version_id": str(VERSION_ID), "kind": "inline_llm", "capabilities": ["gpu"]}})
+    graph = {"nodes": [{"node_type": "sandbox_agent", "agent_version_id": str(VERSION_ID)}]}
+    session = _StrictVersionSession(profile=profile)
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result, agent_pins_json=pins)
+    assert result.issues == []
+
+
+async def test_legacy_profile_agent_query_skips_versioned_node_agents() -> None:
+    profile = _profile(capabilities_json=["gpu", "harness:opencodev1"])
+    version_id = uuid.uuid4()
+    version_agent_id = uuid.uuid4()
+    version = _version(id=version_id, agent_id=version_agent_id)
+    plain_agent_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": NODE_ID,
+                "node_type": "sandbox_agent",
+                "agent_version_id": str(version_id),
+                "agent_id": str(version_agent_id),
+            },
+            {
+                "id": "55555555-5555-4555-8555-555555555555",
+                "node_type": "sandbox_agent",
+                "agent_id": str(plain_agent_id),
+            },
+        ]
+    }
+    session = _StrictVersionSession(profile=profile, versions=[version], agents=[])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
+    agent_queries = [(sql, params) for sql, params in session.queries if "FROM agents" in sql]
+    assert len(agent_queries) == 1
+    requested: set[Any] = set()
+    for value in agent_queries[0][1].values():
+        if isinstance(value, (list, tuple, set)):
+            requested.update(item for item in value if isinstance(item, uuid.UUID))
+        elif isinstance(value, uuid.UUID):
+            requested.add(value)
+    assert requested == {plain_agent_id}
+
+
+async def test_legacy_profile_skips_agent_rows_without_id() -> None:
+    profile = _profile(capabilities_json=["harness:opencodev1"])
+    agent_id = uuid.uuid4()
+
+    class _IdlessAgentSession:
+        async def get(self, model: Any, ident: Any) -> Any:
+            return profile
+
+        async def execute(self, statement: Any) -> _Rows:
+            if "FROM agents" in str(statement):
+                return _Rows([SimpleNamespace()])
+            return _Rows([])
+
+    graph = {"nodes": [{"id": NODE_ID, "node_type": "sandbox_agent", "agent_id": str(agent_id)}]}
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, _IdlessAgentSession(), result)  # type: ignore[arg-type]
+    assert result.issues == []
+
+
+async def test_legacy_profile_dedupes_agent_capabilities_and_continues_after_invalid() -> None:
+    profile = _profile(capabilities_json=[])
+    agent = SimpleNamespace(id=AGENT_ID, name="Dup Agent", required_environment_capabilities=["gpu"])
+    graph = {
+        "nodes": [
+            {"id": "66666666-6666-4666-8666-666666666661", "node_type": "sandbox_agent", "agent_id": "bad"},
+            {"id": "66666666-6666-4666-8666-666666666662", "node_type": "sandbox_agent", "agent_id": str(AGENT_ID)},
+            {"id": "66666666-6666-4666-8666-666666666663", "node_type": "sandbox_agent", "agent_id": str(AGENT_ID)},
+        ]
+    }
+    session = _StrictVersionSession(profile=profile, agents=[agent])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent 'Dup Agent' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            None,
+        )
+    ]
+
+
+async def test_legacy_profile_unresolved_version_skips_agent_capability_check() -> None:
+    profile = _profile(capabilities_json=[])
+    agent = SimpleNamespace(id=AGENT_ID, name="Ignored Agent", required_environment_capabilities=["gpu"])
+    graph = {
+        "nodes": [
+            {
+                "id": NODE_ID,
+                "node_type": "sandbox_agent",
+                "agent_version_id": str(uuid.uuid4()),
+                "agent_id": str(AGENT_ID),
+            }
+        ]
+    }
+    session = _StrictVersionSession(profile=profile, agents=[agent])
+    result = ValidationResult()
+    await GraphValidator()._check_environment_capabilities(profile.id, graph, session, result)
+    assert result.issues == []
+
+
+def test_unknown_graph_fields_allow_agent_version_id_on_node() -> None:
+    result = ValidationResult()
+    GraphValidator._check_unknown_graph_fields({"nodes": [{"id": NODE_ID, "agent_version_id": str(VERSION_ID)}]}, result)
+    assert result.issues == []
+
+
+async def test_legacy_frozen_profile_unresolved_version_skips_conformance_agent_error() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    profile = _profile(capabilities_json=[])
+    agent_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": NODE_ID,
+                "node_type": "sandbox_agent",
+                "agent_version_id": str(uuid.uuid4()),
+                "agent_id": str(agent_id),
+            }
+        ]
+    }
+    snapshots = build_slot_snapshots(
+        graph_json=graph,
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "name": "Frozen Agent",
+                "present": True,
+                "required_environment_capabilities": ["gpu"],
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(profile.id, graph, _StrictVersionSession(), result)
+    finally:
+        clear_run_binding_snapshot()
+    assert result.issues == []
+
+
+async def test_legacy_frozen_profile_version_error_skips_conformance_agent_error() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    profile = _profile(capabilities_json=[])
+    version_id = uuid.uuid4()
+    version = _version(
+        id=version_id,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=["gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["gpu"]},
+    )
+    agent_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {
+                "id": NODE_ID,
+                "node_type": "sandbox_agent",
+                "agent_version_id": str(version_id),
+                "agent_id": str(agent_id),
+            }
+        ]
+    }
+    snapshots = build_slot_snapshots(
+        graph_json=graph,
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "name": "Frozen Agent",
+                "present": True,
+                "required_environment_capabilities": ["gpu"],
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(
+            profile.id,
+            graph,
+            _StrictVersionSession(versions=[version]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent version '{version_id}' requires capabilities ['gpu'] not declared by EnvironmentProfile '{profile.name}'",
+            NODE_ID,
+        )
+    ]
+
+
+async def test_legacy_frozen_profile_continues_past_versioned_node_to_conformance_agent() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, clear_run_binding_snapshot, set_run_binding_snapshot
+
+    profile = _profile(capabilities_json=["gpu"])
+    version_id = uuid.uuid4()
+    version = _version(
+        id=version_id,
+        kind="inline_llm",
+        harness=None,
+        model_class=None,
+        required_environment_capabilities=["gpu"],
+        resolved_json={"requiredEnvironmentCapabilities": ["gpu"]},
+    )
+    agent_id = uuid.uuid4()
+    graph = {
+        "nodes": [
+            {"id": NODE_ID, "node_type": "sandbox_agent", "agent_version_id": str(version_id)},
+            {
+                "id": "77777777-7777-4777-8777-777777777777",
+                "node_type": "sandbox_agent",
+                "agent_id": str(agent_id),
+            },
+        ]
+    }
+    snapshots = build_slot_snapshots(
+        graph_json=graph,
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "name": "Frozen Agent",
+                "present": True,
+                "required_environment_capabilities": ["needs_x"],
+            },
+        ),
+    )
+    set_run_binding_snapshot(snapshots, run_id=uuid.uuid4())
+    try:
+        result = ValidationResult()
+        await GraphValidator()._check_environment_capabilities(
+            profile.id,
+            graph,
+            _StrictVersionSession(versions=[version]),
+            result,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert [(i.code, i.message, i.node_id) for i in result.issues] == [
+        (
+            "ENV_MISSING_CAPABILITIES",
+            f"Agent 'Frozen Agent' requires capabilities ['needs_x'] not declared by EnvironmentProfile '{profile.name}'",
+            None,
+        )
+    ]
