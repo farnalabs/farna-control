@@ -226,8 +226,10 @@ The filter parser implements the comparison and logical subset of RFC 7644:
   `400` with `scimType: invalidFilter`. A filter is never silently ignored.
 
 `active` in a filter is the effective active state: the global `accounts.active`
-flag AND a live membership (not deactivated, not SCIM-deleted). `emails.value`
-matches the primary account email only; see Known gaps.
+flag AND a live membership (not deactivated, not SCIM-deleted). Explicitly
+unassigned `displayName`, `emails.value` and `active` attributes do not match
+their former fallback values. `emails.value` matches the primary account email
+only; see Known gaps.
 
 ### Pagination
 
@@ -244,14 +246,23 @@ matches the primary account email only; see Known gaps.
 
 - Supported operations: `add`, `replace`, `remove`, matched case-insensitively.
 - Paths may name a top-level attribute, a sub-attribute (for example
-  `name.givenName`), or a multi-valued attribute with a value filter (for
-  example `members[value eq "<user-id>"]`). Schema URN prefixes are parsed.
+  `name.givenName`), a multi-valued attribute with a value filter (for example
+  `members[value eq "<user-id>"]`), or the exact enterprise extension schema
+  URN for the whole extension object. Schema URN prefixes are parsed.
 - An operation may omit `path` and carry a value object.
 - Unknown paths return `400` with `scimType: invalidPath`; read-only or required
   attributes targeted by PATCH remove return `400` with `scimType: mutability`.
   An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
   `scimType: invalidValue`. No path is silently ignored.
+- PATCH remove of a writable optional User attribute unassigns it: top-level
+  `displayName`, `name`, `emails` and `active` are omitted from the response and
+  later reads (a removed `name` sub-attribute renders as `null` within the
+  remaining name object) until a later add or replace restores it. Replacing
+  `name` with an empty object, a `name` sub-attribute with an empty string, or
+  `emails` with an empty list unassigns it the same way. Add on `emails` with
+  no stored list sets only the added values; replace or remove of the exact
+  extension URN sets or unassigns the extension attributes.
 - Group membership supports add, remove by value selector, and replace (the
   Entra form replaces the membership set to match the payload exactly).
 
@@ -261,10 +272,13 @@ Core User attributes that are stored and echoed:
 
 - `userName` (required, server-unique; maps to the account email).
 - `name`: `formatted`, `givenName`, `middleName`, `familyName`.
-- `displayName` (falls back to the account display name when unset).
-- `active` (effective active: global account flag AND live membership).
+- `displayName` (falls back to the account display name only when never stored;
+  an explicit PATCH remove leaves it unassigned and omitted until restored).
+- `active` (effective active: global account flag AND live membership; an
+  explicit PATCH remove leaves it unassigned without deactivating).
 - `emails` (multi-valued: `value`, `type`, `primary`; a primary work email is
-  derived from `userName` when none is stored).
+  derived from `userName` only when never stored; an explicit PATCH remove
+  leaves emails unassigned and omitted until restored).
 - `groups` (read-only, computed from team memberships).
 - `id`, `externalId`, `meta` (`resourceType`, `created`, `lastModified`,
   `location`; `meta.version` is omitted because ETags are not supported).
@@ -273,7 +287,8 @@ Enterprise user extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.
 
 - `department`, `division`, `organization`, `employeeNumber`.
 - `manager`: `value` is stored and echoed; `displayName` is resolved read-only
-  when the manager is a member of the organisation; `$ref` is not echoed.
+  when the manager is a member of the organisation and has not explicitly
+  removed its own `displayName`; `$ref` is not echoed.
 
 Declared but not stored or not returned, so discovery omits them or marks them
 unimplemented: `name.honorificPrefix`, `name.honorificSuffix`, `nickName`,

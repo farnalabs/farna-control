@@ -16,7 +16,7 @@
     (dict "component" "saq-system" "replicas" .Values.saqSystem.replicaCount) }}
 {{- $rendered := false }}
 {{- range $workload := $workloads }}
-{{- if ge (int $workload.replicas) 2 }}
+{{- if and (ge (int $workload.replicas) 2) (or (not $.Values.saqRunnerOnly) (eq $workload.component "saq-runner")) }}
 {{- if $rendered }}
 ---
 {{- end }}

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ipaddress
 import json
 import os
 import platform
@@ -27,15 +28,23 @@ DRIVER_SCRIPT = SCRIPTS_DIR / "helm_runner_replicas_driver.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from helm_runner_replicas_common import APP_NAMESPACE, MACHINE_ID, HarnessError
 from helm_runner_replicas_driver import (
+    CRASH_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
     FOREIGN_MACHINE_ID,
     ORPHAN_AGE_SECONDS,
     ORPHAN_EVIDENCE_PREFIX,
+    TLS_CA_FILE,
+    TLS_CERT_FILE,
+    TLS_KEY_FILE,
     EvidenceError,
+    validate_crash_evidence,
     validate_evidence,
     validate_orphan_evidence,
+    validate_tls_evidence,
 )
+from helm_runner_replicas_host import evidence_from_stdout
 
 POSTGRES_IMAGE = "postgres:16-alpine"
 REDIS_IMAGE = "redis:8-alpine"
@@ -45,29 +54,49 @@ DIND_LOCAL_REF = "farna-helm-runner-proof/dind:28-dind"
 SOCKET_PROXY_PULL_REF = "lscr.io/linuxserver/socket-proxy@sha256:cba12c42b1df30a6446856028f5ab726e9d8921f1ea74be509216c5e41357d42"
 SOCKET_PROXY_LOCAL_REF = "farna-helm-runner-proof/socket-proxy:latest"
 WORKSPACE_NETWORK = "farna-runner-proof-workspace"
-MACHINE_ID = "helm-replica-proof"
 RELEASE = "farna-control"
-APP_NAMESPACE = "farna-helm-runners"
 DIND_NAMESPACE = "farna-helm-runners-dind"
 DOCKER_HOST_ENDPOINT = "tcp://docker-socket-proxy:2375"
+DOCKER_TLS_SERVICE = "docker-tls-engine"
+DOCKER_TLS_ENDPOINT = f"tcp://{DOCKER_TLS_SERVICE}:2376"
+DOCKER_TLS_SECRET = "docker-tls-client"
+DOCKER_TLS_SERVER_SECRET = "docker-tls-server"
+DOCKER_TLS_MOUNT_PATH = "/etc/docker/certs"
+DOCKER_TLS_PORT = 2376
+TLS_CERT_DAYS = "2"
+RSA_KEY_SIZE = "rsa:2048"
 WORKER_NODES = 2
 DB_NAME = "farna_proof"
 DB_USER = "farna_proof"
-_CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+CRASH_OBSERVE_DEADLINE_SECONDS = 720.0
+_CLUSTER_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,59}[a-z0-9])?$")
 _PLATFORM = "linux/amd64"
 _VALUES_REPLICA_COUNT_ONE = "  replicaCount: 1"
+_VALUES_ENABLED_FALSE = "  enabled: false"
 _VALUES_IMAGE = "  image:"
 _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 _LOG_TAIL_100 = "--tail=100"
+_NODEPORT_SERVICE_TYPE = "  type: NodePort\n"
 
 
-class HarnessError(RuntimeError):
-    pass
+def _kind_listen_address(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise HarnessError(f"kind port mapping requires an explicit listen_address: {raw!r}")
+    value = raw.strip().strip("[]")
+    try:
+        parsed = ipaddress.ip_address(value)
+    except ValueError as exc:
+        raise HarnessError(f"kind port mapping listen_address must be an IP literal: {raw!r}") from exc
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    if parsed.is_unspecified or parsed.is_loopback or parsed.is_multicast:
+        raise HarnessError(f"kind port mapping listen_address must be a specific non-loopback address: {raw!r}")
+    return str(parsed)
 
 
-def render_kind_config(worker_nodes: int = WORKER_NODES) -> str:
+def render_kind_config(worker_nodes: int = WORKER_NODES, extra_port_mappings: list[dict[str, Any]] | None = None) -> str:
     if worker_nodes < 1:
         raise HarnessError("a multi-node kind cluster requires at least one worker node")
     lines = [
@@ -76,6 +105,23 @@ def render_kind_config(worker_nodes: int = WORKER_NODES) -> str:
         "nodes:",
         "  - role: control-plane",
     ]
+    mappings = extra_port_mappings or []
+    if mappings:
+        lines.append("    extraPortMappings:")
+    for mapping in mappings:
+        container_port = int(mapping["container_port"])
+        host_port = int(mapping["host_port"])
+        if not 1 <= container_port <= 65535 or not 1 <= host_port <= 65535:
+            raise HarnessError(f"kind port mapping out of range: {mapping!r}")
+        listen_address = _kind_listen_address(mapping.get("listen_address"))
+        lines.extend(
+            [
+                f"      - containerPort: {container_port}",
+                f"        hostPort: {host_port}",
+                f"        listenAddress: {json.dumps(listen_address)}",
+                "        protocol: TCP",
+            ]
+        )
     lines.extend("  - role: worker" for _ in range(worker_nodes))
     return "\n".join(lines) + "\n"
 
@@ -86,22 +132,29 @@ def render_dind_manifest(
     app_namespace: str,
     image: str = DIND_LOCAL_REF,
     proxy_image: str = SOCKET_PROXY_LOCAL_REF,
+    engine_name: str = "docker-engine",
+    service_name: str = "docker-socket-proxy",
+    node_port: int | None = None,
 ) -> str:
+    if node_port is not None and not 30000 <= node_port <= 32767:
+        raise HarnessError(f"dind proxy node port out of range: {node_port!r}")
+    proxy_type = _NODEPORT_SERVICE_TYPE if node_port is not None else ""
+    proxy_node_port = f"      nodePort: {node_port}\n" if node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: docker-engine
+  name: {engine_name}
   namespace: {namespace}
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: docker-engine
+      app: {engine_name}
   template:
     metadata:
       labels:
-        app: docker-engine
+        app: {engine_name}
     spec:
       automountServiceAccountToken: false
       containers:
@@ -179,28 +232,326 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: docker-socket-proxy
+  name: {service_name}
   namespace: {namespace}
 spec:
-  selector:
-    app: docker-engine
+{proxy_type}  selector:
+    app: {engine_name}
   ports:
     - name: docker-proxy
       port: 2375
       targetPort: 2375
+{proxy_node_port}---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {service_name}
+  namespace: {app_namespace}
+spec:
+  type: ExternalName
+  externalName: {service_name}.{namespace}.svc.cluster.local
+"""
+
+
+def render_dind_tls_manifest(
+    namespace: str,
+    *,
+    app_namespace: str,
+    image: str = DIND_LOCAL_REF,
+    server_secret: str = DOCKER_TLS_SERVER_SECRET,
+    service_name: str = DOCKER_TLS_SERVICE,
+) -> str:
+    return f"""\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: docker-engine-tls
+  namespace: {namespace}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: docker-engine-tls
+  template:
+    metadata:
+      labels:
+        app: docker-engine-tls
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: dind
+          image: {image}
+          imagePullPolicy: Never
+          securityContext:
+            privileged: true
+          command: ["dockerd"]
+          args:
+            - --host=unix:///shared/docker.sock
+            - --host=tcp://0.0.0.0:{DOCKER_TLS_PORT}
+            - --tlsverify
+            - --tlscacert=/certs/ca.pem
+            - --tlscert=/certs/server-cert.pem
+            - --tlskey=/certs/server-key.pem
+          env:
+            - name: DOCKER_HOST
+              value: unix:///shared/docker.sock
+          ports:
+            - name: docker-tls
+              containerPort: {DOCKER_TLS_PORT}
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /shared
+            - name: docker-tls-server
+              mountPath: /certs
+              readOnly: true
+          readinessProbe:
+            exec:
+              command: ["docker", "info"]
+            periodSeconds: 2
+            timeoutSeconds: 5
+            failureThreshold: 90
+      volumes:
+        - name: docker-socket
+          emptyDir: {{}}
+        - name: docker-tls-server
+          secret:
+            secretName: {server_secret}
+            defaultMode: 0400
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: docker-socket-proxy
+  name: {service_name}
+  namespace: {namespace}
+spec:
+  selector:
+    app: docker-engine-tls
+  ports:
+    - name: docker-tls
+      port: {DOCKER_TLS_PORT}
+      targetPort: {DOCKER_TLS_PORT}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {service_name}
   namespace: {app_namespace}
 spec:
   type: ExternalName
-  externalName: docker-socket-proxy.{namespace}.svc.cluster.local
+  externalName: {service_name}.{namespace}.svc.cluster.local
 """
 
 
-def render_dependencies_manifest(namespace: str, *, db_password: str) -> str:
+def render_tls_extensions(hostname: str, namespace: str, *, usage: str) -> str:
+    if usage not in ("server", "client"):
+        raise HarnessError(f"unsupported TLS certificate usage: {usage!r}")
+    lines = ["basicConstraints = CA:FALSE", "keyUsage = digitalSignature, keyEncipherment"]
+    if usage == "server":
+        names = sorted({hostname, f"{hostname}.{namespace}", f"{hostname}.{namespace}.svc", f"{hostname}.{namespace}.svc.cluster.local"})
+        san = ",".join([*(f"DNS:{name}" for name in names), "IP:127.0.0.1"])
+        lines.extend(["extendedKeyUsage = serverAuth", f"subjectAltName = {san}"])
+    else:
+        lines.append("extendedKeyUsage = clientAuth")
+    return "\n".join(lines) + "\n"
+
+
+def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
+    ca_key = cert_dir / "ca-key.pem"
+    ca_cert = cert_dir / TLS_CA_FILE
+    server_key = cert_dir / "server-key.pem"
+    server_csr = cert_dir / "server.csr"
+    server_cert = cert_dir / "server-cert.pem"
+    server_ext = cert_dir / "server.ext"
+    client_key = cert_dir / "client-key.pem"
+    client_csr = cert_dir / "client.csr"
+    client_cert = cert_dir / "client-cert.pem"
+    client_ext = cert_dir / "client.ext"
+    return [
+        [
+            "openssl",
+            "req",
+            "-x509",
+            "-newkey",
+            RSA_KEY_SIZE,
+            "-nodes",
+            "-keyout",
+            str(ca_key),
+            "-out",
+            str(ca_cert),
+            "-days",
+            TLS_CERT_DAYS,
+            "-sha256",
+            "-subj",
+            "/CN=farna-helm-runner-proof-ca",
+            "-addext",
+            "basicConstraints=critical,CA:TRUE",
+            "-addext",
+            "keyUsage=critical,keyCertSign,cRLSign",
+            "-addext",
+            "subjectKeyIdentifier=hash",
+        ],
+        [
+            "openssl",
+            "req",
+            "-new",
+            "-newkey",
+            RSA_KEY_SIZE,
+            "-nodes",
+            "-keyout",
+            str(server_key),
+            "-out",
+            str(server_csr),
+            "-subj",
+            f"/CN={DOCKER_TLS_SERVICE}",
+        ],
+        [
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            str(server_csr),
+            "-CA",
+            str(ca_cert),
+            "-CAkey",
+            str(ca_key),
+            "-CAcreateserial",
+            "-out",
+            str(server_cert),
+            "-days",
+            TLS_CERT_DAYS,
+            "-sha256",
+            "-extfile",
+            str(server_ext),
+        ],
+        [
+            "openssl",
+            "req",
+            "-new",
+            "-newkey",
+            RSA_KEY_SIZE,
+            "-nodes",
+            "-keyout",
+            str(client_key),
+            "-out",
+            str(client_csr),
+            "-subj",
+            "/CN=farna-helm-runner-proof-client",
+        ],
+        [
+            "openssl",
+            "x509",
+            "-req",
+            "-in",
+            str(client_csr),
+            "-CA",
+            str(ca_cert),
+            "-CAkey",
+            str(ca_key),
+            "-CAcreateserial",
+            "-out",
+            str(client_cert),
+            "-days",
+            TLS_CERT_DAYS,
+            "-sha256",
+            "-extfile",
+            str(client_ext),
+        ],
+    ]
+
+
+def generate_docker_tls_certs(cert_dir: Path) -> dict[str, Path]:
+    cert_dir.mkdir(parents=True, exist_ok=True)
+    (cert_dir / "server.ext").write_text(render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="server"), encoding="utf-8")
+    (cert_dir / "client.ext").write_text(render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="client"), encoding="utf-8")
+    for argv in tls_cert_commands(cert_dir):
+        try:
+            proc = subprocess.run(argv, capture_output=True, timeout=60, check=False)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HarnessError(f"openssl certificate generation could not run: {exc}") from exc
+        if proc.returncode != 0:
+            stderr = proc.stderr.decode("utf-8", errors="replace")[-2000:]
+            raise HarnessError(f"openssl certificate generation failed with exit {proc.returncode}: {stderr}")
+    return {
+        "ca": cert_dir / TLS_CA_FILE,
+        "server_cert": cert_dir / "server-cert.pem",
+        "server_key": cert_dir / "server-key.pem",
+        "client_cert": cert_dir / "client-cert.pem",
+        "client_key": cert_dir / "client-key.pem",
+    }
+
+
+def _tls_env_values(component: str, container: dict[str, Any]) -> dict[str, str]:
+    env_entries = container.get("env") or []
+    env = {str(entry.get("name")): str(entry.get("value", "")) for entry in env_entries}
+    if env.get("DOCKER_TLS_VERIFY") != "1":
+        raise HarnessError(f"{component} pod is missing DOCKER_TLS_VERIFY=1: {env.get('DOCKER_TLS_VERIFY')!r}")
+    if env.get("DOCKER_CERT_PATH") != DOCKER_TLS_MOUNT_PATH:
+        raise HarnessError(f"{component} pod DOCKER_CERT_PATH was {env.get('DOCKER_CERT_PATH')!r}, expected {DOCKER_TLS_MOUNT_PATH!r}")
+    insecure = env.get("FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT", "").strip()
+    if insecure and insecure not in ("0", "false", "False"):
+        raise HarnessError(f"{component} pod set FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT={insecure!r}")
+    return env
+
+
+def _tls_mount(component: str, container: dict[str, Any]) -> dict[str, Any]:
+    mounts = {str(mount.get("name")): mount for mount in (container.get("volumeMounts") or [])}
+    tls_mount = mounts.get("docker-tls")
+    if tls_mount is None:
+        raise HarnessError(f"{component} pod has no docker-tls volumeMount")
+    if tls_mount.get("mountPath") != DOCKER_TLS_MOUNT_PATH or tls_mount.get("readOnly") is not True:
+        raise HarnessError(f"{component} pod docker-tls mount contract is wrong: {tls_mount!r}")
+    return tls_mount
+
+
+def _tls_secret(component: str, spec: dict[str, Any]) -> tuple[dict[str, Any], dict[str, str]]:
+    volumes = {str(volume.get("name")): volume for volume in (spec.get("volumes") or [])}
+    tls_volume = volumes.get("docker-tls")
+    if tls_volume is None or not isinstance(tls_volume.get("secret"), dict):
+        raise HarnessError(f"{component} pod has no docker-tls secret volume")
+    secret = tls_volume["secret"]
+    if secret.get("secretName") != DOCKER_TLS_SECRET:
+        raise HarnessError(f"{component} pod docker-tls secret was {secret.get('secretName')!r}, expected {DOCKER_TLS_SECRET!r}")
+    items = {str(item.get("key")): str(item.get("path")) for item in (secret.get("items") or [])}
+    expected_items = {TLS_CA_FILE: TLS_CA_FILE, TLS_CERT_FILE: TLS_CERT_FILE, TLS_KEY_FILE: TLS_KEY_FILE}
+    if items != expected_items:
+        raise HarnessError(f"{component} pod docker-tls secret items were {items!r}, expected {expected_items!r}")
+    return secret, items
+
+
+def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]:
+    spec = pod.get("spec") or {}
+    containers = spec.get("containers") or []
+    if not containers:
+        raise HarnessError(f"{component} pod has no containers")
+    container = next((item for item in containers if (item.get("name") == component)), containers[0])
+    env = _tls_env_values(component, container)
+    tls_mount = _tls_mount(component, container)
+    secret, items = _tls_secret(component, spec)
+    metadata = pod.get("metadata") or {}
+    return {
+        "component": component,
+        "pod": str(metadata.get("name") or ""),
+        "node": str(spec.get("nodeName") or ""),
+        "docker_tls_verify": env["DOCKER_TLS_VERIFY"],
+        "docker_cert_path": env["DOCKER_CERT_PATH"],
+        "mount_path": str(tls_mount["mountPath"]),
+        "secret_name": str(secret["secretName"]),
+        "secret_items": items,
+        "read_only": True,
+    }
+
+
+def render_dependencies_manifest(namespace: str, *, db_password: str, node_ports: dict[str, int] | None = None) -> str:
+    ports = node_ports or {}
+    postgres_node_port = ports.get("postgres")
+    redis_node_port = ports.get("redis")
+    for service_name, value in (("postgres", postgres_node_port), ("redis", redis_node_port)):
+        if value is not None and not 30000 <= value <= 32767:
+            raise HarnessError(f"{service_name} node port out of range: {value!r}")
+    postgres_type = _NODEPORT_SERVICE_TYPE if postgres_node_port is not None else ""
+    postgres_node = f"      nodePort: {postgres_node_port}\n" if postgres_node_port is not None else ""
+    redis_type = _NODEPORT_SERVICE_TYPE if redis_node_port is not None else ""
+    redis_node = f"      nodePort: {redis_node_port}\n" if redis_node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
@@ -243,13 +594,13 @@ metadata:
   name: postgres
   namespace: {namespace}
 spec:
-  selector:
+{postgres_type}  selector:
     app: postgres
   ports:
     - name: postgres
       port: 5432
       targetPort: 5432
----
+{postgres_node}---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -285,19 +636,19 @@ metadata:
   name: redis
   namespace: {namespace}
 spec:
-  selector:
+{redis_type}  selector:
     app: redis
   ports:
     - name: redis
       port: 6379
       targetPort: 6379
-"""
+{redis_node}"""
 
 
-def _common_env_block(docker_host: str) -> list[str]:
+def _common_env_block(docker_host: str, machine_id: str = MACHINE_ID) -> list[str]:
     return [
         f"    FARNA_CONTROL_DOCKER_HOST: {json.dumps(docker_host)}",
-        f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(MACHINE_ID)}",
+        f"    FARNA_CONTROL_RUNNER_MACHINE_ID: {json.dumps(machine_id)}",
         '    RUNNER_CAPACITY_GATE_ENABLED: "true"',
         '    RUNNER_RECONCILER_DESTROY_ENABLED: "true"',
         '    SAQ_RUN_RETRIES: "20"',
@@ -307,60 +658,99 @@ def _common_env_block(docker_host: str) -> list[str]:
     ]
 
 
+@dataclass(frozen=True)
+class ChartImages:
+    backend_repository: str
+    backend_tag: str
+    frontend_repository: str
+    frontend_tag: str
+
+
+@dataclass(frozen=True)
+class ChartSecrets:
+    db_password: str
+    secret_key: str
+    fernet_key: str
+    saq_password: str
+
+
+@dataclass(frozen=True)
+class RunnerChartOptions:
+    replica_count: int = 2
+    machine_id: str = MACHINE_ID
+    docker_host_override: str | None = None
+    saq_runner_only: bool = False
+    extra_backend_env: dict[str, str] | None = None
+    worker_concurrency: str = "3"
+    node_selector: dict[str, str] | None = None
+
+
 def render_chart_values(
     *,
     namespace: str,
-    backend_repository: str,
-    backend_tag: str,
-    frontend_repository: str,
-    frontend_tag: str,
-    db_password: str,
-    secret_key: str,
-    fernet_key: str,
-    saq_password: str,
+    images: ChartImages,
+    secrets: ChartSecrets,
     admin_users: str,
     postgres_port: int = 5432,
     redis_port: int = 6379,
+    postgres_host: str | None = None,
+    redis_host: str | None = None,
+    docker_tls: bool = False,
+    runner: RunnerChartOptions | None = None,
 ) -> str:
+    options = runner or RunnerChartOptions()
+    docker_host = options.docker_host_override or (DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT)
+    effective_postgres_host = postgres_host or f"postgres.{namespace}.svc.cluster.local"
+    effective_redis_host = redis_host or f"redis.{namespace}.svc.cluster.local"
     lines = [
         "namespace:",
         "  create: false",
         "resourceQuota:",
-        "  enabled: false",
+        _VALUES_ENABLED_FALSE,
         "limitRange:",
-        "  enabled: false",
+        _VALUES_ENABLED_FALSE,
         "podSecurity:",
         "  enforce: privileged",
         "  audit: privileged",
         "  warn: privileged",
-        "postgres:",
-        f"  host: {json.dumps(f'postgres.{namespace}.svc.cluster.local')}",
-        f"  port: {postgres_port}",
-        f"  database: {json.dumps(DB_NAME)}",
-        "  username: farna_control_app",
-        f"  adminUsername: {json.dumps(DB_USER)}",
-        "  systemUsername: farna_control_system",
-        f"  password: {json.dumps(db_password)}",
-        "redis:",
-        f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
-        f"  port: {redis_port}",
-        "  db: 0",
-        "backend:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        "  admin:",
-        f"    users: {json.dumps(admin_users)}",
-        _VALUES_ENV,
-        f"    SECRET_KEY: {json.dumps(secret_key)}",
-        f"    FERNET_KEY: {json.dumps(fernet_key)}",
-        '    SAQ_AUTH_USERNAME: "proof"',
-        f"    SAQ_AUTH_PASSWORD: {json.dumps(saq_password)}",
-        *_common_env_block(DOCKER_HOST_ENDPOINT),
+    ]
+    if options.saq_runner_only:
+        lines.append("saqRunnerOnly: true")
+    lines.extend(
+        [
+            "postgres:",
+            f"  host: {json.dumps(effective_postgres_host)}",
+            f"  port: {postgres_port}",
+            f"  database: {json.dumps(DB_NAME)}",
+            "  username: farna_control_app",
+            f"  adminUsername: {json.dumps(DB_USER)}",
+            "  systemUsername: farna_control_system",
+            f"  password: {json.dumps(secrets.db_password)}",
+            "redis:",
+            f"  host: {json.dumps(effective_redis_host)}",
+            f"  port: {redis_port}",
+            "  db: 0",
+            "backend:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            "  admin:",
+            f"    users: {json.dumps(admin_users)}",
+            _VALUES_ENV,
+            f"    SECRET_KEY: {json.dumps(secrets.secret_key)}",
+            f"    FERNET_KEY: {json.dumps(secrets.fernet_key)}",
+            '    SAQ_AUTH_USERNAME: "proof"',
+            f"    SAQ_AUTH_PASSWORD: {json.dumps(secrets.saq_password)}",
+            *_common_env_block(docker_host, options.machine_id),
+        ]
+    )
+    for key, value in sorted((options.extra_backend_env or {}).items()):
+        lines.append(f"    {key}: {json.dumps(value)}")
+    runner_lines = [
         "saqRunner:",
-        "  replicaCount: 2",
+        f"  replicaCount: {options.replica_count}",
         "  affinity:",
         "    podAntiAffinity:",
         "      requiredDuringSchedulingIgnoredDuringExecution:",
@@ -371,34 +761,52 @@ def render_chart_values(
         "                values:",
         "                  - saq-runner",
         "          topologyKey: kubernetes.io/hostname",
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        _VALUES_ENV,
-        *_common_env_block(DOCKER_HOST_ENDPOINT),
-        '    SAQ_WORKER_CONCURRENCY: "3"',
-        "saqSystem:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        _VALUES_ENV,
-        *_common_env_block(DOCKER_HOST_ENDPOINT),
-        "frontend:",
-        _VALUES_REPLICA_COUNT_ONE,
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(frontend_repository)}",
-        f"    tag: {json.dumps(frontend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
-        "migration:",
-        "  enabled: true",
-        _VALUES_IMAGE,
-        f"    repository: {json.dumps(backend_repository)}",
-        f"    tag: {json.dumps(backend_tag)}",
-        _VALUES_PULL_POLICY_NEVER,
     ]
+    if options.node_selector:
+        runner_lines.append("  nodeSelector:")
+        runner_lines.extend(f"    {key}: {json.dumps(value)}" for key, value in sorted(options.node_selector.items()))
+    lines.extend(
+        [
+            *runner_lines,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            _VALUES_ENV,
+            *_common_env_block(docker_host, options.machine_id),
+            f"    SAQ_WORKER_CONCURRENCY: {json.dumps(options.worker_concurrency)}",
+            "saqSystem:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            _VALUES_ENV,
+            *_common_env_block(docker_host, options.machine_id),
+            "frontend:",
+            _VALUES_REPLICA_COUNT_ONE,
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(images.frontend_repository)}",
+            f"    tag: {json.dumps(images.frontend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+            "migration:",
+            _VALUES_ENABLED_FALSE if options.saq_runner_only else "  enabled: true",
+            _VALUES_IMAGE,
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
+            _VALUES_PULL_POLICY_NEVER,
+        ]
+    )
+    if docker_tls:
+        lines.extend(
+            [
+                "docker:",
+                "  tls:",
+                "    enabled: true",
+                f"    existingSecret: {json.dumps(DOCKER_TLS_SECRET)}",
+                f"    mountPath: {json.dumps(DOCKER_TLS_MOUNT_PATH)}",
+            ]
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -420,7 +828,7 @@ def _list_kind_clusters() -> set[str]:
 def resolve_cluster_name(raw: str) -> str:
     cluster = raw.strip() or f"farna-helm-runners-{uuid.uuid4().hex[:8]}"
     if not _CLUSTER_NAME_RE.fullmatch(cluster):
-        raise HarnessError(f"--cluster-name must be a valid kind cluster name (lowercase letters, digits, hyphens): {cluster!r}")
+        raise HarnessError(f"--cluster-name must be a valid kind cluster name (DNS label, at most 61 lowercase letters, digits and internal hyphens): {cluster!r}")
     return cluster
 
 
@@ -429,8 +837,11 @@ def preflight_cluster_name(cluster: str) -> None:
         raise HarnessError(f"kind cluster {cluster!r} already exists; refusing to reuse or delete a pre-existing cluster")
 
 
-def require_tools() -> None:
-    for tool in ("kind", "kubectl", "helm", "docker"):
+def require_tools(*, tls: bool = False) -> None:
+    tools = ["kind", "kubectl", "helm", "docker"]
+    if tls:
+        tools.append("openssl")
+    for tool in tools:
         if shutil.which(tool) is None:
             raise HarnessError(f"required tool '{tool}' is not on PATH")
 
@@ -453,6 +864,9 @@ class RunnerReplicaHarness:
             if secret:
                 value = value.replace(secret, "***")
         return value
+
+    def redact(self, text: str) -> str:
+        return self._redact(text)
 
     def command(
         self,
@@ -644,12 +1058,12 @@ class RunnerReplicaHarness:
                     archive.unlink()
         return backend_repo, frontend_repo
 
-    def load_workspace_image_into_dind(self, dind_pod: str, bash_archive: Path) -> None:
+    def load_workspace_image_into_dind(self, dind_pod: str, bash_archive: Path, *, namespace: str = DIND_NAMESPACE) -> None:
         archive_bytes = bash_archive.read_bytes()
         self.kube(
             "dind-load-workspace-image",
             "-n",
-            DIND_NAMESPACE,
+            namespace,
             "exec",
             "-i",
             dind_pod,
@@ -662,18 +1076,61 @@ class RunnerReplicaHarness:
             timeout=180,
         )
 
-    def apply_dependencies(self, *, db_password: str, dind_manifest: Path, deps_manifest: Path, bash_archive: Path) -> str:
-        dind_manifest.write_text(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE), encoding="utf-8")
+    def apply_dependencies(
+        self,
+        *,
+        db_password: str,
+        dind_manifest: Path,
+        deps_manifest: Path,
+        bash_archive: Path,
+        tls_mode: bool = False,
+        cert_dir: Path | None = None,
+    ) -> str:
         deps_manifest.write_text(render_dependencies_manifest(APP_NAMESPACE, db_password=db_password), encoding="utf-8")
         self._redactions.add(db_password)
         with self.phase("dependencies"):
+            if tls_mode:
+                if cert_dir is None:
+                    raise HarnessError("TLS proof mode requires a certificate directory")
+                certs = generate_docker_tls_certs(cert_dir)
+                self.kube(
+                    "create-app-tls-secret",
+                    "-n",
+                    APP_NAMESPACE,
+                    "create",
+                    "secret",
+                    "generic",
+                    DOCKER_TLS_SECRET,
+                    f"--from-file=ca.pem={certs['ca']}",
+                    f"--from-file=cert.pem={certs['client_cert']}",
+                    f"--from-file=key.pem={certs['client_key']}",
+                    timeout=60,
+                )
+                self.kube(
+                    "create-dind-tls-secret",
+                    "-n",
+                    DIND_NAMESPACE,
+                    "create",
+                    "secret",
+                    "generic",
+                    DOCKER_TLS_SERVER_SECRET,
+                    f"--from-file=ca.pem={certs['ca']}",
+                    f"--from-file=server-cert.pem={certs['server_cert']}",
+                    f"--from-file=server-key.pem={certs['server_key']}",
+                    timeout=60,
+                )
+                dind_manifest.write_text(render_dind_tls_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE), encoding="utf-8")
+            else:
+                dind_manifest.write_text(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE), encoding="utf-8")
             self.command("docker-save-workspace-image", ["docker", "save", BASH_IMAGE, "-o", str(bash_archive)], timeout=180)
             self.kube("apply-dind", "apply", "-f", str(dind_manifest), timeout=120)
             self.kube("apply-deps", "apply", "-f", str(deps_manifest), timeout=120)
-            self.kube("wait-dind", "-n", DIND_NAMESPACE, "rollout", "status", "deployment/docker-engine", _ROLLOUT_TIMEOUT_240S, timeout=300)
+            dind_deployment = "deployment/docker-engine-tls" if tls_mode else "deployment/docker-engine"
+            self.kube("wait-dind", "-n", DIND_NAMESPACE, "rollout", "status", dind_deployment, _ROLLOUT_TIMEOUT_240S, timeout=300)
             self.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", _ROLLOUT_TIMEOUT_240S, timeout=300)
             self.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", _ROLLOUT_TIMEOUT_240S, timeout=300)
-            dind_pod = self.kube_text("dind-pod", "-n", DIND_NAMESPACE, "get", "pod", "-l", "app=docker-engine", "-o", "jsonpath={.items[0].metadata.name}", timeout=60).strip()
+            dind_selector = "app=docker-engine-tls" if tls_mode else "app=docker-engine"
+            dind_pod = self.kube_text("dind-pod", "-n", DIND_NAMESPACE, "get", "pod", "-l", dind_selector, "-o", "jsonpath={.items[0].metadata.name}", timeout=60).strip()
             if not dind_pod:
                 raise HarnessError("could not resolve the docker-engine pod")
             self._dind_pod = dind_pod
@@ -779,11 +1236,12 @@ class RunnerReplicaHarness:
         *,
         timeout: int,
         expected: tuple[int, ...] = (0,),
+        namespace: str = APP_NAMESPACE,
     ) -> subprocess.CompletedProcess[bytes]:
         return self.kube(
             name,
             "-n",
-            APP_NAMESPACE,
+            namespace,
             "exec",
             "-i",
             pod,
@@ -800,22 +1258,92 @@ class RunnerReplicaHarness:
 
     @staticmethod
     def _evidence_from_stdout(proc: subprocess.CompletedProcess[bytes], prefix: str, label: str) -> dict[str, Any]:
-        stdout = proc.stdout.decode("utf-8", errors="replace")
-        for line in reversed(stdout.splitlines()):
-            if line.startswith(prefix):
-                payload = json.loads(line[len(prefix) :])
-                if not isinstance(payload, dict):
-                    raise HarnessError(f"{label} produced a non-object evidence payload")
-                if payload.get("error"):
-                    raise HarnessError(f"{label} failed: {payload['error']}")
-                return payload
-        raise HarnessError(f"{label} produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
+        return evidence_from_stdout(proc, prefix, label)
 
-    def run_driver(self, backend_pod: str) -> dict[str, Any]:
-        proc = self.run_in_pod("run-evidence-driver", backend_pod, "backend", [], timeout=600)
+    def run_driver(self, backend_pod: str, *, tls_mode: bool = False) -> dict[str, Any]:
+        args = ["proof-tls"] if tls_mode else []
+        proc = self.run_in_pod("run-evidence-driver", backend_pod, "backend", args, timeout=600)
         evidence = self._evidence_from_stdout(proc, EVIDENCE_PREFIX, "evidence driver")
-        validate_evidence(evidence)
+        if tls_mode:
+            validate_tls_evidence(evidence)
+        else:
+            validate_evidence(evidence)
         return evidence
+
+    def tls_workload_evidence(self, backend_pod: str, runner_pods: list[str], system_pod: str) -> list[dict[str, Any]]:
+        workloads = [("backend", backend_pod), *[("saq-runner", pod) for pod in runner_pods], ("saq-system", system_pod)]
+        evidence: list[dict[str, Any]] = []
+        for component, pod_name in workloads:
+            raw = self.kube_text(
+                f"get-tls-{component}-pod",
+                "-n",
+                APP_NAMESPACE,
+                "get",
+                "pod",
+                pod_name,
+                "-o",
+                "json",
+                timeout=60,
+            )
+            pod = json.loads(raw)
+            evidence.append(validate_tls_pod_spec(component, pod))
+        return evidence
+
+    def crash_begin(self, backend_pod: str) -> dict[str, Any]:
+        proc = self.run_in_pod("crash-begin", backend_pod, "backend", ["crash-begin", "{}"], timeout=240)
+        return self._evidence_from_stdout(proc, CRASH_EVIDENCE_PREFIX, "crash begin")
+
+    def kill_runner_pod(self, pod_name: str, *, expected_runner_pods: list[str]) -> None:
+        if pod_name not in expected_runner_pods:
+            raise HarnessError(f"job worker hostname {pod_name!r} is not one of the proof runner pods {expected_runner_pods}")
+        self.kube("delete-crash-runner-pod", "-n", APP_NAMESPACE, "delete", "pod", pod_name, "--grace-period=0", "--force", timeout=120)
+        deadline = time.monotonic() + 90.0
+        while time.monotonic() < deadline:
+            check = self.kube(
+                "check-crash-runner-pod-deleted",
+                "-n",
+                APP_NAMESPACE,
+                "get",
+                "pod",
+                pod_name,
+                "-o",
+                "name",
+                timeout=30,
+                expected=(0, 1),
+            )
+            if check.returncode != 0:
+                return
+            time.sleep(1.0)
+        raise HarnessError(f"runner pod {pod_name} still existed 90s after force delete")
+
+    def crash_terminalize(self, backend_pod: str, crash_context: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "crash_run_id": crash_context["crash_run_id"],
+            "crash_org_id": crash_context["crash_org_id"],
+            "crash_workspace_container_id": crash_context["crash_workspace_container_id"],
+        }
+        proc = self.run_in_pod("crash-terminalize", backend_pod, "backend", ["crash-terminalize", json.dumps(payload)], timeout=180)
+        return self._evidence_from_stdout(proc, CRASH_EVIDENCE_PREFIX, "crash terminalize")
+
+    def crash_observe(self, backend_pod: str, crash_context: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "crash_run_id": crash_context["crash_run_id"],
+            "crash_org_id": crash_context["crash_org_id"],
+            "crash_workspace_container_id": crash_context["crash_workspace_container_id"],
+            "crash_foreign_container_id": crash_context["crash_foreign_container_id"],
+            "crash_foreign_run_id": crash_context["crash_foreign_run_id"],
+            "crash_created_at_epoch": crash_context["crash_created_at_epoch"],
+            "crash_terminalized_at_epoch": crash_context["crash_terminalized_at_epoch"],
+            "deadline_seconds": CRASH_OBSERVE_DEADLINE_SECONDS,
+        }
+        proc = self.run_in_pod(
+            "crash-observe",
+            backend_pod,
+            "backend",
+            ["crash-observe", json.dumps(payload)],
+            timeout=int(CRASH_OBSERVE_DEADLINE_SECONDS) + 120,
+        )
+        return self._evidence_from_stdout(proc, CRASH_EVIDENCE_PREFIX, "crash observe")
 
     def cleanup_injected_direct(self, container_ids: list[str]) -> None:
         ids = [container_id for container_id in container_ids if container_id]
@@ -929,6 +1457,7 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
     (evidence_dir / "commands.jsonl").write_text("\n".join(json.dumps(step, sort_keys=True) for step in harness.steps) + "\n", encoding="utf-8")
     lines = [
         f"cluster: {harness.cluster}",
+        f"mode: {matrix.get('mode', 'socket-proxy')}",
         f"passed: {matrix.get('passed', False)}",
         f"elapsed_seconds: {matrix.get('elapsed_seconds')}",
         f"teardown: {matrix.get('teardown')}",
@@ -946,14 +1475,176 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
         "workspace_networks_by_run",
         "expected_machine_id",
         "workspace_machine_ids_by_run",
+        "endpoint_mode",
         "socket_proxy_denied_path",
         "socket_proxy_denied_status",
     )
     lines.extend(f"{key}: {json.dumps(evidence[key], sort_keys=True)}" for key in keys if key in evidence)
-    lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True)}" for key in ("cluster_nodes", "runner_pod_nodes", "system_pods", "orphan_recovery") if key in matrix)
+    if isinstance(evidence.get("tls"), dict):
+        lines.append(f"tls: {json.dumps(evidence['tls'], sort_keys=True)}")
+    lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True)}" for key in ("cluster_nodes", "runner_pod_nodes", "system_pods", "orphan_recovery", "crash_recovery", "tls_workload_delivery") if key in matrix)
     if matrix.get("error"):
         lines.append(f"error: {matrix['error']}")
     (evidence_dir / "report.txt").write_text(harness._redact("\n".join(lines)) + "\n", encoding="utf-8")
+
+
+def _run_tls_suite(
+    harness: RunnerReplicaHarness,
+    backend_pod: str,
+    runner_pods: list[str],
+    system_pod: str,
+    evidence: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, Any], None]:
+    tls_workloads = harness.tls_workload_evidence(backend_pod, runner_pods, system_pod)
+    orphan_recovery = harness.run_orphan_recovery(runner_pods[0], backend_pod, str(evidence["expected_machine_id"]))
+    return tls_workloads, orphan_recovery, None
+
+
+def _run_crash_suite(
+    harness: RunnerReplicaHarness,
+    backend_pod: str,
+    runner_pods: list[str],
+    evidence: dict[str, Any],
+    crash_cleanup_ids: list[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
+    crash_begin = harness.crash_begin(backend_pod)
+    crash_cleanup_ids.append(str(crash_begin["crash_workspace_container_id"]))
+    killed_pod = str(crash_begin["crash_worker_hostname"])
+    harness.kill_runner_pod(killed_pod, expected_runner_pods=runner_pods)
+    crash_terminal = harness.crash_terminalize(backend_pod, crash_begin)
+    crash_cleanup_ids.append(str(crash_terminal["crash_foreign_container_id"]))
+    surviving_runner = next(pod for pod in runner_pods if pod != killed_pod)
+    orphan_recovery = harness.run_orphan_recovery(surviving_runner, backend_pod, str(evidence["expected_machine_id"]))
+    crash_context = {**crash_begin, **crash_terminal, "crash_pod_deleted": True, "crash_killed_pod": killed_pod}
+    crash_observed = harness.crash_observe(backend_pod, crash_context)
+    crash_evidence = {**crash_context, **crash_observed}
+    validate_crash_evidence(crash_evidence)
+    return [], orphan_recovery, crash_evidence
+
+
+def _run_proof_phases(
+    harness: RunnerReplicaHarness,
+    temp_dir: Path,
+    *,
+    tls_mode: bool,
+    crash_cleanup_ids: list[str],
+    matrix: dict[str, Any],
+) -> None:
+    image_tag = f"proof-{os.getpid()}-{uuid.uuid4().hex[:6]}"
+    db_password = _prefixed_uuid("proof-db-")
+    secret_key = uuid.uuid4().hex + uuid.uuid4().hex
+    fernet_key = _fernet_key()
+    saq_password = uuid.uuid4().hex
+    admin_password = _prefixed_uuid("Proof-")
+    harness._redactions.update({db_password, secret_key, fernet_key, saq_password, admin_password})
+    harness.create_cluster()
+    backend_repo, frontend_repo = harness.prepare_images(image_tag)
+    dind_manifest = temp_dir / "dind.yaml"
+    deps_manifest = temp_dir / "deps.yaml"
+    bash_archive = temp_dir / "bash52.tar"
+    harness.apply_dependencies(
+        db_password=db_password,
+        dind_manifest=dind_manifest,
+        deps_manifest=deps_manifest,
+        bash_archive=bash_archive,
+        tls_mode=tls_mode,
+        cert_dir=temp_dir / "certs" if tls_mode else None,
+    )
+    values_path = temp_dir / "values.yaml"
+    values_path.write_text(
+        render_chart_values(
+            namespace=APP_NAMESPACE,
+            images=ChartImages(
+                backend_repository=backend_repo,
+                backend_tag=image_tag,
+                frontend_repository=frontend_repo,
+                frontend_tag=image_tag,
+            ),
+            secrets=ChartSecrets(
+                db_password=db_password,
+                secret_key=secret_key,
+                fernet_key=fernet_key,
+                saq_password=saq_password,
+            ),
+            admin_users=f"admin@proof.test:{admin_password}",
+            docker_tls=tls_mode,
+        ),
+        encoding="utf-8",
+    )
+    harness.install_chart(values_path)
+    cluster_nodes = harness.cluster_node_names()
+    if len(cluster_nodes) != WORKER_NODES + 1:
+        raise HarnessError(f"expected {WORKER_NODES + 1} kind nodes, found {cluster_nodes}")
+    runner_placements = harness.runner_pods()
+    system_placements = harness.system_pods()
+    backend_pod = harness.backend_pod()
+    evidence = harness.run_driver(backend_pod, tls_mode=tls_mode)
+    runner_pods = [pod["name"] for pod in runner_placements]
+    if tls_mode:
+        tls_workloads, orphan_recovery, crash_evidence = _run_tls_suite(harness, backend_pod, runner_pods, system_placements[0]["name"], evidence)
+    else:
+        tls_workloads, orphan_recovery, crash_evidence = _run_crash_suite(harness, backend_pod, runner_pods, evidence, crash_cleanup_ids)
+    matrix.update(
+        {
+            "runner_pods": runner_pods,
+            "runner_pod_nodes": {pod["name"]: pod["node"] for pod in runner_placements},
+            "runner_nodes_distinct": len({pod["node"] for pod in runner_placements}) == 2,
+            "system_pods": system_placements,
+            "cluster_nodes": cluster_nodes,
+            "runner_replica_count": len(runner_pods),
+            "endpoint_mode": "tls" if tls_mode else "socket_proxy",
+            "orphan_recovery": orphan_recovery,
+            "backend_image": f"{backend_repo}:{image_tag}",
+            "frontend_image": f"{frontend_repo}:{image_tag}",
+            "evidence": evidence,
+            "passed": True,
+        }
+    )
+    if tls_workloads:
+        matrix["tls_workload_delivery"] = tls_workloads
+    if crash_evidence is not None:
+        matrix["crash_recovery"] = crash_evidence
+
+
+def _write_failure_diagnostics(harness: RunnerReplicaHarness, evidence_dir: Path) -> None:
+    if not harness.cluster_owned:
+        return
+    try:
+        (evidence_dir / "diagnostics.txt").write_text(harness.collect_diagnostics(), encoding="utf-8")
+    except OSError as diag_exc:
+        print(f"could not write diagnostics: {diag_exc}", file=sys.stderr)
+
+
+def _finalize_run(
+    harness: RunnerReplicaHarness,
+    matrix: dict[str, Any],
+    evidence_dir: Path,
+    *,
+    temp_dir: Path,
+    crash_cleanup_ids: list[str],
+    started: float,
+) -> None:
+    if crash_cleanup_ids:
+        harness.cleanup_injected_direct(crash_cleanup_ids)
+    teardown_status = "not-created"
+    try:
+        teardown_status = harness.teardown()
+    except Exception as exc:
+        matrix["passed"] = False
+        teardown_error = harness._redact(f"teardown failed: {type(exc).__name__}: {exc}")
+        existing_error = matrix.get("error")
+        matrix["error"] = f"{existing_error}; {teardown_error}" if existing_error else teardown_error
+        teardown_status = "failed"
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+    matrix["teardown"] = teardown_status
+    matrix["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    matrix["phases"] = harness.phases
+    matrix["host"] = f"{platform.node()} ({platform.platform()})"
+    _write_evidence(evidence_dir, matrix, harness)
+    print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
+    if matrix.get("error"):
+        print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -961,109 +1652,68 @@ def _run(args: argparse.Namespace) -> int:
     preflight_cluster_name(cluster)
     evidence_dir = args.evidence_dir.resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
+    mode = getattr(args, "mode", "socket-proxy")
+    tls_mode = mode == "tls"
     harness = RunnerReplicaHarness(cluster=cluster, context=f"kind-{cluster}", timeout=args.timeout, keep=args.keep)
     started = time.monotonic()
-    matrix: dict[str, Any] = {"shape": "helm-runner-replicas", "cluster": cluster, "chart": str(CHART_DIR)}
+    matrix: dict[str, Any] = {"shape": "helm-runner-replicas", "mode": mode, "cluster": cluster, "chart": str(CHART_DIR)}
     temp_dir = Path(tempfile.mkdtemp(prefix="helm-runner-replicas-values-"))
+    crash_cleanup_ids: list[str] = []
     try:
-        image_tag = f"proof-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-        db_password = _prefixed_uuid("proof-db-")
-        secret_key = uuid.uuid4().hex + uuid.uuid4().hex
-        fernet_key = _fernet_key()
-        saq_password = uuid.uuid4().hex
-        admin_password = _prefixed_uuid("Proof-")
-        harness._redactions.update({db_password, secret_key, fernet_key, saq_password, admin_password})
-        harness.create_cluster()
-        backend_repo, frontend_repo = harness.prepare_images(image_tag)
-        dind_manifest = temp_dir / "dind.yaml"
-        deps_manifest = temp_dir / "deps.yaml"
-        bash_archive = temp_dir / "bash52.tar"
-        harness.apply_dependencies(db_password=db_password, dind_manifest=dind_manifest, deps_manifest=deps_manifest, bash_archive=bash_archive)
-        values_path = temp_dir / "values.yaml"
-        values_path.write_text(
-            render_chart_values(
-                namespace=APP_NAMESPACE,
-                backend_repository=backend_repo,
-                backend_tag=image_tag,
-                frontend_repository=frontend_repo,
-                frontend_tag=image_tag,
-                db_password=db_password,
-                secret_key=secret_key,
-                fernet_key=fernet_key,
-                saq_password=saq_password,
-                admin_users=f"admin@proof.test:{admin_password}",
-            ),
-            encoding="utf-8",
-        )
-        harness.install_chart(values_path)
-        cluster_nodes = harness.cluster_node_names()
-        if len(cluster_nodes) != WORKER_NODES + 1:
-            raise HarnessError(f"expected {WORKER_NODES + 1} kind nodes, found {cluster_nodes}")
-        runner_placements = harness.runner_pods()
-        system_placements = harness.system_pods()
-        backend_pod = harness.backend_pod()
-        evidence = harness.run_driver(backend_pod)
-        orphan_recovery = harness.run_orphan_recovery(runner_placements[0]["name"], backend_pod, str(evidence["expected_machine_id"]))
-        runner_pods = [pod["name"] for pod in runner_placements]
-        matrix.update(
-            {
-                "runner_pods": runner_pods,
-                "runner_pod_nodes": {pod["name"]: pod["node"] for pod in runner_placements},
-                "runner_nodes_distinct": len({pod["node"] for pod in runner_placements}) == 2,
-                "system_pods": system_placements,
-                "cluster_nodes": cluster_nodes,
-                "runner_replica_count": len(runner_pods),
-                "orphan_recovery": orphan_recovery,
-                "backend_image": f"{backend_repo}:{image_tag}",
-                "frontend_image": f"{frontend_repo}:{image_tag}",
-                "evidence": evidence,
-                "passed": True,
-            }
-        )
+        _run_proof_phases(harness, temp_dir, tls_mode=tls_mode, crash_cleanup_ids=crash_cleanup_ids, matrix=matrix)
     except (HarnessError, EvidenceError, subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
         matrix["passed"] = False
         matrix["error"] = harness._redact(f"{type(exc).__name__}: {exc}")
-        if harness.cluster_owned:
-            try:
-                (evidence_dir / "diagnostics.txt").write_text(harness.collect_diagnostics(), encoding="utf-8")
-            except OSError as diag_exc:
-                print(f"could not write diagnostics: {diag_exc}", file=sys.stderr)
+        _write_failure_diagnostics(harness, evidence_dir)
     finally:
-        teardown_status = "not-created"
-        try:
-            teardown_status = harness.teardown()
-        except Exception as exc:
-            matrix["passed"] = False
-            teardown_error = harness._redact(f"teardown failed: {type(exc).__name__}: {exc}")
-            existing_error = matrix.get("error")
-            matrix["error"] = f"{existing_error}; {teardown_error}" if existing_error else teardown_error
-            teardown_status = "failed"
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-        matrix["teardown"] = teardown_status
-        matrix["elapsed_seconds"] = round(time.monotonic() - started, 3)
-        matrix["phases"] = harness.phases
-        matrix["host"] = f"{platform.node()} ({platform.platform()})"
-        _write_evidence(evidence_dir, matrix, harness)
-        print((evidence_dir / "report.txt").read_text(encoding="utf-8"), flush=True)
-        if matrix.get("error"):
-            print(f"helm runner replica proof failed: {harness._redact(str(matrix['error']))}", file=sys.stderr)
+        _finalize_run(
+            harness,
+            matrix,
+            evidence_dir,
+            temp_dir=temp_dir,
+            crash_cleanup_ids=crash_cleanup_ids,
+            started=started,
+        )
     return 0 if matrix.get("passed") else 1
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy.")
+    parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy, a TLS-only remote Docker endpoint, or two distinct Docker engines.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
+    parser.add_argument(
+        "--mode",
+        choices=("socket-proxy", "tls", "distinct-engines", "separate-hosts"),
+        default="socket-proxy",
+        help="Docker endpoint topology: filtered socket proxy (includes crash orphan proof), TLS-only remote engine, two distinct filtered socket-proxy engines across two runner releases, or two releases on two explicit SSH hosts",
+    )
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")
     parser.add_argument("--keep", action="store_true", help="leave the kind cluster in place for debugging")
+    parser.add_argument("--host-a", default="", help="SSH target for the primary host, for example user@host")
+    parser.add_argument("--host-b", default="", help="SSH target for the secondary host, for example user@host")
+    parser.add_argument("--host-a-address", default="", help="address of host A reachable from host B (default: host part of --host-a)")
+    parser.add_argument("--host-b-address", default="", help="address of host B reachable from host A (default: host part of --host-b)")
+    parser.add_argument("--host-a-ssh-port", type=int, default=22, help="SSH port for host A")
+    parser.add_argument("--host-b-ssh-port", type=int, default=22, help="SSH port for host B")
+    parser.add_argument("--host-a-repo", default="", help="path of the repository checkout on host A")
+    parser.add_argument("--host-b-repo", default="", help="path of the repository checkout on host B")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
-        require_tools()
+        if args.mode == "separate-hosts":
+            if shutil.which("ssh") is None:
+                raise HarnessError("required tool 'ssh' is not on PATH")
+            from verify_helm_runner_replicas_separate_hosts import run_separate_hosts
+
+            return run_separate_hosts(args)
+        require_tools(tls=args.mode == "tls")
+        if args.mode == "distinct-engines":
+            from verify_helm_runner_replicas_distinct_engines import run_distinct_engines
+
+            return run_distinct_engines(args)
         return _run(args)
     except (HarnessError, OSError) as exc:
         print(f"helm runner replica proof could not start: {exc}", file=sys.stderr)

@@ -102,14 +102,19 @@ spec:
             # migrate (their command bypasses entrypoint.sh, but this is
             # explicit so a future image that honours it stays single-owner).
             - name: FARNA_CONTROL_SKIP_BOOT_MIGRATION
-              value: {{ ternary "1" "0" .Values.migration.enabled | quote }}
+              value: {{ ternary "1" "0" (or .Values.migration.enabled .Values.saqRunnerOnly) | quote }}
             {{- range $key, $value := .Values.saqRunner.env }}
             {{- if and (ne $key "DATABASE_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "SAQ_AUTH_USERNAME") (ne $key "SAQ_AUTH_PASSWORD") (ne $key "FARNA_CONTROL_SKIP_BOOT_MIGRATION") (ne $key "FARNA_CONTROL_WORKER_READY_PORT") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
-            {{- end }}
-            {{- end }}
-            {{- include "farna-control.licenseEnv" (dict "root" . "own" .Values.saqRunner.env) | nindent 12 }}
+             {{- end }}
+             {{- end }}
+             {{- if .Values.docker.tls.enabled }}
+             {{- include "farna-control.dockerTlsEnv" . | nindent 12 }}
+             {{- end }}
+             {{- include "farna-control.licenseEnv" (dict "root" . "own" .Values.saqRunner.env) | nindent 12 }}
+
+
           envFrom:
             - configMapRef:
                 name: {{ include "farna-control.fullname" . }}-config
@@ -135,9 +140,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.docker.tls.enabled }}
+            {{- include "farna-control.dockerTlsMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+
+         {{- if .Values.docker.tls.enabled }}
+         {{- include "farna-control.dockerTlsVolume" . | nindent 8 }}
+         {{- end }}
+
       {{- with .Values.saqRunner.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

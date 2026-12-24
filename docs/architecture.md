@@ -1026,7 +1026,7 @@ Pre-auth anonymous GETs have their own enumeration-defence rules (FAR-856 / FAR-
 
 Redis-backed sliding window (ZADD + ZREMRANGEBYSCORE). When Redis is unavailable the registry is a no-op limiter that allows every request, except the demo rule, which falls back to a process-local token-bucket floor (10/hour) that survives both a missing Redis and a runtime registry failure. The per-IP auth backoff requires Redis and is disabled without it (`FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`). Separate application-level limits use a per-process `TokenBucketRegistry` (the MCP `trigger_pipeline` 60/min and HITL-decision limits, and the guardrail-override limit).
 
-Password login has a second, independent brute-force dimension that does not depend on Redis: a **per-account lockout** stored in PostgreSQL (`login_lockouts`, `backend/src/farna/auth/login_lockout.py`, migration `0390_login_lockouts`). Rotating source IPs cannot bypass it because every attempt for the same normalised email counts against one account-level counter. The key is a SHA-256 hash of the trimmed, lower-cased email address, so the table never stores the address and an unknown email is tracked identically to a real account; a locked account answers `429` with `Retry-After` (and the same generic message) for both, so the lockout is not an enumeration oracle. Each attempt is recorded atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike. Defaults: 5 failed attempts in a 900s window; the next attempt is refused with `429` and arms a 900s cool-down that doubles per repeat lockout (strike) up to 3600s, and the cool-down expires on its own. `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED` is the kill switch and the thresholds/windows are configurable via `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS`, `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` and `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS`. Live break-glass accounts are exempt from the per-account lockout (their random, non-discoverable addresses and high-entropy one-time credentials keep emergency recovery reachable without a practical enumeration oracle) but remain subject to the per-IP dimension. Each lockout trigger emits a `login_account_locked` audit event under the account's organisation (the earliest active membership) or the system org when no account resolves with an active membership, with the account id as resource and the email hash, strike count and cool-down in the payload (never the raw email), plus a structured log line. Because the state is in PostgreSQL, it survives a process or Redis restart; Redis per-IP backoff is ephemeral (the root compose Redis has no data volume, and the production compose Redis persists to a volume but runs `volatile-lru` under a maxmemory bound and relies on RDB snapshots, so it is not a durability guarantee for lockout state).
+Password login has a second, independent brute-force dimension that does not depend on Redis: a **per-account lockout** stored in PostgreSQL (`login_lockouts`, `backend/src/farna/auth/login_lockout.py`, migration `0393_login_lockouts`). Rotating source IPs cannot bypass it because every attempt for the same normalised email counts against one account-level counter. The key is a SHA-256 hash of the trimmed, lower-cased email address, so the table never stores the address and an unknown email is tracked identically to a real account; a locked account answers `429` with `Retry-After` (and the same generic message) for both, so the lockout is not an enumeration oracle. Each attempt is recorded atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike. Defaults: 5 failed attempts in a 900s window; the next attempt is refused with `429` and arms a 900s cool-down that doubles per repeat lockout (strike) up to 3600s, and the cool-down expires on its own. `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED` is the kill switch and the thresholds/windows are configurable via `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS`, `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` and `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS`. Live break-glass accounts are exempt from the per-account lockout (their random, non-discoverable addresses and high-entropy one-time credentials keep emergency recovery reachable without a practical enumeration oracle) but remain subject to the per-IP dimension. Each lockout trigger emits a `login_account_locked` audit event under the account's organisation (the earliest active membership) or the system org when no account resolves with an active membership, with the account id as resource and the email hash, strike count and cool-down in the payload (never the raw email), plus a structured log line. Because the state is in PostgreSQL, it survives a process or Redis restart; Redis per-IP backoff is ephemeral (the root compose Redis has no data volume, and the production compose Redis persists to a volume but runs `volatile-lru` under a maxmemory bound and relies on RDB snapshots, so it is not a durability guarantee for lockout state).
 
 The HITL budget is AGGREGATE per identity (JWT user, API-key prefix, or IP) across runs, gates, review actions, AND both surfaces; the bucket key normalizes the whole variable tail (FAR-611), so rotating gates, runs, or actions cannot dodge the 20/min cap (the 2026-09-05 bulk-approve sweep spread 22 decisions across per-gate buckets and was never throttled). The manual-output submit route (`/runs/{run_id}/manual/{review_id}/submit`, an approve-capability HITL surface whose path has no `/hitl/` segment, shares the SAME aggregate bucket, so a sweep alternating `/hitl/` review actions and `/manual/` submits exhausts one budget. MCP review actions sit behind the general `/mcp` 200/min rule rather than the HITL rule; they are machine-surface, human_only gates are already denied there, and tightening the MCP budget is follow-up work if MCP-side sweeps ever warrant it.
 
@@ -1430,6 +1430,60 @@ definition and swaps one slot to an explicitly reference-derived test adapter
 pipeline graph definition is unchanged and the capability decision and governance
 fields match.
 
+### Governed ticket-to-PR loop
+
+`backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
+loop against a run created by the tracker event intake path. A tracker
+`webhook` trigger opts in through `config_json.ticket_to_pr` naming the
+repository, base branch and the Linear tracker and GitHub source-host connector
+instances; `backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves
+those connectors through `ConnectorHub` (credentials decrypted once for the
+delivery and discarded) and wraps them in the composition-root tracker and
+source-host adapters. The control-plane policy decision point authors the
+`farna-control-ticket-to-pr-writes` bundle and, before any external write,
+records and enforces an allowing decision for `source_host.branch.create`,
+`source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
+missing matching rule raises `PolicyWriteRefusedError` before any branch, pull
+request or tracker write executes. The pending delivery claim is committed in
+its own transaction before the external writes and holds a write lease
+that is refreshed while the run is active, so a concurrent trigger records a
+pending deduplicated outcome instead of executing a second write. The claimed
+repository and base branch are stored on the delivery so a resume uses the
+original base branch. Before each external write the
+loop records a durable per-step intent on the delivery row (branch, pull request
+or ticket link), and each completed step is recorded in its own transaction, so
+a partial failure keeps a visible pending claim that refuses a duplicate write.
+Creating the branch seeds an initial empty commit above the base commit (the
+`source_host.branch.create` write action covers the branch and that initial
+commit) so the branch differs from its base before the pull request is opened.
+An explicit policy gate resumes a pending delivery only after re-verifying the
+recorded policy decisions: each recorded decision id must exist in the
+organisation with an allowing outcome that covers all three write actions, and
+the supplied gate is evaluated freshly for the resuming run, so a deny, a
+missing record or a fabricated decision id refuses the resume before any write.
+When a write succeeded externally but its completion marker was not persisted,
+the resumed run reads the existing branch ref, the open pull request for the
+branch and base, or the existing tracker linkage comment before creating
+anything, reconciling the step instead of duplicating it; if a lookup fails the
+delivery stays pending and no duplicate write is attempted. On success the loop
+records ticket
+linkage and pull-request evidence as per-field provenance records (observed
+provider fields, a derived branch name with a named method, unavailable fields
+with a reason) in the append-only evidence store under the run producer's
+`ticket_to_pr_` keys and in one `ticket_to_pr_deliveries` row (migration 0393,
+RLS enabled and forced, with the composite `(organisation_id, created_at)`
+index). The delivery's unique
+`(organisation, ticket_ref, repository)` key makes the loop idempotent: a
+repeated trigger for a completed ticket returns the existing delivery and
+records a `deduplicated` outcome without a second branch, pull-request or
+linkage write. A trigger on a pending delivery without a resuming explicit gate
+records a `pending` outcome (`deduplicated` true) without a write, while a
+trigger with an explicit gate resumes the remaining steps under the verified
+policy gate and lease. The end-to-end proof run drives the real tracker-intake route and
+background delivery, real Postgres, the real composition-root adapters and the
+real policy decision and enforcement points with in-process provider HTTP wire
+fixtures; it does not claim live provider parity.
+
 ### Conformance CI cell matrix
 
 `backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one
@@ -1570,6 +1624,36 @@ mechanism and fails the node closed. This guard is an in-container artefact
 control, not host-compromise protection. The legacy E2B route wiring,
 runner-image bundle bake and the packaging enforcement sidecar ship with
 follow-on FLOOR requirements.
+
+## Rules projection port
+
+The rules-projection port (`backend/src/farna/ports/rules_projection.py`) is a
+closed capability contract with `rules.compile`, `rules.digest.pin`,
+`rules.drift.detect` and `rules.project`. The Beta binding
+`python-workspace-rules` (`backend/src/farna/adapters/rules_projection/`) is
+assembled only by the composition root and supports the `python-uv-pytest`
+stack tuple; any other stack tuple fails closed with a named error, and the
+TypeScript stack projection is deferred to v1 with its own fixture and
+single-seam swap cell. The binding compiles bootstrapper-style
+`.farna/resources` rule and guidance sources into a read-only compiled rule
+artefact, pins its canonical digest, reports the four named drift states (in
+sync, source changed, compiled stale, source missing) and projects the compiled
+documents into workspace files. Synthetic reference conformance fixtures replay
+the Python-stack compile, pin, drift and project operations through the versioned
+conformance kit; the binding is recorded in the pinned version manifest with its
+capability proof. Known credential value formats and sensitive-key assignments in rule source
+(path, content or parsed frontmatter) or in a compiled artefact (content or
+metadata) fail closed with a named error naming only the offending path, so
+they are never projected. Encoded credential forms (escaped slashes, markdown
+punctuation escapes, repeated unicode or backslash escapes, percent-encoding
+and HTML entities) are normalised before matching, and plain-letter values
+under plural sensitive keys (including comment-separated block values and
+flow-collection entries) are refused unless they are placeholders, benign
+collections/identifiers, null/boolean markers or prose. Compiled rule targets are confined to
+`AGENTS.md`, `.farna-rules/` and `.farna-guidance/`. Projected rule files are reported, detection-only data
+recorded with reported provenance and the canonical detection-only label; they
+are never prevention and projection leaves the out-of-process sandbox floor
+properties unchanged.
 
 ## Testing Strategy
 

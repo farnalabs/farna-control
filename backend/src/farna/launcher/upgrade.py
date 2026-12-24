@@ -134,6 +134,7 @@ __all__ = [
     "assert_not_held",
     "atomic_symlink_swap",
     "check_no_downgrade",
+    "clear_restore_schema_pin",
     "default_install_root",
     "enforce_snapshot_disk_headroom",
     "extract_and_verify_bundle",
@@ -473,14 +474,15 @@ def _database_size_bytes(db_url: str, *, timeout_seconds: int = 15) -> int:
     return int(row[0])
 
 
-def _database_revisions(db_url: str, *, timeout_seconds: int = 15) -> list[str]:
+def _database_revisions(db_url: str, *, timeout_seconds: int = 15, strict: bool = False) -> list[str]:
     """The revisions recorded in the target database's ``alembic_version``.
 
     This is the DATABASE side of the pre-upgrade decision: retained snapshots
     are compared against it, and it is what the snapshot records as the schema
     it captured (the dump's contents, not the code's heads). An absent table is
     a fresh database — ``[]`` — while any read failure reads as ``["unknown"]``
-    so the caller fails closed instead of guessing.
+    so the caller fails closed instead of guessing. ``strict`` re-raises that
+    read failure instead (the post-restore schema pin needs the reason).
     """
     import psycopg
 
@@ -496,6 +498,8 @@ def _database_revisions(db_url: str, *, timeout_seconds: int = 15) -> list[str]:
             cur.execute("SELECT version_num FROM alembic_version")
             rows = cur.fetchall()
     except Exception as exc:
+        if strict:
+            raise UpgradeError(f"could not read the database's recorded revisions: {exc}") from exc
         _log.warning("upgrade.database_revisions_unreadable error=%s", exc)
         return ["unknown"]
     return sorted({str(row[0]) for row in rows if row and row[0]})
@@ -1431,6 +1435,29 @@ UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
 #: cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`.
 UPGRADE_MARKER_GATE_CAPABILITY = "farna-upgrade-marker-gate-v1"
 _UPGRADE_MARKER_STATES = frozenset({UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED})
+
+
+def clear_restore_schema_pin(data_dir: Path, *, reason: str) -> bool:
+    """Clear the post-restore schema pin as part of an EXPLICIT forward upgrade.
+
+    The pin a restore records is a migration ceiling. Only an explicit operator
+    forward upgrade (``farna-control upgrade <version>`` or ``farna-control
+    upgrade forward``) commits to migrating the restored schema forward and may
+    clear it; a plain boot reads the pin and refuses, never clearing it.
+    """
+    from farna.launcher import restore
+
+    try:
+        removed = restore.clear_schema_pin(data_dir)
+    except OSError as exc:
+        raise UpgradeError(f"could not clear the post-restore schema pin in {data_dir}: {exc}") from exc
+    if removed:
+        _log.warning("upgrade.schema_pin_cleared data_dir=%s reason=%s", data_dir, reason)
+    else:
+        _log.info("upgrade.schema_pin_absent data_dir=%s reason=%s", data_dir, reason)
+    return removed
+
+
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
 _MXC_DIRNAME = "mxc"
@@ -3506,6 +3533,7 @@ def perform_upgrade(
             tarball=tarball,
             version=version,
         )
+        clear_restore_schema_pin(data_dir, reason=f"explicit forward upgrade {previous_version} -> {version}")
 
         # -- The DESTRUCTIVE phase (stages 4-8) ---------------------------
         # Intent is durable before the stop so a crash cannot make current look

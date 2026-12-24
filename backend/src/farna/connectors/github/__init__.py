@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, NoReturn, cast
 from urllib.parse import parse_qs, quote, urlparse
 
@@ -306,7 +306,33 @@ def _validate_owner_repo(repo: str, resource: str) -> str:
     segments = repo.split("/")
     if len(segments) != 2 or any(segment in {"", ".", ".."} for segment in segments):
         raise ValueError(f"GitHub {resource}: 'repo' must be exactly 'owner/name' with no traversal segments: {repo!r}")
+    if any(_REPO_SEGMENT_RE.fullmatch(segment) is None for segment in segments):
+        raise ValueError(f"GitHub {resource}: 'repo' must be exactly 'owner/name' with safe characters: {repo!r}")
     return repo
+
+
+_SAFE_GIT_REF_RE = re.compile(r"[A-Za-z0-9._/-]+")
+_REPO_SEGMENT_RE = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _validate_git_ref(ref: Any, resource: str) -> str:
+    value = ref.strip() if isinstance(ref, str) else ""
+    if not value:
+        raise ValueError(f"GitHub {resource} requires a non-empty git ref")
+    if _COMMIT_SHA_RE.fullmatch(value) is not None:
+        return value
+    if _SAFE_GIT_REF_RE.fullmatch(value) is None or ".." in value or "//" in value or value.startswith("/") or value.endswith("/"):
+        raise ValueError(f"GitHub {resource} ref {value!r} is not a safe ref path")
+    if any(segment in {"", ".", ".."} for segment in value.split("/")):
+        raise ValueError(f"GitHub {resource} ref {value!r} is not a safe ref path")
+    return value
+
+
+def _validate_branch_ref(branch: Any, resource: str) -> str:
+    branch_name = branch.strip() if isinstance(branch, str) else ""
+    if not branch_name:
+        raise ValueError(f"GitHub {resource} requires a non-empty 'branch' name")
+    return _validate_git_ref(branch_name, resource)
 
 
 def _validate_commit_sha(sha: str, resource: str) -> str:
@@ -699,7 +725,7 @@ class GitHubConnector(ConnectorBase):
 
     async def _resolve_commit_sha(self, owner_repo: str, ref: str, resource: str) -> str:
         """Resolve a ref (branch/tag/SHA) to a commit SHA via the commits API."""
-        safe_ref = validate_code_source_ref(ref)
+        safe_ref = validate_code_source_ref(_validate_git_ref(ref, resource))
         commit_r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(safe_ref, safe='/')}")
         commit_body = self._parse_json_object(commit_r)
         commit_sha = commit_body.get("sha")
@@ -1216,18 +1242,55 @@ class GitHubConnector(ConnectorBase):
 
     @redacting
     async def create_branch(self, owner_repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
-        """Create a branch ref pointing at the commit resolved from *from_ref*."""
+        """Create a branch ref with an initial empty commit above the resolved *from_ref*.
+
+        A GitHub pull request cannot be opened for a branch that points at the
+        same commit as its base, so the new branch is seeded with a commit that
+        reuses the base tree (an empty commit) before the ref is created.
+        """
         validated_repo = _validate_owner_repo(owner_repo, "branch")
-        branch_name = branch.strip() if isinstance(branch, str) else ""
-        if not branch_name:
-            raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
+        branch_name = _validate_branch_ref(branch, "branch creation")
         source_ref = from_ref.strip() if isinstance(from_ref, str) and from_ref.strip() else "main"
         base_sha = await self._resolve_commit_sha(validated_repo, source_ref, "branch")
+        base_commit = self._parse_json_object(
+            await self._call_api("GET", f"/repos/{validated_repo}/git/commits/{base_sha}"),
+        )
+        tree = base_commit.get("tree")
+        tree_sha = tree.get("sha") if isinstance(tree, Mapping) else None
+        if not isinstance(tree_sha, str) or not tree_sha:
+            raise ValueError("GitHub branch creation could not resolve the base commit tree")
+        commit = self._parse_json_object(
+            await self._call_api(
+                "POST",
+                f"/repos/{validated_repo}/git/commits",
+                json={
+                    "message": f"Initialize {branch_name} for governed ticket-to-PR delivery",
+                    "tree": tree_sha,
+                    "parents": [base_sha],
+                },
+            ),
+        )
+        commit_sha = commit.get("sha")
+        if not isinstance(commit_sha, str) or not commit_sha:
+            raise ValueError("GitHub empty commit creation returned no commit SHA")
         response = await self._call_api(
             "POST",
             f"/repos/{validated_repo}/git/refs",
-            json={"ref": self._ref_to_git_ref(branch_name), "sha": base_sha},
+            json={"ref": self._ref_to_git_ref(branch_name), "sha": commit_sha},
         )
+        return self._parse_json_object(response)
+
+    @redacting
+    async def get_branch(self, owner_repo: str, branch: str) -> dict[str, Any] | None:
+        """Read one branch ref; return ``None`` when the branch does not exist."""
+        validated_repo = _validate_owner_repo(owner_repo, "branch")
+        branch_name = _validate_branch_ref(branch, "branch read")
+        encoded_branch = quote(branch_name, safe="/")
+        try:
+            response = await self._call_api("GET", f"/repos/{validated_repo}/git/ref/heads/{encoded_branch}")
+        except GitHubNotFoundError:
+            await self.get_repository(validated_repo)
+            return None
         return self._parse_json_object(response)
 
     @redacting
@@ -1329,16 +1392,18 @@ class GitHubConnector(ConnectorBase):
         return self._result(entries, tree_r, total=len(entries))
 
     async def _query_pulls(self, q: ConnectorQuery) -> ConnectorResult:
-        owner_repo = self._require_filter(q.filters, "repo", "pulls")
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "pulls"), "pulls")
         state = q.filters.get("state", "open")
         params: dict[str, Any] = {"state": state, "per_page": q.limit}
         page = _cursor_page(q.cursor)
         if page is not None:
             params["page"] = page
-        if "sort" in q.filters:
-            params["sort"] = q.filters["sort"]
-        if "direction" in q.filters:
-            params["direction"] = q.filters["direction"]
+        for key in ("sort", "direction", "base", "head"):
+            if key in q.filters:
+                value = q.filters[key]
+                if not isinstance(value, str) or not value:
+                    raise ValueError(f"GitHub pulls query filter {key!r} must be a non-empty string")
+                params[key] = value
         r = await self._call_api("GET", f"/repos/{owner_repo}/pulls", params=params)
         prs: list[dict[str, Any]] = self._parse_json(r)
         return self._paginated_result(prs, r)

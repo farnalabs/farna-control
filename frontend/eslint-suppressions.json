@@ -184,11 +184,6 @@
       "count": 1
     }
   },
-  "src/__tests__/RunDetailView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 45
-    }
-  },
   "src/__tests__/RunDetailViewBranch.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
@@ -202,11 +197,6 @@
   "src/__tests__/RunsListView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 19
-    }
-  },
-  "src/__tests__/SchemaInferenceView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 48
     }
   },
   "src/__tests__/SchemaListView.spec.ts": {

@@ -33,6 +33,7 @@ from farna.scim.schema import (
     ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
     READ_ONLY,
+    READ_WRITE,
     SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
     TYPE_STRING,
@@ -190,6 +191,138 @@ def test_path_grammar_accepts_the_resource_schema_urn_prefix() -> None:
     assert parsed[0].path.attribute.name == "name"
     assert parsed[0].path.sub_attribute is not None
     assert parsed[0].path.sub_attribute.name == "givenName"
+
+
+def test_path_grammar_expands_the_extension_root_schema_urn() -> None:
+    parsed = parse_patch_operations(
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="add",
+                path=ENTERPRISE_USER_SCHEMA_URN,
+                value={"department": "Platform", "manager": {"value": str(USER_ID)}},
+            )
+        ],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert [operation.path.attribute.name for operation in parsed] == ["department", "manager"]
+    assert [operation.value for operation in parsed] == ["Platform", {"value": str(USER_ID)}]
+    with_schemas = parse_patch_operations(
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="add",
+                path=ENTERPRISE_USER_SCHEMA_URN,
+                value={"schemas": [ENTERPRISE_USER_SCHEMA_URN], "department": "Platform"},
+            )
+        ],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert [operation.path.attribute.name for operation in with_schemas] == ["department"]
+    removed = parse_patch_operations(
+        USER_SCHEMA,
+        [ScimPatchOperation(op="remove", path=ENTERPRISE_USER_SCHEMA_URN)],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert {operation.path.attribute.name for operation in removed} == {
+        "department",
+        "division",
+        "organization",
+        "employeeNumber",
+        "manager",
+    }
+    assert all(operation.op == "remove" for operation in removed)
+
+
+@pytest.mark.parametrize(
+    "schemas_value",
+    [
+        pytest.param("not-a-list", id="string"),
+        pytest.param([], id="empty"),
+        pytest.param([1], id="non-string"),
+        pytest.param(["urn:wrong"], id="wrong-urn"),
+    ],
+)
+def test_extension_root_rejects_invalid_embedded_schemas(schemas_value: object) -> None:
+    detail = _parse_error_with_extensions(
+        USER_SCHEMA,
+        ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={"schemas": schemas_value, "department": "Platform"}),
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+@pytest.mark.parametrize(
+    ("operation", "scim_type"),
+    [
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value="not-an-object"),
+            SCIM_TYPE_INVALID_VALUE,
+            id="non-object",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={}),
+            SCIM_TYPE_INVALID_VALUE,
+            id="empty-add",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={1: "x"}),
+            SCIM_TYPE_INVALID_VALUE,
+            id="non-string-key",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={"schemas": [ENTERPRISE_USER_SCHEMA_URN]}),
+            SCIM_TYPE_INVALID_VALUE,
+            id="schemas-only-add",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={"costCenter": "x"}),
+            SCIM_TYPE_INVALID_PATH,
+            id="unimplemented-attribute",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={"manager": {"displayName": "x"}}),
+            SCIM_TYPE_MUTABILITY,
+            id="read-only-sub-attribute",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="remove", path=ENTERPRISE_USER_SCHEMA_URN, value={"department": "x"}),
+            SCIM_TYPE_INVALID_VALUE,
+            id="remove-with-value",
+        ),
+        pytest.param(
+            ScimPatchOperation(op="replace", path=USER_SCHEMA.urn, value={"displayName": "x"}),
+            SCIM_TYPE_INVALID_PATH,
+            id="core-schema-urn-root",
+        ),
+    ],
+)
+def test_extension_root_rejects_invalid_values(operation: ScimPatchOperation, scim_type: str) -> None:
+    detail = _parse_error_with_extensions(USER_SCHEMA, operation)
+    assert detail["scimType"] == scim_type
+
+
+def _parse_error_with_extensions(schema: ScimSchema, operation: ScimPatchOperation) -> dict[str, object]:
+    with pytest.raises(HTTPException) as exc_info:
+        parse_patch_operations(schema, [operation], extensions=(ENTERPRISE_USER_SCHEMA,))
+    exc = exc_info.value
+    assert exc.status_code == 400
+    detail = exc.detail
+    assert isinstance(detail, dict)
+    return detail
+
+
+@pytest.mark.parametrize("schema", [USER_SCHEMA, GROUP_SCHEMA], ids=["user", "group"])
+def test_every_registry_attribute_remove_obeys_required_and_mutability(schema: ScimSchema) -> None:
+    for attribute in schema.attributes:
+        if not attribute.implemented:
+            continue
+        operation = ScimPatchOperation(op="remove", path=attribute.name)
+        if attribute.mutability != READ_WRITE or attribute.required:
+            detail = _parse_error(schema, [operation])
+            assert detail["scimType"] == SCIM_TYPE_MUTABILITY
+            continue
+        parsed = parse_patch_operations(schema, [operation])
+        assert parsed[0].path.attribute.name == attribute.name
 
 
 @pytest.mark.parametrize(
@@ -359,20 +492,20 @@ def test_invalid_values_are_rejected(schema: ScimSchema, operation: ScimPatchOpe
         pytest.param([ScimPatchOperation(op="replace", path="name.givenName", value="Janet")], "Jane Doe", "Janet Doe", id="replace-given"),
         pytest.param([ScimPatchOperation(op="replace", path="name.familyName", value="Smith")], "Jane Doe", "Jane Smith", id="replace-family"),
         pytest.param([ScimPatchOperation(op="replace", path="name.formatted", value="Custom Full")], "Jane Doe", "Custom Full", id="replace-formatted"),
-        pytest.param([ScimPatchOperation(op="remove", path="name.givenName")], "Jane Doe", "Doe", id="remove-given"),
-        pytest.param([ScimPatchOperation(op="remove", path="name.familyName")], "Jane Doe", "Jane", id="remove-family"),
+        pytest.param([ScimPatchOperation(op="remove", path="name.givenName")], "Jane Doe", "Jane Doe", id="remove-given"),
+        pytest.param([ScimPatchOperation(op="remove", path="name.familyName")], "Jane Doe", "Jane Doe", id="remove-family"),
         pytest.param([ScimPatchOperation(op="remove", path="name.formatted")], "Jane Doe", "Jane Doe", id="remove-formatted"),
         pytest.param([ScimPatchOperation(op="replace", path="name", value={"givenName": "Only"})], "Jane Doe", "Only", id="replace-object-given"),
         pytest.param([ScimPatchOperation(op="replace", path="name", value={"givenName": "A", "familyName": "B"})], "Jane Doe", "A B", id="replace-object-both"),
         pytest.param([ScimPatchOperation(op="replace", path="name", value={"formatted": "F", "givenName": "A"})], "Jane Doe", "F", id="replace-object-formatted"),
-        pytest.param([ScimPatchOperation(op="replace", path="name", value={})], "Jane Doe", "", id="replace-object-empty"),
+        pytest.param([ScimPatchOperation(op="replace", path="name", value={})], "Jane Doe", "Jane Doe", id="replace-object-empty"),
         pytest.param([ScimPatchOperation(op="add", path="name", value={"familyName": "New"})], "Jane Doe", "Jane New", id="add-object-merge"),
         pytest.param([ScimPatchOperation(op="add", path="name", value={"givenName": "X", "familyName": "Y"})], "", "X Y", id="add-object-empty-start"),
         pytest.param([ScimPatchOperation(op="add", path="name", value={"formatted": "Added"})], "Jane Doe", "Added", id="add-object-formatted"),
-        pytest.param([ScimPatchOperation(op="remove", path="name")], "Jane Doe", "", id="remove-name"),
+        pytest.param([ScimPatchOperation(op="remove", path="name")], "Jane Doe", "Jane Doe", id="remove-name"),
     ],
 )
-def test_user_name_paths_rebuild_display_name(
+def test_user_name_paths_apply_without_rederiving_display_name_on_remove(
     operations: list[ScimPatchOperation],
     before: str,
     after: str,
@@ -445,7 +578,7 @@ def test_user_no_path_replace_applies_whole_value_object() -> None:
     assert outcome.activate_requested is False
 
 
-def test_user_active_true_then_remove_sets_both_flags() -> None:
+def test_user_active_true_then_remove_marks_active_unassigned() -> None:
     account = _Account(email="user@example.com", display_name="User Name")
     outcome = apply_user_patch_operations(
         account,
@@ -456,7 +589,9 @@ def test_user_active_true_then_remove_sets_both_flags() -> None:
         ],
     )
     assert outcome.activate_requested is True
-    assert outcome.deactivate_requested is True
+    assert outcome.deactivate_requested is False
+    assert outcome.attributes_changed is True
+    assert account.scim_unassigned == ["active"]  # type: ignore[attr-defined]
 
 
 def test_user_add_username_applies() -> None:
@@ -621,29 +756,33 @@ def test_user_display_name_at_the_bound_is_accepted() -> None:
     assert account.display_name == value
 
 
-def test_user_remove_display_name_truncates_a_long_joined_name_fallback() -> None:
+def test_user_remove_display_name_preserves_account_display_name_with_long_name_parts() -> None:
     account = _Account(email="user@example.com", display_name="Stale")
     account.scim_display_name = "Stale"  # type: ignore[attr-defined]
     account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
     account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
     apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
-    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+    assert account.display_name == "Stale"
+    assert account.scim_unassigned == ["displayName"]  # type: ignore[attr-defined]
 
 
-def test_user_remove_display_name_truncates_a_long_email_fallback() -> None:
+def test_user_remove_display_name_preserves_account_display_name_with_long_email() -> None:
     email = "x" * 320
     account = _Account(email=email, display_name="Stale")
     account.scim_display_name = "Stale"  # type: ignore[attr-defined]
     apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
-    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+    assert account.display_name == "Stale"
+    assert account.scim_unassigned == ["displayName"]  # type: ignore[attr-defined]
 
 
-def test_user_remove_name_sub_attribute_rebounds_a_long_derived_name() -> None:
+def test_user_remove_name_sub_attribute_marks_it_without_rederiving_display_name() -> None:
     account = _Account(email="user@example.com", display_name="Stale")
     account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
     account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
     apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.familyName")])
-    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+    assert account.display_name == "Stale"
+    assert account.scim_name_family is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name.familyName"]  # type: ignore[attr-defined]
 
 
 def test_group_display_name_too_long_is_invalid_value() -> None:
@@ -671,6 +810,220 @@ def test_user_engine_rejects_unhandled_registry_attribute() -> None:
         [ScimPatchOperation(op="replace", path="nick", value="x")],
     )
     assert detail["scimType"] == SCIM_TYPE_INVALID_PATH
+
+
+def test_user_extension_root_add_merges_replace_replaces_and_remove_unassigns() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(
+                op="add",
+                path=ENTERPRISE_USER_SCHEMA_URN,
+                value={"department": "Platform", "manager": {"value": str(USER_ID)}},
+            )
+        ],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert outcome.attributes_changed is True
+    assert account.scim_department == "Platform"  # type: ignore[attr-defined]
+    assert account.scim_manager_value == str(USER_ID)  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="add", path=ENTERPRISE_USER_SCHEMA_URN, value={"division": "Engineering"})],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert account.scim_department == "Platform"  # type: ignore[attr-defined]
+    assert account.scim_division == "Engineering"  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path=ENTERPRISE_USER_SCHEMA_URN, value={"organization": "Farnalabs"})],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert account.scim_department is None  # type: ignore[attr-defined]
+    assert account.scim_division is None  # type: ignore[attr-defined]
+    assert account.scim_manager_value is None  # type: ignore[attr-defined]
+    assert account.scim_organization == "Farnalabs"  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="remove", path=ENTERPRISE_USER_SCHEMA_URN)],
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert account.scim_organization is None  # type: ignore[attr-defined]
+    assert account.scim_employee_number is None  # type: ignore[attr-defined]
+
+
+def test_user_remove_active_marks_unassigned_without_deactivating() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    outcome = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="active")])
+    assert outcome.deactivate_requested is False
+    assert outcome.activate_requested is False
+    assert outcome.attributes_changed is True
+    assert account.scim_unassigned == ["active"]  # type: ignore[attr-defined]
+    restored = apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="active", value=False)])
+    assert restored.deactivate_requested is True
+    assert restored.attributes_changed is True
+    assert account.scim_unassigned is None  # type: ignore[attr-defined]
+
+
+def test_user_remove_optional_attributes_marks_each_unassigned_and_restores() -> None:
+    account = _Account(email="user@example.com", display_name="Jane Doe")
+    account.scim_display_name = "Display"  # type: ignore[attr-defined]
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_emails = [{"value": "jane@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(op="remove", path="displayName"),
+            ScimPatchOperation(op="remove", path="name"),
+            ScimPatchOperation(op="remove", path="emails"),
+        ],
+    )
+    assert set(account.scim_unassigned) == {"displayName", "name", "emails"}  # type: ignore[attr-defined]
+    assert account.scim_display_name is None  # type: ignore[attr-defined]
+    assert account.scim_name_given is None  # type: ignore[attr-defined]
+    assert account.scim_emails is None  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(op="replace", path="displayName", value="Restored"),
+            ScimPatchOperation(op="replace", path="name", value={"givenName": "Restored"}),
+            ScimPatchOperation(op="replace", path="emails", value=[{"value": "restored@example.com"}]),
+        ],
+    )
+    assert account.scim_unassigned is None  # type: ignore[attr-defined]
+    assert account.scim_display_name == "Restored"  # type: ignore[attr-defined]
+    assert account.scim_name_given == "Restored"  # type: ignore[attr-defined]
+    assert account.scim_emails == [{"value": "restored@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+
+
+def test_user_remove_emails_value_filter_removing_last_entry_marks_unassigned() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_emails = [{"value": "only@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path='emails[value eq "only@example.com"]')])
+    assert account.scim_emails is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["emails"]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path='emails[value eq "other@example.com"]')])
+    assert account.scim_emails is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["emails"]  # type: ignore[attr-defined]
+
+
+def test_user_remove_name_sub_attribute_marks_sub_unassigned_until_remaining_cleared() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.givenName")])
+    assert account.scim_unassigned == ["name.givenName"]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.familyName")])
+    assert "name" in account.scim_unassigned  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name")])
+    assert account.scim_unassigned == ["name"]  # type: ignore[attr-defined]
+
+
+def test_user_remove_formatted_then_replace_other_name_sub_attribute_keeps_formatted_unassigned() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    account.scim_name_formatted = "Jane Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.formatted")])
+    assert account.scim_unassigned == ["name.formatted"]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="name.givenName", value="Janet")])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name.formatted"]  # type: ignore[attr-defined]
+
+
+def test_user_add_name_object_after_removed_sub_attribute_keeps_other_sub_marker() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.givenName")])
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="add", path="name", value={"familyName": "Smith"})])
+    assert account.scim_name_family == "Smith"  # type: ignore[attr-defined]
+    assert account.scim_name_given is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name.givenName"]  # type: ignore[attr-defined]
+
+
+def test_user_add_empty_name_object_after_remove_keeps_name_unassigned() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name")])
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="add", path="name", value={})])
+    assert account.display_name == "User Name"
+    assert account.scim_unassigned == ["name"]  # type: ignore[attr-defined]
+
+
+def test_user_add_empty_emails_after_remove_keeps_emails_unassigned() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_emails = [{"value": "stored@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="emails")])
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="add", path="emails", value=[])])
+    assert account.scim_emails is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["emails"]  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="add", path="emails", value=[{"value": "restored@example.com", "type": "other", "primary": True}])],
+    )
+    assert account.scim_emails == [{"value": "restored@example.com", "type": "other", "primary": True}]  # type: ignore[attr-defined]
+    assert account.scim_unassigned is None  # type: ignore[attr-defined]
+
+
+def test_user_replace_empty_name_object_marks_name_unassigned_without_rederiving() -> None:
+    account = _Account(email="user@example.com", display_name="Jane Doe")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.givenName")])
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="name", value={})])
+    assert account.display_name == "Jane Doe"
+    assert account.scim_name_given is None  # type: ignore[attr-defined]
+    assert account.scim_name_family is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name"]  # type: ignore[attr-defined]
+
+
+def test_user_replace_empty_name_sub_attribute_marks_it_unassigned_without_rederiving() -> None:
+    account = _Account(email="user@example.com", display_name="Jane Doe")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="name.givenName", value="")])
+    assert account.display_name == "Jane Doe"
+    assert account.scim_name_given is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name.givenName"]  # type: ignore[attr-defined]
+
+
+def test_user_replace_empty_emails_marks_emails_unassigned() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_emails = [{"value": "stored@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="emails", value=[])])
+    assert account.scim_emails is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["emails"]  # type: ignore[attr-defined]
+
+
+def test_user_restore_name_sub_attribute_clears_its_unassigned_marker() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.givenName")])
+    assert account.scim_unassigned == ["name.givenName"]  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="replace", path="name.givenName", value="Janet")])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_unassigned is None  # type: ignore[attr-defined]
+
+
+def test_user_restore_name_sub_attribute_with_add_object_clears_its_unassigned_marker() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "Jane"  # type: ignore[attr-defined]
+    account.scim_name_family = "Doe"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.givenName")])
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="add", path="name", value={"givenName": "Janet"})])
+    assert account.scim_name_given == "Janet"  # type: ignore[attr-defined]
+    assert account.scim_unassigned is None  # type: ignore[attr-defined]
 
 
 # ── Group application ───────────────────────────────────────────────
@@ -1021,6 +1374,112 @@ def test_http_invalid_value_is_400_invalid_value(client: TestClient) -> None:
     ):
         resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
     assert_scim_error(resp, 400, scim_type="invalidValue")
+
+
+def test_http_extension_root_patch_add_replace_remove_renders_consistently(client: TestClient) -> None:
+    account = make_user(display_name="Jane Doe")
+    membership = make_membership()
+
+    def _body(operation: dict[str, object]) -> dict[str, object]:
+        return {"schemas": [PATCH_SCHEMA], "Operations": [operation]}
+
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={str(USER_ID): "Manager"})),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        added = client.patch(
+            f"/scim/v2/Users/{USER_ID}",
+            json=_body(
+                {
+                    "op": "add",
+                    "path": ENTERPRISE_USER_SCHEMA_URN,
+                    "value": {"department": "Platform", "manager": {"value": str(USER_ID)}},
+                }
+            ),
+            headers=AUTH_HEADERS,
+        )
+        replaced = client.patch(
+            f"/scim/v2/Users/{USER_ID}",
+            json=_body({"op": "replace", "path": ENTERPRISE_USER_SCHEMA_URN, "value": {"division": "Engineering"}}),
+            headers=AUTH_HEADERS,
+        )
+        removed = client.patch(
+            f"/scim/v2/Users/{USER_ID}",
+            json=_body({"op": "remove", "path": ENTERPRISE_USER_SCHEMA_URN}),
+            headers=AUTH_HEADERS,
+        )
+
+    assert added.status_code == 200, added.text
+    assert added.json()[ENTERPRISE_USER_SCHEMA_URN] == {
+        "department": "Platform",
+        "manager": {"value": str(USER_ID), "displayName": "Manager"},
+    }
+    assert ENTERPRISE_USER_SCHEMA_URN in added.json()["schemas"]
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()[ENTERPRISE_USER_SCHEMA_URN] == {"division": "Engineering"}
+    assert ENTERPRISE_USER_SCHEMA_URN in replaced.json()["schemas"]
+    assert removed.status_code == 200, removed.text
+    assert ENTERPRISE_USER_SCHEMA_URN not in removed.json()
+    assert removed.json()["schemas"] == [USER_SCHEMA.urn]
+
+
+def test_http_remove_optional_attributes_omits_them_from_the_patch_response(client: TestClient) -> None:
+    account = make_user(
+        email="jane@example.com",
+        display_name="Jane Doe",
+        scim_display_name="Display",
+        scim_name_given="Jane",
+        scim_name_family="Doe",
+        scim_emails=[{"value": "jane@example.com", "type": "work", "primary": True}],
+    )
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [
+            {"op": "remove", "path": "displayName"},
+            {"op": "remove", "path": "name"},
+            {"op": "remove", "path": "emails"},
+            {"op": "remove", "path": "active"},
+        ],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=make_membership())),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    payload = resp.json()
+    assert "displayName" not in payload
+    assert "name" not in payload
+    assert "emails" not in payload
+    assert "active" not in payload
+    assert set(account.scim_unassigned) == {"displayName", "name", "emails", "active"}
+
+
+def test_http_emails_add_without_stored_list_returns_only_the_added_emails(client: TestClient) -> None:
+    account = make_user(email="jane@example.com", display_name="Jane Doe", scim_emails=None)
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "add", "path": "emails", "value": [{"value": "added@example.com", "type": "other", "primary": True}]}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=make_membership())),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["emails"] == [{"value": "added@example.com", "type": "other", "primary": True}]
 
 
 def test_http_value_filter_removes_one_member_from_multi_member_group(client: TestClient) -> None:

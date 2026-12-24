@@ -245,7 +245,7 @@ def test_first_run_setup_cannot_be_overridden_through_the_plain_env_range(tmp_pa
 def test_secret_template_renders_users_only_without_an_existing_secret() -> None:
     text = _SECRET_TEMPLATE.read_text(encoding="utf-8")
 
-    assert "if and $admin.users (not $admin.existingSecret)" in text, "backend.admin.users is rendered only when no operator Secret is used"
+    assert "if and (not .Values.saqRunnerOnly) $admin.users (not $admin.existingSecret)" in text, "backend.admin.users is rendered only when no operator Secret is used and the release is not runner-only"
 
 
 def test_secret_template_requires_admin_and_guards_a_malformed_users_value() -> None:

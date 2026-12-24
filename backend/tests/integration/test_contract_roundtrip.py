@@ -724,6 +724,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_run_events_api_v1_runs__run_id__events_get",
     },
     {
+        # Workspace lifecycle events require a seeded run and audit-event rows,
+        # so pin the response wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/workspace-events",
+        "method": "get",
+        "operation_id": "get_run_workspace_events_api_v1_runs__run_id__workspace_events_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -2341,6 +2348,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
     },
+    "/api/v1/runs/{run_id}/workspace-events": [
+        {
+            "event": "created",
+            "detail": "workspace ready",
+            "timestamp": "2026-01-02T03:04:05Z",
+        },
+    ],
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
     # generated frontend type marks non-optional; the rest default to empty.

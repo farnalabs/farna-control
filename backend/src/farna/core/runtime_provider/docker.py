@@ -33,7 +33,6 @@ _log = logging.getLogger(__name__)
 _DEFAULT_IMAGE = "python:3.13-slim"
 # The container-name prefix is the shared workspace prefix owned by the
 # runtime_provider package (one definition for both tiers' workspace naming).
-_WORKSPACE_PREFIX = WORKSPACE_DIR_PREFIX
 _UUID_TRUNC_LEN = 12
 _CLOSE_DESTROY_TIMEOUT_S = 30
 # Bound for confirming an already-initiated container removal (AutoRemove
@@ -443,7 +442,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
         memory_mb = self._resolve_memory_mb(spec.resource_limits.get("memory_mb", _DEFAULT_HARDENING_MEMORY_MB))
-        container_name = f"{_WORKSPACE_PREFIX}{ref}"
+        container_name = f"{WORKSPACE_DIR_PREFIX}{ref}"
 
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)

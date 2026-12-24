@@ -75,9 +75,10 @@ section labelled Detection only and Reported.
 
 ## Known Gaps
 
-- The rules-projection port and workspace rules surface are tracked by the
-  RULES requirements; this entry covers the detection-only recording, API,
-  evidence check and run-detail rendering.
+- The workspace rules surface (RULES-01/02/03) is tracked by its own tickets;
+  this entry covers the detection-only recording, API, evidence check and
+  run-detail rendering. The rules-projection port emits projected rule files
+  with reported provenance and the canonical detection-only label.
 - No in-harness hook or rule projector is wired into the sandbox execution path
   by this entry; the recording seam and its consumers are ready for the
   binding tickets. Until that runtime path lands, the recording functions have

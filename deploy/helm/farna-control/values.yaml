@@ -16,6 +16,8 @@
 nameOverride: ""
 fullnameOverride: ""
 
+saqRunnerOnly: false
+
 # -- Image Pull Secrets -----------------------------------------------------
 # Required for private GHCR images (ghcr.io/farnalabs/farna-control/*).
 # Example: imagePullSecrets: [{name: ghcr-secret}]
@@ -340,6 +342,15 @@ backend:
   tolerations: []
   affinity: {}
   podAnnotations: {}
+
+docker:
+  tls:
+    enabled: false
+    existingSecret: ""
+    caKey: ca.pem
+    certKey: cert.pem
+    keyKey: key.pem
+    mountPath: /etc/docker/certs
 
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
