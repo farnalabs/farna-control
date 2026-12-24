@@ -1,0 +1,53 @@
+schema_version: 1
+id: beta-reference-stack-governed-ticket-to-pr
+description: "The Beta reference governed ticket-to-PR pipeline definition. Binding-agnostic: it names only port capabilities, never an adapter, binding or configuration, so a binding swap requires no pipeline definition change."
+nodes:
+  - id: intake-ticket
+    port: tracker
+    capability: ticket.read
+  - id: fetch-repository
+    port: source_host
+    capability: repo.read
+  - id: evaluate-policy
+    port: policy_decision
+    capability: policy.evaluate
+  - id: enforce-policy
+    port: policy_enforcement
+    capability: policy.enforce
+  - id: project-rules
+    port: rules_projection
+    capability: rules.project
+  - id: create-workspace
+    port: execution_environment
+    capability: workspace.create
+  - id: call-model
+    port: model_endpoint
+    capability: completion.invoke
+  - id: run-agent
+    port: agent_runtime
+    capability: session.execute
+  - id: open-pull-request
+    port: source_host
+    capability: pull_request.create
+  - id: link-ticket
+    port: tracker
+    capability: ticket.link
+edges:
+  - source: intake-ticket
+    target: fetch-repository
+  - source: fetch-repository
+    target: evaluate-policy
+  - source: evaluate-policy
+    target: enforce-policy
+  - source: enforce-policy
+    target: project-rules
+  - source: project-rules
+    target: create-workspace
+  - source: create-workspace
+    target: call-model
+  - source: call-model
+    target: run-agent
+  - source: run-agent
+    target: open-pull-request
+  - source: open-pull-request
+    target: link-ticket

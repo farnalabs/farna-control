@@ -20,6 +20,46 @@ _log = logging.getLogger(__name__)
 _MIN_KEY_LEN = 32
 _POSTGRES_ASYNC_PREFIX = "postgresql+asyncpg://"
 _SQLITE_SCHEME_PREFIX = "sqlite"
+_SAQ_RUNS_WORKER_COUNT_ENV = "SAQ_RUNS_WORKER_COUNT"
+_SAQ_RUNS_WORKER_INDEX_ENV = "SAQ_RUNS_WORKER_INDEX"
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        _log.warning("Invalid %s value %r, falling back to %s", name, raw, default)
+        return default
+
+
+def effective_local_concurrency(
+    total: int,
+    *,
+    worker_count: int | None = None,
+    worker_index: int | None = None,
+) -> int:
+    """Return the local-agent concurrency share for one SAQ ``runs`` worker.
+
+    ``total`` is the deployment-wide budget. Without a worker index the share
+    is the floor ``total // count``; with an explicit index the remainder goes
+    to the first ``total % count`` workers. The result is at least 1.
+    """
+    count = worker_count if worker_count is not None else _env_int(_SAQ_RUNS_WORKER_COUNT_ENV, 1)
+    if count <= 1:
+        return total
+    index = worker_index
+    if index is None:
+        raw_index = os.environ.get(_SAQ_RUNS_WORKER_INDEX_ENV)
+        if raw_index is not None and raw_index.strip():
+            index = _env_int(_SAQ_RUNS_WORKER_INDEX_ENV, 0)
+    if index is None:
+        return max(1, total // count)
+    if index < 0 or index >= count:
+        index = 0
+    return max(1, total // count + (1 if index < total % count else 0))
 
 
 def _dsn_backend(url: str, *, setting: str) -> str:
@@ -193,6 +233,20 @@ def pinned_env_file() -> str | Path | None:
     return _pinned_env_file
 
 
+@lru_cache(maxsize=1)
+def _cached_socket_hostname() -> str:
+    """Resolve (and cache) the platform hostname syscall.
+
+    The resolved identity is evaluated on every readiness tick and SAQ failure
+    path; ``socket.gethostname()`` is a synchronous syscall that must not run
+    repeatedly on the event loop. The process hostname cannot change beneath a
+    running process, so caching the syscall result is safe; tests that patch
+    ``socket.gethostname`` clear this cache via
+    ``_cached_socket_hostname.cache_clear()``.
+    """
+    return socket.gethostname()
+
+
 def resolve_instance_identity() -> str:
     """Platform-neutral per-instance identity (ADR 043 / FAR-1158).
 
@@ -207,7 +261,7 @@ def resolve_instance_identity() -> str:
     across every deployment substrate, so a deployment that declares nothing
     still resolves correctly (ADR 043 Decision 5).
     """
-    return os.environ.get("HOSTNAME") or socket.gethostname() or "unknown"
+    return os.environ.get("HOSTNAME") or _cached_socket_hostname() or "unknown"
 
 
 def set_first_boot_guard(guard: Callable[[], None] | None) -> None:
@@ -601,6 +655,7 @@ class Settings(BaseSettings):
     # is ready for production use.  Consumed in node_runner before host-side
     # ref resolution.
     workspace_inputs_enabled: bool = Field(False, validation_alias="FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED")
+    repository_probe_root: str | None = Field(None, validation_alias="FARNA_CONTROL_REPOSITORY_PROBE_ROOT")
     # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): path to the devtools-owned
     # model-management.json registry the sandbox_agent ``model_class`` seam
     # resolves through at snapshot mint. None (default) = no registry: nodes
@@ -1011,6 +1066,7 @@ class Settings(BaseSettings):
     # configured value; the runtime effective pool may exceed it (it is a
     # runtime override), matching the Redis guard's behaviour.
     saq_worker_db_pool_size: int = Field(default=65, alias="SAQ_WORKER_DB_POOL_SIZE", ge=1, le=200)
+    saq_runs_worker_count: int = Field(default=2, alias="SAQ_RUNS_WORKER_COUNT", ge=1, le=4)
     # SAQ Redis client pool size (Upstash connection budget — F2).
     # Default 20 satisfies the invariant for the default concurrency of 5
     # (20 >= 5 + 5 reserve). NOTE the real invariant: SAQ's dequeue() uses a
@@ -1219,6 +1275,12 @@ class Settings(BaseSettings):
     auth_rate_limit_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED")
     auth_max_attempts: int = Field(10, ge=1, validation_alias="FARNA_CONTROL_AUTH_MAX_ATTEMPTS")
     auth_window_seconds: int = Field(60, validation_alias="FARNA_CONTROL_AUTH_WINDOW_SECONDS")
+
+    auth_account_lockout_enabled: bool = Field(True, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED")
+    auth_account_max_attempts: int = Field(5, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS")
+    auth_account_window_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS")
+    auth_account_lockout_seconds: int = Field(900, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS")
+    auth_account_max_lockout_seconds: int = Field(3600, ge=1, validation_alias="FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS")
 
     # Structured logging level (default: INFO). Per-module override via FARNA_CONTROL_LOG_LEVEL_<MODULE>.
     log_level: str = Field("INFO", validation_alias="FARNA_CONTROL_LOG_LEVEL")
@@ -1845,6 +1907,13 @@ class Settings(BaseSettings):
     def stripe_enabled(self) -> bool:
         """True when both Stripe keys are configured (purchase fulfilment active)."""
         return bool(self.stripe_secret_key and self.stripe_webhook_secret)
+
+    @model_validator(mode="after")
+    def _validate_auth_account_lockout(self) -> "Settings":
+        """The per-account cool-down ceiling must not sit below its base."""
+        if self.auth_account_max_lockout_seconds < self.auth_account_lockout_seconds:
+            raise ValueError(f"FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS must be >= FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS ({self.auth_account_max_lockout_seconds} < {self.auth_account_lockout_seconds})")
+        return self
 
     @model_validator(mode="after")
     def _fallback_hitl_cancel_grace_env(self) -> "Settings":

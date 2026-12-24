@@ -49,11 +49,12 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, SQLColumnExpression, and_, func, not_, or_, true
+from sqlalchemy import ColumnElement, SQLColumnExpression, Text, and_, cast, func, not_, or_, true
 
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
+from farna.scim.schema import UNASSIGNED_ACTIVE, UNASSIGNED_DISPLAY_NAME, UNASSIGNED_EMAILS
 
 # ── Limits ───────────────────────────────────────────────────────────
 
@@ -104,6 +105,7 @@ class _Attribute:
     name: str
     kind: str
     column: SQLColumnExpression[Any]
+    unassigned_marker: str | None = None
 
     @property
     def operators(self) -> frozenset[str]:
@@ -113,10 +115,12 @@ class _Attribute:
 
 
 #: Users: ``userName`` (the account email), ``displayName`` (the rendered value:
-#: the stored membership override when present, else the account display name),
-#: ``emails.value`` (the account email only; additional stored SCIM emails are
-#: not matched), ``active`` (membership-scoped: ``org_memberships.deactivated_at``),
-#: ``externalId`` (membership-scoped IdP identifier) and ``id``.
+#: the stored membership override when present, else the account display name,
+#: excluding an explicitly unassigned marker), ``emails.value`` (the account
+#: email only, excluding an explicitly unassigned marker; additional stored
+#: SCIM emails are not matched), ``active`` (global ``accounts.active`` AND a
+#: live membership, excluding an explicitly unassigned marker), ``externalId``
+#: (membership-scoped IdP identifier) and ``id``.
 _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
     {
         "username": _Attribute("userName", _KIND_TEXT, Account.email),
@@ -124,9 +128,10 @@ _USER_FILTER_ATTRIBUTES: Mapping[str, _Attribute] = MappingProxyType(
             "displayName",
             _KIND_TEXT,
             func.coalesce(OrgMembership.scim_display_name, Account.display_name),
+            unassigned_marker=UNASSIGNED_DISPLAY_NAME,
         ),
-        "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email),
-        "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at),
+        "emails.value": _Attribute("emails.value", _KIND_TEXT, Account.email, unassigned_marker=UNASSIGNED_EMAILS),
+        "active": _Attribute("active", _KIND_ACTIVE, OrgMembership.deactivated_at, unassigned_marker=UNASSIGNED_ACTIVE),
         "externalid": _Attribute("externalId", _KIND_TEXT, OrgMembership.scim_external_id),
         "id": _Attribute("id", _KIND_UUID, Account.id),
     }
@@ -432,15 +437,28 @@ def _build_predicate(attribute: _Attribute, operator: str, value: str | bool) ->
     return _text_predicate(attribute, operator, _coerce_text(value))
 
 
+def _unassigned_marker_predicate(marker: str) -> ColumnElement[bool]:
+    return func.coalesce(cast(OrgMembership.scim_unassigned, Text), "").like(f'%"{marker}"%')
+
+
+def _guarded_by_unassigned(attribute: _Attribute, predicate: ColumnElement[bool]) -> ColumnElement[bool]:
+    marker = attribute.unassigned_marker
+    if marker is None:
+        return predicate
+    return and_(not_(_unassigned_marker_predicate(marker)), predicate)
+
+
 def _present(attribute: _Attribute) -> ColumnElement[bool]:
     if attribute.kind == _KIND_ACTIVE:
-        # ``active`` is always present for a listed membership (it is a boolean
-        # derived from the membership row), so "present" is trivially true.
-        return true()
-    if attribute.kind == _KIND_TEXT:
+        # ``active`` is present for every listed membership except one that
+        # explicitly unassigned it.
+        predicate: ColumnElement[bool] = true()
+    elif attribute.kind == _KIND_TEXT:
         # RFC 7644 ``pr`` means "not null AND not empty".
-        return and_(attribute.column.is_not(None), attribute.column != "")
-    return attribute.column.is_not(None)
+        predicate = and_(attribute.column.is_not(None), attribute.column != "")
+    else:
+        predicate = attribute.column.is_not(None)
+    return _guarded_by_unassigned(attribute, predicate)
 
 
 def _text_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnElement[bool]:
@@ -449,19 +467,21 @@ def _text_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnE
     if operator == "eq":
         # caseExact=false for the string attributes in the allowlist, so equality
         # is case-insensitive; ``lower()`` keeps ``%``/``_`` as literal data.
-        return func.lower(column) == lowered
-    if operator == "ne":
+        predicate: ColumnElement[bool] = func.lower(column) == lowered
+    elif operator == "ne":
         # ``<>`` follows SQL three-valued logic: a NULL column value yields
         # UNKNOWN and is excluded, not returned by ``ne``. This is intentional;
         # the allowlisted text columns are NOT NULL today, and if one becomes
         # nullable (for example a service account's NULL email) this choice is
         # pinned by test_ne_excludes_null_rows rather than changing silently.
-        return func.lower(column) != lowered
-    if operator == "co":
-        return column.icontains(value, autoescape=True)
-    if operator == "sw":
-        return column.istartswith(value, autoescape=True)
-    return column.iendswith(value, autoescape=True)
+        predicate = func.lower(column) != lowered
+    elif operator == "co":
+        predicate = column.icontains(value, autoescape=True)
+    elif operator == "sw":
+        predicate = column.istartswith(value, autoescape=True)
+    else:
+        predicate = column.iendswith(value, autoescape=True)
+    return _guarded_by_unassigned(attribute, predicate)
 
 
 def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> ColumnElement[bool]:
@@ -471,12 +491,13 @@ def _uuid_predicate(attribute: _Attribute, operator: str, value: uuid.UUID) -> C
 
 
 def _active_predicate(attribute: _Attribute, operator: str, wanted: bool) -> ColumnElement[bool]:
-    # ``deactivated_at IS NULL`` <=> active; ``IS NOT NULL`` <=> deactivated.
-    # ``ne`` is the logical inverse of ``eq``.
     is_active = wanted if operator == "eq" else not wanted
-    if is_active:
-        return attribute.column.is_(None)
-    return attribute.column.is_not(None)
+    live = and_(
+        Account.active.is_(True),
+        OrgMembership.deactivated_at.is_(None),
+    )
+    predicate: ColumnElement[bool] = live if is_active else not_(live)
+    return _guarded_by_unassigned(attribute, predicate)
 
 
 # ── Value coercion ───────────────────────────────────────────────────

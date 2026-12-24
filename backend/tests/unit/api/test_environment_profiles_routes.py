@@ -941,6 +941,33 @@ class TestDeleteProfile:
         assert "hidden-template" in caplog.text
         delete.assert_not_awaited()
 
+    def test_delete_race_in_use_conflict_returns_generic_409(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        labels = ["pipeline:hidden-pipeline"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=[])),
+            patch(
+                f"{_ROUTES}.soft_delete_environment_profile",
+                new=AsyncMock(side_effect=EnvironmentProfileInUseError(_PROFILE_ID, labels)),
+            ),
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-pipeline" in caplog.text
+
 
 class TestRestoreProfile:
     URL = "/api/v1/environment-profiles"
@@ -1047,7 +1074,8 @@ class TestProfileTestEndpoint:
         assert '"event": "failed"' in body
         assert "required slot 'execution_environment' is unbound" in body
         assert "workspace.create" in body
-        assert "binding.unbound_slot" in body
+        assert "FARNA_CONTROL_DOCKER_HOST" in body
+        assert "binding.unbound_slot" not in body
         assert '"event": "provisioned"' not in body
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:
@@ -1557,6 +1585,30 @@ def test_get_hub_builds_fresh_hub() -> None:
     hub = _get_hub()
 
     assert isinstance(hub, RuntimeProviderHub)
+
+
+def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.runtime_config.key_bridge as key_bridge
+    import farna.settings as settings_module
+    from farna.api.routes import environment_profiles as routes
+
+    captured: list[int] = []
+
+    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
+        captured.append(max_local_concurrency)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(routes, "build_hub", fake_build_hub)
+    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+    routes._get_hub()
+    monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "0")
+    routes._get_hub()
+
+    assert captured == [1, 2]
 
 
 def test_egress_tier_for_provider_type_sources_aliases_and_fails_closed() -> None:

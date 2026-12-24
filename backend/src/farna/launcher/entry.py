@@ -66,6 +66,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -184,6 +185,7 @@ __all__ = [
     "REQUIRED_BUNDLED_BINARIES",
     "WINDOWS_REQUIRED_BUNDLED_BINARIES",
     "BootError",
+    "SchemaPinRefusedError",
     "default_data_dir",
     "resolve_bin_dir",
     "run_start",
@@ -192,6 +194,10 @@ __all__ = [
 
 class BootError(RuntimeError):
     """Raised when the launcher boot cannot proceed safely."""
+
+
+class SchemaPinRefusedError(BootError):
+    """The boot would migrate the database schema above the restored pin."""
 
 
 def default_data_dir() -> Path:
@@ -285,11 +291,17 @@ def run_start(
     ``stop_event`` is set. ``clear_degraded`` removes a persisted
     terminal-degraded record before the boot (the resume path).
     ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
-    target release, which the marker gate must let through.
+    target release, which the marker gate must let through. Raises
+    :class:`SchemaPinRefusedError` when this release would migrate the database
+    schema above the post-restore schema pin.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(effective_data_dir):
+        _assert_schema_pin_allows_start(effective_data_dir)
     fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
         _reexec_previous_release(
@@ -646,6 +658,50 @@ def _perform_upgrade_fallback(
     return launcher
 
 
+def _assert_schema_pin_allows_start(data_dir: Path) -> None:
+    from farna.db import alignment
+    from farna.launcher import restore
+    from farna.util import sanitise_log_value
+
+    try:
+        pin = restore.load_schema_pin(data_dir)
+    except restore.SchemaPinError as exc:
+        _log.exception("entry.schema_pin_refused state=corrupt data_dir=%s", data_dir)
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin at {restore.schema_pin_path(data_dir)} is unreadable "
+            f"({exc}), so this boot cannot prove it would not migrate above the restored schema. Review the record, "
+            f"then clear it with the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}`."
+        ) from exc
+    if pin is None:
+        return
+    try:
+        report = alignment.evaluate_schema_pin(pin["pinned_revision"])
+    except alignment.AlignmentCheckError as exc:
+        _log.exception(
+            "entry.schema_pin_refused state=%s pinned_revision=%s data_dir=%s",
+            sanitise_log_value(pin["state"]),
+            sanitise_log_value(pin["pinned_revision"]),
+            data_dir,
+        )
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin (state={pin['state']}, revision {pin['pinned_revision']}) "
+            f"cannot be checked against this release's migration tree ({exc}), so this boot cannot prove it would not "
+            f"migrate above the pin. Run the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}` to clear the "
+            "pin and migrate, or restore a matching snapshot."
+        ) from exc
+    if report.state != alignment.STATE_PIN_REFUSED:
+        return
+    _log.error(
+        "entry.schema_pin_refused state=%s pinned_revision=%s release_head=%s data_dir=%s",
+        sanitise_log_value(pin["state"]),
+        sanitise_log_value(pin["pinned_revision"]),
+        sanitise_log_value(report.release_head),
+        data_dir,
+    )
+    pin_path = restore.schema_pin_path(data_dir)
+    raise SchemaPinRefusedError(f"{report.message} Pin record: {pin_path} (state={pin['state']}, restored from {pin['backup_dir']}).")
+
+
 def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None, upgrade_boot: bool = False) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
@@ -844,6 +900,12 @@ def _run_foreground(
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
+            # A restore whose CLI process died after the replay commit is
+            # finished here, BEFORE any launcher state is loaded or created, so
+            # the boot runs on the completed restore (a mixed-key database
+            # never serves).
+            _complete_pending_restore_before_boot(data_dir, effective_bin_dir)
+            _assert_schema_pin_allows_start(data_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
             # FAR-3070: establish the Docker endpoint BEFORE the API serves and
@@ -923,6 +985,34 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
     if isinstance(exc, FileNotFoundError):
         return f"{text} (bundled binaries not found at {bin_dir} - install the bundled runtime or pass --bin-dir)"
     return text
+
+
+def _complete_pending_restore_before_boot(data_dir: Path, bin_dir: Path) -> bool:
+    """Complete a data-dir restore the CLI committed but did not finish.
+
+    The producer is ``farna-control restore``: it writes a restore marker
+    before the replay commit and updates it after every post-commit step. A
+    crash between two steps leaves the marker pending; the next ``start``
+    finishes the remaining steps in protocol order (checkpoint re-insertion,
+    credential re-encryption, posture re-run, data-directory adoption) instead
+    of refusing, and a replay that never committed is discarded (the database
+    is unchanged). Called BEFORE any launcher state is loaded or created so the
+    whole boot sees the adopted data dir.
+
+    The marker read is the light ``farna.launcher.restore`` import; the heavy
+    restore implementation (psycopg, click) loads only when a marker says work
+    is pending, so a normal boot imports neither.
+    """
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(data_dir):
+        return False
+    from farna.cli.backup import complete_pending_restore
+
+    completed = complete_pending_restore(data_dir, bin_dir=bin_dir)
+    if completed:
+        _log.info("launcher.pending_restore_completed path=%s", data_dir)
+    return completed
 
 
 def _verify_bundled_binaries(bin_dir: Path) -> None:
@@ -1211,6 +1301,7 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     # A worker that lacks these resolves Community while the API reports Team.
     "FARNA_CONTROL_LICENSE_KEY",
     "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
+    "SAQ_WORKER_DB_POOL_SIZE",
 )
 
 
@@ -1236,6 +1327,53 @@ def _head_check_engine(settings: Any) -> Any:
     engine_url, ssl_arg = split_engine_sslmode(settings.database_url)
     connect_args: dict[str, Any] = {"ssl": ssl_arg} if ssl_arg is not None else {}
     return create_async_engine(engine_url, poolclass=NullPool, connect_args=connect_args)
+
+
+def _saq_runs_worker_count(settings: Any) -> int:
+    raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
+    try:
+        runs_worker_count = int(raw_worker_count)
+    except (TypeError, ValueError):
+        runs_worker_count = 2
+    return max(1, min(4, runs_worker_count))
+
+
+def _saq_runs_worker_name(index: int) -> str:
+    return "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
+
+
+def _saq_child_env(base: dict[str, str], composed: dict[str, str]) -> dict[str, str]:
+    env = dict(base)
+    for key in _SAQ_CHILD_ENV_KEYS:
+        if composed.get(key):
+            env[key] = composed[key]
+    if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
+        env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
+    return env
+
+
+def _saq_runs_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+    runs_worker_count: int,
+    index: int,
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
+    env["SAQ_RUNS_WORKER_INDEX"] = str(index)
+    return env
+
+
+def _saq_system_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env.pop("SAQ_RUNS_WORKER_COUNT", None)
+    env.pop("SAQ_RUNS_WORKER_INDEX", None)
+    return env
 
 
 def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) -> None:
@@ -1269,12 +1407,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             head_cache[0] = asyncio.run(_check_head())
         return head_cache[0]
 
-    def _child_env(base: dict[str, str]) -> dict[str, str]:
-        env = dict(base)
-        for key in _SAQ_CHILD_ENV_KEYS:
-            if composed.get(key):
-                env[key] = composed[key]
-        return env
+    runs_worker_count = _saq_runs_worker_count(settings)
 
     # The runs worker is launched through saq_supervised: `python -m saq` owns
     # its own __main__, so it is the only worker that cannot arm the kernel
@@ -1283,10 +1416,24 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
     # execs the exact SAQ argv. The system worker arms itself and stays direct.
     from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
 
-    for name, module_argv in (
-        ("saq-runs", [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]),
-        ("saq-system", [sys.executable, "-B", "-m", "farna.core.saq_worker"]),
-    ):
+    runs_argv = [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]
+    system_argv = [sys.executable, "-B", "-m", "farna.core.saq_worker"]
+    child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = [
+        (
+            _saq_runs_worker_name(index),
+            runs_argv,
+            partial(
+                _saq_runs_child_env,
+                composed=composed,
+                runs_worker_count=runs_worker_count,
+                index=index,
+            ),
+        )
+        for index in range(runs_worker_count)
+    ]
+    child_defs.append(("saq-system", system_argv, partial(_saq_system_child_env, composed=composed)))
+
+    for name, module_argv, env_builder in child_defs:
 
         def _build_argv(argv: list[str] = module_argv) -> list[str]:
             return list(argv)
@@ -1296,7 +1443,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
                 name=name,
                 argv_builder=_build_argv,
                 start_condition=_head_ready,
-                env_builder=_child_env,
+                env_builder=env_builder,
                 shutdown_priority=0,
             )
         )

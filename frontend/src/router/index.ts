@@ -129,7 +129,6 @@ const SystemMapDetailView = () => import('../views/SystemMapDetailView.vue')
 const DeterminationView = () => import('../views/DeterminationView.vue')
 const LockedRouteView = () => import('../views/LockedRouteView.vue')
 const SetupView = () => import('../views/SetupView.vue')
-
 import { documentTitleFor } from './pageMeta'
 export { focusRouteContent } from './pageMeta'
 export { documentTitleFor }
@@ -220,10 +219,7 @@ const router = createRouter({
       name: 'analytics',
       component: AnalyticsView,
     },
-    {
-      path: '/dashboard',
-      redirect: '/',
-    },
+    { path: '/dashboard', redirect: '/' },
     {
       path: '/library',
       name: 'library',
@@ -616,6 +612,11 @@ const router = createRouter({
       component: AgentsListView,
     },
     {
+      path: '/agents/catalogue',
+      name: 'agent-catalogue',
+      component: () => import('../views/AgentCatalogueView.vue'),
+    },
+    {
       path: '/agents/snippets',
       name: 'agent-snippets',
       component: AgentSnippetsView,
@@ -647,10 +648,7 @@ const router = createRouter({
       name: 'pipeline-list',
       component: PipelineListView,
     },
-    {
-      path: '/templates',
-      redirect: '/library',
-    },
+    { path: '/templates', redirect: '/library' },
     {
       path: '/pipelines/:id/editor',
       name: 'pipeline-editor',

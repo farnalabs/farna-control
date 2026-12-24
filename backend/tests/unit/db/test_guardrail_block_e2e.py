@@ -39,6 +39,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
@@ -58,6 +59,7 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
         CheckResult.__table__,
@@ -183,7 +185,7 @@ async def test_block_e2e_node_effect_prevented(session: AsyncSession):
 
     # 1. Terminal, never dispatched.
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert run.started_at is None  # never dispatched — no execution start
 
     # 2. Node effect prevented: no output, no telemetry, no claim, no attempt.
@@ -296,7 +298,7 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
     )
     await session.commit()
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
 
     connector = MagicMock()
     connector.write = AsyncMock(return_value={"state": "failure"})

@@ -54,6 +54,7 @@ from farna.core.team_visibility import (
 )
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
+    EnvironmentProfileInUseError,
     collect_environment_profile_references,
     create_environment_profile,
     find_environment_profile_references,
@@ -102,13 +103,13 @@ def _get_hub() -> RuntimeProviderHub:
     switch from local to sandboxed execution.
     """
     from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
+    from farna.settings import effective_local_concurrency, get_settings
 
     settings = get_settings()
     # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
     # override wins over the boot-time Settings value on each fresh hub.
     concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=concurrency)
+    return build_hub(max_local_concurrency=effective_local_concurrency(concurrency))
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES
@@ -417,7 +418,7 @@ async def get_profile(
     return _to_response(profile)
 
 
-async def _assert_scope_change_keeps_bindings_eligible(
+async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one documented scope-change binding eligibility contract
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,
@@ -495,36 +496,53 @@ async def _assert_scope_change_keeps_bindings_eligible(
             )
         ).all()
         references_map = await collect_environment_profile_references(session, org_id)
-        pipeline_rows = (await session.execute(include_soft_deleted(cast(Any, select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))))).all()
-        snapshot_rows = (await session.execute(select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(PipelineSnapshot.organisation_id == org_id))).all()
+        profile_references = references_map.get(str(profile_id), [])
+        referenced_pipeline_ids: set[uuid.UUID] = set()
+        referenced_snapshot_ids: set[uuid.UUID] = set()
+        for ref in profile_references:
+            if ref.startswith("pipeline_node:"):
+                referenced_pipeline_ids.add(uuid.UUID(ref.split(":")[1]))
+            elif ref.startswith(("snapshot:", "snapshot_node:", "snapshot_pin:")):
+                referenced_snapshot_ids.add(uuid.UUID(ref.split(":")[1]))
+        snapshot_pipeline_by_id: dict[str, str] = {}
+        if referenced_snapshot_ids:
+            snapshot_rows = (
+                await session.execute(
+                    select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(
+                        PipelineSnapshot.organisation_id == org_id,
+                        PipelineSnapshot.id.in_(referenced_snapshot_ids),
+                    )
+                )
+            ).all()
+            for snapshot_id, pipeline_id in snapshot_rows:
+                snapshot_pipeline_by_id[str(snapshot_id)] = str(pipeline_id)
+                referenced_pipeline_ids.add(pipeline_id)
+        pipeline_owner_by_id: dict[str, uuid.UUID | None] = {}
+        if referenced_pipeline_ids:
+            pipeline_rows = (
+                await session.execute(
+                    include_soft_deleted(
+                        cast(
+                            Any,
+                            select(Pipeline.id, Pipeline.owner_team_id).where(
+                                Pipeline.organisation_id == org_id,
+                                Pipeline.id.in_(referenced_pipeline_ids),
+                            ),
+                        )
+                    )
+                )
+            ).all()
+            for pipeline_id, owner_team_id in pipeline_rows:
+                pipeline_owner_by_id[str(pipeline_id)] = owner_team_id
     stranded: list[str] = []
     for row in bound_rows:
         owner_team = getattr(row, "owner_team_id", None)
         if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
             stranded.append(str(getattr(row, "id", "pipeline")))
-    pipeline_owner_by_id: dict[str, uuid.UUID | None] = {}
-    for row in pipeline_rows:
-        try:
-            pid, owner = row[0], row[1]
-        except (TypeError, KeyError, IndexError):
-            continue
-        pipeline_owner_by_id[str(pid)] = owner
-    snapshot_pipeline_by_id: dict[str, str] = {}
-    for row in snapshot_rows:
-        try:
-            sid, pid = row[0], row[1]
-        except (TypeError, KeyError, IndexError):
-            continue
-        snapshot_pipeline_by_id[str(sid)] = str(pid)
-    for ref in references_map.get(str(profile_id), []):
+    for ref in profile_references:
         if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
             parts = ref.split(":")
-            if ref.startswith("pipeline_node:"):
-                owner = pipeline_owner_by_id.get(parts[1]) if len(parts) > 1 else None
-            else:
-                snapshot_id = parts[1] if len(parts) > 1 else ""
-                pipeline_id = snapshot_pipeline_by_id.get(snapshot_id)
-                owner = pipeline_owner_by_id.get(pipeline_id) if pipeline_id is not None else None
+            owner = pipeline_owner_by_id.get(parts[1]) if ref.startswith("pipeline_node:") else pipeline_owner_by_id.get(snapshot_pipeline_by_id.get(parts[1], ""))
             if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
                 stranded.append(ref)
         elif ref.startswith("composite_template:"):
@@ -760,6 +778,17 @@ async def delete_profile(
                     detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by one or more resources",
                 )
             deleted = await soft_delete_environment_profile(session, profile_id)
+    except EnvironmentProfileInUseError as exc:
+        _log.warning(
+            "%s.in_use profile_id=%s references=%s",
+            _CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE,
+            exc.profile_id,
+            exc.references,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"environment_profile_in_use: environment profile {exc.profile_id} is still referenced by one or more resources",
+        ) from None
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE)
         raise HTTPException(

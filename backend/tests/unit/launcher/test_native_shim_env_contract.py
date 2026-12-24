@@ -310,11 +310,34 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     # FAR-3085: the first-run setup flag is deliberately NOT set by any shim -
     # it is composed into config.env by config_source so an operator's value
     # wins (see test_bundle_launchers_do_not_hard_lock_first_run_setup below).
+    # FAR-3537: the launcher also forwards the explicit operator-safe
+    # FARNA_CONTROL_* settings from the launching process (never arbitrary env).
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
         "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
+        "FARNA_CONTROL_LOG_LEVEL",
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+        "FARNA_CONTROL_ENV",
+        "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO",
+        "FARNA_CONTROL_WS_TOKEN_TTL_SECONDS",
+        "FARNA_CONTROL_ACCESS_TOKEN_MINUTES",
+        "FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS",
+        "FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED",
+        "FARNA_CONTROL_AUTH_MAX_ATTEMPTS",
+        "FARNA_CONTROL_AUTH_WINDOW_SECONDS",
+        "FARNA_CONTROL_TELEMETRY_ENABLED",
+        "FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
+        "FARNA_CONTROL_OTEL_SERVICE_NAME",
     }
     # FAR-3085: the Linux bundle launcher serves the SPA and states its install
     # root. It must NOT export the first-run setup flag: the launcher opts the

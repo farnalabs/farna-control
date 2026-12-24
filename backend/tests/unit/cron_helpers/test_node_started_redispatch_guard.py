@@ -124,7 +124,7 @@ class _MockSession:
                 ids = self.terminalizer_rows.get("stranded_pending", [])
             elif "node_attempt_count" in s:
                 ids = self.terminalizer_rows.get("no_progress", [])
-            elif "claim_cap_exhausted" in s:
+            elif "capacity.claim" in s:
                 ids = self.terminalizer_rows.get("claim_cap_exhausted", [])
             elif "created_at < now()" in s:
                 ids = self.terminalizer_rows.get("hitl_review_missing", [])

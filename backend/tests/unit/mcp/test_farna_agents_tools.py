@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -300,8 +301,10 @@ async def test_agent_version_tools_errors_and_auth_branches(mcp_env: Any) -> Non
 async def test_mcp_source_rejection_cursor_errors_and_kind_pagination(mcp_env: Any, registry: None) -> None:
     factory = mcp_env
     async with factory() as session, session.begin():
-        await seed_agent(session, name="Filter One", slug="filter-one")
-        await seed_agent(session, name="Filter Two", slug="filter-two")
+        first = await seed_agent(session, name="Filter One", slug="filter-one")
+        first.created_at = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
+        second = await seed_agent(session, name="Filter Two", slug="filter-two")
+        second.created_at = datetime(2026, 1, 1, 12, 0, 1, tzinfo=UTC)
     first_page = await list_agents(kind="harness", limit=1)
     assert len(first_page["data"]) == 1
     assert first_page["has_more"] is True

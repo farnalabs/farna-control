@@ -334,7 +334,7 @@ class TestStreamGraphHandlesOutputRejectedError:
         # C4: output_rejected is an error CODE on a failed run, never a STATUS
         # (it violates the ck_runs_status CHECK constraint).
         assert status == "failed"
-        assert error_code == "output_rejected"
+        assert error_code == "contract.schema"
         assert error_detail is not None
         assert "System prompt override" in error_detail
 
@@ -358,7 +358,7 @@ class TestStreamGraphHandlesOutputRejectedError:
         published_events = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
         assert len(published_events) == 1
         payload = published_events[0][1]
-        assert payload["error"] == "output_rejected"
+        assert payload["error"] == "contract.schema"
         assert "Suspicious code execution" in payload["detail"]
 
     async def test_other_exceptions_not_affected(self):
@@ -379,4 +379,4 @@ class TestStreamGraphHandlesOutputRejectedError:
         )
 
         assert status == "failed"
-        assert error_code == "ValueError"
+        assert error_code == "harness.executor_failed"

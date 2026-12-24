@@ -283,7 +283,7 @@ def _frozen_backend_rows(  # NOSONAR S3776 - one frozen backend row-selection st
     return rows
 
 
-async def _resolve_frozen_agent_bindings(
+async def _resolve_frozen_agent_bindings(  # NOSONAR S3776 - frozen binding resolution contract
     *,
     session_factory: Any,
     org_uuid: uuid.UUID,

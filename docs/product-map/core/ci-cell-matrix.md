@@ -8,6 +8,7 @@ code:
   - backend/src/farna/version_manifest/
 unit-tests:
   - backend/tests/unit/test_ci_cell_matrix.py
+  - backend/tests/unit/test_ci_cell_matrix_cell_execution.py
   - backend/tests/architecture/test_ci_cell_matrix.py
   - backend/tests/unit/test_version_manifest.py
 bdd: []
@@ -47,10 +48,17 @@ route.
 - [x] The meta-check rejects a full cross-product job set and any matrix missing the base cell or required cell classes
       <!-- behaviour: ci-cell-matrix-07 | tests: backend/tests/unit/test_ci_cell_matrix.py::test_meta_check_rejects_a_full_cross_product_job_set, backend/tests/architecture/test_ci_cell_matrix.py::test_meta_check_asserts_base_swaps_pairwise_live_parity_negative_controls_and_no_cross_product -->
 
+- [x] One base end-to-end cell and one single-seam-swap cell per port run the identical committed pipeline definition unchanged: the definition is binding-agnostic, the base cell selects the reference contract-reference binding for every port and each swap cell selects the conformance-kit-validated reference-derived alternate contract-reference binding for exactly its one port (distinct adapter identity, digest, proof reference and wire fixture; the reference capability set, governance events and adapter inputs are reused), each node is resolved through its selected binding's capability probe and binding decision, the pipeline definition digest and governance-envelope digest match the base cell, and the generated matrix output records both cells
+      <!-- behaviour: ci-cell-matrix-08 | tests: backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_cell_execution_runs_the_identical_definition_unchanged_in_base_and_every_swap_cell, backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_cell_execution_proof_rejects_a_changed_definition_between_base_and_swap, backend/tests/architecture/test_ci_cell_matrix.py::test_every_port_has_a_swap_cell_that_runs_the_identical_definition_unchanged, backend/tests/architecture/test_ci_cell_matrix.py::test_changed_pipeline_definition_fails_the_binding_swap_proof -->
+- [x] The canonical governance-envelope diff between the base cell and every single-seam-swap cell is empty and recorded in the generated matrix output; the cell envelope preserves each used port's canonical envelope exactly without sorting, deduplicating or merging fields, and a swap whose envelope emits a renamed event, drops a causal identifier or reorders causal records fails the execution proof with path-qualified diff diagnostics
+      <!-- behaviour: ci-cell-matrix-09 | tests: backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_canonical_cell_governance_envelope_preserves_port_attribution_and_field_order, backend/tests/unit/test_ci_cell_matrix_cell_execution.py::test_cell_execution_proof_rejects_renamed_event_dropped_causal_identifier_and_reordered_causal_records, backend/tests/unit/test_ci_cell_matrix.py::test_render_generated_block_records_canonical_governance_envelope_diff_per_cell, backend/tests/architecture/test_ci_cell_matrix.py::test_every_port_has_a_swap_cell_that_runs_the_identical_definition_unchanged -->
+
 ## Known Gaps
 
-- The individual swap, conformance and live parity cell executions ship with their own tickets (ARCH-05 and the conformance kit binding work). This entry covers the generated matrix definition, its drift check and its meta-check.
+- The cell execution proof covers the base cell and each single-seam-swap cell using validated reference and reference-derived alternate contract-reference fixtures resolved through each node's capability probe and binding decision; the alternate fixture is derived from the reference fixture rather than an independently implemented adapter, and no live adapter is invoked. The pairwise covering array cells, the live parity checks (the real second runtime and gateway bindings) and the negative-control execution cells still ship with their own tickets. This entry does not claim those executions.
 
 ## QA History
 
 - 2026-12-18: Added the generated CI cell matrix definition, generator, committed cells, drift check and meta-check with unit and architecture proofs.
+- 2026-12-21: Added the ARCH-05 cell execution proof: the committed binding-agnostic reference pipeline definition runs unchanged in the base cell and every single-seam-swap cell against validated reference and reference-derived alternate contract-reference fixtures (the alternate reuses the reference capability set, governance events and adapter inputs and differs in adapter identity, digest, proof reference and wire fixture), the generated matrix output records both cells with the unchanged definition and governance-envelope digests, and negative controls reject changed definitions, a missing swap cell or execution and mismatched binding swaps.
+- 2026-12-22: Added the canonical cell governance envelope and its field-exact canonical diff between the base cell and every single-seam-swap cell, recorded in the generated matrix output and asserted empty by the execution proof with path-qualified diagnostics, plus negative controls for renamed events, dropped causal identifiers and reordered causal records.

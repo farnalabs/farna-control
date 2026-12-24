@@ -66,6 +66,7 @@ from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
@@ -85,6 +86,7 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
         CheckResult.__table__,
@@ -204,7 +206,7 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
     await _seed_guardrail(session)
     run = await _blocked_run(session)
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     run_id = run.id
 
     with pytest.raises(GuardrailOverrideRejectedError):
@@ -218,7 +220,7 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
     assert fresh.status == "check_failed"
-    assert fresh.error_code == "check_blocked"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 
@@ -360,7 +362,7 @@ async def test_override_node_started_run_without_checkpoint_fails_closed(session
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
     assert fresh.status == "check_failed"
-    assert fresh.error_code == "check_blocked"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 

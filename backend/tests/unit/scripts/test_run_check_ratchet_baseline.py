@@ -1527,7 +1527,7 @@ def test_end_to_end_malformed_working_tree_fails_closed_even_when_the_base_is_al
     reason="checked-in rename map is not present in this checkout",
 )
 def test_real_branch_guard_passes_against_origin_main():
-    """The real branch's Eval->Check renames pass the guard against origin/main."""
+    """The real branch's check rename sweep passes the guard against origin/main."""
     probe = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "origin/main^{commit}"],  # noqa: S607
         cwd=REPO_ROOT,

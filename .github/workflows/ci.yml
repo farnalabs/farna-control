@@ -160,6 +160,9 @@ jobs:
     #   scim_frontdoor_e2e - a SCIM surface, shipped front-door, backend image
     #                        or compose input changed, so the Docker-backed SCIM
     #                        front-door end-to-end suite has something to prove.
+    #   scim_conformance_gate - the SCIM conformance gate, its compose stack or a
+    #                           SCIM surface changed, so the pinned python-scim
+    #                           conformance gate has something to validate.
     #
     # Every output is "true" for every event except pull_request (workflow
     # dispatch, post-merge dispatches, release dispatches ALWAYS run
@@ -182,6 +185,7 @@ jobs:
       renovate: ${{ steps.detect.outputs.renovate }}
       workflow_contract: ${{ steps.detect.outputs.workflow_contract }}
       scim_frontdoor_e2e: ${{ steps.detect.outputs.scim_frontdoor_e2e }}
+      scim_conformance_gate: ${{ steps.detect.outputs.scim_conformance_gate }}
     steps:
       - name: Detect changed paths
         id: detect
@@ -200,6 +204,7 @@ jobs:
               echo "renovate=true"
               echo "workflow_contract=true"
               echo "scim_frontdoor_e2e=true"
+              echo "scim_conformance_gate=true"
             } >> "$GITHUB_OUTPUT"
           }
           if [ "$EVENT_NAME" != "pull_request" ]; then
@@ -223,7 +228,7 @@ jobs:
           echo "Changed files (${COUNT}):"
           printf '%s\n' "$FILES" | sort -u | sed 's/^/  /'
           FRONTEND=false; BACKEND=true; E2E_ROUTE_METHODS=false; RENOVATE=false
-          WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false
+          WORKFLOW_CONTRACT=false; SCIM_FRONTDOOR_E2E=false; SCIM_CONFORMANCE_GATE=false
           if printf '%s\n' "$FILES" | grep -qE '^(frontend/|\.github/workflows/ci\.yml$)'; then
             FRONTEND=true
           fi
@@ -232,6 +237,9 @@ jobs:
           fi
           if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|deploy/helm/farna-control/templates/frontend-nginx-configmap\.yaml$|frontend/Dockerfile\.prod$|docker-compose\.yml$|scripts/check_scim_frontdoor_parity\.py$|scripts/scim_frontdoor_e2e|\.github/workflows/ci\.yml$)'; then
             SCIM_FRONTDOOR_E2E=true
+          fi
+          if printf '%s\n' "$FILES" | grep -qE '^(backend/tests/e2e/scim_conformance/|scripts/scim_conformance/|backend/tests/e2e/scim_frontdoor/|backend/Dockerfile$|backend/entrypoint\.sh$|backend/src/farna/api/routes/scim\.py$|backend/src/farna/api/scim/|backend/src/farna/auth/scim_auth\.py$|backend/src/farna/api/main\.py$|backend/src/farna/settings\.py$|backend/src/farna/api/middleware/rate_limiter\.py$|deploy/nginx/|deploy/fly/nginx\.conf$|deploy/caddy/Caddyfile$|docker-compose\.yml$|\.github/workflows/ci\.yml$)'; then
+            SCIM_CONFORMANCE_GATE=true
           fi
           if printf '%s\n' "$FILES" | grep -qxE 'renovate\.json'; then
             RENOVATE=true
@@ -251,8 +259,9 @@ jobs:
             echo "renovate=${RENOVATE}"
             echo "workflow_contract=${WORKFLOW_CONTRACT}"
             echo "scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
+            echo "scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
           } >> "$GITHUB_OUTPUT"
-          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E}"
+          echo "frontend=${FRONTEND} backend=${BACKEND} e2e_route_methods=${E2E_ROUTE_METHODS} renovate=${RENOVATE} workflow_contract=${WORKFLOW_CONTRACT} scim_frontdoor_e2e=${SCIM_FRONTDOOR_E2E} scim_conformance_gate=${SCIM_CONFORMANCE_GATE}"
 
   renovate-config:
     name: Validate Renovate configuration
@@ -491,22 +500,8 @@ jobs:
             # never ships to production (`uv sync --no-dev` in the Dockerfile) and semgrep
             # pins `wcmatch~=8.3`, so the fixed 11.2 cannot be installed. Reviewed exception
             # documented in docs/security/dependency-policy.md (Approved CVE Override List).
-            #
-            # PYSEC-2026-4403/-4404/-4405/-4406: four advisories against orjson 3.13.0
-            # (key-cache hash-collision auth bypass, two serializer heap overflows and a
-            # released-memoryview use-after-free). No fixed release exists upstream: 3.13.0
-            # is both the newest version on PyPI and the advisories' `last_affected`. orjson
-            # is transitive (langgraph-sdk / langsmith / langgraph-checkpoint-postgres) and
-            # is not imported directly by farna-control. Unfixed upstream, so it is carried
-            # on the Approved CVE Override List (docs/security/dependency-policy.md) pending
-            # a patched release and suppressed here so the gate stays meaningful for every
-            # other package. Tracked in FAR-3143.
             uv run --no-build --no-sync pip-audit \
               --ignore-vuln GHSA-53pm-wgxf-c6qf \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 \
               2>&1 | tee "$LOG"
             RC=${PIPESTATUS[0]}
             set -e
@@ -1103,6 +1098,49 @@ jobs:
         working-directory: backend
         shell: bash
         run: uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short --timeout=1800 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+
+  scim-conformance-gate:
+    # FAR-3553: runs the pinned python-scim conformance gate (scim2-tester
+    # discovery + CRUD/PATCH and the scim2-client synthetic IdP cycle) against
+    # the existing shipped-front-door SCIM e2e compose stack. The scim2-*
+    # packages are ephemeral `uv run --with` pins (never added to the backend
+    # lockfile); the gate generates its own test token and never uses an IdP
+    # token or production access. Known, ticketed gaps are per-ticket
+    # expected-failure markers; any other failure fails the job. Path gates are
+    # step-level, like scim-frontdoor-e2e, and the timeout bounds the cold
+    # backend image build plus the run; teardown removes containers, volumes,
+    # network and the unique backend image in a finally.
+    needs: [current-head-gate, changes]
+    if: needs.current-head-gate.outputs.current == 'true'
+    name: SCIM conformance gate
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync backend dependencies
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: bash ../scripts/uv_sync_with_retry.sh --frozen  # NOSONAR githubactions:S8541: backend lockfile pins source-archive deps (pytest-bdd, ibm-cos-sdk); --frozen pins exact revisions so builds are deterministic.
+      - name: Self-test the SCIM conformance classifier
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync pytest tests/e2e/scim_conformance/test_gate_classifier.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+      - name: Run the SCIM conformance gate against the compose stack
+        if: needs.changes.outputs.scim_conformance_gate == 'true'
+        working-directory: backend
+        shell: bash
+        run: uv run --no-build --no-sync --with scim2-tester==0.6.6 --with "scim2-client[httpx2]==0.14.1" --with scim2-models==0.12.7 python ../scripts/scim_conformance/gate.py --compose --report "$RUNNER_TEMP/scim-conformance-report.json"
 
   migration-heads-check:
     name: Check migration heads
@@ -1828,7 +1866,7 @@ jobs:
     # with no `if:`, so it runs - and can fail - on every pull_request and must
     # stay listed here. `sonarcloud` (FAR-2949) is PR-only and CAN fail on a
     # pull_request, so its failure must reach the Branch Fixer and it is listed.
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, sonarcloud, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write
@@ -2189,7 +2227,7 @@ jobs:
     # (`github.event_name == 'pull_request' && ...`) never runs on a push or
     # dispatch to main, so it cannot fail there.
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main' && always()
-    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
+    needs: [current-head-gate, changes, backend-lint, uv-lock-check, backend-affected-tests, backend-architecture, frontend-lint, schema-freshness, gitleaks, copy-consistency, scim-frontdoor-parity, scim-frontdoor-e2e, scim-conformance-gate, migration-heads-check, e2e-route-methods-check, transport-policy, contract-roundtrip, break-glass-deploy-gate, renovate-config, workflow-contract]
     runs-on: ubicloud-standard-2
     permissions:
       actions: write

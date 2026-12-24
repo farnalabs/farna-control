@@ -24,6 +24,7 @@ from farna.composition_root.selection import (
 )
 from farna.core.runtime_provider import RuntimeProvider
 from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
 from farna.ports import (
     REFUSAL_PROBE_FAILED,
     SLOT_EXECUTION_ENVIRONMENT,
@@ -34,6 +35,8 @@ from farna.ports import (
 from farna.ports.execution_environment import (
     CAPABILITY_WORKSPACE_CREATE,
     CAPABILITY_WORKSPACE_EXEC,
+    CAPABILITY_WORKSPACE_FILE_READ,
+    CAPABILITY_WORKSPACE_FILE_WRITE,
     CAPABILITY_WORKSPACE_TEARDOWN,
 )
 
@@ -49,6 +52,18 @@ class _BareProvider:
 
     async def destroy_workspace(self, provider_ref: str) -> None:
         return None
+
+    async def read_file(self, provider_ref: str, path: str) -> bytes:
+        return b""
+
+    async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
+        return None
+
+    async def list_files(self, provider_ref: str, path: str) -> list[str]:
+        return []
+
+    async def get_info(self, provider_ref: str, path: str) -> Any:
+        return SimpleNamespace(path=path, size=0, is_dir=False)
 
 
 class _NoCapabilityProvider:
@@ -147,8 +162,15 @@ def test_required_installation_slots_name_the_execution_environment_requirement(
     assert REQUIRED_INSTALLATION_SLOTS == (EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,)
     assert EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot == SLOT_EXECUTION_ENVIRONMENT
     actual_capabilities = SANDBOX_TEST_REQUIRED_CAPABILITIES
+    assert actual_capabilities == EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     assert actual_capabilities == frozenset(
-        {CAPABILITY_WORKSPACE_CREATE, CAPABILITY_WORKSPACE_EXEC, CAPABILITY_WORKSPACE_TEARDOWN},
+        {
+            CAPABILITY_WORKSPACE_CREATE,
+            CAPABILITY_WORKSPACE_EXEC,
+            CAPABILITY_WORKSPACE_TEARDOWN,
+            CAPABILITY_WORKSPACE_FILE_READ,
+            CAPABILITY_WORKSPACE_FILE_WRITE,
+        },
     )
     for capability in SANDBOX_TEST_REQUIRED_CAPABILITIES:
         assert capability in EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement

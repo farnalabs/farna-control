@@ -1213,109 +1213,152 @@ class TestRestoreCheckpointWritesSync:
 
 
 class TestReEncryptCredentialsSync:
-    @patch("farna.cli.backup.Fernet")
+    """The credential re-encryption step is IDEMPOTENT (restore protocol D4).
+
+    Each row's CURRENT database ciphertext is inspected: a row already under
+    the new key is skipped, a row under the old key is re-encrypted, and a row
+    under neither fails loud. Re-running therefore changes nothing.
+    """
+
+    _ROW_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    _KEY_OLD = base64.urlsafe_b64encode(b"o" * 32).decode("ascii")
+    _KEY_NEW = base64.urlsafe_b64encode(b"n" * 32).decode("ascii")
+
+    @staticmethod
+    def _pair() -> tuple[str, str]:
+        return (
+            base64.urlsafe_b64encode(b"o" * 32).decode("ascii"),
+            base64.urlsafe_b64encode(b"n" * 32).decode("ascii"),
+        )
+
+    @staticmethod
+    def _fake_connection(rows: dict[uuid.UUID, bytes]) -> tuple[MagicMock, MagicMock]:
+        """One fake connection whose cursor reads/writes the live *rows* map."""
+        conn = MagicMock()
+        cur = MagicMock()
+
+        def execute(sql: str, params: tuple[Any, ...] = ()) -> None:
+            if sql.startswith("SELECT credentials_ciphertext"):
+                cur.fetchone.return_value = (rows.get(params[0]),)
+            elif sql.startswith("UPDATE "):
+                rows[params[1]] = bytes(params[0])
+            else:
+                raise AssertionError(f"unexpected SQL: {sql}")
+
+        cur.execute.side_effect = execute
+        conn.cursor.return_value.__enter__.return_value = cur
+        return conn, cur
+
     @patch("psycopg.connect")
-    def test_re_encrypts_rows(self, mock_connect: MagicMock, mock_fernet_cls: MagicMock) -> None:
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_connect.return_value.__enter__.return_value = mock_conn
+    def test_re_encrypts_rows_from_the_old_key_to_the_new_key(self, mock_connect: MagicMock) -> None:
+        old_key, new_key = self._pair()
+        old_fernet = Fernet(old_key.encode())
+        new_fernet = Fernet(new_key.encode())
+        old_ct = old_fernet.encrypt(b"secret")
+        rows = {self._ROW_ID: old_ct}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
+        creds = {"connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": old_ct.hex()}]}
 
-        mock_old = MagicMock()
-        mock_new = MagicMock()
-        mock_old.decrypt.return_value = b"plaintext_data"
-        mock_new.encrypt.return_value = b"new_ciphertext"
-        mock_fernet_cls.side_effect = [mock_old, mock_new]
-
-        creds = {
-            "connector_instances": [
-                {
-                    "id": "00000000-0000-0000-0000-000000000001",
-                    "credentials_ciphertext": "cafe",
-                },
-            ],
-        }
-
-        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, "old-key-1234567890", "new-key-1234567890")
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
 
         assert result == {"connector_instances": 1}
-        mock_old.decrypt.assert_called_once()
-        mock_new.encrypt.assert_called_once_with(b"plaintext_data")
-        mock_conn.commit.assert_called_once()
-        update_call = mock_cur.execute.call_args[0]
-        assert "UPDATE connector_instances" in update_call[0]
-        assert update_call[1][0] == b"new_ciphertext"
+        assert new_fernet.decrypt(rows[self._ROW_ID]) == b"secret"
+        conn.commit.assert_called_once()
 
-    @patch("farna.cli.backup.Fernet")
     @patch("psycopg.connect")
-    def test_skips_rows_with_empty_ciphertext(self, mock_connect: MagicMock, mock_fernet_cls: MagicMock) -> None:
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_connect.return_value.__enter__.return_value = mock_conn
+    def test_rerun_after_success_leaves_the_rows_byte_identical(self, mock_connect: MagicMock) -> None:
+        """IDEMPOTENT: a second run re-encrypts nothing and changes no ciphertext."""
+        old_key, new_key = self._pair()
+        old_fernet = Fernet(old_key.encode())
+        rows = {self._ROW_ID: old_fernet.encrypt(b"secret")}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
+        creds = {"connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": rows[self._ROW_ID].hex()}]}
 
-        mock_old = MagicMock()
-        mock_new = MagicMock()
-        mock_fernet_cls.side_effect = [mock_old, mock_new]
+        first = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
+        after_first = dict(rows)
+        second = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
 
+        assert first == {"connector_instances": 1}
+        assert second == {"connector_instances": 0}
+        assert rows == after_first
+
+    @patch("psycopg.connect")
+    def test_skips_rows_with_empty_ciphertext(self, mock_connect: MagicMock) -> None:
+        old_key, new_key = self._pair()
+        old_fernet = Fernet(old_key.encode())
+        second_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+        rows = {second_id: old_fernet.encrypt(b"secret")}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
         creds = {
             "connector_instances": [
-                {"id": "00000000-0000-0000-0000-000000000001", "credentials_ciphertext": ""},
-                {"id": "00000000-0000-0000-0000-000000000002", "credentials_ciphertext": "cafe"},
+                {"id": str(self._ROW_ID), "credentials_ciphertext": ""},
+                {"id": str(second_id), "credentials_ciphertext": rows[second_id].hex()},
             ],
         }
 
-        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, "old-key", "new-key")
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
 
         assert result == {"connector_instances": 1}
-        assert mock_old.decrypt.call_count == 1
-        assert mock_new.encrypt.call_count == 1
+        assert Fernet(new_key.encode()).decrypt(rows[second_id]) == b"secret"
 
-    @patch("farna.cli.backup.Fernet")
     @patch("psycopg.connect")
-    def test_processes_multiple_tables(self, mock_connect: MagicMock, mock_fernet_cls: MagicMock) -> None:
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_connect.return_value.__enter__.return_value = mock_conn
-
-        mock_old = MagicMock()
-        mock_new = MagicMock()
-        mock_old.decrypt.return_value = b"data"
-        mock_new.encrypt.return_value = b"ct"
-        mock_fernet_cls.side_effect = [mock_old, mock_new]
-
+    def test_processes_multiple_tables(self, mock_connect: MagicMock) -> None:
+        old_key, new_key = self._pair()
+        old_fernet = Fernet(old_key.encode())
+        second_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+        rows = {self._ROW_ID: old_fernet.encrypt(b"a"), second_id: old_fernet.encrypt(b"b")}
+        conn, cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
         creds = {
-            "connector_instances": [
-                {"id": "00000000-0000-0000-0000-000000000001", "credentials_ciphertext": "aa"},
-            ],
-            "model_backends": [
-                {"id": "00000000-0000-0000-0000-000000000002", "credentials_ciphertext": "bb"},
-            ],
+            "connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": rows[self._ROW_ID].hex()}],
+            "model_backends": [{"id": str(second_id), "credentials_ciphertext": rows[second_id].hex()}],
         }
 
-        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, "old", "new")
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
 
         assert result == {"connector_instances": 1, "model_backends": 1}
-        assert mock_cur.execute.call_count == 2  # 2 UPDATEs (one per table)
-        mock_conn.commit.assert_called_once()
+        # 2 SELECTs + 2 UPDATEs, one pair per credential row.
+        assert cur.execute.call_count == 4
+        conn.commit.assert_called_once()
 
-    @patch("farna.cli.backup.Fernet")
     @patch("psycopg.connect")
-    def test_handles_empty_creds_dict(self, mock_connect: MagicMock, mock_fernet_cls: MagicMock) -> None:
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_connect.return_value.__enter__.return_value = mock_conn
+    def test_handles_empty_creds_dict(self, mock_connect: MagicMock) -> None:
+        old_key, new_key = self._pair()
+        conn, cur = self._fake_connection({})
+        mock_connect.return_value.__enter__.return_value = conn
 
-        mock_old = MagicMock()
-        mock_new = MagicMock()
-        mock_fernet_cls.side_effect = [mock_old, mock_new]
-
-        result = _re_encrypt_credentials_sync("postgresql://localhost/db", {}, "old", "new")
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", {}, old_key, new_key)
 
         assert result == {}
-        mock_conn.commit.assert_called_once()
+        cur.execute.assert_not_called()
+        conn.commit.assert_called_once()
+
+    @patch("psycopg.connect")
+    def test_a_row_under_neither_key_fails_loud(self, mock_connect: MagicMock) -> None:
+        """A ciphertext neither key decrypts names the wrong-key reason."""
+        old_key, new_key = self._pair()
+        rows = {self._ROW_ID: b"not-a-fernet-token"}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
+        creds = {"connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": rows[self._ROW_ID].hex()}]}
+
+        with pytest.raises(RuntimeError, match="--previous-fernet-key may be wrong"):
+            _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
+
+    @patch("psycopg.connect")
+    def test_a_missing_row_is_skipped(self, mock_connect: MagicMock) -> None:
+        old_key, new_key = self._pair()
+        rows: dict[uuid.UUID, bytes] = {}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
+        creds = {"connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": "cafe"}]}
+
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, old_key, new_key)
+
+        assert result == {"connector_instances": 0}
 
     @patch("psycopg.connect")
     def test_standard_base64_keys_are_canonicalised_before_fernet(self, mock_connect: MagicMock) -> None:
@@ -1326,24 +1369,24 @@ class TestReEncryptCredentialsSync:
         ``--previous-fernet-key`` must be canonicalised to the equivalent urlsafe
         form; the decoded bytes are unchanged, so old ciphertext still decrypts.
         """
-        raw = b"\xfb\xff\xbf" * 10 + b"\x01\x02"  # 32 bytes, standard base64 has + and /
-        standard = base64.b64encode(raw).decode("ascii")
-        urlsafe = base64.urlsafe_b64encode(raw).decode("ascii")
-        assert "+" in standard or "/" in standard
-        assert standard != urlsafe
-        ciphertext = Fernet(urlsafe.encode()).encrypt(b"secret")
+        raw_old = b"\xfb\xff\xbf" * 10 + b"\x01\x02"  # 32 bytes, standard base64 has + and /
+        raw_new = b"\xfe\xff\xbf" * 10 + b"\x03\x04"
+        standard_old = base64.b64encode(raw_old).decode("ascii")
+        standard_new = base64.b64encode(raw_new).decode("ascii")
+        urlsafe_old = base64.urlsafe_b64encode(raw_old).decode("ascii")
+        urlsafe_new = base64.urlsafe_b64encode(raw_new).decode("ascii")
+        assert "+" in standard_old or "/" in standard_old
+        assert standard_old != urlsafe_old
+        ciphertext = Fernet(urlsafe_old.encode()).encrypt(b"secret")
+        rows = {self._ROW_ID: ciphertext}
+        conn, _cur = self._fake_connection(rows)
+        mock_connect.return_value.__enter__.return_value = conn
+        creds = {"connector_instances": [{"id": str(self._ROW_ID), "credentials_ciphertext": ciphertext.hex()}]}
 
-        mock_conn = MagicMock()
-        mock_cur = MagicMock()
-        mock_conn.cursor.return_value.__enter__.return_value = mock_cur
-        mock_connect.return_value.__enter__.return_value = mock_conn
-        creds = {"connector_instances": [{"id": "00000000-0000-0000-0000-000000000001", "credentials_ciphertext": ciphertext.hex()}]}
-
-        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, standard, standard)
+        result = _re_encrypt_credentials_sync("postgresql://localhost/db", creds, standard_old, standard_new)
 
         assert result == {"connector_instances": 1}
-        written = mock_cur.execute.call_args[0][1][0]
-        assert Fernet(urlsafe.encode()).decrypt(written) == b"secret"
+        assert Fernet(urlsafe_new.encode()).decrypt(rows[self._ROW_ID]) == b"secret"
 
 
 # ── CLI: backup ───────────────────────────────────────────────────────────────
@@ -2766,6 +2809,21 @@ def _restore_archive(root: Path) -> Path:
     return archive
 
 
+def _noop_restore_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disarm the resumable-restore marker writes in an order-focused test.
+
+    These tests mock the restore phases whole (``_restore_cluster`` etc.), so
+    the real protocol's marker transitions have no phases to record. The
+    protocol itself is covered in ``test_restore_protocol.py`` and by the
+    crash-between-every-step matrix integration test.
+    """
+    from farna.cli import backup as backup_mod
+
+    monkeypatch.setattr(backup_mod, "_begin_restore_protocol", lambda *_a, **_k: None)
+    monkeypatch.setattr(backup_mod, "_mark_restore_committed", lambda *_a, **_k: None)
+    monkeypatch.setattr(backup_mod, "_mark_restore_step", lambda *_a, **_k: None)
+
+
 def _pid_running(pid: int) -> bool:
     """Liveness of a process this test did NOT spawn (its parent already exited)."""
     try:
@@ -2951,6 +3009,7 @@ class TestStartCommandPrintsOnTheFailurePath:
         monkeypatch.setattr(backup_mod, "_restore_cluster", lambda *_a, **_k: None)
         monkeypatch.setattr(backup_mod, "_restore_data_dir", lambda *_a, **_k: None)
         monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: None)
+        _noop_restore_protocol(monkeypatch)
         monkeypatch.setattr(backup_mod, "get_settings", lambda: type("S", (), {"fernet_key": _TEST_FERNET_KEY, "database_url": _TEST_APP_DB_URL})())
 
         options = backup_mod._RestoreOptions(
@@ -3180,6 +3239,7 @@ class TestNativeRestoreServesItsOwnBundledTarget:
         monkeypatch.setattr(backup_mod, "_restore_cluster", lambda *_a, **_k: order.append("replay"))
         monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: order.append("posture"))
         monkeypatch.setattr(backup_mod, "_restore_data_dir", lambda *_a, **_k: order.append("adopt"))
+        _noop_restore_protocol(monkeypatch)
 
         backup_mod._run_restore(self._options(tmp_path, data_dir=data_dir, backup_dir=archive))
 
@@ -3202,6 +3262,7 @@ class TestNativeRestoreServesItsOwnBundledTarget:
         monkeypatch.setattr(backup_mod, "_restore_cluster", lambda *_a, **_k: order.append("replay"))
         monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: order.append("posture"))
         monkeypatch.setattr(backup_mod, "_restore_data_dir", lambda *_a, **_k: order.append("adopt"))
+        _noop_restore_protocol(monkeypatch)
         options = self._options(
             tmp_path,
             db_url="postgresql://admin:pw@db.example.com:5432/farna_control",
@@ -3257,6 +3318,9 @@ class TestNativeRestoreServesItsOwnBundledTarget:
                 order.append("connect")
 
             monkeypatch.setattr(backup_mod, "_run_psql", _run_psql)
+            from farna.launcher import restore as restore_protocol
+
+            monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
             # The collation probe is a second connection after the SQL replay;
             # it is not the ordering under test.
             monkeypatch.setattr(backup_mod, "_check_collation_versions_sync", lambda _url: None)
