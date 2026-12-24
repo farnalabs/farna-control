@@ -589,9 +589,11 @@ an observation — Farna Control does not see network traffic).
 the other direction: with it off the manifest does not exist, so the chart
 injects no enforcement signal and a Kubernetes `deny_all` claim stays
 fail-closed (**refused**), never declared but unenforced. A runner-only release
-(`saqRunnerOnly: true`) renders no workspace NetworkPolicy and runs no workspace
-pods, so `workspaceNetworkPolicy.enabled: true` with `saqRunnerOnly: true` fails
-at render. Enabling the value
+(`saqRunnerOnly: true`) renders no workspace NetworkPolicy for its namespace
+(while `saq-runner` can still dispatch Kubernetes workspace pods when the
+Kubernetes runtime is configured), so `workspaceNetworkPolicy.enabled: true`
+with `saqRunnerOnly: true` fails at render rather than emitting an enforcement
+signal without a manifest. Enabling the value
 also sets `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY=enabled` in the control-plane
 ConfigMap, which is the signal the backend gates the `declared` resolution and
 the provider's acceptance of an egress `none` workspace on. A `selected`-mode

@@ -1,5 +1,5 @@
 {{- if and .Values.saqRunnerOnly .Values.workspaceNetworkPolicy.enabled }}
-{{- fail "saqRunnerOnly=true cannot be combined with workspaceNetworkPolicy.enabled=true: a runner-only release renders no workspace NetworkPolicy template and runs no workspace pods, so the enforcement signal would be false" -}}
+{{- fail "saqRunnerOnly=true cannot be combined with workspaceNetworkPolicy.enabled=true: a runner-only release renders no workspace NetworkPolicy manifest for its namespace, so the enforcement signal would declare an unenforced deny_all posture" -}}
 {{- end -}}
 apiVersion: v1
 kind: ConfigMap
