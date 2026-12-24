@@ -348,12 +348,6 @@ async def _release_rotation_lock(settings: Settings, owner: str) -> None:
 
 
 def _rotation_failure_payload(exc: Exception, *secrets: str) -> dict[str, Any]:
-    """Bounded, secret-redacted payload for ``fernet_key_rotation_failed``.
-
-    The error text can echo a key (validation or crypto errors) and can be
-    arbitrarily long, so every supplied key is replaced with ``[redacted]`` and
-    the message is truncated before it reaches the audit chain.
-    """
     message = str(exc)
     for secret in secrets:
         if secret:
@@ -362,14 +356,6 @@ def _rotation_failure_payload(exc: Exception, *secrets: str) -> dict[str, Any]:
 
 
 async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, payload: dict[str, Any]) -> None:
-    """Append ``fernet_key_rotation_failed`` on a fresh app-role session.
-
-    Uses the app-role factory (not the system role) with RLS scoped to the
-    initiating org, so a failure is recorded even when the refusal is a missing
-    ``FARNA_CONTROL_SYSTEM_DATABASE_URL``. Best-effort: a failed rotation must
-    still surface its ``failed`` result and release the lock if this audit
-    write itself fails (e.g. the database is why the rotation failed).
-    """
     try:
         async with _make_session_factory()() as session, session.begin():
             await set_rls_org(session, org_id)

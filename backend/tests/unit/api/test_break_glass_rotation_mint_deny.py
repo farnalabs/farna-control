@@ -321,12 +321,6 @@ def test_rotation_failure_payload_redacts_secrets_and_truncates() -> None:
 
 
 async def test_run_rotation_background_records_failed_audit_event() -> None:
-    """A failed rotation appends ``fernet_key_rotation_failed`` to the audit chain.
-
-    The payload is bounded and key-redacted, the append runs on a fresh app-role
-    session with RLS scoped to the initiating org, and the in-memory ``failed``
-    result and lock release still happen.
-    """
     from farna.api.routes import admin_rotation
 
     rotate_session = _fake_async_session()
@@ -372,8 +366,6 @@ async def test_run_rotation_background_records_failed_audit_event() -> None:
 
 
 async def test_rotation_failure_audit_write_error_does_not_mask_failure() -> None:
-    """An audit-append failure is logged and swallowed; the failed result and
-    lock release still happen."""
     from farna.api.routes import admin_rotation
 
     rotate_session = _fake_async_session()
