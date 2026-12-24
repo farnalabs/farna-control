@@ -57,11 +57,11 @@ _FIXTURE_TABLES = (
     *_NEW_TABLES,
 )
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0397_farna_agent_schema.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0399_farna_agent_schema.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0397_farna_agent_schema", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0399_farna_agent_schema", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -210,8 +210,8 @@ def test_new_tables_are_declared_org_global_in_tenant_scope() -> None:
 
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
-    assert module.revision == "0397_farna_agent_schema"
-    assert module.down_revision == "0396_scim_unassigned"
+    assert module.revision == "0399_farna_agent_schema"
+    assert module.down_revision == "0398_pipeline_config_json"
     assert tuple(module._NEW_TABLES) == _NEW_TABLES
 
 

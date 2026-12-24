@@ -1,6 +1,6 @@
 """FAR-3513 - Farna Agents schema: snippets, versions, composition and guards.
 
-Adds the Farna Agents data model additively on top of ``0396_scim_unassigned``:
+Adds the Farna Agents data model additively on top of ``0398_pipeline_config_json``:
 
 * Snippet library tables: ``snippet_folders``, ``snippets``,
   ``snippet_versions``, ``tags`` and ``snippet_tags``.
@@ -26,8 +26,8 @@ Adds the Farna Agents data model additively on top of ``0396_scim_unassigned``:
 This migration adds schema only - no backfill and no application read/write
 cutover.
 
-Revision ID: 0397_farna_agent_schema
-Revises: 0396_scim_unassigned
+Revision ID: 0399_farna_agent_schema
+Revises: 0398_pipeline_config_json
 Create Date: 2026-12-21
 """
 
@@ -37,8 +37,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0397_farna_agent_schema"
-down_revision: str | None = "0396_scim_unassigned"
+revision: str = "0399_farna_agent_schema"
+down_revision: str | None = "0398_pipeline_config_json"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

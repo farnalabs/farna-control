@@ -333,6 +333,54 @@ async def test_child_rows_are_write_once_once_parent_is_published(db_engine: Asy
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id)},
             )
             await conn.execute(
+                text("INSERT INTO agent_version_snippets (id, organisation_id, agent_version_id, snippet_version_id, mode, target_key, ordinal) VALUES (:id, :oid, :vid, :svid, 'include', 'role.draft', 1)"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "svid": str(snippet_version_id)},
+            )
+            await conn.execute(
+                text("UPDATE agent_version_snippets SET mode = 'append' WHERE agent_version_id = :vid AND target_key = 'role.draft'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
+                text("DELETE FROM agent_version_snippets WHERE agent_version_id = :vid AND target_key = 'role.draft'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
+                text("INSERT INTO agent_version_files (id, organisation_id, agent_version_id, path, content, sha256) VALUES (:id, :oid, :vid, 'skill/draft.md', 'body', :sha)"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "sha": "d" * 64},
+            )
+            await conn.execute(
+                text("UPDATE agent_version_files SET content = 'draft edit' WHERE agent_version_id = :vid AND path = 'skill/draft.md'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
+                text("DELETE FROM agent_version_files WHERE agent_version_id = :vid AND path = 'skill/draft.md'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
+                text("INSERT INTO agent_version_mcp_servers (id, organisation_id, agent_version_id, mcp_server_id) VALUES (:id, :oid, :vid, :sid)"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "sid": str(second_server_id)},
+            )
+            await conn.execute(
+                text("UPDATE agent_version_mcp_servers SET tools_hash = :hash WHERE agent_version_id = :vid AND mcp_server_id = :sid"),
+                {"vid": str(version_id), "sid": str(second_server_id), "hash": "e" * 64},
+            )
+            await conn.execute(
+                text("DELETE FROM agent_version_mcp_servers WHERE agent_version_id = :vid AND mcp_server_id = :sid"),
+                {"vid": str(version_id), "sid": str(second_server_id)},
+            )
+            await conn.execute(
+                text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'DRAFT_KEY', 'secretref://draft-key')"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id)},
+            )
+            await conn.execute(
+                text("UPDATE agent_version_secret_refs SET purpose = 'draft edit' WHERE agent_version_id = :vid AND env_var = 'DRAFT_KEY'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
+                text("DELETE FROM agent_version_secret_refs WHERE agent_version_id = :vid AND env_var = 'DRAFT_KEY'"),
+                {"vid": str(version_id)},
+            )
+            await conn.execute(
                 text("UPDATE agent_versions SET status = 'published', resolved_json = '{}'::jsonb, resolved_digest = :rd, bundle_text = '{}', bundle_digest = :bd, published_at = CURRENT_TIMESTAMP WHERE id = :id"),
                 {"id": str(version_id), "rd": "b" * 64, "bd": "c" * 64},
             )
@@ -532,8 +580,15 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
                 text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Foreign')"),
                 {"id": str(folder_b), "oid": str(org_b)},
             )
+            folder_a = uuid.uuid4()
+            await conn.execute(
+                text("INSERT INTO snippet_folders (id, organisation_id, name) VALUES (:id, :oid, 'Local')"),
+                {"id": str(folder_a), "oid": str(org_a)},
+            )
             backend_b = await _model_backend(conn, org_b, account_id)
             schema_b = await _parameter_schema(conn, org_b, account_id)
+            backend_a = await _model_backend(conn, org_a, account_id)
+            schema_a = await _parameter_schema(conn, org_a, account_id)
             agent_a = await _agent(conn, org_a, account_id, "agent-a")
         with pytest.raises(DBAPIError):
             async with db_engine.begin() as conn:
@@ -553,6 +608,19 @@ async def test_cross_org_tenant_guards_reject_foreign_folder_backend_and_schema(
                     text("INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, parameter_schema_id, required_environment_capabilities, permissions_json) VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, '[]'::jsonb, '{}'::jsonb)"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(schema_b)},
                 )
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("INSERT INTO snippets (id, organisation_id, folder_id, name, slug, kind) VALUES (:id, :oid, :fid, 'Local', 'local', 'guidance')"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "fid": str(folder_a)},
+            )
+            await conn.execute(
+                text(
+                    "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, model_backend_id, "
+                    "parameter_schema_id, required_environment_capabilities, permissions_json) "
+                    "VALUES (:id, :oid, :aid, 2, 'draft', 'inline_llm', 'authored', :bid, :sid, '[]'::jsonb, '{}'::jsonb)"
+                ),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "bid": str(backend_a), "sid": str(schema_a)},
+            )
 
 
 async def test_parent_version_must_be_published_and_cannot_be_archived_with_a_child(db_engine: AsyncEngine) -> None:
