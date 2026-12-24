@@ -3,16 +3,19 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import importlib.util
 import json
 import shutil
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import helm_runner_replicas_host as host_helpers
 import helm_runner_separate_hosts_ci as ci_helper
 import pytest
 import verify_helm_runner_replicas as proof
@@ -1960,7 +1963,7 @@ def test_distinct_cleanup_runs_docker_rm_on_the_engine_pod(monkeypatch: pytest.M
         return subprocess.CompletedProcess(["kubectl", *args], 0, b"", b"")
 
     monkeypatch.setattr(harness, "kube", fake_kube)
-    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1", "", "cid-2"])
+    error = host_helpers.cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1", "", "cid-2"])
     assert error is None
     assert len(calls) == 1
     assert calls[0][0] == "cleanup-engine-containers"
@@ -1978,7 +1981,7 @@ def test_distinct_cleanup_failure_is_logged_and_returned(monkeypatch: pytest.Mon
         raise HarnessError(f"docker rm failed for top-secret on {name}")
 
     monkeypatch.setattr(harness, "kube", failing_kube)
-    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])
+    error = host_helpers.cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])
     assert error is not None
     assert "docker rm failed" in error
     assert "top-secret" not in error
@@ -2670,6 +2673,7 @@ def test_broken_separate_hosts_evidence_dimension_is_rejected(key: str, value: A
     "mutator",
     [
         lambda matrix: matrix["hosts"]["a"].update({"endpoint": matrix["hosts"]["b"]["endpoint"]}),
+        lambda matrix: matrix["hosts"]["b"].update({"endpoint": "ops@host-a.example"}),
         lambda matrix: matrix["hosts"]["a"].update({"address": "127.0.0.1"}),
         lambda matrix: matrix["hosts"]["a"].update({"address": "10.1"}),
         lambda matrix: matrix["hosts"]["b"].update({"address": matrix["hosts"]["a"]["address"]}),
@@ -2692,6 +2696,7 @@ def test_broken_separate_hosts_evidence_dimension_is_rejected(key: str, value: A
     ],
     ids=(
         "same-endpoint",
+        "same-ssh-host-different-user",
         "loopback-address",
         "non-canonical-address",
         "same-address",
@@ -2727,6 +2732,18 @@ def test_valid_separate_hosts_evidence_rejects_invalid_driver_evidence() -> None
         separate.validate_separate_hosts_evidence(broken)
 
 
+@pytest.mark.parametrize(
+    "endpoint",
+    ["dev@host-a@evil", "dev@", "@host-a.example", " ", 123],
+    ids=("multiple-at", "empty-host", "empty-user", "blank-endpoint", "non-string-endpoint"),
+)
+def test_separate_hosts_evidence_rejects_malformed_recorded_endpoint(endpoint: Any) -> None:
+    broken = _valid_separate_hosts_matrix()
+    broken["hosts"]["b"]["endpoint"] = endpoint
+    with pytest.raises(EvidenceError):
+        separate.validate_separate_hosts_evidence(broken)
+
+
 def test_separate_hosts_cleanup_engine_containers_runs_docker_rm_and_reports_failures() -> None:
     class _Host:
         def __init__(self, *, fail: bool) -> None:
@@ -2743,14 +2760,14 @@ def test_separate_hosts_cleanup_engine_containers_runs_docker_rm_and_reports_fai
             return subprocess.CompletedProcess(["kubectl"], 0, b"", b"")
 
     ok_host = _Host(fail=False)
-    assert separate._cleanup_engine_containers(ok_host, "dind", "dind-pod", ("cid-1", "cid-2")) is None
+    assert host_helpers.cleanup_engine_containers(ok_host, "dind", "dind-pod", ("cid-1", "cid-2")) is None
     args = ok_host.calls[0][1]
     assert args == ("-n", "dind", "exec", "dind-pod", "-c", "dind", "--", "docker", "rm", "-f", "cid-1", "cid-2")
     failing_host = _Host(fail=True)
-    error = separate._cleanup_engine_containers(failing_host, "dind", "dind-pod", ("cid-1",))
+    error = host_helpers.cleanup_engine_containers(failing_host, "dind", "dind-pod", ("cid-1",))
     assert error is not None
     assert "cleanup engine containers" in error
-    assert separate._cleanup_engine_containers(failing_host, "dind", "dind-pod", ()) is None
+    assert host_helpers.cleanup_engine_containers(failing_host, "dind", "dind-pod", ()) is None
 
 
 def test_parse_args_and_cli_refuse_loopback_and_same_host_separate_hosts_proofs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -3490,6 +3507,35 @@ def test_run_separate_hosts_phase_failure_tears_down_both_owned_hosts(monkeypatc
     assert router.deleted == {"a": [plan.cluster_a], "b": [plan.cluster_b]}
     assert sum(1 for label, name, _ in router.calls if name == "remove-temp-files") == 2
     assert sum(1 for _, name, _ in router.calls if name == "kind-delete-cluster") == 2
+
+
+def test_harness_error_identity_survives_script_main_style_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = Path(proof.__file__)
+    spec = importlib.util.spec_from_file_location("verify_helm_runner_replicas_main_style", script)
+    assert spec is not None
+    assert spec.loader is not None
+    loaded = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, loaded)
+    spec.loader.exec_module(loaded)
+    assert loaded.HarnessError is host_helpers.HarnessError is proof.HarnessError
+    proc = subprocess.CompletedProcess(["kubectl"], 0, b"garbage\n", b"")
+    with pytest.raises(loaded.HarnessError):
+        loaded.RunnerReplicaHarness._evidence_from_stdout(proc, EVIDENCE_PREFIX, "driver")
+
+
+def test_run_separate_hosts_records_unexpected_payload_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    args = _separate_hosts_args(tmp_path)
+
+    def malformed_phases(*_args: Any, **_kwargs: Any) -> None:
+        raise KeyError("missing-payload-field")
+
+    monkeypatch.setattr(separate, "_run_proof_phases", malformed_phases)
+    assert separate.run_separate_hosts(args) == 1
+    matrix = json.loads((tmp_path / "evidence-separate-hosts" / "matrix.json").read_text(encoding="utf-8"))
+    assert matrix["passed"] is False
+    assert "KeyError" in matrix["error"]
+    assert "missing-payload-field" in matrix["error"]
+    assert matrix["teardown"] == {"a": "not-created", "b": "not-created"}
 
 
 def test_finalize_separate_hosts_cleans_engine_containers_and_temp_files_on_both_hosts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
