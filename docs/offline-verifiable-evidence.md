@@ -468,6 +468,32 @@ complete because an unexpected error stopped it finishing. A self-check run neve
 `1`, which means a tampered pack; see
 [Checking the verifier itself](#checking-the-verifier-itself---self-check) below.
 
+### The published package (pip or uvx)
+
+The same verifier is published as the `farna-verifier` wheel on PyPI, so it can
+be installed by name instead of downloaded as a script. It requires **Python
+3.12 or newer**, and its only runtime dependency is `cryptography` (50.0.0 or
+later). Pin the release:
+
+```bash
+pip install 'farna-verifier==1.2.0'
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+To run it without installing into the current environment, use `uvx` with the
+same pin:
+
+```bash
+uvx --from farna-verifier==1.2.0 farna-verifier pack.json --public-key verification-key.pem
+```
+
+The package ships `scripts/verify_evidence_pack.py` verbatim as
+`farna_verifier._verify`, so the command shape, output, exit codes and
+`--self-check` are the ones described above. The wheel is published by the same
+`verifier-v<version>` release that carries the native binaries; see
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release)
+for the release assets and their verification.
+
 ### Checking the verifier itself (`--self-check`)
 
 A verifier cannot prove its own integrity: a replaced binary would print its own
@@ -563,7 +589,7 @@ Prebuilt one-file verifier executables are published on their own GitHub
 release, separate from the product release, keyed by the verifier's own
 `TOOL_VERSION` (in `scripts/verify_evidence_pack.py`), not by the product
 version: the tag and release are `verifier-v<version>` (for example
-`verifier-v1.1.1`; print the current version with
+`verifier-v1.2.0`; print the current version with
 `python3 scripts/build_verifier_binary.py --print-version`). The release is
 never Latest. It carries the platform binaries named
 `farna-verifier-<version>-<os>-<arch>` (`farna-verifier-<version>-windows-x64.exe`
@@ -598,7 +624,7 @@ push or a dispatch on a tag ref would run the workflow file as it exists at that
 ref, so an off-main tag commit carrying an edited workflow would run its own
 edited copy. To run a release, open Actions, choose "Verifier release", select
 the `main` branch in the "Use workflow from" picker and supply the required
-`version` input (a bare semver such as `1.1.1`, or `verifier-v1.1.1`); any other
+`version` input (a bare semver such as `1.2.0`, or `verifier-v1.2.0`); any other
 dispatch ref fails closed. The workflow definition that runs is therefore
 main's reviewed copy. It resolves `refs/tags/verifier-v<version>` on origin to a
 commit SHA using git only (a missing tag fails), reads `TOOL_VERSION` from that
