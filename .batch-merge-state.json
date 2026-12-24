@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "c1f0b9932cda11b720e4dc7d0591d957b78dc1a8",
-  "batch_head_sha": "d3492ab9edced620651a678daa12e76a50f7da0d",
+  "batch_head_sha": "bfefb53551cbd3b6dd644844138cab9da306c885",
   "batch_id": "1798145130-4cb187d5",
   "branch": "batch/1798145130-4cb187d5",
-  "checkpointed_at": "2026-12-24T20:45:46Z",
+  "checkpointed_at": "2026-12-24T20:45:51Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 2,
       "pr_number": 4732
+    },
+    {
+      "checkpointed_at": "2026-12-24T20:45:51Z",
+      "head_sha": "bfefb53551cbd3b6dd644844138cab9da306c885",
+      "included_count": 2,
+      "pending_count": 1,
+      "pr_number": 4734
     }
   ],
   "created_at": "2026-12-24T20:45:30Z",
@@ -164,13 +171,7 @@
       ],
       "number": 4732,
       "title": "fix(FAR-3554): close remaining SCIM supported-subset gaps"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3585-env-docs",
       "head_sha": "543260eb75728e1649f90eac3fe346aaa6bd87af",
@@ -181,7 +182,13 @@
       ],
       "number": 4734,
       "title": "docs(FAR-3585): reconcile docs with environment-scoped signing secrets"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3586-secret-probe",
       "head_sha": "1718b48c65f559efdcb2b831f9013ab9741b09a8",
@@ -198,6 +205,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T20:45:46Z",
+  "updated_at": "2026-12-24T20:45:51Z",
   "version": 1
 }
