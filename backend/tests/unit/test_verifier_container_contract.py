@@ -4,28 +4,39 @@ The verifier container is published by ``.github/workflows/verifier-container.ym
 from ``packaging/farna-verifier/Dockerfile``. The workflow is the security
 boundary: it must resolve the ``verifier-v*`` release tag to a commit, read that
 commit's ``TOOL_VERSION`` as text without executing tag code, refuse a mismatch,
-prove the commit is reachable from ``origin/main``, build from the verified SHA
-(never the mutable tag), pin the published artefact by its digest, attest that
-digest with build provenance (``actions/attest-build-provenance`` - there is no
-cosign signature) and prove both the image and the attestation before the job
-ends. These tests pin each of those properties in the parsed YAML so a removal
-fails here instead of reaching a release.
+prove the commit is reachable from ``origin/main``, assert the verified release
+checkout's own ``TOOL_VERSION`` matches, install the immutable published
+``farna-verifier`` distribution for that version, pin the published artefact by
+its digest, attest that digest with build provenance
+(``actions/attest-build-provenance`` - there is no cosign signature) and prove
+both the image and the attestation before the job ends. These tests pin each of
+those properties in the parsed YAML and execute the publish assertion against a
+release checkout whose version differs from the workflow tree, so a removal or
+wrong-tree lookup fails here instead of reaching a release.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-container.yml"
 DOCKERFILE = REPO_ROOT / "packaging" / "farna-verifier" / "Dockerfile"
 VERIFIER_SOURCE = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
 IMAGE = "ghcr.io/farnalabs/farna-verifier"
 SIGNER_WORKFLOW = "farnalabs/farna-control/.github/workflows/verifier-container.yml"
+SOURCE_CHECKOUT_STEP = "Check out the verified release commit to assert its TOOL_VERSION"
+ASSERT_STEP = "Assert the release checkout is the verified commit and matches TOOL_VERSION"
 
 
 def _load_workflow() -> dict[str, Any]:
@@ -216,7 +227,7 @@ def test_build_pushes_to_ghcr_with_both_version_tags_from_the_verified_commit() 
         "password": "${{ secrets.GITHUB_TOKEN }}",
     }
 
-    source_checkout = _step("publish", "Check out the verified release commit for the build source")
+    source_checkout = _step("publish", SOURCE_CHECKOUT_STEP)
     assert source_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert source_checkout["with"]["path"] == "source"
     assert source_checkout["with"]["persist-credentials"] is False
@@ -228,7 +239,7 @@ def test_build_pushes_to_ghcr_with_both_version_tags_from_the_verified_commit() 
     build = _step("publish", "Build and push the verifier image")
     assert build["uses"].startswith("docker/build-push-action@")
     with_values = build["with"]
-    assert with_values["context"] == "source/packaging/farna-verifier"
+    assert with_values["context"] == "workflow-tree/packaging/farna-verifier"
     assert with_values["file"] == "workflow-tree/packaging/farna-verifier/Dockerfile"
     assert with_values["push"] is True
     tags = [line.strip() for line in str(with_values["tags"]).splitlines() if line.strip()]
@@ -248,9 +259,12 @@ def test_build_pushes_to_ghcr_with_both_version_tags_from_the_verified_commit() 
     assert publish_env["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert publish_env["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
 
-    assert_script = _run_script("publish", "Assert the release checkout is the verified commit and matches TOOL_VERSION")
+    assert_script = _run_script("publish", ASSERT_STEP)
     assert "git -C source rev-parse HEAD" in assert_script
-    assert "scripts/build_verifier_binary.py --check-release-version" in assert_script
+    assert 'if [ "$head_sha" != "${RELEASE_SHA}" ]; then' in assert_script
+    assert "workflow-tree/scripts/build_verifier_binary.py --check-release-version" in assert_script
+    assert "--verifier-source source/scripts/verify_evidence_pack.py" in assert_script
+    assert "from the published farna-verifier==${matched} distribution" in assert_script
 
 
 def test_digest_is_validated_and_used_by_the_attestation_and_the_smoke() -> None:
@@ -307,11 +321,12 @@ def test_attestation_verify_pins_the_image_repo_and_signer_workflow() -> None:
     assert "cosign" not in loaded_strings
 
 
-def test_dockerfile_builds_from_slim_python_installs_the_pinned_wheel_and_runs_non_root() -> None:
+def test_dockerfile_builds_from_pinned_slim_python_installs_the_pinned_wheel_and_runs_non_root() -> None:
     text = DOCKERFILE.read_text(encoding="utf-8")
     lines = [line.strip() for line in text.splitlines()]
-    assert lines[0] == "FROM python:3.12-slim"
+    assert re.fullmatch(r"FROM python:3\.12-slim@sha256:[0-9a-f]{64}", lines[0]), lines[0]
     assert text.count("FROM ") == 1
+    assert "COPY " not in text
     assert "ARG VERIFIER_VERSION" in lines
     assert "ARG REVISION" in lines
     assert "ARG VERIFIER_VERSION=" not in text
@@ -325,3 +340,136 @@ def test_dockerfile_builds_from_slim_python_installs_the_pinned_wheel_and_runs_n
     install_index = lines.index('"farna-verifier==${VERIFIER_VERSION}"')
     user_index = lines.index("USER verifier")
     assert install_index < user_index
+
+
+def _working_bash() -> str | None:
+    candidates: list[str] = []
+    found = shutil.which("bash")
+    if found:
+        candidates.append(found)
+    for path in (
+        "C:/Program Files/Git/bin/bash.exe",
+        "C:/Program Files/Git/usr/bin/bash.exe",
+    ):
+        if Path(path).is_file() and path not in candidates:
+            candidates.append(path)
+    for candidate in candidates:
+        try:
+            probe = subprocess.run(  # noqa: S603 - fixed interpreter under test
+                [candidate, "-c", "echo bash-ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=15,
+            )
+        except OSError:
+            continue
+        if probe.returncode == 0 and probe.stdout.strip() == "bash-ok":
+            return candidate
+    return None
+
+
+def _git_env(tmp_path: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
+    empty_config = tmp_path / "empty.gitconfig"
+    empty_config.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": str(empty_config),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "Verifier Container Contract Test",
+        "GIT_AUTHOR_EMAIL": "verifier-container-test@example.invalid",
+        "GIT_COMMITTER_NAME": "Verifier Container Contract Test",
+        "GIT_COMMITTER_EMAIL": "verifier-container-test@example.invalid",
+    }
+    if extra is not None:
+        env.update(extra)
+    return env
+
+
+def _git(cwd: Path, tmp_path: Path, *args: str) -> str:
+    git = shutil.which("git")
+    assert git is not None, "git must be on PATH to build the release fixture repository"
+    result = subprocess.run(  # noqa: S603 - resolved git executable driving a throwaway test repository
+        [git, *args],
+        cwd=str(cwd),
+        env=_git_env(tmp_path),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 0, f"git {' '.join(args)} in {cwd}: {result.stderr}"
+    return result.stdout.strip()
+
+
+def _verifier_source_text(version: str) -> str:
+    return f'"""Synthetic verifier source for contract tests."""\nTOOL_VERSION = "{version}"\n'
+
+
+def _make_publish_workspace(tmp_path: Path, *, workflow_tree_version: str, release_version: str) -> tuple[Path, str]:
+    workspace = tmp_path / "workspace"
+    workflow_tree = workspace / "workflow-tree"
+    (workflow_tree / "scripts").mkdir(parents=True)
+    (workflow_tree / "scripts" / "verify_evidence_pack.py").write_text(_verifier_source_text(workflow_tree_version), encoding="utf-8", newline="\n")
+    shutil.copy2(BUILD_SCRIPT, workflow_tree / "scripts" / "build_verifier_binary.py")
+
+    source = workspace / "source"
+    (source / "scripts").mkdir(parents=True)
+    (source / "scripts" / "verify_evidence_pack.py").write_text(_verifier_source_text(release_version), encoding="utf-8", newline="\n")
+    _git(source, tmp_path, "init", "--initial-branch=main")
+    _git(source, tmp_path, "add", "--", "scripts/verify_evidence_pack.py")
+    _git(source, tmp_path, "commit", "-m", f"verified release {release_version}")
+    return workspace, _git(source, tmp_path, "rev-parse", "HEAD")
+
+
+def _python3_shim_dir(tmp_path: Path) -> Path:
+    shim_dir = tmp_path / "python3-bin"
+    shim_dir.mkdir(exist_ok=True)
+    shim = shim_dir / "python3"
+    shim.write_text(f'#!/usr/bin/env bash\nexec "{Path(sys.executable).as_posix()}" "$@"\n', encoding="utf-8", newline="\n")
+    return shim_dir
+
+
+def _run_assert_step(tmp_path: Path, *, workspace: Path, release_sha: str, version: str) -> subprocess.CompletedProcess[str]:
+    bash = _working_bash()
+    if bash is None:
+        pytest.skip("no working bash interpreter available to execute the publish assertion step")
+    script_path = tmp_path / "assert-release-checkout.sh"
+    script_path.write_text(_run_script("publish", ASSERT_STEP), encoding="utf-8", newline="\n")
+    shim_dir = _python3_shim_dir(tmp_path)
+    path = str(shim_dir) + os.pathsep + os.environ.get("PATH", "")
+    env = _git_env(tmp_path, {"PATH": path, "VERSION": version, "RELEASE_SHA": release_sha})
+    return subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+        [bash, script_path.as_posix()],
+        cwd=str(workspace),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+
+
+def test_the_publish_assertion_reads_tool_version_from_the_release_checkout_not_the_workflow_tree(tmp_path: Path) -> None:
+    workspace, release_sha = _make_publish_workspace(tmp_path, workflow_tree_version="1.3.0", release_version="1.2.0")
+    result = _run_assert_step(tmp_path, workspace=workspace, release_sha=release_sha, version="1.2.0")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "farna-verifier==1.2.0" in result.stdout
+    assert release_sha in result.stdout
+
+
+def test_the_publish_assertion_rejects_a_mismatch_in_the_release_checkout_even_when_the_workflow_tree_matches(tmp_path: Path) -> None:
+    workspace, release_sha = _make_publish_workspace(tmp_path, workflow_tree_version="1.2.0", release_version="1.3.0")
+    result = _run_assert_step(tmp_path, workspace=workspace, release_sha=release_sha, version="1.2.0")
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "does not match TOOL_VERSION" in combined
+    assert "1.3.0" in combined
+    assert "1.2.0" in combined
+
+
+def test_the_publish_assertion_rejects_a_checkout_that_is_not_the_verified_commit(tmp_path: Path) -> None:
+    workspace, _release_sha = _make_publish_workspace(tmp_path, workflow_tree_version="1.2.0", release_version="1.2.0")
+    result = _run_assert_step(tmp_path, workspace=workspace, release_sha="0" * 40, version="1.2.0")
+    assert result.returncode != 0
+    assert "not the verified release commit" in result.stdout + result.stderr

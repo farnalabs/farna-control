@@ -190,6 +190,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="PyInstaller work directory (a temporary directory is used when omitted).",
     )
+    parser.add_argument(
+        "--verifier-source",
+        type=Path,
+        default=VERIFIER_SOURCE,
+        help="Path to the verifier source whose TOOL_VERSION is checked by --check-release-version (default: scripts/verify_evidence_pack.py).",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--print-version",
@@ -237,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(asset)
         return 0
     if args.check_release_version is not None:
-        print(check_release_version(args.check_release_version))
+        print(check_release_version(args.check_release_version, args.verifier_source))
         return 0
     if args.print_binary_name is not None:
         print(executable_name(args.print_binary_name))

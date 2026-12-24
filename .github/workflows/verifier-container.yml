@@ -15,6 +15,14 @@
 # `gh attestation verify oci://<image>@<digest> --repo farnalabs/farna-control
 # --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml`.
 #
+# Image contents: the Dockerfile is a standalone digest-pinned
+# `python:3.12-slim` image with no `COPY`; it installs the immutable published
+# `farna-verifier==<TOOL_VERSION>` distribution from PyPI (the same version
+# verifier-release.yml publishes to PyPI from the verified release commit).
+# The verified release checkout below is used only to assert that checkout's
+# own `scripts/verify_evidence_pack.py` TOOL_VERSION matches the requested
+# version; it does not supply image content.
+#
 # Triggers: the `release: [published]` event (a repository workflow triggered by
 # an event other than push/pull_request runs the default branch's reviewed
 # definition) and a manual `workflow_dispatch` with a required `version` input.
@@ -34,7 +42,10 @@
 #   * `git merge-base --is-ancestor <sha> refs/remotes/origin/main` proves the
 #     tag commit is reachable from origin/main.
 #   * Only then does the publish job check out <sha> by its explicit commit SHA
-#     (never the mutable tag) to build the image's source from.
+#     (never the mutable tag), asserts that checkout's own
+#     scripts/verify_evidence_pack.py TOOL_VERSION matches the requested version
+#     (parsed as text by the trusted workflow-tree helper, never executed), and
+#     builds the image from the workflow-tree Dockerfile.
 #
 # No `permissions:` block at workflow level: each job declares exactly what it
 # needs (verify-version: contents read; publish: contents read, packages write,
@@ -229,11 +240,13 @@ jobs:
           ref: refs/heads/main
           path: workflow-tree
           persist-credentials: false
-      - name: Check out the verified release commit for the build source
+      - name: Check out the verified release commit to assert its TOOL_VERSION
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # The immutable commit SHA verify-version resolved and proved
-          # reachable from origin/main, never the mutable tag ref.
+          # reachable from origin/main, never the mutable tag ref. Used only to
+          # assert this checkout's own TOOL_VERSION; the Dockerfile does not
+          # COPY from it.
           ref: ${{ needs.verify-version.outputs.sha }}
           path: source
           persist-credentials: false
@@ -246,8 +259,8 @@ jobs:
             echo "::error::checked out ${head_sha}, not the verified release commit ${RELEASE_SHA}; refusing to build the verifier container image."
             exit 1
           fi
-          matched="$(python3 workflow-tree/scripts/build_verifier_binary.py --check-release-version "${VERSION}")"
-          echo "Building the verifier container image for ${matched} from verified commit ${RELEASE_SHA}"
+          matched="$(python3 workflow-tree/scripts/build_verifier_binary.py --check-release-version "${VERSION}" --verifier-source source/scripts/verify_evidence_pack.py)"
+          echo "Building the verifier container image for ${matched} from the published farna-verifier==${matched} distribution (verified release commit ${RELEASE_SHA})"
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -260,7 +273,10 @@ jobs:
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: source/packaging/farna-verifier
+          # The Dockerfile is standalone (no COPY) and installs the pinned
+          # published farna-verifier distribution from PyPI; its context is the
+          # trusted workflow-tree definition directory.
+          context: workflow-tree/packaging/farna-verifier
           file: workflow-tree/packaging/farna-verifier/Dockerfile
           platforms: linux/amd64
           push: true
