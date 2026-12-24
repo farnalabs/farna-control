@@ -325,11 +325,6 @@ EVENT_CAPACITY_REDIS_PRESSURE = "capacity_redis_pressure"
 # left holding a stale "degraded".
 EVENT_PIPELINE_DECAY = "pipeline_decay"
 EVENT_PIPELINE_DECAY_RECOVERED = "pipeline_decay_recovered"
-# FAR-1465 - the audit chain stopped being continuous: a chain break, or no new
-# audit events for longer than the expected threshold while runs are active.
-# Administrative/operator alert (scope admin): the audit trail is the basis of
-# the compliance evidence window, so an unbroken-but-silent or broken chain must
-# page an operator rather than stay invisible.
 EVENT_AUDIT_CHAIN_LAPSE = "audit_chain_lapse"
 
 

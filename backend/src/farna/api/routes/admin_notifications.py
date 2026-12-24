@@ -100,7 +100,6 @@ AVAILABLE_EVENTS = [
     # most of the time" without reading the Actions tab.
     EVENT_PIPELINE_DECAY,
     EVENT_PIPELINE_DECAY_RECOVERED,
-    # FAR-1465 — audit-chain continuity lapse alert (core/audit_logger/continuity.py).
     EVENT_AUDIT_CHAIN_LAPSE,
 ]
 

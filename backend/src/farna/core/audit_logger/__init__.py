@@ -413,6 +413,7 @@ async def verify_chain(
     org_id: uuid.UUID,
     *,
     max_events: int = VERIFY_MAX_EVENTS,
+    lock_head: bool = True,
 ) -> dict[str, Any]:
     """Recompute the entire audit chain and report gaps or tampering.
 
@@ -427,6 +428,11 @@ async def verify_chain(
       - chain_count_mismatch: bool | None
       - detail: str | None — human-readable tamper evidence when a break is
         found (expected vs actual previous_hash at the first gap), None otherwise
+
+    ``lock_head`` defaults to True so the verify endpoint keeps its existing
+    serialising read of the chain head. Read-only callers that must not hold a
+    write lock on the head row (the continuity evaluator inside the compliance
+    evidence index) pass ``lock_head=False``.
     """
     count_result = await session.execute(select(func.count(AuditEvent.id)).where(AuditEvent.organisation_id == org_id))
     total_events = count_result.scalar() or 0
@@ -474,7 +480,7 @@ async def verify_chain(
         created_at=events[-1].created_at.isoformat() if events[-1].created_at else "",
     )
 
-    head = await _get_chain_head_locked(session, org_id)
+    head = await _get_chain_head_locked(session, org_id) if lock_head else await get_chain_head(session, org_id)
 
     if head:
         chain_head_match = head.last_event_hash == expected_prev

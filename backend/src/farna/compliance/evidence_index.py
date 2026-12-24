@@ -68,7 +68,7 @@ from farna.compliance.artifacts import (
 )
 from farna.compliance.pack import MappingPack, load_mapping_pack
 from farna.core.audit_logger import get_chain_head
-from farna.core.audit_logger.continuity import STATUS_VERIFIED, evaluate_chain_continuity
+from farna.core.audit_logger.continuity import GAP_STATUSES, evaluate_chain_continuity
 from farna.db.crud.hitl_review_config import human_only_effective
 
 # The single UTC normaliser used for naive timestamps; imported by its private
@@ -393,17 +393,12 @@ async def _collect_audit_chain(
 
 
 def _continuity_marker(continuity: dict[str, Any]) -> dict[str, Any]:
-    """Additive gap marker: a non-continuous chain is never silently omitted.
-
-    ``continuity_gap`` is True whenever the chain is not ``verified`` (a broken
-    chain, a recency lapse, or an unverified chain), so the compliance export
-    carries an explicit attention signal alongside the full continuity block.
-    """
+    """Additive gap marker: a detected chain gap is never silently omitted."""
     status = str(continuity.get("status") or "")
     return {
         "continuity": continuity,
         "continuity_status": status,
-        "continuity_gap": status != STATUS_VERIFIED,
+        "continuity_gap": status in GAP_STATUSES,
     }
 
 

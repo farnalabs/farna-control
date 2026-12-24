@@ -37,8 +37,8 @@ the webhook-subscribable subset is ``AVAILABLE_EVENTS`` in
   - pipeline_decay_recovered → level: info, scope: org (FAR-2116, the closure
                      edge — an operator is never left with a stale alert)
   - audit_chain_lapse → level: error, scope: admin — FAR-1465 continuity lapse;
-                        the org audit
-                        chain broke or went silent while runs are active)
+                        the org audit chain broke or went silent while runs are
+                        active
 """
 
 from __future__ import annotations
@@ -458,7 +458,6 @@ _BODY_TEMPLATES: dict[str, str] = {
     # threshold and the window so the alert is actionable without a lookup.
     EVENT_PIPELINE_DECAY: ('Webhook-triggered pipeline "{pipeline_name}" is degraded: {reason_label}. Window: last {window_minutes} minutes. Success rate {success_rate_percent}% ({runs_complete} of {runs_total} terminal runs completed); node-deadline watchdog fired {watchdog_firings} time(s).'),
     EVENT_PIPELINE_DECAY_RECOVERED: ('Webhook-triggered pipeline "{pipeline_name}" has recovered: {reason_label} (window: last {window_minutes} minutes). The degradation alert is cleared.'),
-    # FAR-1465 - every placeholder is always present in build_lapse_payload.
     EVENT_AUDIT_CHAIN_LAPSE: (
         "The organisation audit chain is not continuous: {reason}. Status: {status}. "
         "Last event: {last_event_at}; last verified: {last_verified_at}; active runs: {active_runs}; "

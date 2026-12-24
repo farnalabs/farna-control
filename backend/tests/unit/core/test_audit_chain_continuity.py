@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+from farna.core.audit_logger import continuity as continuity_module
 from farna.core.audit_logger.continuity import (
     DEFAULT_GAP_THRESHOLD_MINUTES,
     STATUS_BROKEN_CHAIN,
@@ -55,6 +56,11 @@ _NOW = datetime(2026, 3, 10, 12, 0, 0, tzinfo=UTC)
 
 def _tables() -> list[Any]:
     return [table for table in Base.metadata.sorted_tables if table.name in _NEEDED_TABLES]
+
+
+@pytest.fixture(autouse=True)
+def _clear_gap_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", raising=False)
 
 
 @pytest.fixture
@@ -148,8 +154,6 @@ async def _append_chained_event(
 ) -> tuple[AuditEvent, str]:
     event_id = uuid.uuid4()
     payload: dict[str, Any] = {}
-    # SQLite loses the offset on DateTime(timezone=True), so store the naive
-    # UTC wall time and hash that exact string; Postgres keeps aware values.
     stored_created_at = created_at.replace(tzinfo=None)
     event = AuditEvent(
         id=event_id,
@@ -755,6 +759,20 @@ class _CancellingFactory:
         return _CancellingContext()
 
 
+class _SlowContext:
+    async def __aenter__(self) -> Any:
+        await asyncio.sleep(1)
+        return None
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _SlowFactory:
+    def __call__(self) -> _SlowContext:
+        return _SlowContext()
+
+
 class TestContinuityAlertSweepEdgeArms:
     async def test_alert_sweep_handles_a_notifier_timeout(
         self,
@@ -874,6 +892,19 @@ class TestContinuityAlertSweepEdgeArms:
                 now=_NOW,
                 org_ids=[uuid.uuid4()],
             )
+
+    async def test_alert_sweep_enforces_a_hard_timeout(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(continuity_module, "_HARD_TIMEOUT_SLACK_SECONDS", 0.01)
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=_SlowFactory(),  # type: ignore[arg-type]
+            redis_client=_FakeRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[uuid.uuid4()],
+            budget_seconds=0.05,
+        )
+
+        assert result["budget_exhausted"] is True
 
     async def test_alert_sweep_holds_for_an_unverified_org(
         self,

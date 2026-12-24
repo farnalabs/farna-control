@@ -6436,6 +6436,12 @@ export interface paths {
         /**
          * Verify Chain Endpoint
          * @description Verify the cryptographic integrity of the org's audit chain.
+         *
+         *     The response keeps the original verify keys (``valid``, ``total_events``,
+         *     ``checked_events``, ...) and adds an additive ``continuity`` block
+         *     — FAR-1465: chain liveness/continuity status, last verified / last event /
+         *     continuous-since timestamps, and any detected gap. The chain is recomputed
+         *     once and the continuity evaluator reuses that result.
          */
         get: operations["verify_chain_endpoint_api_v1_admin_audit_verify_get"];
         put?: never;

@@ -46,6 +46,7 @@ from farna.compliance.evidence_index import (
     ArtifactEntry,
     EvidenceIndex,
     EvidenceIndexIncompleteError,
+    _continuity_marker,
     build_evidence_index,
 )
 from farna.compliance.pack import load_mapping_pack
@@ -1342,3 +1343,9 @@ class TestAuditChainContinuityMarker:
         assert entry.detail["continuity_gap"] is False
         assert entry.detail["continuity_status"] == STATUS_VERIFIED
         assert entry.detail["continuity"]["continuous_since"] is not None
+
+    def test_an_unverified_chain_is_not_marked_as_a_detected_gap(self) -> None:
+        marker = _continuity_marker({"status": "unverified"})
+
+        assert marker["continuity_status"] == "unverified"
+        assert marker["continuity_gap"] is False

@@ -241,8 +241,9 @@ deployed at the time.
    retain it with the pack. Treat any entry with `status: absent` as a finding
    to explain, not a blank to fill in. The `audit_chain` entry's `detail`
    carries the `continuity` block and an explicit `continuity_gap` marker
-   (`true` whenever continuity is not `verified`), so a gap is never silently
-   omitted from the compliance evidence.
+   (`true` whenever a chain break or recency lapse is detected; an
+   `unverified` status is reported alongside it rather than called verified),
+   so a gap is never silently omitted from the compliance evidence.
 5. For each `customer-responsibility` row (see the list above), attach the
    customer's own record - policy, risk assessment, restore test, incident
    report, SBOM. The pack names the responsibility, so the split between

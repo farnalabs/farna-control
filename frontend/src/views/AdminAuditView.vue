@@ -55,9 +55,6 @@
       :aria-labelledby="isSystemAdmin ? 'admin-audit-tab-org' : undefined"
       class="space-y-4"
     >
-    <!-- FAR-1465: persistent chain-health block, loaded on mount from the
-         same verify endpoint (additive `continuity` block), so continuity is
-         visible without the one-click verify action. -->
     <BaseCard padding="md" data-testid="admin-audit-chain-health">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <h3 class="text-sm font-semibold">{{ $t('views.AdminAuditView.chain_health_title') }}</h3>
@@ -78,14 +75,13 @@
       >
         {{ $t('views.AdminAuditView.chain_health_loading') }}
       </p>
-      <p
+      <ErrorAlert
         v-else-if="chainHealthError"
-        class="mt-2 text-sm text-destructive"
+        class="mt-3"
+        :message="chainHealthError"
+        :on-retry="loadChainHealth"
         data-testid="admin-audit-chain-health-error"
-        role="alert"
-      >
-        {{ $t('views.AdminAuditView.chain_health_error') }} {{ chainHealthError }}
-      </p>
+      />
       <dl v-else-if="chainHealth" class="mt-3 grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
         <div>
           <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_last_verified') }}</dt>
@@ -104,7 +100,7 @@
         <div>
           <dt class="text-muted-foreground">{{ $t('views.AdminAuditView.chain_health_detected_gap') }}</dt>
           <dd data-testid="admin-audit-chain-health-gap">
-            {{ chainHealth.gap ? chainHealth.gap.reason : $t('views.AdminAuditView.chain_health_no_gap') }}
+            {{ chainGapLabel(chainHealth) }}
           </dd>
         </div>
       </dl>
@@ -693,11 +689,15 @@ interface ChainVerification {
   continuity?: ChainContinuity | null
 }
 
-// FAR-1465: persistent chain-health block. Loaded on mount from the verify
-// endpoint's additive `continuity` block, and refreshed by Verify Chain.
 const chainHealth = ref<ChainContinuity | null>(null)
 const chainHealthLoading = ref(false)
 const chainHealthError = ref<string | null>(null)
+
+function chainGapLabel(continuity: ChainContinuity): string {
+  if (continuity.gap) return continuity.gap.reason
+  if (continuity.status === 'verified') return t('views.AdminAuditView.chain_health_no_gap')
+  return t('views.AdminAuditView.chain_health_not_available')
+}
 
 const CHAIN_STATUS_KEYS: Record<string, string> = {
   verified: 'views.AdminAuditView.chain_health_status_verified',
@@ -714,23 +714,27 @@ function isChainContinuity(value: unknown): value is ChainContinuity {
   return typeof value === 'object' && value !== null && typeof (value as { status?: unknown }).status === 'string'
 }
 
+function chainHealthErrorMessage(detail: string): string {
+  return `${t('views.AdminAuditView.chain_health_error')} ${detail}`
+}
+
 async function loadChainHealth() {
   chainHealthLoading.value = true
   chainHealthError.value = null
   try {
     const res = await api.GET('/api/v1/admin/audit/verify')
     if (res.error) {
-      chainHealthError.value = formatError(res.error)
+      chainHealthError.value = chainHealthErrorMessage(formatError(res.error))
       return
     }
     const data = res.data as unknown as ChainVerification | undefined
     if (isChainContinuity(data?.continuity)) {
       chainHealth.value = data.continuity
     } else {
-      chainHealthError.value = t('views.AdminAuditView.chain_health_not_available')
+      chainHealthError.value = chainHealthErrorMessage(t('views.AdminAuditView.chain_health_not_available'))
     }
   } catch (e: unknown) {
-    chainHealthError.value = formatApiError(e)
+    chainHealthError.value = chainHealthErrorMessage(formatApiError(e))
   } finally {
     chainHealthLoading.value = false
   }

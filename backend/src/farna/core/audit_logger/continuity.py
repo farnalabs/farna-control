@@ -74,7 +74,6 @@ __all__ = [
     "STATUS_BROKEN_CHAIN",
     "STATUS_LAPSE_DETECTED",
     "STATUS_UNVERIFIED",
-    "STATUS_VALUES",
     "STATUS_VERIFIED",
     "audit_chain_state_key",
     "build_lapse_payload",
@@ -87,15 +86,6 @@ STATUS_VERIFIED: Final[str] = "verified"
 STATUS_LAPSE_DETECTED: Final[str] = "lapse_detected"
 STATUS_BROKEN_CHAIN: Final[str] = "broken_chain"
 STATUS_UNVERIFIED: Final[str] = "unverified"
-STATUS_VALUES: Final[tuple[str, ...]] = (
-    STATUS_VERIFIED,
-    STATUS_LAPSE_DETECTED,
-    STATUS_BROKEN_CHAIN,
-    STATUS_UNVERIFIED,
-)
-
-#: Statuses that represent a DETECTED gap and therefore alert / carry a gap
-#: marker. ``unverified`` is a missing verdict, not a detected gap.
 GAP_STATUSES: Final[frozenset[str]] = frozenset({STATUS_LAPSE_DETECTED, STATUS_BROKEN_CHAIN})
 
 DEFAULT_GAP_THRESHOLD_MINUTES: Final[int] = 60
@@ -104,6 +94,7 @@ _STATE_KEY_PREFIX: Final[str] = "modulo:audit_chain_continuity"
 _STATE_TTL_SECONDS: Final[int] = 7 * 24 * 60 * 60
 _NOTIFY_TIMEOUT_SECONDS: Final[float] = 10.0
 _DEFAULT_BUDGET_SECONDS: Final[float] = 30.0
+_HARD_TIMEOUT_SLACK_SECONDS: Final[float] = 15.0
 
 
 def resolve_gap_threshold_minutes(explicit: int | None = None) -> int:
@@ -228,8 +219,6 @@ def _status_for_verify_result(
                 "chain verification is incomplete: the chain exceeds the bounded verification window (truncated)",
                 None,
             )
-        # Fail closed: a not-valid result with no named break is still not a
-        # verified chain, so it must never read as healthy.
         reason = str(detail) if detail else "audit chain verification failed without a classified break"
         return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
 
@@ -269,6 +258,7 @@ async def evaluate_chain_continuity(
             session,
             org_id,
             max_events=max_events if max_events is not None else VERIFY_MAX_EVENTS,
+            lock_head=False,
         )
     first_event_at, last_event_at = await _read_event_bounds(session, org_id)
     active_runs = await _read_active_run_count(session, org_id)
@@ -477,6 +467,45 @@ async def evaluate_audit_chain_continuity_alerts(
     else:
         candidate_orgs = list(org_ids)
 
+    try:
+        await asyncio.wait_for(
+            _evaluate_orgs(
+                candidate_orgs=candidate_orgs,
+                factory=factory,
+                redis_client=redis_client,
+                notifier=resolved_notifier,
+                now=resolved_now,
+                gap_threshold_minutes=gap_threshold_minutes,
+                budget_seconds=budget_seconds,
+                started=started,
+                summary=summary,
+            ),
+            timeout=budget_seconds + _HARD_TIMEOUT_SLACK_SECONDS,
+        )
+    except TimeoutError:
+        summary["budget_exhausted"] = True
+        _log.warning(
+            "audit_chain_continuity_alerts.hard_timeout",
+            extra={"bound_seconds": budget_seconds + _HARD_TIMEOUT_SLACK_SECONDS},
+        )
+
+    if summary["alerts"] or summary["cleared"] or summary["org_errors"]:
+        _log.info("audit_chain_continuity_alerts.sweep", extra=dict(summary))
+    return summary
+
+
+async def _evaluate_orgs(
+    *,
+    candidate_orgs: list[uuid.UUID],
+    factory: async_sessionmaker[AsyncSession],
+    redis_client: AsyncRedis,
+    notifier: Any,
+    now: datetime,
+    gap_threshold_minutes: int | None,
+    budget_seconds: float,
+    started: float,
+    summary: dict[str, Any],
+) -> None:
     for org_id in candidate_orgs:
         if time.monotonic() - started >= budget_seconds:
             summary["budget_exhausted"] = True
@@ -487,7 +516,7 @@ async def evaluate_audit_chain_continuity_alerts(
                 continuity = await evaluate_chain_continuity(
                     session,
                     org_id,
-                    now=resolved_now,
+                    now=now,
                     gap_threshold_minutes=gap_threshold_minutes,
                 )
         except asyncio.CancelledError:
@@ -503,13 +532,9 @@ async def evaluate_audit_chain_continuity_alerts(
         summary["orgs_evaluated"] += 1
         await _apply_org(
             redis_client,
-            resolved_notifier,
+            notifier,
             org_id=org_id,
             continuity=continuity,
             summary=summary,
-            now=resolved_now,
+            now=now,
         )
-
-    if summary["alerts"] or summary["cleared"] or summary["org_errors"]:
-        _log.info("audit_chain_continuity_alerts.sweep", extra=dict(summary))
-    return summary

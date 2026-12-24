@@ -160,7 +160,10 @@ describe('AdminAuditView — event list', () => {
     await wrapper.find('[data-testid="admin-audit-reset"]').trigger('click')
     await nextTick()
     expect(wrapper.text()).toContain('audit down')
-    expect(wrapper.findAll('button').filter((b) => b.text() === 'Retry')).toHaveLength(1)
+    const listRetries = wrapper.findAll('button')
+      .filter((b) => b.text() === 'Retry')
+      .filter((b) => !b.element.closest('[data-testid="admin-audit-chain-health"]'))
+    expect(listRetries).toHaveLength(1)
   })
 })
 
@@ -1329,7 +1332,10 @@ describe('AdminAuditView — system ledger (system admin)', () => {
 
     expect(wrapper.text()).toContain('Failed to load organization lifecycle records')
     expect(wrapper.text()).toContain('ledger down')
-    expect(wrapper.findAll('button').filter(b => b.text() === 'Retry')).toHaveLength(1)
+    const ledgerRetries = wrapper.findAll('button')
+      .filter((b) => b.text() === 'Retry')
+      .filter((b) => !b.element.closest('[data-testid="admin-audit-chain-health"]'))
+    expect(ledgerRetries).toHaveLength(1)
   })
 
   it('expands a ledger row to reveal its payload and identifiers', async () => {
@@ -1626,6 +1632,29 @@ describe('AdminAuditView — chain health block (FAR-1465)', () => {
     const error = wrapper.find('[data-testid="admin-audit-chain-health-error"]')
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('health endpoint down')
+    expect(error.find('[data-testid="error-alert-retry"]').exists()).toBe(true)
+  })
+
+  it('does not claim no gap for an unverified chain', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return continuityPayload({
+          status: 'unverified',
+          reason: 'no audit events have been recorded for this organisation yet',
+          last_verified_at: '2026-08-20T10:30:00Z',
+          last_event_at: null,
+          continuous_since: null,
+          gap: null,
+          expected_activity: { active_runs: 0, gap_threshold_minutes: 60 },
+        })
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Unverified')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toBe('Not available')
   })
 
   it('refreshes the chain-health block when Verify Chain is clicked', async () => {

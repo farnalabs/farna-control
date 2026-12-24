@@ -564,7 +564,8 @@ class TestVerifyChain:
         assert "bad-hash" in data["detail"]
         assert "abc123" in data["detail"]
 
-    def test_verify_includes_the_additive_continuity_block(self, client: TestClient) -> None:
+    def test_verify_includes_the_additive_continuity_block(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", raising=False)
         with (
             patch(
                 "farna.api.routes.audit.verify_chain",

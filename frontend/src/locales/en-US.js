@@ -1305,7 +1305,6 @@ export default {
       "chain_health_title": "Chain Health",
       "chain_health_loading": "Checking chain health...",
       "chain_health_error": "Chain health could not be loaded:",
-      "chain_health_status_label": "Status",
       "chain_health_status_verified": "Verified",
       "chain_health_status_lapse_detected": "Lapse detected",
       "chain_health_status_broken_chain": "Broken chain",
