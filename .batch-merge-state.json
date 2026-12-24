@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
   "batch_head_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
   "batch_id": "1798076909-e04a0844",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-24T01:48:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "d705e540-200a-4b57-8ce5-26dde20707c2",
   "created_at": "2026-12-24T01:48:29Z",
-  "dispatched_at": "2026-12-24T04:29:46Z",
+  "dispatched_at": "2026-12-24T05:16:05Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -108,37 +107,6 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
-  "failed_at": "2026-12-24T04:56:36Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159199363125,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159199462266,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159199363125,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159199462266,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51509505368
-  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -240,10 +208,11 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     51495906221,
-    51500435489
+    51500435489,
+    51509505368
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -294,25 +263,8 @@
     }
   ],
   "repair_commit": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51509505368
-  },
-  "run_id": 51509505368,
-  "updated_at": "2026-12-24T05:16:01Z",
-  "validation_conclusion": "failure",
+  "run_id": 51516158562,
+  "updated_at": "2026-12-24T05:16:36Z",
   "validation_pr_number": 4689,
   "version": 1
 }
