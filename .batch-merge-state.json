@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "batch_head_sha": "1eaaebcc9c794704d821ad61e3c435f7b5e8c239",
+  "batch_head_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
   "batch_id": "1798091185-31ae2f20",
   "branch": "batch/1798091185-31ae2f20",
   "checkpointed_at": "2026-12-24T05:46:39Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "fa3eab28-53aa-4877-ab1a-a2d32183ef06",
   "created_at": "2026-12-24T05:46:26Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-24T06:34:32Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -148,6 +148,12 @@
       "number": 4691,
       "reason": "batch size limit reached",
       "title": "test(FAR-3175) [partial]: type SchemaInferenceView.spec.ts"
+    },
+    {
+      "head_sha": "79b0a968ac661f2385f2396baea0efc0d5458e18",
+      "number": 4686,
+      "reason": "PR head changed before compose",
+      "title": "feat(FAR-3388): record governed ticket-to-PR evidence with idempotent triggers"
     }
   ],
   "included": [
@@ -233,29 +239,6 @@
       ],
       "number": 4683,
       "title": "feat(FAR-2812): add NOT PROVEN to run summaries and evidence"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
-    {
-      "head_ref": "dist/far-3388-ticket-pr-evidence",
-      "head_sha": "79b0a968ac661f2385f2396baea0efc0d5458e18",
-      "labels": [
-        "agent-generated",
-        "distribute",
-        "changelog: none",
-        "db: migrations",
-        "risk: high",
-        "area: backend",
-        "area: frontend",
-        "area: docs",
-        "batch-carry-forward"
-      ],
-      "number": 4686,
-      "title": "feat(FAR-3388): record governed ticket-to-PR evidence with idempotent triggers"
     },
     {
       "head_ref": "deliver/far-3559-helm-proof-limits-3",
@@ -272,8 +255,14 @@
       "title": "feat(FAR-3559): prove TLS endpoint and crash orphan recovery"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-24T06:33:55Z",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51527785267,
+  "updated_at": "2026-12-24T06:35:03Z",
+  "validation_pr_number": 4696,
   "version": 1
 }
