@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest'
 import manifest from '../manifest.yaml'
 import enUS from '../locales/en-US.js'
+import {
+  getNavGroups,
+  isNavItemVisible,
+  type NavVisibilityContext,
+} from '../config/navigation'
 
 interface ManifestRouteEntry {
   name?: string
@@ -8,6 +13,7 @@ interface ManifestRouteEntry {
   sidebar_group?: string | null
   sidebar_order?: number | null
   sidebar_pinned?: boolean | null
+  visibility?: string | null
 }
 
 interface ManifestGroupEntry {
@@ -198,5 +204,31 @@ describe('manifest nav membership (FAR-2605)', () => {
     // the feature-flags row as Features; FAR-3488 moved it to CONFIGURATION).
     expect(renderedGroupedRows + pinnedRows).toBe(44)
     expect(renderedGroupedRows + detailGroupRoutes).toBe(46)
+  })
+
+  it('hides System Config from the sidebar until developer mode is on', () => {
+    const path = '/admin/system/config'
+    const route = routes[path]
+    expect(route, `${path} must stay a declared route`).toBeDefined()
+    expect(route.visibility).toBe('unreleased')
+
+    const item = getNavGroups()
+      .flatMap((group) => group.items)
+      .find((candidate) => candidate.to === path)
+    if (!item) throw new Error(`${path} must contribute a sidebar nav item`)
+
+    const context: NavVisibilityContext = {
+      isSystemAdmin: true,
+      userRole: 'admin',
+      userPermissions: [],
+      devMode: false,
+      tierInfoLoaded: true,
+      planLoaded: true,
+      isEntitlementGranted: () => true,
+      isDemoSession: false,
+      isFeatureEnabled: () => true,
+    }
+    expect(isNavItemVisible(item, context)).toBe(false)
+    expect(isNavItemVisible(item, { ...context, devMode: true })).toBe(true)
   })
 })

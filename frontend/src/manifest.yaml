@@ -1050,6 +1050,7 @@ routes:
         system_admin_only: true
         type: page
         <<: *community
+        visibility: unreleased
         deprecated: false
 
     /admin/system/orgs:
@@ -9289,6 +9290,7 @@ features:
             - "[x] System configuration endpoints are accessible and return configuration values"
             - "[x] System config entries support create, update, delete with proper access control"
             - "[x] DELETE coverage for system config entries is BDD-tested"
+            - "[x] The /admin/system/config UI route is registered with visibility: unreleased (FAR-3582): the page stays a system-admin route, and its SYSTEM sidebar row, command-palette entry and direct navigation are available only with developer mode on, matching /risk-assessment (frontend/src/manifest.yaml, frontend/src/config/navigation.ts, frontend/src/router/roleTierVisibility.ts; frontend/src/__tests__/manifestNavMembership.spec.ts, frontend/src/__tests__/CommandPalette.spec.ts)"
     feat-system-orgs:
         description: System-level organization administration
         status: covered
