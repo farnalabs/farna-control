@@ -439,7 +439,6 @@ async function saveConfig(): Promise<void> {
 
 async function runCheck(): Promise<void> {
   if (busy.value) return
-  if (!status.value?.egress_allowed) return
   busy.value = true
   try {
     const res = await api.POST('/api/v1/admin/update-check/run')
