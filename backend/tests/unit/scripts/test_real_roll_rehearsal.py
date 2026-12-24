@@ -109,9 +109,10 @@ def test_classifier_attributes_pre_fix_from_system_queue_readiness_503() -> None
     assert "['system']" in result["detail"]
 
 
-def test_classifier_accepts_prefix_aware_system_queue_name() -> None:
+@pytest.mark.parametrize("queue_name", ["system", "staging-system", "system-prod", "farna_control_system"])
+def test_classifier_accepts_system_queue_name_forms(queue_name: str) -> None:
     body = _v0410_readiness_503_body()
-    body["checks"]["saq_workers"]["detail"] = "no live saq workers on queue(s) ['staging-system'], live_by_queue={}, probe_host=backend-1"
+    body["checks"]["saq_workers"]["detail"] = f"no live saq workers on queue(s) ['{queue_name}'], live_by_queue={{}}, probe_host=backend-1"
 
     assert _classify(body=body) is not None
 
@@ -157,11 +158,20 @@ def test_classifier_rejects_response_after_rollout_completed_or_from_pods_gone()
     assert _classify(request_time=26.0, roll_completed_at=20.0, from_pods_gone_at=25.0) is None
 
 
-def test_classifier_never_attributes_candidate_version_response() -> None:
+def test_classifier_rejects_missing_timeline_bounds() -> None:
+    assert _classify(roll_completed_at=None) is None
+    assert _classify(from_pods_gone_at=None) is None
+
+
+def test_classifier_rejects_other_release_body_version_even_before_roll() -> None:
     candidate_body = _v0410_readiness_503_body(version="0.4.11")
 
-    assert _classify(body=candidate_body, request_time=10.0, roll_completed_at=20.0) is None
-    assert _classify(request_time=25.0, roll_completed_at=20.0, from_pods_gone_at=None) is None
+    assert _classify(body=candidate_body, request_time=10.0, roll_completed_at=20.0, from_pods_gone_at=25.0) is None
+
+
+def test_classifier_rejects_matching_body_from_candidate_after_roll_or_from_pods_gone() -> None:
+    assert _classify(request_time=21.0, roll_completed_at=20.0, from_pods_gone_at=30.0) is None
+    assert _classify(request_time=21.0, roll_completed_at=30.0, from_pods_gone_at=20.0) is None
 
 
 def test_traffic_metrics_records_server_error_events_with_path_and_body() -> None:
@@ -198,3 +208,47 @@ def test_values_dict_omits_worker_readiness_probe_for_pre_worker_ready_from() ->
     assert values["saqSystem"]["readinessProbe"] is None
     assert "v0.4.10" in _MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT
     assert len(_MODULE.FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT) == 1
+
+
+def _rehearsal_for_classification() -> Any:
+    rehearsal = object.__new__(_MODULE.Rehearsal)
+    rehearsal.from_tag = "v0.4.10"
+    rehearsal.roll_start = 100.0
+    rehearsal.roll_end = 120.0
+    rehearsal.from_pods_gone_at = 125.0
+    rehearsal.from_pre_events = {"http": 500, "events": 0, "error": "events failed"}
+    rehearsal.metrics = _MODULE.TrafficMetrics()
+    rehearsal.known_readiness_defects = []
+    return rehearsal
+
+
+def test_server_error_classification_partitions_known_and_unclassified() -> None:
+    rehearsal = _rehearsal_for_classification()
+    rehearsal.metrics.record(503, path="/healthz/ready", body=_v0410_readiness_503_body(), at=110.0)
+    rehearsal.metrics.record(503, path="/api/v1/pipelines", body=_v0410_readiness_503_body(), at=111.0)
+    rehearsal.metrics.record(503, path="/healthz/ready", body=_v0410_readiness_503_body(), at=121.0)
+    rehearsal.metrics.record(500, path="/healthz/ready", body={"status": "error"}, at=112.0)
+
+    known, unclassified = rehearsal._classify_server_errors()
+
+    assert len(known) == 1
+    assert known[0]["ticket"] == "FAR-3507"
+    assert len(unclassified) == 3
+    assert {event["path"] for event in unclassified} == {"/api/v1/pipelines", "/healthz/ready"}
+
+
+def test_known_from_defects_meta_records_far3507_entry() -> None:
+    rehearsal = _rehearsal_for_classification()
+    rehearsal.metrics.record(503, path="/healthz/ready", body=_v0410_readiness_503_body(), at=110.0)
+    known, _unclassified = rehearsal._classify_server_errors()
+    rehearsal.known_readiness_defects = known
+
+    meta = rehearsal._known_from_defects_meta()
+
+    assert "events_endpoint_pre_roll" in meta
+    entry = meta["system_queue_readiness_503"]
+    assert entry["ticket"] == "FAR-3507"
+    assert entry["count"] == 1
+    assert "['system']" in entry["body_detail"]
+    assert entry["responses"][0]["at_seconds_from_roll_start"] == 10.0
+    assert entry["responses"][0]["version"] == "0.4.10"

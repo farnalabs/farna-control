@@ -80,7 +80,7 @@ READINESS_DEFECT_TICKET = "FAR-3507"
 KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS = frozenset({"v0.4.10"})
 FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT = frozenset({"v0.4.10"})
 _OLD_SYSTEM_QUEUE_WORDING_RE = re.compile(r"^no live saq workers on queue\(s\) \[(?P<queues>[^\]]*)\]")
-_SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_])system$")
+_SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_.])system(?:$|[-_.])")
 
 
 class RehearsalError(RuntimeError):
@@ -415,9 +415,9 @@ def classify_known_from_readiness_defect(
         return None
     if from_version not in KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS:
         return None
-    if roll_completed_at is not None and request_time >= roll_completed_at:
+    if roll_completed_at is None or request_time >= roll_completed_at:
         return None
-    if from_pods_gone_at is not None and request_time >= from_pods_gone_at:
+    if from_pods_gone_at is None or request_time >= from_pods_gone_at:
         return None
     matches, detail, body_version = _old_system_queue_gating_detail(body, expected_version=_from_release_version(from_version))
     if not matches:
@@ -1448,11 +1448,11 @@ class Rehearsal:
                     "--timeout=180s",
                     timeout=200,
                 )
+                self.roll_end = time.monotonic()
                 if self._pod_watch_thread is not None:
                     self._pod_watch_thread.join(timeout=180)
                 if self.from_pods_gone_at is None:
                     raise RehearsalError(f"FROM backend pods did not terminate after the rollout completed (watch_error={self._from_pod_watch_error!r})")
-                self.roll_end = time.monotonic()
         finally:
             driver_stop.set()
             driver.join(timeout=10)

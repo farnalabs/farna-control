@@ -38,23 +38,23 @@ The rehearsal attributes such a 503 to the known FROM-side defect instead of cou
 - it is a `GET /healthz/ready` HTTP 503;
 - the JSON body is a readiness response with `status: unavailable`, `checks.saq_workers.status: unavailable`, the old `no live saq workers on queue(s) [...]` wording naming only system queue(s) (for example `system` or `staging-system`), and the FROM release's own `version`;
 - the FROM release is in the explicit allowlist `KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS` (currently `{"v0.4.10"}`); and
-- the response arrived while FROM-image pods could still be serving: before the rollout completed and before the last FROM pod was observed gone from the polled pod timeline.
+- the response arrived while FROM-image pods could still be serving: both the rollout-completion and last-FROM-pod-gone timestamps are known and the response precedes both (a missing bound fails closed).
 
 Every matching response is recorded in `matrix.json` under `known_from_defects.system_queue_readiness_503` with its count, per-response body detail and timing, and the FAR-3507 ticket reference. Any 503 on an API path, any connection error, and any 503 that does not satisfy every rule above still fails `service-zero-5xx` — including a matching body after the rollout completed, after the last FROM pod is gone, or carrying another version.
 
 The allowlist is an explicit set rather than a semver "below the first fixed release" rule. FAR-3507 is merged on main but no release tag carrying it exists yet, so the first fixed release is unknown; a semver upper bound would silently mask a future release cut from an older line or any version that has not been verified. An unknown FROM version fails closed until it is added to the allowlist deliberately.
 
-The current chart also gives the SAQ workers a `/healthz/worker` readiness probe that only images from FAR-3492 onward serve. When the FROM release is in `FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT` (currently `v0.4.10`), the FROM install values omit that worker probe so the pre-fix worker pods can become Ready; the candidate upgrade keeps the chart's default probe. The harness waits for the last FROM backend pod to disappear before marking the rollout complete, so the two-replica post-roll assertion reads the settled state and the classification window ends when no FROM pod remains.
+The current chart also gives the SAQ workers a `/healthz/worker` readiness probe that only images from FAR-3492 onward serve. When the FROM release is in `FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT` (currently `v0.4.10`), the FROM install values omit that worker probe so the pre-fix worker pods can become Ready; the candidate upgrade keeps the chart's default probe. After `kubectl rollout status` reports completion the harness records the roll-complete timestamp, then waits for the last FROM backend pod to disappear before the post-roll assertions read the settled two-replica state; both timestamps are recorded separately in `from_pod_timeline`.
 
 ## Recorded runs
 
-### Current run (`real-roll-from-defect`, base `a4bfc50`)
+### Current run (`real-roll-from-defect`, run-time head `0ee2a63`)
 
-Recorded on `dev-1` with FROM `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend, TO `farna-real-roll/backend:to` (head build `head-a4bfc50`), cluster `farna-real-roll-880a4f3d`, teardown `deleted`.
+Recorded on `dev-1` with FROM `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend, TO `farna-real-roll/backend:to` (`head-0ee2a63`), cluster `farna-real-roll-72e9167c`, teardown `deleted`.
 
-- Traffic: 1,197 requests, 0 HTTP 5xx, 0 connection errors, statuses `{"200": 1197}`; `service-zero-5xx` PASS (at the verify snapshot: 1,114 requests, `known_from_defect_503=0`, `unclassified_5xx=0`, `connection_errors=0`).
-- Roll timing: interruption window `0.000s`, run handoff `24.226s`; 5 runs (1 before the roll, 4 during the roll) all completed exactly once with one human-gate review each.
-- Pod/rollout timeline: both FROM pods identified before the roll, last FROM pod gone `218.437s` after roll start, rollout marked complete at `218.437s`.
+- Traffic: 1,255 requests, 0 HTTP 5xx, 0 connection errors, statuses `{"200": 1255}`; `service-zero-5xx` PASS (at the verify snapshot: 1,179 requests, `known_from_defect_503=0`, `unclassified_5xx=0`, `connection_errors=0`).
+- Roll timing: interruption window `0.000s`, run handoff `36.754s`; 5 runs (1 before the roll, 4 during the roll) all completed exactly once with one human-gate review each.
+- Pod/rollout timeline: both FROM pods identified before the roll; rollout marked complete `187.566s` after roll start, last FROM pod gone `204.387s` after roll start (watch error `null`).
 - `known_from_defects`: `events_endpoint_pre_roll` (HTTP 500, the known pre-FAR-3445 `v0.4.10` events transaction defect); no readiness 503s occurred in this run, so there is no `system_queue_readiness_503` entry.
 - Matrix: every assertion PASS, `passed_expectations: true`, exit 0.
 
