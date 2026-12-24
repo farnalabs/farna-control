@@ -32,7 +32,6 @@ so callers in the API layer keep importing from the documented location.
 """
 
 import base64
-import binascii
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -179,7 +178,7 @@ def _mask_basic_auth(match: re.Match[str]) -> str:
     padded = token + "=" * (-len(token) % 4)
     try:
         decoded = base64.b64decode(padded, validate=True).decode("utf-8")
-    except (binascii.Error, UnicodeDecodeError, ValueError):
+    except ValueError:
         return match.group(0)
     if ":" not in decoded or not decoded.isprintable():
         return match.group(0)
@@ -224,7 +223,7 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
     ),
     (
-        re.compile(r"(?i)(\bBasic[ \t]+)([A-Za-z0-9+/]{2,}={0,2})"),
+        re.compile(r"(?i)(\bBasic[ \t]+)([a-z0-9+/]{2,}={0,2})"),
         _mask_basic_auth,
     ),
 ]

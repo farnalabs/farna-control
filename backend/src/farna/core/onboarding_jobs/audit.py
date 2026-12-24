@@ -110,6 +110,37 @@ def _scrub_value(value: Any) -> Any:
     raise AuditContractError(f"audit detail value must be a string, integer, boolean or sequence: {type(value).__name__}")
 
 
+def _validate_changed_path(path: Any) -> None:
+    if not isinstance(path, str):
+        raise AuditContractError(f"changed path must be repository-relative: {path!r}")
+    normalized = path.replace("\\", "/")
+    if not normalized or normalized.startswith("/") or ".." in normalized.split("/") or ":" in normalized:
+        raise AuditContractError(f"changed path must be repository-relative: {path!r}")
+
+
+def _validate_changed_paths(paths: Any) -> None:
+    if isinstance(paths, str) or not isinstance(paths, Sequence):
+        raise AuditContractError("changed_paths must be a sequence of repository-relative paths")
+    for path in paths:
+        _validate_changed_path(path)
+
+
+def _validate_details(kind: AuditEventType, details: Mapping[str, Any]) -> None:
+    unknown = set(details) - ALLOWED_DETAIL_FIELDS
+    if unknown:
+        raise AuditContractError(f"audit fields outside the approved contract: {sorted(unknown, key=str)}")
+    missing = REQUIRED_DETAIL_FIELDS[kind] - set(details)
+    if missing:
+        raise AuditContractError(f"audit event {kind.value} missing required fields: {sorted(missing)}")
+    if kind is AuditEventType.CHANGED_PATHS:
+        _validate_changed_paths(details["changed_paths"])
+
+
+def _validate_timestamp(timestamp: Any) -> None:
+    if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
+        raise AuditContractError("audit timestamp must be timezone-aware")
+
+
 def build_audit_event(
     event_type: AuditEventType | str,
     *,
@@ -120,24 +151,8 @@ def build_audit_event(
     """Build a validated, scrubbed and immutable audit event."""
     kind = AuditEventType(event_type)
     selected_job = JobKind(job)
-    unknown = set(details) - ALLOWED_DETAIL_FIELDS
-    if unknown:
-        raise AuditContractError(f"audit fields outside the approved contract: {sorted(unknown, key=str)}")
-    missing = REQUIRED_DETAIL_FIELDS[kind] - set(details)
-    if missing:
-        raise AuditContractError(f"audit event {kind.value} missing required fields: {sorted(missing)}")
-    if kind is AuditEventType.CHANGED_PATHS:
-        paths = details["changed_paths"]
-        if isinstance(paths, str) or not isinstance(paths, Sequence):
-            raise AuditContractError("changed_paths must be a sequence of repository-relative paths")
-        for path in paths:
-            if not isinstance(path, str):
-                raise AuditContractError(f"changed path must be repository-relative: {path!r}")
-            normalized = path.replace("\\", "/")
-            if not normalized or normalized.startswith("/") or ".." in normalized.split("/") or ":" in normalized:
-                raise AuditContractError(f"changed path must be repository-relative: {path!r}")
+    _validate_details(kind, details)
     frozen = tuple(sorted((key, _scrub_value(value)) for key, value in details.items()))
     timestamp = datetime.now(UTC) if occurred_at is None else occurred_at
-    if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
-        raise AuditContractError("audit timestamp must be timezone-aware")
+    _validate_timestamp(timestamp)
     return AuditEvent(event_type=kind, job=selected_job, details=frozen, occurred_at=timestamp)

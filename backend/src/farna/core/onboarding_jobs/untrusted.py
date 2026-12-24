@@ -15,6 +15,7 @@ DATA_END = "</untrusted-data>"
 _BARE_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
 _KEY_START_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 _MAX_KEY_LEN = 128
+_REDACTED = "[REDACTED]"
 
 
 def _scan_quoted(text: str, start: int, quote: str) -> int:
@@ -57,6 +58,25 @@ def _indent_width(value: str) -> int:
     return len(value) - len(value.lstrip(" \t"))
 
 
+def _line_end_offset(text: str, line_end: int, line: str) -> int:
+    if line_end == -1:
+        return len(text)
+    if line.endswith("\r"):
+        return line_end - 1
+    return line_end
+
+
+def _read_line(text: str, index: int) -> tuple[str, int, int]:
+    line_end = text.find("\n", index)
+    if line_end == -1:
+        return text[index:], len(text), -1
+    return text[index:line_end], line_end + 1, line_end
+
+
+def _line_terminates_block(visible: str, stripped: str, key_indent: int) -> bool:
+    return bool(stripped) and _indent_width(visible) <= key_indent and not stripped.startswith("-")
+
+
 def _scan_block_scalar(text: str, start: int) -> int:
     newline = text.find("\n", start)
     if newline == -1:
@@ -72,7 +92,7 @@ def _scan_block_scalar(text: str, start: int) -> int:
         stripped = visible.lstrip(" \t")
         if stripped and _indent_width(visible) <= key_indent:
             break
-        end = len(text) if line_end == -1 else line_end - 1 if line.endswith("\r") else line_end
+        end = _line_end_offset(text, line_end, line)
         index = len(text) if line_end == -1 else line_end + 1
     return end
 
@@ -90,21 +110,53 @@ def _scan_indented_block(text: str, newline_index: int, key_indent: int) -> tupl
     first_indent = ""
     seen_content = False
     while index < len(text):
-        line_end = text.find("\n", index)
-        line = text[index:] if line_end == -1 else text[index:line_end]
+        line, next_index, line_end = _read_line(text, index)
         visible = line.rstrip("\r")
         stripped = visible.lstrip(" \t")
-        if stripped and _indent_width(visible) <= key_indent and not stripped.startswith("-"):
+        if _line_terminates_block(visible, stripped, key_indent):
             break
-        if stripped:
-            if not seen_content:
-                first_indent = visible[: _indent_width(visible)]
-                seen_content = True
-            end = len(text) if line_end == -1 else line_end - 1 if line.endswith("\r") else line_end
-        elif seen_content:
-            end = len(text) if line_end == -1 else line_end - 1 if line.endswith("\r") else line_end
-        index = len(text) if line_end == -1 else line_end + 1
+        if not stripped and not seen_content:
+            index = next_index
+            continue
+        if stripped and not seen_content:
+            first_indent = visible[: _indent_width(visible)]
+            seen_content = True
+        end = _line_end_offset(text, line_end, line)
+        index = next_index
     return end, first_indent
+
+
+def _single_quoted_key(text: str, pos: int) -> tuple[int | None, str | None]:
+    start = pos - 1
+    while start >= 0 and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
+        if text[start] == "'":
+            if start - 1 >= 0 and text[start - 1] == "'":
+                start -= 2
+                continue
+            break
+        start -= 1
+    if start < 0 or text[start] != "'" or pos - start <= 1:
+        return None, None
+    return start, text[start + 1 : pos].replace("''", "'")
+
+
+def _double_quoted_key(text: str, pos: int) -> tuple[int | None, str | None]:
+    start = pos - 1
+    while start >= 0 and text[start] != '"' and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
+        start -= 1
+    if start < 0 or text[start] != '"' or pos - start <= 1:
+        return None, None
+    return start, text[start + 1 : pos]
+
+
+def _bare_key(text: str, pos: int) -> tuple[int | None, str | None]:
+    end = pos + 1
+    while pos >= 0 and text[pos] in _BARE_KEY_CHARS and end - pos <= _MAX_KEY_LEN:
+        pos -= 1
+    key = text[pos + 1 : end]
+    if not key or key[0] not in _KEY_START_CHARS:
+        return None, None
+    return pos + 1, key
 
 
 def _find_key_before(text: str, separator_index: int) -> tuple[int | None, str | None]:
@@ -115,31 +167,116 @@ def _find_key_before(text: str, separator_index: int) -> tuple[int | None, str |
         return None, None
     quote = text[pos]
     if quote == "'":
-        start = pos - 1
-        while start >= 0 and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
-            if text[start] == "'":
-                if start - 1 >= 0 and text[start - 1] == "'":
-                    start -= 2
-                    continue
-                break
-            start -= 1
-        if start < 0 or text[start] != quote or pos - start <= 1:
-            return None, None
-        return start, text[start + 1 : pos].replace("''", "'")
-    if quote in "\"'":
-        start = pos - 1
-        while start >= 0 and text[start] != quote and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
-            start -= 1
-        if start < 0 or text[start] != quote or pos - start <= 1:
-            return None, None
-        return start, text[start + 1 : pos]
-    end = pos + 1
-    while pos >= 0 and text[pos] in _BARE_KEY_CHARS and end - pos <= _MAX_KEY_LEN:
-        pos -= 1
-    key = text[pos + 1 : end]
-    if not key or key[0] not in _KEY_START_CHARS:
-        return None, None
-    return pos + 1, key
+        return _single_quoted_key(text, pos)
+    if quote == '"':
+        return _double_quoted_key(text, pos)
+    return _bare_key(text, pos)
+
+
+def _key_indent(text: str, key_start: int) -> int:
+    line_start = text.rfind("\n", 0, key_start) + 1
+    return _indent_width(text[line_start:key_start])
+
+
+def _is_value_whitespace(text: str, pos: int) -> bool:
+    char = text[pos]
+    if char in " \t":
+        return True
+    if not char.isspace() or char == "\n":
+        return False
+    if char != "\r":
+        return True
+    return not (pos + 1 < len(text) and text[pos + 1] == "\n")
+
+
+def _skip_value_leading_space(text: str, value_start: int) -> int:
+    while value_start < len(text) and _is_value_whitespace(text, value_start):
+        value_start += 1
+    return value_start
+
+
+def _newline_after_separator(text: str, value_start: int) -> tuple[int, str]:
+    if text[value_start] == "\n":
+        return value_start, "\n"
+    if text[value_start] == "\r" and value_start + 1 < len(text) and text[value_start + 1] == "\n":
+        return value_start + 1, "\r\n"
+    return -1, ""
+
+
+def _redact_newline_value(text: str, key_start: int, newline_index: int, newline_text: str) -> tuple[int, str] | None:
+    next_pos = newline_index + 1
+    while next_pos < len(text) and text[next_pos] in " \t":
+        next_pos += 1
+    if next_pos < len(text) and text[next_pos] in "\"'[{":
+        next_char = text[next_pos]
+        if next_char in "\"'":
+            end = _scan_quoted(text, next_pos, next_char)
+            next_replacement = f"{next_char}{_REDACTED}{next_char}"
+        else:
+            end = _scan_container(text, next_pos)
+            next_replacement = f'"{_REDACTED}"'
+        replacement = newline_text + text[newline_index + 1 : next_pos] + next_replacement
+        return end, replacement
+    end, block_indent = _scan_indented_block(text, newline_index, _key_indent(text, key_start))
+    if end == newline_index:
+        return None
+    return end, newline_text + block_indent + _REDACTED
+
+
+def _extend_scalar_over_block(text: str, key_start: int, end: int) -> int:
+    if end >= len(text):
+        return end
+    char = text[end]
+    if char == "\n":
+        newline_pos = end
+    elif char == "\r" and end + 1 < len(text) and text[end + 1] == "\n":
+        newline_pos = end + 1
+    else:
+        return end
+    block_end, _ = _scan_indented_block(text, newline_pos, _key_indent(text, key_start))
+    return block_end if block_end > newline_pos else end
+
+
+def _redact_value_at(text: str, key_start: int, value_start: int) -> tuple[int, str] | None:
+    char = text[value_start]
+    newline_index, newline_text = _newline_after_separator(text, value_start)
+    if newline_index != -1:
+        return _redact_newline_value(text, key_start, newline_index, newline_text)
+    if char in "\"'":
+        return _scan_quoted(text, value_start, char), f"{char}{_REDACTED}{char}"
+    if char in "[{":
+        return _scan_container(text, value_start), f'"{_REDACTED}"'
+    if char in "|>":
+        return _scan_block_scalar(text, value_start), _REDACTED
+    end = _scan_unquoted(text, value_start)
+    return _extend_scalar_over_block(text, key_start, end), _REDACTED
+
+
+def _sensitive_key_name(key: str) -> bool:
+    return is_sensitive_key(key) or is_sensitive_key(key.replace("'", ""))
+
+
+def _sensitive_key_start(text: str, index: int, last: int) -> int | None:
+    key_start, key = _find_key_before(text, index)
+    if key_start is None or key is None or key_start < last:
+        return None
+    if not _sensitive_key_name(key):
+        return None
+    return key_start
+
+
+def _redact_at_separator(text: str, index: int, last: int) -> tuple[int, int, str] | None:
+    key_start = _sensitive_key_start(text, index, last)
+    if key_start is None:
+        return None
+    value_start = _skip_value_leading_space(text, index + 1)
+    if value_start >= len(text):
+        return None
+    result = _redact_value_at(text, key_start, value_start)
+    if result is None:
+        return None
+    end, replacement = result
+    return end, value_start, replacement
 
 
 def _redact_keyed_values(text: str) -> str:
@@ -149,66 +286,9 @@ def _redact_keyed_values(text: str) -> str:
     length = len(text)
     while index < length:
         if text[index] in ":=":
-            key_start, key = _find_key_before(text, index)
-            if key_start is not None and key is not None and key_start >= last and (is_sensitive_key(key) or is_sensitive_key(key.replace("'", ""))):
-                value_start = index + 1
-                while value_start < length:
-                    char = text[value_start]
-                    if char in " \t" or (char.isspace() and char != "\n" and not (char == "\r" and value_start + 1 < length and text[value_start + 1] == "\n")):
-                        value_start += 1
-                    else:
-                        break
-                if value_start >= length:
-                    index += 1
-                    continue
-                char = text[value_start]
-                newline_index = -1
-                newline_text = ""
-                if char == "\n":
-                    newline_index, newline_text = value_start, "\n"
-                elif char == "\r" and value_start + 1 < length and text[value_start + 1] == "\n":
-                    newline_index, newline_text = value_start + 1, "\r\n"
-                if newline_index != -1:
-                    next_pos = newline_index + 1
-                    while next_pos < length and text[next_pos] in " \t":
-                        next_pos += 1
-                    if next_pos < length and text[next_pos] in "\"'[{":
-                        next_char = text[next_pos]
-                        if next_char in "\"'":
-                            end = _scan_quoted(text, next_pos, next_char)
-                            next_replacement = f"{next_char}[REDACTED]{next_char}"
-                        else:
-                            end = _scan_container(text, next_pos)
-                            next_replacement = '"[REDACTED]"'
-                        replacement = newline_text + text[newline_index + 1 : next_pos] + next_replacement
-                    else:
-                        line_start = text.rfind("\n", 0, key_start) + 1
-                        key_line = text[line_start:key_start]
-                        key_indent = _indent_width(key_line)
-                        end, block_indent = _scan_indented_block(text, newline_index, key_indent)
-                        if end == newline_index:
-                            index += 1
-                            continue
-                        replacement = newline_text + block_indent + "[REDACTED]"
-                elif char in "\"'":
-                    end = _scan_quoted(text, value_start, char)
-                    replacement = f"{char}[REDACTED]{char}"
-                elif char in "[{":
-                    end = _scan_container(text, value_start)
-                    replacement = '"[REDACTED]"'
-                elif char in "|>":
-                    end = _scan_block_scalar(text, value_start)
-                    replacement = "[REDACTED]"
-                else:
-                    end = _scan_unquoted(text, value_start)
-                    if end < length and (text[end] == "\n" or (text[end] == "\r" and end + 1 < length and text[end + 1] == "\n")):
-                        newline_pos = end if text[end] == "\n" else end + 1
-                        line_start = text.rfind("\n", 0, key_start) + 1
-                        key_indent = _indent_width(text[line_start:key_start])
-                        block_end, _ = _scan_indented_block(text, newline_pos, key_indent)
-                        if block_end > newline_pos:
-                            end = block_end
-                    replacement = "[REDACTED]"
+            match = _redact_at_separator(text, index, last)
+            if match is not None:
+                end, value_start, replacement = match
                 pieces.append(text[last:value_start])
                 pieces.append(replacement)
                 last = end
@@ -222,11 +302,10 @@ def _redact_keyed_values(text: str) -> str:
 
 
 def _neutralise_markers(value: str) -> str:
-    return re.sub(
-        r"(?i)<\s*/?\s*untrusted-data\b[^>]*>",
-        lambda match: "<\\/untrusted-data>" if re.match(r"(?i)<\s*/", match.group(0)) else "<\\untrusted-data>",
-        value,
-    )
+    def replace(match: re.Match[str]) -> str:
+        return "<\\/untrusted-data>" if match.group(1) else "<\\untrusted-data>"
+
+    return re.sub(r"(?i)<\s*(/\s*)?untrusted-data\b[^>]*>", replace, value)
 
 
 def data_boundary(value: str, *, label: str = "content") -> str:
@@ -237,7 +316,7 @@ def data_boundary(value: str, *, label: str = "content") -> str:
 
 def redact_secrets(value: str) -> str:
     """Remove token-like credential values from text bound for audit."""
-    result = mask_secret_values_in_text(value).replace(SENSITIVE_VALUE_MASK, "[REDACTED]")
+    result = mask_secret_values_in_text(value).replace(SENSITIVE_VALUE_MASK, _REDACTED)
     return _redact_keyed_values(result)
 
 
