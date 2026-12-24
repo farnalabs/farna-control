@@ -476,10 +476,6 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
             except ValueError as exc:
                 if not _is_gitlab_http_404(exc):
                     raise
-                # GitLab returns 404 for a missing branch AND for a missing
-                # or unauthorised project. Confirm the project is accessible
-                # before treating the 404 as a confirmed missing branch; a
-                # project failure propagates (fail closed).
                 await connector.query(ConnectorQuery(resource="project", filters={"project": repo}))
                 return None
             if not result.records:

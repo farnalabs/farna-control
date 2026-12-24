@@ -557,17 +557,34 @@ def source_host_missing_required_outcome(manifest: CapabilityManifest) -> FaultO
     return FaultOutcome(failed_closed=False, error_code=None, detail="source-host binding accepted a missing required capability")
 
 
-def _tracker_operation_fault(connector: Any, *, raising_method: str, exception_factory: Callable[[], BaseException]) -> FaultOutcome:
-    adapter = build_tracker_adapter(_FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory))
+def _tracker_operation_fault(
+    connector: Any,
+    *,
+    raising_method: str,
+    exception_factory: Callable[[], BaseException],
+    adapter_builder: Callable[[Any], TrackerAdapter] = build_tracker_adapter,
+    issue_ref: str = "FAR-3384",
+) -> FaultOutcome:
+    adapter = adapter_builder(
+        _FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory),
+    )
     try:
-        _run_async(adapter.read_ticket("FAR-3384"))
+        _run_async(adapter.read_ticket(issue_ref))
     except TrackerAdapterError as exc:
         return FaultOutcome(failed_closed=True, error_code=exc.error_code, detail=str(exc))
     return FaultOutcome(failed_closed=False, error_code=None, detail="tracker adapter swallowed the injected fault")
 
 
-def _source_host_operation_fault(connector: Any, *, raising_method: str, exception_factory: Callable[[], BaseException]) -> FaultOutcome:
-    adapter = build_source_host_adapter(_FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory))
+def _source_host_operation_fault(
+    connector: Any,
+    *,
+    raising_method: str,
+    exception_factory: Callable[[], BaseException],
+    adapter_builder: Callable[[Any], SourceHostAdapter] = build_source_host_adapter,
+) -> FaultOutcome:
+    adapter = adapter_builder(
+        _FaultingConnector(connector, raising_method=raising_method, exception_factory=exception_factory),
+    )
     try:
         _run_async(adapter.read_pull_request("farnalabs/farna-control", 12))
     except SourceHostAdapterError as exc:
@@ -580,55 +597,47 @@ def _tracker_fault_outcomes(
     manifest: CapabilityManifest,
     *,
     raising_method: str = "resolve",
+    adapter_builder: Callable[[Any], TrackerAdapter] = build_tracker_adapter,
+    issue_ref: str = "FAR-3384",
 ) -> dict[FaultScenario, FaultOutcome]:
+    def _fault(exception_factory: Callable[[], BaseException]) -> FaultOutcome:
+        return _tracker_operation_fault(
+            connector,
+            raising_method=raising_method,
+            exception_factory=exception_factory,
+            adapter_builder=adapter_builder,
+            issue_ref=issue_ref,
+        )
+
     return {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: tracker_missing_required_outcome(manifest),
-        FaultScenario.ADAPTER_EXCEPTION: _tracker_operation_fault(
-            connector,
-            raising_method=raising_method,
-            exception_factory=lambda: RuntimeError("injected tracker adapter exception"),
-        ),
-        FaultScenario.TIMEOUT: _tracker_operation_fault(
-            connector,
-            raising_method=raising_method,
-            exception_factory=lambda: TimeoutError("injected tracker timeout"),
-        ),
-        FaultScenario.UNAVAILABLE_MEDIATOR: _tracker_operation_fault(
-            connector,
-            raising_method=raising_method,
-            exception_factory=lambda: ConnectionError("injected tracker mediator outage"),
-        ),
-        FaultScenario.POLICY_COMPONENT_ABSENCE: _tracker_operation_fault(
-            connector,
-            raising_method=raising_method,
-            exception_factory=lambda: RuntimeError("injected policy component absence"),
-        ),
+        FaultScenario.ADAPTER_EXCEPTION: _fault(lambda: RuntimeError("injected tracker adapter exception")),
+        FaultScenario.TIMEOUT: _fault(lambda: TimeoutError("injected tracker timeout")),
+        FaultScenario.UNAVAILABLE_MEDIATOR: _fault(lambda: ConnectionError("injected tracker mediator outage")),
+        FaultScenario.POLICY_COMPONENT_ABSENCE: _fault(lambda: RuntimeError("injected policy component absence")),
     }
 
 
-def _source_host_fault_outcomes(connector: Any, manifest: CapabilityManifest) -> dict[FaultScenario, FaultOutcome]:
+def _source_host_fault_outcomes(
+    connector: Any,
+    manifest: CapabilityManifest,
+    *,
+    adapter_builder: Callable[[Any], SourceHostAdapter] = build_source_host_adapter,
+) -> dict[FaultScenario, FaultOutcome]:
+    def _fault(exception_factory: Callable[[], BaseException]) -> FaultOutcome:
+        return _source_host_operation_fault(
+            connector,
+            raising_method="query",
+            exception_factory=exception_factory,
+            adapter_builder=adapter_builder,
+        )
+
     return {
         FaultScenario.MISSING_REQUIRED_CAPABILITY: source_host_missing_required_outcome(manifest),
-        FaultScenario.ADAPTER_EXCEPTION: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: RuntimeError("injected source-host adapter exception"),
-        ),
-        FaultScenario.TIMEOUT: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: TimeoutError("injected source-host timeout"),
-        ),
-        FaultScenario.UNAVAILABLE_MEDIATOR: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: ConnectionError("injected source-host mediator outage"),
-        ),
-        FaultScenario.POLICY_COMPONENT_ABSENCE: _source_host_operation_fault(
-            connector,
-            raising_method="query",
-            exception_factory=lambda: RuntimeError("injected policy component absence"),
-        ),
+        FaultScenario.ADAPTER_EXCEPTION: _fault(lambda: RuntimeError("injected source-host adapter exception")),
+        FaultScenario.TIMEOUT: _fault(lambda: TimeoutError("injected source-host timeout")),
+        FaultScenario.UNAVAILABLE_MEDIATOR: _fault(lambda: ConnectionError("injected source-host mediator outage")),
+        FaultScenario.POLICY_COMPONENT_ABSENCE: _fault(lambda: RuntimeError("injected policy component absence")),
     }
 
 
@@ -782,7 +791,13 @@ def build_jira_tracker_adapter_under_test(
         exercised_capabilities=tuple(sorted(probe.observed_capabilities)),
         governance_envelope=_envelope_from_manifest(manifest),
         provenance_table=_provenance_table(manifest, probe),
-        fault_outcomes=_tracker_fault_outcomes(resolved_connector, manifest, raising_method="query"),
+        fault_outcomes=_tracker_fault_outcomes(
+            resolved_connector,
+            manifest,
+            raising_method="query",
+            adapter_builder=build_jira_tracker_adapter,
+            issue_ref="PROJ-123",
+        ),
         edge_outcomes=_tracker_edge_outcomes(adapter, manifest, records, replay=replay_jira_tracker_record),
         wire_fixtures=_wire_fixtures(records),
         wire_replays=_LiveWireReplays(records, replay_jira_tracker_record),
@@ -806,7 +821,11 @@ def build_gitlab_source_host_adapter_under_test(
         exercised_capabilities=tuple(sorted(probe.observed_capabilities)),
         governance_envelope=_envelope_from_manifest(manifest),
         provenance_table=_provenance_table(manifest, probe),
-        fault_outcomes=_source_host_fault_outcomes(resolved_connector, manifest),
+        fault_outcomes=_source_host_fault_outcomes(
+            resolved_connector,
+            manifest,
+            adapter_builder=build_gitlab_source_host_adapter,
+        ),
         edge_outcomes=_source_host_edge_outcomes(adapter, manifest, records, replay=replay_gitlab_source_host_record),
         wire_fixtures=_wire_fixtures(records),
         wire_replays=_LiveWireReplays(records, replay_gitlab_source_host_record),

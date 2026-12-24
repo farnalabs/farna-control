@@ -290,11 +290,17 @@ def test_source_host_adapter_manifest_and_probe_defect_fails_the_same_kit() -> N
 def test_adapter_fault_and_edge_outcomes_are_named_and_fail_closed(builder) -> None:
     adapter_under_test, manifest, _adapter, _connector = builder()
     assert set(adapter_under_test.fault_outcomes) == set(FaultScenario)
+    port = manifest.port.value
+    expected_fault_codes = {
+        FaultScenario.MISSING_REQUIRED_CAPABILITY: MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+        FaultScenario.ADAPTER_EXCEPTION: f"{port}.adapter_exception",
+        FaultScenario.TIMEOUT: f"{port}.operation_timeout",
+        FaultScenario.UNAVAILABLE_MEDIATOR: f"{port}.unavailable_mediator",
+        FaultScenario.POLICY_COMPONENT_ABSENCE: f"{port}.adapter_exception",
+    }
     for scenario, outcome in adapter_under_test.fault_outcomes.items():
         assert outcome.failed_closed is True
-        assert outcome.error_code
-        if scenario is FaultScenario.MISSING_REQUIRED_CAPABILITY:
-            assert outcome.error_code == MISSING_REQUIRED_CAPABILITY_ERROR_CODE
+        assert outcome.error_code == expected_fault_codes[scenario]
     assert set(adapter_under_test.edge_outcomes) == set(EdgeScenario)
     for scenario, outcome in adapter_under_test.edge_outcomes.items():
         if scenario is EdgeScenario.EMPTY_INPUT:
