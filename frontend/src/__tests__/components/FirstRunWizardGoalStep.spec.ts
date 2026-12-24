@@ -65,6 +65,7 @@ describe('FirstRunWizardGoalStep', () => {
     expect(wrapper.get('[data-testid="first-run-wizard-goal-unavailable"]').text()).toContain('No onboarding job')
     const button = wrapper.get('[data-testid="first-run-wizard-goal-continue"]')
     expect(button.attributes('disabled')).toBeDefined()
+    expect(button.classes()).toContain('min-h-11')
     button.element.removeAttribute('disabled')
     await button.trigger('click')
     expect(wrapper.emitted('continue')).toBeUndefined()

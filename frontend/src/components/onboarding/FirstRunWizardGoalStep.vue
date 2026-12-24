@@ -26,7 +26,6 @@
       <RadioGroup
         v-if="visibleGoals.length > 0"
         v-model="selectedGoal"
-        name="first-run-wizard-goal"
         :options="radioOptions"
         :aria-labelledby="legendId"
         class="grid gap-3 sm:grid-cols-3"
@@ -49,6 +48,7 @@
       type="button"
       :disabled="!selectedGoal"
       data-testid="first-run-wizard-goal-continue"
+      class="min-h-11"
       @click="continueWithGoal"
     >
       {{ $t('components.onboarding.FirstRunWizard.goal_continue') }}

@@ -173,4 +173,27 @@ describe('FirstRunWizardModal goal-step seam', () => {
     expect(document.body.querySelector('[data-testid="first-run-wizard-goal-step"]')).not.toBeNull()
     expect(document.body.querySelector('[data-testid="first-run-wizard-goal-options"]')?.textContent).not.toContain('Recommended')
   })
+
+  it('omits the recommended marker for Find a bug when the runner is not ready', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/first-run') {
+        return {
+          data: readyReadiness({
+            runner_readiness: { state: 'not_ready', runner: 'bundled-runner', reason: null, fix: null, required_for_first_run: false },
+          }),
+          error: undefined,
+        }
+      }
+      return { data: null, error: undefined }
+    })
+    mountModal({
+      goalStepEnabled: true,
+      runnableGoals: ['find_bug', 'review_pr'],
+      sourceRunnable: true,
+    })
+    await settle()
+
+    expect(document.body.querySelector('[data-testid="first-run-wizard-goal-step"]')).not.toBeNull()
+    expect(document.body.querySelector('[data-testid="first-run-wizard-goal-options"]')?.textContent).not.toContain('Recommended')
+  })
 })
