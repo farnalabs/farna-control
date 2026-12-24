@@ -1425,6 +1425,31 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -2385,6 +2410,84 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
         "base_url_providers": ["openai"],
+    },
+    "/api/v1/connectors/{connector_id}/code-source": {
+        "provider": "github",
+        "capabilities": ["list_repositories", "list_branches", "read_file"],
+        "terminology": {
+            "repository": "repository",
+            "pull_request": "pull request",
+            "review": "review",
+        },
+    },
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 10,
+                "name": "owner/repo",
+                "url": "https://github.com/owner/repo",
+                "default_branch": "main",
+                "commit_sha": None,
+                "protected": None,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        "provider": "github",
+        "items": [
+            {
+                "id": None,
+                "name": "main",
+                "url": None,
+                "default_branch": None,
+                "commit_sha": "abc123",
+                "protected": False,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 12,
+                "name": None,
+                "url": "https://github.com/owner/repo/pull/12",
+                "default_branch": None,
+                "commit_sha": None,
+                "protected": None,
+                "number": 12,
+                "title": "Fix",
+                "state": "open",
+                "source_branch": "feature",
+                "target_branch": "main",
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        "operation": "get_repository",
+        "result": {
+            "id": 10,
+            "name": "owner/repo",
+            "url": "https://github.com/owner/repo",
+            "default_branch": "main",
+        },
     },
     "/api/v1/model-backends": {
         "items": [
