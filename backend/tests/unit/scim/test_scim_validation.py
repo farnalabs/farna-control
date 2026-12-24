@@ -197,6 +197,7 @@ def test_canonicalize_helpers_keep_the_first_populated_duplicate_and_preserve_no
 @pytest.mark.parametrize(
     "value",
     [None, 7, "", "   ", "/", "///", "https://control.example/scim/v2/Users/", "https://control.example/scim/v2/Users/" + "a" * (SCIM_STRING_MAX_LENGTH + 1)],
+    ids=["none", "int", "empty", "blank", "slash", "triple-slash", "trailing-slash", "overlong-segment"],
 )
 def test_manager_value_from_ref_rejects_values_without_a_valid_segment(value: object) -> None:
     assert manager_value_from_ref(value) is None
