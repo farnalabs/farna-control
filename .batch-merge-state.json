@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "ce306a7954c0b65a46449480d300597352f29b54",
   "batch_head_sha": "53c65529d7846df74f25215b418055e7832523a9",
   "batch_id": "1798125263-670bf53a",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-24T15:14:36Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "2d6cb676-5b97-47bb-aa43-7125979b217b",
   "created_at": "2026-12-24T15:14:24Z",
-  "dispatched_at": "2026-12-24T15:20:36Z",
+  "dispatched_at": "2026-12-24T15:57:02Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -120,37 +119,6 @@
       "title": "fix(FAR-3456): pin the schema after a restore and refuse to migrate above it"
     }
   ],
-  "failed_at": "2026-12-24T15:45:02Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159531534580,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159544962520,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159531534580,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159544962520,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51613549990
-  },
   "included": [
     {
       "head_ref": "deliver/far-3551-patch-semantics",
@@ -171,8 +139,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51613549990
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -186,25 +156,8 @@
     }
   ],
   "repair_commit": "53c65529d7846df74f25215b418055e7832523a9",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 51613549990
-  },
-  "run_id": 51613549990,
-  "updated_at": "2026-12-24T15:56:58Z",
-  "validation_conclusion": "failure",
+  "run_id": 51619650511,
+  "updated_at": "2026-12-24T15:57:32Z",
   "validation_pr_number": 4713,
   "version": 1
 }
