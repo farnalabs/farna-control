@@ -108,7 +108,13 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
+from farna.core.team_visibility import (
+    ModelBackendTeamMismatch,
+    extract_connector_bindings,
+    install_visible_to_viewer,
+    model_backend_team_mismatch,
+    model_backend_team_mismatch_detail,
+)
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -152,6 +158,7 @@ from farna.db.crud.rating import (
 )
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
+from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -2467,20 +2474,46 @@ def _model_backend_selection_error(code: str, detail: str) -> HTTPException:
     )
 
 
+def _enforce_selected_model_backend_team(
+    backend: ModelBackend,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    """Refuse a team-private backend for a pipeline owned outside its team."""
+    if not model_backend_team_mismatch(backend.visibility, backend.owner_team_id, pipeline_owner_team_id):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=model_backend_team_mismatch_detail(
+            [
+                ModelBackendTeamMismatch(
+                    model_backend_id=backend.id,
+                    model_backend_name=backend.name,
+                    model_backend_owner_team_id=backend.owner_team_id,
+                    pipeline_owner_team_id=pipeline_owner_team_id,
+                )
+            ]
+        ),
+    )
+
+
 async def _validate_selected_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     model_backend_id: uuid.UUID,
     caller_team_id: uuid.UUID | None,
-) -> uuid.UUID:
+    enforce_pipeline_team: bool = False,
+    target_pipeline_owner_team_id: uuid.UUID | None = None,
+) -> ModelBackend:
     """Validate a caller-selected backend before any write.
 
     Same-org (never crosses the tenant boundary, and a team-private backend
-    hidden from this caller is answered as not found), active (status
+    hidden from a team-scoped caller is answered as not found), active (status
     ``active``) and usable (not an ``in_dev`` tier and carrying credentials).
     Every refusal carries a typed ``error`` code so clients branch on the
-    code, never on the prose.
+    code, never on the prose. When ``enforce_pipeline_team`` is set, the
+    existing model-backend team-visibility rule is applied against the
+    eventual pipeline owner too.
     """
     backend = await get_model_backend(session, model_backend_id)
     team_hidden = backend is not None and team_boundary_blocked(caller_team_id, backend.owner_team_id)
@@ -2499,7 +2532,9 @@ async def _validate_selected_model_backend(
             _CODE_MODEL_BACKEND_UNUSABLE,
             "The selected model backend is not usable; choose an active model backend with credentials.",
         )
-    return backend.id
+    if enforce_pipeline_team:
+        _enforce_selected_model_backend_team(backend, target_pipeline_owner_team_id)
+    return backend
 
 
 def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
@@ -3013,6 +3048,8 @@ async def create_pipeline_from_template_endpoint(
                     org_id=principal.organisation_id,
                     model_backend_id=req.model_backend_id,
                     caller_team_id=getattr(principal, "team_id", None),
+                    enforce_pipeline_team=True,
+                    target_pipeline_owner_team_id=None,
                 )
 
             primitive = await get_primitive(session, principal.organisation_id, primitive_id)
@@ -4118,8 +4155,9 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
+        selected_backend: ModelBackend | None = None
         if req.model_backend_id is not None:
-            await _validate_selected_model_backend(
+            selected_backend = await _validate_selected_model_backend(
                 session,
                 org_id=org_id,
                 model_backend_id=req.model_backend_id,
@@ -4143,6 +4181,8 @@ async def _install_onboarding_pipeline_in_transaction(
             viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
+        if selected_backend is not None:
+            _enforce_selected_model_backend_team(selected_backend, install.owner_team_id)
         installed_entities = await _load_installed_entities(session, install.install_id)
         if req.model_backend_id is not None:
             await _bind_installed_agents_model_backend(

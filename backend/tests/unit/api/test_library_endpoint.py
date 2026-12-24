@@ -987,6 +987,44 @@ def test_create_pipeline_rejects_a_missing_selected_backend_as_not_found(client:
     create_agent_mock.assert_not_awaited()
 
 
+def test_create_pipeline_rejects_a_team_private_backend_for_an_org_pipeline(client: TestClient) -> None:
+    """FAR-3567: a team-private backend cannot bind an org-owned pipeline."""
+    from farna.core.library_service import _BUILTIN_BY_ID
+
+    workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    agent_primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
+    selected_id = uuid.uuid4()
+    selected = MagicMock()
+    selected.id = selected_id
+    selected.name = "team-private-backend"
+    selected.organisation_id = _ORG_ID
+    selected.status = "active"
+    selected.tier = "native"
+    selected.credentials_ciphertext = b"ciphertext"
+    selected.visibility = "team"
+    selected.owner_team_id = uuid.uuid4()
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=selected)),
+        patch("farna.api.routes.library.get_primitive", return_value=workflow),
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=agent_primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.library.create_pipeline") as create_pipeline_mock,
+        patch("farna.api.routes.library.create_agent", new=AsyncMock()) as create_agent_mock,
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{workflow.id}/create-pipeline",
+            json={"model_backend_id": str(selected_id)},
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert "model_backend_team_mismatch" in resp.json()["detail"]
+    create_pipeline_mock.assert_not_called()
+    create_agent_mock.assert_not_awaited()
+
+
 def test_create_pipeline_rejects_a_team_scoped_foreign_backend(client: TestClient) -> None:
     """FAR-3567: create-pipeline threads the caller's team boundary into validation."""
     from farna.core.library_service import _BUILTIN_BY_ID

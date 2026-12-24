@@ -112,11 +112,14 @@ threaded from `FirstRunWizardModal`). The selected active backend id is carried 
 the action screen and modal into `useFirstRun`, sent as `model_backend_id` on
 `POST /api/v1/libraries/{id}/onboarding-pipeline`, validated server-side (same-org,
 active, usable, typed `model_backend_not_found` / `model_backend_inactive` /
-`model_backend_unusable` refusals) and bound to the materialised agents.
+`model_backend_unusable` refusals, plus the existing
+`model_backend_team_mismatch` 409 rule against the eventual pipeline/install owner)
+and bound to the materialised agents.
 `POST /api/v1/libraries/{id}/create-pipeline` accepts the same optional selection so
 an organisation with several model backends can complete the companion-agent create
-on the chosen backend instead of hitting `model_backend_choice_required`. Credentials
-stay out of emitted events, URLs, logs and persisted onboarding state.
+on the chosen backend instead of hitting `model_backend_choice_required`, and enforces
+the same team-visibility rule before any write. Credentials stay out of emitted
+events, URLs, logs and persisted onboarding state.
 
 ## Known Gaps
 

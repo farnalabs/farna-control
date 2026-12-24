@@ -506,6 +506,7 @@ def _backend_row(
 ) -> MagicMock:
     backend = MagicMock()
     backend.id = backend_id
+    backend.name = f"backend-{backend_id}"
     backend.organisation_id = org_id
     backend.status = status_value
     backend.tier = tier
@@ -736,6 +737,43 @@ class TestOnboardingPipelineModelBackendSelection:
         assert resp.status_code == 422, resp.text
         assert resp.json()["code"] == "model_backend_not_found"
         install_call.assert_not_awaited()
+
+    def test_a_team_private_backend_is_refused_for_an_org_owned_install(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+        install = _install_record()
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=_pipeline_entity(pipeline_id),
+            pipeline=_pipeline_row("Onboarding Pipeline"),
+        )
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(
+                    backend_id=backend_id,
+                    visibility="team",
+                    owner_team_id=uuid.uuid4(),
+                ),
+            ),
+            install_patch,
+            entities_patch as entities_call,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 409, resp.text
+        assert "model_backend_team_mismatch" in resp.json()["detail"]
+        entities_call.assert_not_awaited()
 
 
 class TestOnboardingPipelineCarriesTheTierMapping:
