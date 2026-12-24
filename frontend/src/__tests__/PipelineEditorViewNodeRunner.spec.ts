@@ -507,6 +507,42 @@ describe('PipelineEditorView - per-node and composite runner selector', () => {
     wrapper.unmount()
   })
 
+  it('surfaces a profile load failure in the pipeline runner section and recovers on retry', async () => {
+    let failProfiles = true
+    useApiFns.get.mockImplementation((url: string) => {
+      if (!url.includes('/api/v1/environment-profiles')) return Promise.resolve({ items: [] })
+      state.profileFetches += 1
+      if (failProfiles) return Promise.reject(new Error('profiles endpoint down'))
+      return Promise.resolve({ items: state.profiles })
+    })
+    state.graph.nodes = [sandboxNode()]
+    const wrapper = await mountEditor({ featureEnabled: true })
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await nextTick()
+    await flushPromises()
+
+    const error = wrapper.find(ERROR)
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('Failed to load environment profiles')
+    expect(error.text()).toContain('profiles endpoint down')
+    const retry = wrapper.find('[data-testid="pipeline-editor-node-runner-profiles-retry"]')
+    expect(retry.exists()).toBe(true)
+
+    failProfiles = false
+    await retry.trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find(ERROR).exists()).toBe(false)
+    const select = runnerSelect(wrapper)
+    expect(select).toBeDefined()
+    expect((select!.props('options') as Array<{ label: string }>).map((option) => option.label)).toContain(
+      `Staging Docker — ${MESSAGES.components.RunnerTier.bundled_docker}`,
+    )
+    wrapper.unmount()
+  })
+
   it('keeps a runner save error naming another node out of the selected node runner alert', async () => {
     state.graph.nodes = [sandboxNode({ environment_profile_id: 'prof-docker' })]
     state.putError = {

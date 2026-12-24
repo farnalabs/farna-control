@@ -1715,7 +1715,9 @@
             :run-error="runError"
             :validation-issues="graphValidationIssues"
             :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
+            :profiles-error="environmentProfilesStore.error"
             @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
+            @retry-profiles="retryEnvironmentProfiles"
           />
           <div v-if="!isViewing && selectedNodeData.node_type === 'composite' && selectedCompositeRef">
             <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.composite_template_label') }}</dt>
@@ -5687,6 +5689,9 @@ const showEnvironmentProfileControl = computed(() =>
 const showNodeRunnerControl = computed(
   () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
 )
+function retryEnvironmentProfiles(): void {
+  void environmentProfilesStore.fetchProfiles()
+}
 const pipelineEnvironmentProfileControlRef = ref<{ updateEnvironmentProfile: (selected: unknown) => Promise<void> } | null>(null)
 async function updateEnvironmentProfile(selected: unknown): Promise<void> {
   await pipelineEnvironmentProfileControlRef.value?.updateEnvironmentProfile(selected)

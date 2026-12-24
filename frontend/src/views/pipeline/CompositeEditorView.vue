@@ -42,7 +42,7 @@
       </div>
 
       <!-- Vue Flow Canvas -->
-      <div class="relative flex-1">
+      <div ref="canvasHostRef" class="relative flex-1" tabindex="-1">
         <VueFlow
           v-model:nodes="flowNodes"
           v-model:edges="flowEdges"
@@ -86,13 +86,17 @@
         </VueFlow>
       </div>
 
+      <!-- eslint-disable-next-line vuejs-accessibility/no-static-element-interactions --><!-- mobile node sheet: a role="dialog" container whose Escape/Tab focus-trap needs the keydown handler -->
       <aside
         v-if="selectedNodeData"
+        ref="nodePanelRef"
+        v-bind="sheetDialogAttrs(NODE_SHEET_TITLE_ID)"
         data-testid="composite-editor-node-panel"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
+        @keydown="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
-          <h2 class="text-sm font-semibold">{{ $t('views.CompositeEditorView.node_properties') }}</h2>
+          <h2 :id="NODE_SHEET_TITLE_ID" class="text-sm font-semibold">{{ $t('views.CompositeEditorView.node_properties') }}</h2>
           <Button
             type="button"
             size="small"
@@ -108,7 +112,7 @@
           </div>
           <div>
             <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.CompositeEditorView.node_type_label') }}</dt>
-            <dd>{{ selectedNodeType }}</dd>
+            <dd>{{ nodeTypeLabel(selectedNodeType) }}</dd>
           </div>
           <NodeRunnerSection
             v-if="showNodeRunnerControl && (selectedNodeType === 'sandbox_agent' || selectedNodeType === 'composite')"
@@ -204,6 +208,7 @@
 
 <script setup lang="ts">
 import { ref, shallowRef, computed, watch } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { VueFlow } from '@vue-flow/core'
@@ -218,6 +223,7 @@ import FormDialog from '../../components/shared/FormDialog.vue'
 import FlowControls from '../../components/shared/FlowControls.vue'
 import SkeletonBlock from '../../components/shared/SkeletonBlock.vue'
 import { useDataFetch } from '../../composables/useDataFetch'
+import { FOCUSABLE_SELECTOR, trapTabInElement } from '../../composables/useFocusTrap'
 import { shortId } from '../../utils/format'
 import { CANVAS_EDGE_STROKE } from '../../constants/canvas'
 import PortDefinitionPanel from '../../components/pipeline/composite/PortDefinitionPanel.vue'
@@ -290,6 +296,13 @@ const rawEdges = ref<Record<string, unknown>[]>([])
 const selectedNodeData = ref<Record<string, unknown> | null>(null)
 const runnerSaveStatus = ref<string | null>(null)
 const runnerSaveError = ref<string | null>(null)
+const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
+const isDesktopViewport = useMediaQuery(DESKTOP_MEDIA_QUERY)
+const isMobileSheet = computed(() => !isDesktopViewport.value)
+const NODE_SHEET_TITLE_ID = 'composite-editor-node-sheet-title'
+const nodePanelRef = ref<HTMLElement | null>(null)
+const canvasHostRef = ref<HTMLElement | null>(null)
+let sheetReturnFocus: HTMLElement | null = null
 const planStore = usePlanStore()
 const environmentProfilesStore = useEnvironmentProfilesStore()
 const showEnvironmentProfileControl = computed(() => planStore.featureEnabled('environment_profiles'))
@@ -477,6 +490,70 @@ function onPaneClick() {
   clearSelectedNode()
 }
 
+function sheetDialogAttrs(titleId: string): Record<string, string> {
+  return isMobileSheet.value
+    ? { role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1' }
+    : {}
+}
+
+function onSheetKeydown(event: KeyboardEvent) {
+  if (!isMobileSheet.value) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    clearSelectedNode()
+    return
+  }
+  if (event.key !== 'Tab') return
+  const panel = nodePanelRef.value
+  if (!panel) return
+  trapTabInElement(event, panel)
+}
+
+watch(
+  selectedNodeData,
+  () => {
+    if (!isMobileSheet.value) return
+    const panel = nodePanelRef.value
+    if (!panel) {
+      sheetReturnFocus?.focus()
+      sheetReturnFocus = null
+      return
+    }
+    if (!panel.contains(document.activeElement)) {
+      const active = document.activeElement as HTMLElement | null
+      sheetReturnFocus = active && active !== document.body ? active : canvasHostRef.value
+      const firstControl = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)
+      ;(firstControl ?? panel).focus()
+    }
+  },
+  { flush: 'post' },
+)
+
+function nodeTypeLabel(nodeType: string): string {
+  if (nodeType === 'manual') return t('views.PipelineEditorView.manual')
+  if (nodeType === 'sandbox_agent') return t('views.PipelineEditorView.sandbox_agent')
+  if (nodeType === 'composite') return t('views.CompositeEditorView.node_type_composite')
+  if (nodeType === 'router') return t('views.PipelineEditorView.node_router_label')
+  if (nodeType === 'hitl') return t('views.PipelineEditorView.node_hitl_label')
+  if (nodeType === 'dispatch') return t('views.PipelineEditorView.node_dispatch_label')
+  if (nodeType === 'connector') return t('views.PipelineEditorView.node_connector_label')
+  if (nodeType === 'agent') return t('views.PipelineEditorView.node_type_agent')
+  return t('views.CompositeEditorView.node_type_unknown')
+}
+
+function syncRawNodePositionsFromFlow(): Map<string, { x: number; y: number }> {
+  const positions = new Map<string, { x: number; y: number }>()
+  for (const node of flowNodes.value) {
+    positions.set(node.id, { x: node.position.x, y: node.position.y })
+  }
+  for (const raw of rawNodes.value) {
+    const id = typeof raw.id === 'string' ? raw.id : ''
+    const position = positions.get(id)
+    if (position) raw.position = { ...position }
+  }
+  return positions
+}
+
 function retryEnvironmentProfiles(): void {
   void environmentProfilesStore.fetchProfiles()
 }
@@ -501,6 +578,7 @@ async function updateSelectedNodeEnvironmentProfile(value: string | null) {
   if (!node) return
   const previous = node.environment_profile_id
   node.environment_profile_id = value
+  const livePositions = syncRawNodePositionsFromFlow()
   runnerSaveStatus.value = null
   runnerSaveError.value = null
   try {
@@ -516,6 +594,11 @@ async function updateSelectedNodeEnvironmentProfile(value: string | null) {
     const saved = data as { nodes?: Record<string, unknown>[]; edges?: Record<string, unknown>[] } | undefined
     if (saved?.nodes) rawNodes.value = saved.nodes
     if (saved?.edges) rawEdges.value = saved.edges
+    for (const raw of rawNodes.value) {
+      const id = typeof raw.id === 'string' ? raw.id : ''
+      const position = livePositions.get(id)
+      if (position) raw.position = { ...position }
+    }
     flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
     flowEdges.value = (rawEdges.value as CompositeBackendEdge[]).map((edge, i) => convertBackendEdge(edge, i))
     selectedNodeData.value = rawNodes.value.find((candidate) => candidate.id === node.id) ?? null

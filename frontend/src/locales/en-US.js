@@ -5246,6 +5246,8 @@ export default {
       "node_properties": "Node properties",
       "node_id_label": "ID",
       "node_type_label": "Type",
+      "node_type_composite": "Composite",
+      "node_type_unknown": "Node",
       "runner_saved": "Runner set to {label}",
       "runner_cleared": "Runner cleared",
       "runner_save_failed": "Failed to save runner: {error}"
