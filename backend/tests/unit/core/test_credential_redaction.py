@@ -399,3 +399,12 @@ def test_secrets_after_identifier_separators_and_prefixed_labels_are_masked(text
     assert changed is True
     assert secret not in scrubbed
     assert SENSITIVE_VALUE_MASK in scrubbed
+
+
+def test_mask_values_false_skips_value_pattern_masking() -> None:
+    text = f"token {_SEEDED_CREDENTIAL}"
+
+    scrubbed, changed = scrub_credentials(text, mask_values=False)
+
+    assert changed is False
+    assert scrubbed == text
