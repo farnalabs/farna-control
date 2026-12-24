@@ -222,34 +222,19 @@ resolution strictly org-scoped and truthful.
       values quoted or bare, and escaped-string handling. Malformed or
       unsupported grammar, an unknown attribute, an over-long or too-deep
       filter is 400 `invalidFilter`; allowed attributes are a fixed per-resource
-      allowlist and values bind as data (never SQL interpolation); explicitly
-      unassigned `displayName`, `emails.value` and `active` do not match their
-      former fallback values. The known gap
+      allowlist and values bind as data (never SQL interpolation). The known gap
       is secondary-email filtering (`emails.value` matches only the primary
-      account email) below (`test_scim_filter.py`, `test_scim_provisioning.py`,
-      `test_scim_user_attributes_postgres.py`)
+      account email) below (`test_scim_filter.py`, `test_scim_provisioning.py`)
       <!-- behaviour: scim-provisioning-11 | tests: backend/tests/unit/scim/test_scim_filter.py::test_user_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_group_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_keywords_and_operators_are_case_insensitive, backend/tests/unit/scim/test_scim_filter.py::test_boolean_value_may_be_quoted, backend/tests/unit/scim/test_scim_filter.py::test_malformed_filter_raises, backend/tests/unit/scim/test_scim_filter.py::test_unknown_attribute_names_the_attribute, backend/tests/unit/scim/test_scim_filter.py::test_unsupported_operator_names_the_operator, backend/tests/unit/scim/test_scim_filter.py::test_group_allowlist_rejects_a_user_attribute, backend/tests/unit/scim/test_scim_filter.py::test_user_allowlist_rejects_a_group_attribute, backend/tests/unit/scim/test_scim_filter.py::test_over_long_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_too_deep_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_equality_binds_the_payload_and_never_interpolates_it, backend/tests/unit/scim/test_scim_filter.py::test_co_escapes_like_metacharacters, backend/tests/unit/scim/test_scim_filter.py::test_user_filter_matches, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_user_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_group_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_over_long_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_media_and_errors.py::test_400_on_a_filter_request_is_invalid_filter, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_the_primary_account_email -->
 - [x] PATCH path grammar and application: `add`, `replace` and `remove`
       operation names are case-insensitive; paths resolve top-level
-      attributes, sub-attributes, value filters, a schema URN prefix and the
-      exact enterprise extension schema URN for add/replace/remove (remove
-      unassigns the extension attributes and omits the URN from `schemas` when
-      no extension attributes remain); no-path replace/add expands a whole
-      value object; unknown, unwritable or malformed paths are 400
-      `invalidPath`, an unsupported operation is 400 `invalidSyntax`, invalid
-      values are 400 `invalidValue`, and readOnly paths (such as
-      manager.displayName) are 400 mutability. PATCH remove unassigns writable
-      optional User attributes (`displayName`, `name` and its parts, `active`,
-      `emails`) so top-level attributes are omitted and a removed name
-      sub-attribute renders as null within the remaining name object on later
-      reads until restored (an empty replace of `name`, a name part or `emails`
-      unassigns it the same way), while required and readOnly attributes return
-      400 mutability; PATCH add on
-      `emails` appends only to the stored email list, so a list derived from
-      `userName` is not merged. Recorded Okta and Microsoft Entra request
-      payloads apply and render through the real HTTP route
-      (`test_scim_patch_engine.py`, `test_scim_provisioning.py`,
-      `test_scim_user_attributes_postgres.py`)
+      attributes, sub-attributes, value filters and a schema URN prefix;
+      no-path replace/add expands a whole value object; unknown, unwritable or
+      malformed paths are 400 `invalidPath`, an unsupported operation is 400
+      `invalidSyntax`, invalid values are 400 `invalidValue`, and readOnly
+      paths (such as manager.displayName) are 400 mutability. Recorded Okta
+      and Microsoft Entra request payloads apply and render through the real
+      HTTP route (`test_scim_patch_engine.py`, `test_scim_provisioning.py`)
       <!-- behaviour: scim-provisioning-12 | tests: backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_resolves_top_level_and_sub_attribute, backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_resolves_value_filter, backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_accepts_the_resource_schema_urn_prefix, backend/tests/unit/scim/test_scim_patch_engine.py::test_parse_rejects_unknown_unwritable_or_malformed_paths, backend/tests/unit/scim/test_scim_patch_engine.py::test_operation_names_are_case_insensitive, backend/tests/unit/scim/test_scim_patch_engine.py::test_unsupported_operation_name_is_invalid_syntax, backend/tests/unit/scim/test_scim_patch_engine.py::test_invalid_values_are_rejected, backend/tests/unit/scim/test_scim_patch_engine.py::test_http_recorded_okta_name_patch_applies_and_renders, backend/tests/unit/scim/test_scim_patch_engine.py::test_http_recorded_entra_capitalised_replace_deactivates, backend/tests/unit/scim/test_scim_patch_engine.py::test_http_unknown_path_is_400_invalid_path, backend/tests/unit/scim/test_scim_patch_engine.py::test_http_invalid_value_is_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_user_read_only_path_returns_400_mutability, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_user_invalid_ops, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_group_invalid_ops, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_valid_members_persist_viewer_and_echo_only_persisted -->
 - [x] Schema validation against the shared registry: request `schemas` is
       required and case-insensitively matched to the resource schema (a
@@ -278,13 +263,9 @@ resolution strictly org-scoped and truthful.
 - [x] User attributes, EnterpriseUser extension, read-only groups and `meta`:
       stored SCIM attributes (displayName, name parts, emails, enterprise
       department/division/organization/employeeNumber/manager.value with a
-      resolved manager.displayName, omitted when the manager explicitly removed
-      its own displayName) are persisted on the membership and echoed
+      resolved manager.displayName) are persisted on the membership and echoed
       with documented precedence and fallbacks (displayName/name/emails derive
-      from the account only when never stored; an explicit PATCH remove records
-      the attribute in `scim_unassigned` so top-level attributes are omitted
-      and a removed name sub-attribute renders as null on later GET/LIST
-      responses until restored); `groups` is computed read-only in bulk from
+      from the account when unset); `groups` is computed read-only in bulk from
       team memberships; `meta` carries resourceType, created, lastModified and
       location (never `meta.version`, because ETag is not supported); values
       are bounded to column limits (test_scim_user_attributes.py,
