@@ -54,6 +54,27 @@ def _ticket_link_body(pull_request_url: str) -> str:
     return f"Linked pull request: {pull_request_url}"
 
 
+def _find_link_comment(
+    comments: Any,
+    accepted_bodies: set[str],
+    pull_request_url: str,
+) -> dict[str, Any] | None:
+    for comment in comments or ():
+        if not isinstance(comment, Mapping):
+            continue
+        body = comment.get("body")
+        if not isinstance(body, str) or body.strip() not in accepted_bodies:
+            continue
+        comment_id = comment.get("id")
+        return {
+            "comment_id": comment_id,
+            "id": comment_id,
+            "body": body,
+            "pull_request_url": pull_request_url,
+        }
+    return None
+
+
 class TrackerAdapter(PortAdapterBase):
     """Adapts a ticket-tracker connector to the tracker port contract."""
 
@@ -218,20 +239,7 @@ class TrackerAdapter(PortAdapterBase):
             expected_body = _ticket_link_body(pull_request_url)
             prefix = getattr(connector, "COMMENT_PREFIX", "")
             accepted_bodies = {expected_body, f"{prefix}{expected_body}"}
-            for comment in list(comments or []):
-                if not isinstance(comment, Mapping):
-                    continue
-                body = comment.get("body")
-                if not isinstance(body, str) or body.strip() not in accepted_bodies:
-                    continue
-                comment_id = comment.get("id")
-                return {
-                    "comment_id": comment_id,
-                    "id": comment_id,
-                    "body": body,
-                    "pull_request_url": pull_request_url,
-                }
-            return None
+            return _find_link_comment(comments, accepted_bodies, pull_request_url)
 
         return cast("dict[str, Any] | None", await self._invoke("find_ticket_link", _find, acl_operation="read"))
 

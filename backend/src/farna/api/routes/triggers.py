@@ -415,6 +415,34 @@ async def _require_team_gate_in_txn(
     return current
 
 
+def _connector_binding_id(raw: Any) -> str | None:
+    """Parse a connector id as a UUID string, or return ``None`` when invalid."""
+    try:
+        return str(uuid.UUID(str(raw)))
+    except ValueError:
+        return None
+
+
+def _ticket_to_pr_bindings(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    ticket_to_pr = (config or {}).get("ticket_to_pr")
+    if not isinstance(ticket_to_pr, dict):
+        return []
+    bindings: list[dict[str, Any]] = []
+    for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+        nested = ticket_to_pr.get(field)
+        if nested in (None, ""):
+            continue
+        parsed = _connector_binding_id(nested)
+        if parsed is None:
+            _log.warning(
+                "triggers.ticket_to_pr_connector_not_a_uuid",
+                extra={"field": field, "value": str(nested)[:100]},
+            )
+            continue
+        bindings.append({"node_id": f"ticket_to_pr.{field}", "connector_instance_id": parsed})
+    return bindings
+
+
 async def _validate_connector_instance_team_scope(
     session: AsyncSession,
     *,
@@ -458,29 +486,14 @@ async def _validate_connector_instance_team_scope(
     """
     bindings: list[dict[str, Any]] = []
     raw = (config or {}).get("connector_instance_id")
-    if raw not in (None, "") and not (previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id)):
-        try:
-            bindings.append({"node_id": None, "connector_instance_id": str(uuid.UUID(str(raw)))})
-        except ValueError:
-            _log.warning(
-                "triggers.connector_instance_id_not_a_uuid",
-                extra={"value": str(raw)[:100]},
-            )
-    ticket_to_pr = (config or {}).get("ticket_to_pr")
-    if isinstance(ticket_to_pr, dict):
-        for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
-            nested = ticket_to_pr.get(field)
-            if nested in (None, ""):
-                continue
-            try:
-                parsed = uuid.UUID(str(nested))
-            except ValueError:
-                _log.warning(
-                    "triggers.ticket_to_pr_connector_not_a_uuid",
-                    extra={"field": field, "value": str(nested)[:100]},
-                )
-                continue
-            bindings.append({"node_id": f"ticket_to_pr.{field}", "connector_instance_id": str(parsed)})
+    unchanged = previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id)
+    if raw not in (None, "") and not unchanged:
+        parsed = _connector_binding_id(raw)
+        if parsed is None:
+            _log.warning("triggers.connector_instance_id_not_a_uuid", extra={"value": str(raw)[:100]})
+        else:
+            bindings.append({"node_id": None, "connector_instance_id": parsed})
+    bindings.extend(_ticket_to_pr_bindings(config))
     if not bindings:
         return
     await enforce_connector_team_gate(

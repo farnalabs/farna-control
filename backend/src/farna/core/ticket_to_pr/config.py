@@ -25,6 +25,7 @@ from typing import Any
 from farna.core.ticket_to_pr.service import TicketToPrInputError
 
 DEFAULT_TICKET_TO_PR_BASE_BRANCH = "main"
+_TRIGGER_CONFIG_INVALID_ERROR = "ticket_to_pr.trigger_config_invalid"
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +43,7 @@ def _required_text(raw: Mapping[str, Any], key: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise TicketToPrInputError(
             f"ticket_to_pr trigger config requires a non-empty string {key!r}",
-            error_code="ticket_to_pr.trigger_config_invalid",
+            error_code=_TRIGGER_CONFIG_INVALID_ERROR,
         )
     return value.strip()
 
@@ -54,14 +55,14 @@ def _required_uuid(raw: Mapping[str, Any], key: str) -> uuid.UUID:
     if not isinstance(value, str) or not value.strip():
         raise TicketToPrInputError(
             f"ticket_to_pr trigger config requires a UUID {key!r}",
-            error_code="ticket_to_pr.trigger_config_invalid",
+            error_code=_TRIGGER_CONFIG_INVALID_ERROR,
         )
     try:
         return uuid.UUID(value.strip())
     except ValueError as exc:
         raise TicketToPrInputError(
             f"ticket_to_pr trigger config {key!r} is not a valid UUID",
-            error_code="ticket_to_pr.trigger_config_invalid",
+            error_code=_TRIGGER_CONFIG_INVALID_ERROR,
         ) from exc
 
 
@@ -70,13 +71,13 @@ def parse_ticket_to_pr_trigger_config(raw: Any) -> TicketToPrTriggerConfig:
     if not isinstance(raw, Mapping):
         raise TicketToPrInputError(
             "ticket_to_pr trigger config must be an object",
-            error_code="ticket_to_pr.trigger_config_invalid",
+            error_code=_TRIGGER_CONFIG_INVALID_ERROR,
         )
     base_branch = raw.get("base_branch", DEFAULT_TICKET_TO_PR_BASE_BRANCH)
     if not isinstance(base_branch, str) or not base_branch.strip():
         raise TicketToPrInputError(
             "ticket_to_pr trigger config base_branch must be a non-empty string",
-            error_code="ticket_to_pr.trigger_config_invalid",
+            error_code=_TRIGGER_CONFIG_INVALID_ERROR,
         )
     return TicketToPrTriggerConfig(
         repository=_required_text(raw, "repository"),

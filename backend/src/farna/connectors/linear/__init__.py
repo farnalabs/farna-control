@@ -83,6 +83,48 @@ _MAX_DELAY = 10.0
 _MAX_COMMENT_PAGES = 100
 
 
+def _comments_page_records(issue: Any, issue_ref: str) -> tuple[list[dict[str, Any]], Any]:
+    """Validate one comments page and return its records and pageInfo block."""
+    if not issue:
+        raise ValueError(f"Linear issue not found: {issue_ref}")
+    raw_comments = issue.get("comments")
+    comments: Mapping[str, Any] = {} if raw_comments is None else raw_comments
+    if not isinstance(comments, Mapping):
+        raise ValueError("Linear comments response has a non-mapping comments block")
+    nodes = comments.get("nodes")
+    if not isinstance(nodes, list):
+        raise ValueError("Linear comments response has a non-list nodes payload")
+    records = [
+        {
+            "id": node.get("id"),
+            "body": node.get("body"),
+            "created_at": node.get("createdAt"),
+        }
+        for node in nodes
+        if isinstance(node, dict)
+    ]
+    return records, comments.get("pageInfo")
+
+
+def _next_comments_cursor(page_info: Any, seen_cursors: set[str]) -> str | None:
+    """Return the next page cursor, or ``None`` when pagination is complete."""
+    if page_info is None:
+        return None
+    if not isinstance(page_info, Mapping):
+        raise ValueError("Linear comments response has a malformed pageInfo block")
+    has_next_page = page_info.get("hasNextPage")
+    if has_next_page is False:
+        return None
+    if has_next_page is not True:
+        raise ValueError("Linear comments response has a missing or non-boolean pageInfo.hasNextPage")
+    cursor = page_info.get("endCursor")
+    if not isinstance(cursor, str) or not cursor:
+        raise ValueError("Linear comments response declares another page without a usable endCursor")
+    if cursor in seen_cursors:
+        raise ValueError("Linear comments pagination repeated an endCursor")
+    return cursor
+
+
 class _RetrySignalError(Exception):
     """Internal signal that a GraphQL request should be retried on the next attempt."""
 
@@ -306,40 +348,11 @@ class LinearConnector(TicketTrackerBase):
                 """,
                 variables,
             )
-            issue = data.get("issue")
-            if not issue:
-                raise ValueError(f"Linear issue not found: {issue_ref}")
-            raw_comments = issue.get("comments")
-            comments: Mapping[str, Any] = {} if raw_comments is None else raw_comments
-            if not isinstance(comments, Mapping):
-                raise ValueError("Linear comments response has a non-mapping comments block")
-            nodes = comments.get("nodes")
-            if not isinstance(nodes, list):
-                raise ValueError("Linear comments response has a non-list nodes payload")
-            collected.extend(
-                {
-                    "id": node.get("id"),
-                    "body": node.get("body"),
-                    "created_at": node.get("createdAt"),
-                }
-                for node in nodes
-                if isinstance(node, dict)
-            )
-            page_info = comments.get("pageInfo")
-            if page_info is None:
+            records, page_info = _comments_page_records(data.get("issue"), issue_ref)
+            collected.extend(records)
+            cursor = _next_comments_cursor(page_info, seen_cursors)
+            if cursor is None:
                 return collected
-            if not isinstance(page_info, Mapping):
-                raise ValueError("Linear comments response has a malformed pageInfo block")
-            has_next_page = page_info.get("hasNextPage")
-            if has_next_page is False:
-                return collected
-            if has_next_page is not True:
-                raise ValueError("Linear comments response has a missing or non-boolean pageInfo.hasNextPage")
-            cursor = page_info.get("endCursor")
-            if not isinstance(cursor, str) or not cursor:
-                raise ValueError("Linear comments response declares another page without a usable endCursor")
-            if cursor in seen_cursors:
-                raise ValueError("Linear comments pagination repeated an endCursor")
             seen_cursors.add(cursor)
             after = cursor
 
