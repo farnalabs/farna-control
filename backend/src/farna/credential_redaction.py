@@ -530,6 +530,7 @@ __all__ = [
     "SENSITIVE_VALUE_MASK",
     "WHOLESALE_REDACT_FIELDS",
     "_SENSITIVE_KEY_PATTERNS",
+    "_TOKEN_START",
     "_close_marker_end",
     "is_sensitive_env_key",
     "is_sensitive_field_name",

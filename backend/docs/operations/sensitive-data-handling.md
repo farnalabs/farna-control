@@ -102,7 +102,8 @@ its YAML declarations against the API's MASKED reads, so the CLI carries its own
 redaction (`strip_secret_shaped_graph` in `farna/cli/apply/models.py`): pipeline
 graph node env vars, context files, composite parameter values and parameter
 overrides pass through the identical mask tiers (`is_sensitive_env_key` + the
-canonical `farna.core.secret_patterns` value patterns + deep-dict masking).
+canonical `farna.credential_redaction` value patterns, re-exported by
+`farna.core.secret_patterns` + deep-dict masking).
 Because re-redacting already-redacted content is idempotent, the declared and the
 stored-masked sides hash equal whenever the declaration matches stored state (no
 phantom re-send per plan run). The same redaction runs on BOTH plan sides, so a
@@ -278,6 +279,34 @@ but the script should reuse the shipped maskers before its next use. Fixing it
 needs more than a one-liner (mask three values + a falsifying test), so it is
 logged as a follow-up rather than patched here.
 
+### 8. Durable-write redaction and scrub-failure tombstones (OBS-02 / OBS-03)
+
+Credentials are also scrubbed at the **durable-write boundary** — before a
+payload is hashed, validated, encoded or persisted — using the shared
+`farna.credential_redaction` scrubbers: `scrub_credentials(..., sentinel=...,
+scrub_keys=True)` for structured JSONB payloads and `scrub_text_credentials`
+(which applies `mask_secret_values_in_text`) for text columns. A scrub failure
+on a capture-style surface writes a deterministic **tombstone** payload instead
+of the raw value and marks the row capture-degraded, so a detector fault can
+never persist or leak the unscrubbed value.
+
+| Durable write surface | Mechanism | Tombstone / failure behaviour |
+|---|---|---|
+| `observation_captures.payload` (`db/crud/observation_capture.py::capture_record`) | `capture/redaction.py::scrub_capture_payload` (`scrub_credentials`, sentinel `[REDACTED]`, key scrub) before allowlist validation and before staging the row | On scrub failure persists `{"tombstone": true, "capture_degraded": true, "reason": "scrub_failed"}` and sets `capture_degraded = True` (column added by migration `0397_observation_capture_redaction`); the raw payload never reaches the row, a warning is logged (OBS-03) |
+| `runs.input_payload` (`db/crud/run.py::create_run`, `coalesce_pending_run`, `pipeline_engine/recovery.py::guardrail_override`), `variant_batch_state.input_payload` (`db/crud/variant_group.py::upsert_batch_state`) and recovery markers (`pipeline_engine/recovery.py::_apply_recovery_markers`) | `_scrub_run_input_payload` → `scrub_capture_payload` BEFORE `_input_hash` derivation and persistence (the override recomputes `input_hash` from the scrubbed payload) | On scrub failure stores the same tombstone payload (never the raw value) and logs `run.input_payload_scrub_failed` |
+| `run_node_outputs` JSONB columns (`outputs_json`, `node_telemetry_json`, `raw_output_markers`, `artifacts_json`, `schema_enforcement_json`) via `db/crud/run_node_outputs.py::_sanitise_jsonb_for_store` | Single shared entry point every JSONB writer passes through: `_sanitise_jsonb` (illegal code points, tuples→lists) then `scrub_credentials(..., sentinel="[REDACTED]", scrub_keys=True)` | Best-effort fail-open (the sanitised write proceeds); the rewrite is logged |
+| `run_events.payload` (`pipeline_engine/event_store.py::RunEventStore.append`) | `scrub_credentials` before insert, in addition to the publish-site error-detail scrub (§1) | n/a |
+| `audit_events.payload_json` (`core/audit_logger/__init__.py::append_audit_event`) and `system_audit_events.payload_json` (`core/system_audit_logger.py::append_system_audit_event`) | `scrub_credentials(..., sentinel="[REDACTED]", scrub_keys=True)` before the append | n/a |
+| `evidence.value` (`core/check_engine/evidence_layer.py::append_evidence`) | `scrub_credentials` at the single authorised write path | n/a |
+| `check_results.{judge_result_json,detail}` and `check_suite_runs.error_detail` (`pipeline_engine/check_persist_order.py::_persist_check_outcome`, `core/check_engine/execute_suite_run.py::_case_result_row`, `_fail_run`) | Structured scrub of `judge_result_json`; `scrub_text_credentials` on `detail` / `error_detail` | n/a |
+| `runs.run_classification` (`pipeline_engine/classify.py::persist_classification`) | `scrub_credentials` on the payload before the update | n/a |
+| `runs.error_detail` write paths (`db/crud/run.py` guardrail/status/transition writers, `core/cron_helpers.py`, `core/cost_controller/finalize.py`, `core/pipeline_execution.py::fail_run_terminal`) | `scrub_text_credentials` before persistence | n/a |
+| `runs.blocked_partial_summary` (`core/guardrails/compensation.py::compensate_blocked_run`) | `scrub_credentials` on the guardrail summary before the savepoint write | n/a |
+| `feedback_records.{rejected_output,rejection_reason,correction_state}` (`core/feedback_manager/__init__.py`, `queries.py`, `single_node_correction.py`) | `scrub_credentials` for JSONB, `scrub_text_credentials` for text, before persistence | n/a |
+| `hitl_claims.{context_json,gate_config_json,decision_payload}` (`core/hitl_manager/__init__.py::create_gate`, decision writer) and the checkpointed HITL briefing (`pipeline_engine/hitl_context.py`, `node_hitl.py`) | `scrub_credentials(..., sentinel="<redacted>", scrub_keys=True)` on structured gates/decisions/subject/parent/artifacts/condition value; `scrub_text_credentials` on reason strings | Idempotent on already-scrubbed briefings |
+| `error_events.{message,stacktrace,context_json}` (`core/error_tracking/__init__.py`, `db/crud/error_tracking.py`) | `scrub_text_credentials` on `message` / `stacktrace`, structured `scrub_credentials` on `context_json` | n/a |
+| Evidence-pack run record (`core/evidence_pack/run_record.py::build_run_record`) | `scrub_run_record_credentials` scrubs the record before it is canonicalised and signed | n/a |
+
 ---
 
 ## Best Practices for Agent Authors
@@ -340,11 +369,21 @@ Sensitive key patterns are defined in three places:
 
 ### API response masking and library export stripping
 
-File: `backend/src/farna/core/secret_patterns.py` — re-exported by
-`backend/src/farna/api/middleware/sensitive_mask.py`, which is where API-layer
-callers import it from. It lives in `core` so core export paths
-(`workflow_import_export`, §6) can share the exact same classifier without the
-API layer being imported from `core`.
+Canonical file: `backend/src/farna/credential_redaction.py`. It defines the
+sensitive-key classifier (`_SENSITIVE_KEY_PATTERNS`, `is_sensitive_key`,
+`is_sensitive_env_key`), the secret-value patterns (`SECRET_VALUE_PATTERNS`,
+`mask_secret_values_in_text`) and the structured scrubbers
+(`scrub_credentials`, `scrub_text_credentials`). It is a dependency-free leaf
+(no other `farna` imports), so core redaction and export paths
+(`workflow_import_export`, §6), the DB/capture durable-write boundaries (§8) and
+the API layer can all share the exact same definitions without violating the
+`core-does-not-import-api` contract.
+
+`backend/src/farna/core/secret_patterns.py` is a **re-export shim** that keeps
+the historical `farna.core.secret_patterns` import path working for core and API
+callers (it also owns the corrupted-mask detector and the trigger-config key
+vocabulary). `backend/src/farna/api/middleware/sensitive_mask.py` re-exports the
+API-layer names from `farna.core.secret_patterns`.
 
 ```python
 _SENSITIVE_KEY_PATTERNS = frozenset(
@@ -364,7 +403,9 @@ _SENSITIVE_KEY_PATTERNS = frozenset(
 )
 ```
 
-To add a new pattern, edit this set and verify tests pass. The function
+To add a new pattern, edit `_SENSITIVE_KEY_PATTERNS` (or the secret-value
+patterns) in `backend/src/farna/credential_redaction.py` and verify tests pass;
+do not define a second copy in `secret_patterns.py`. The function
 `is_sensitive_key(key)` performs case-insensitive substring matching, so
 adding `"pwd"` would catch `db_pwd`, `ldap_pwd`, etc. Env-var names matched
 wholesale by `is_sensitive_env_key(key)` (on top of the substring patterns)
@@ -462,8 +503,9 @@ If sensitive data is discovered in an unmasked location:
 | Encryption at rest | ✅ Complete | `secrets_backend/` |
 | Reveal endpoint | ✅ Complete | `sensitive_mask.py` |
 | Library export bundle (v1) credential stripping | ✅ Complete | `core/workflow_import_export.py` (`strip_graph_node_credentials`, import warning) |
+| Durable-write redaction and scrub-failure tombstones (OBS-02 / OBS-03) | ✅ Complete | `credential_redaction.py`, `capture/redaction.py`, `db/crud/observation_capture.py`, `db/crud/run.py`, `db/crud/run_node_outputs.py` (§8) |
 | BDD test coverage | ✅ Complete | `dom_sensitive_data.feature` |
-| Unit test coverage | ✅ Complete | `test_sensitive_mask.py` |
+| Unit test coverage | ✅ Complete | `test_sensitive_mask.py`, `test_credential_redaction.py` |
 
 ### Known gaps and mitigations
 

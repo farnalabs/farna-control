@@ -1,8 +1,11 @@
-"""Unit tests for farna.core.secret_patterns — the canonical secret-VALUE
-redaction patterns and the ReDoS-bounded masking helper.
+"""Unit tests for farna.core.secret_patterns — the secret-VALUE redaction
+patterns (re-exported from the canonical :mod:`farna.credential_redaction` leaf)
+and the ReDoS-bounded masking helper.
 
-The module is the single source of truth for gitleaks-style secret-VALUE
-masking (AWS keys, GitHub tokens, private keys, connection strings, ...) and
+The canonical pattern definitions and scrubbers live in
+``farna.credential_redaction`` (a dependency-free leaf); this module re-exports
+the historical names for ``farna.core`` and API callers and owns the
+corrupted-mask detection and trigger-config key vocabulary. The masking helper
 carries two safety-critical properties this file locks in:
 
 * non-secret content is NEVER truncated (the earlier 5000-char cap silently
