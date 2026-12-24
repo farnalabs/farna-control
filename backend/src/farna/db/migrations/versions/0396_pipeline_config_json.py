@@ -7,10 +7,11 @@ snapshot creation and validated by ``GraphValidator`` on save and run.
 
 Shape
 -----
-One non-null column with a constant ``'{}'::jsonb`` server default, so the
-``ADD COLUMN`` is metadata-only on PostgreSQL 11+ (no table rewrite, no
-backfill). Legacy rows read the empty declaration, which is a no-op for
-pipelines without an onboarding job policy.
+One nullable column with a constant ``'{}'::jsonb`` server default, so the
+``ADD COLUMN`` is metadata-only and expand-only on PostgreSQL 11+ (no table
+rewrite, no backfill). Legacy NULL rows read as the empty declaration, a no-op
+for pipelines without an onboarding job policy; the application always writes
+an object.
 
 Tenancy
 -------
@@ -45,7 +46,7 @@ def upgrade() -> None:
         sa.Column(
             "config_json",
             postgresql.JSONB(astext_type=sa.Text()),
-            nullable=False,
+            nullable=True,
             server_default=sa.text("'{}'::jsonb"),
         ),
     )

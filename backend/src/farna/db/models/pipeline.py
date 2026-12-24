@@ -225,9 +225,9 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
         server_default=text("'[]'"),
     )
     default_feedback_handler: Mapped[str | None] = mapped_column(String(50))
-    config_json: Mapped[dict[str, Any]] = mapped_column(
+    config_json: Mapped[dict[str, Any] | None] = mapped_column(
         JSONB_COL,
-        nullable=False,
+        nullable=True,
         default=dict,
         server_default=text("'{}'"),
     )

@@ -115,6 +115,11 @@ def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
                 "(/mnt/data/x)",
                 "/srv/app",
                 "/private/var/db",
+                "/usr/local/bin/tool",
+                "/media/usb/disk",
+                "/Volumes/External/backup",
+                "/home/dev/my repo/file.py",
+                "C:/Users/dev/My Documents/secret.txt",
             ),
         },
         occurred_at=_AWARE,
@@ -130,6 +135,11 @@ def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
         "<host-path>",
         "file://<host-path>",
         "(<host-path>)",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
         "<host-path>",
         "<host-path>",
     )
@@ -189,6 +199,8 @@ def test_audit_detail_values_must_be_simple_and_timestamps_aware() -> None:
     naive = datetime(2026, 12, 23, 12, 0)
     with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": "git"}, occurred_at=naive)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.TOOL_CALL, job=JobKind.FIND_AND_FIX, details={"tool": "git"}, occurred_at="not-a-datetime")  # type: ignore[arg-type]  # asserts runtime type guard
     offset = build_audit_event(
         AuditEventType.TOOL_CALL,
         job=JobKind.FIND_AND_FIX,

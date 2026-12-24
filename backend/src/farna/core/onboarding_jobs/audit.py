@@ -64,7 +64,7 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.REFUSAL: frozenset({"refusal_reason"}),
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
-_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|private)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"'<>()\[\]{},;]*""")
+_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^"'<>()\[\]{},;\n]*""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +103,7 @@ def build_audit_event(
     selected_job = JobKind(job)
     unknown = set(details) - ALLOWED_DETAIL_FIELDS
     if unknown:
-        raise AuditContractError(f"audit fields outside the approved contract: {sorted(unknown)}")
+        raise AuditContractError(f"audit fields outside the approved contract: {sorted(unknown, key=str)}")
     missing = REQUIRED_DETAIL_FIELDS[kind] - set(details)
     if missing:
         raise AuditContractError(f"audit event {kind.value} missing required fields: {sorted(missing)}")
@@ -119,6 +119,6 @@ def build_audit_event(
                 raise AuditContractError(f"changed path must be repository-relative: {path!r}")
     frozen = tuple(sorted((key, _scrub_value(value)) for key, value in details.items()))
     timestamp = occurred_at or datetime.now(UTC)
-    if timestamp.tzinfo is None:
+    if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
         raise AuditContractError("audit timestamp must be timezone-aware")
     return AuditEvent(event_type=kind, job=selected_job, details=frozen, occurred_at=timestamp)
