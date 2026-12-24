@@ -73,6 +73,7 @@ _STUB_MODEL_IMAGE_TAG = "stub-model"
 _STUB_DELAY_SECONDS = "0.2"
 _SERVICE_SUFFIX = "-farna-control-backend"
 _MIGRATION_JOB_SUFFIX = "-farna-control-migrate"
+_BACKEND_POD_SELECTOR = "app.kubernetes.io/component=backend"
 _READY_PATH = "/healthz/ready"
 _IMAGE_TAG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -1137,7 +1138,7 @@ class Rehearsal:
                     "get",
                     "pods",
                     "-l",
-                    "app.kubernetes.io/component=backend",
+                    _BACKEND_POD_SELECTOR,
                     "-o",
                     "json",
                     timeout=60,
@@ -1361,45 +1362,51 @@ class Rehearsal:
 
     def _watch_from_pods(self) -> None:
         while not self._pod_watch_stop.is_set():
-            try:
-                proc = subprocess.run(
-                    [
-                        "kubectl",
-                        "--context",
-                        f"kind-{self.cluster}",
-                        "-n",
-                        NAMESPACE,
-                        "get",
-                        "pods",
-                        "-l",
-                        "app.kubernetes.io/component=backend",
-                        "-o",
-                        "json",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=15,
-                    check=False,
-                )
-                if proc.returncode != 0:
-                    with self._timeline_lock:
-                        self._from_pod_watch_error = f"kubectl rc={proc.returncode}: {_tail(proc.stderr or proc.stdout, limit=200)}"
-                else:
-                    with self._timeline_lock:
-                        self._from_pod_watch_error = None
-                    payload = json.loads(proc.stdout or "{}")
-                    present = {str((pod.get("metadata") or {}).get("name")) for pod in payload.get("items") or []}
-                    if self.from_pod_names and not (present & self.from_pod_names):
-                        with self._timeline_lock:
-                            if self.from_pods_gone_at is None:
-                                self.from_pods_gone_at = time.monotonic()
-                        return
-            except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
-                with self._timeline_lock:
-                    self._from_pod_watch_error = f"{type(exc).__name__}: {exc}"
+            if self._poll_from_pods_once():
+                return
             self._pod_watch_stop.wait(1.0)
+
+    def _poll_from_pods_once(self) -> bool:
+        try:
+            proc = subprocess.run(
+                [
+                    "kubectl",
+                    "--context",
+                    f"kind-{self.cluster}",
+                    "-n",
+                    NAMESPACE,
+                    "get",
+                    "pods",
+                    "-l",
+                    _BACKEND_POD_SELECTOR,
+                    "-o",
+                    "json",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=15,
+                check=False,
+            )
+            if proc.returncode != 0:
+                with self._timeline_lock:
+                    self._from_pod_watch_error = f"kubectl rc={proc.returncode}: {_tail(proc.stderr or proc.stdout, limit=200)}"
+                return False
+            with self._timeline_lock:
+                self._from_pod_watch_error = None
+            payload = json.loads(proc.stdout or "{}")
+            present = {str((pod.get("metadata") or {}).get("name")) for pod in payload.get("items") or []}
+            if self.from_pod_names and not (present & self.from_pod_names):
+                with self._timeline_lock:
+                    if self.from_pods_gone_at is None:
+                        self.from_pods_gone_at = time.monotonic()
+                return True
+            return False
+        except (subprocess.TimeoutExpired, json.JSONDecodeError, OSError) as exc:
+            with self._timeline_lock:
+                self._from_pod_watch_error = f"{type(exc).__name__}: {exc}"
+            return False
 
     def _classify_server_errors(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         known: list[dict[str, Any]] = []
@@ -1480,7 +1487,7 @@ class Rehearsal:
                 self._pod_watch_thread = None
 
         with self.phase("verify-roll"):
-            pods = json.loads(self.kube("backend-pods", "-n", NAMESPACE, "get", "pods", "-l", "app.kubernetes.io/component=backend", "-o", "json", timeout=60).stdout)
+            pods = json.loads(self.kube("backend-pods", "-n", NAMESPACE, "get", "pods", "-l", _BACKEND_POD_SELECTOR, "-o", "json", timeout=60).stdout)
             items = pods.get("items") or []
             new_pods = [p for p in items if (p["spec"]["containers"][0].get("image") or "").endswith(f":{self.to_backend_tag}")]
             new_pods.sort(key=lambda p: p["metadata"]["creationTimestamp"])
