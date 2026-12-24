@@ -426,6 +426,38 @@ def test_sanitize_redacts_n8n_and_sentry_token_shapes():
     assert sanitize_error_text("n8n key short") == "n8n key short"
 
 
+def test_sanitize_redacts_full_private_key_block_body():
+    """FAR-3421: a full PEM private key must not leave its body or END footer.
+
+    The header-only pattern masked ``-----BEGIN ...PRIVATE KEY-----`` and left
+    the base64 body and END marker in place; the HITL briefing/condition paths
+    delegated value masking to this sanitizer (``mask_values=False``), so the
+    key body became durable. The canonical full-block pattern must run first
+    and remove the whole block.
+    """
+    body = "MIIBWVB" * 16
+    for flavour in ("", "RSA ", "EC ", "OPENSSH "):
+        block = f"-----BEGIN {flavour}PRIVATE KEY-----\n{body}\n-----END {flavour}PRIVATE KEY-----"
+        sanitized = sanitize_error_text(f"key: {block} tail")
+        assert body not in sanitized, flavour
+        assert "PRIVATE KEY-----" not in sanitized, flavour
+        assert "<redacted>" in sanitized, flavour
+
+
+def test_sanitize_redacts_truncated_and_over_cap_private_key_blocks():
+    """FAR-3421: a key with no END marker, or one cut by the input cap, must
+    not leave its body behind either — a bare BEGIN masks through end of text."""
+    body = "MIIBWVB" * 16
+    truncated = f"-----BEGIN PRIVATE KEY-----\n{body}"
+    assert body not in sanitize_error_text(truncated)
+
+    long_body = "MIIBWVB" * 1000
+    long_block = f"-----BEGIN PRIVATE KEY-----\n{long_body}\n-----END PRIVATE KEY-----"
+    sanitized = sanitize_error_text(f"prefix {long_block}")
+    assert "MIIBWVB" not in sanitized
+    assert "-----END PRIVATE KEY-----" not in sanitized
+
+
 def test_sanitize_is_idempotent():
     sample = "boom: Bearer tok1234567890, key sk-abcdefghijkl1234"
     once = sanitize_error_text(sample)

@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN
+from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN, PRIVATE_KEY_PATTERN
 
 _log = logging.getLogger(__name__)
 
@@ -1693,7 +1693,12 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # sites had drifted apart and a ``xoxr-`` token escaped this sanitizer.
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    # Canonical full PEM block FIRST: the header-only pattern below would mask
+    # only the BEGIN marker and leave the key body and END footer to persist.
+    # A remaining header (truncated fragment, or a block cut by the input cap)
+    # masks through end of text so no body survives.
+    PRIVATE_KEY_PATTERN,
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL),
     re.compile(r"://[^:\s@]+:[^@\s]+@"),
     re.compile(r"secret_[A-Za-z0-9]{16,}"),
     re.compile(r"npm_[A-Za-z0-9]{20,}"),

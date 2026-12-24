@@ -1460,7 +1460,7 @@ class TestFailureAndIdempotency:
         before persistence (reason, extra metadata and credential-bearing PR
         URLs — including the provenance map KEYS — alike)."""
         seeded = "ghp_" + ("a" * 40)
-        credential_url = f"https://x-access-token:{seeded}@github.com/farnalabs/modulo/pull/1"
+        credential_url = f"https://x-access-token:{seeded}@github.com/farnalabs/farna-control/pull/1"
         run_id = uuid.uuid4()
         async with session.begin():
             run = await _seed_run(session, run_id, status="complete")

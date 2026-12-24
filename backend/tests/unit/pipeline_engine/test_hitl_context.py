@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langgraph.graph import END
 
+from farna.core import hitl_manager
 from farna.core.pipeline_engine import graph_cache, hitl_context
 from farna.core.pipeline_engine.hitl_context import (
     _NAME_FIELD_MAX_CHARS,
@@ -606,6 +607,30 @@ class TestStructuredCredentialRedaction:
         assert parent is not None
         assert parent["api_key"] == "<redacted>"
         assert parent["body"] == "ship it"
+
+    async def test_briefing_redacts_full_private_key_block_and_survives_durable_scrub(self):
+        """FAR-3421: the artifact and subject-parent HITL paths must not leave a
+        PEM private-key body behind — neither in the briefing nor after the
+        durable write-boundary scrub (``create_gate._scrub_durable_json``)."""
+        body = "MIIBWVB" * 16
+        pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        context = await _build(
+            _edge_graph(config),
+            completed_node_outputs={_UUID_OTHER: {"pem": pem}},
+            subject=pem,
+            subject_parent={"pem": pem, "note": "keep"},
+            subject_leaf_key="pem",
+        )
+        assert context is not None
+        rendered = json.dumps(context)
+        assert body not in rendered
+        assert "-----END PRIVATE KEY-----" not in rendered
+
+        durable = hitl_manager.HITLManager._scrub_durable_json(context)
+        durable_rendered = json.dumps(durable)
+        assert body not in durable_rendered
+        assert "-----END PRIVATE KEY-----" not in durable_rendered
 
 
 class TestRedactionAndTextBounds:

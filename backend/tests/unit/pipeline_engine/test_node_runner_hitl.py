@@ -1512,6 +1512,18 @@ class TestHitlReviewConditionEvaluate:
         assert "<redacted>" in result["value"]
         assert len(result["value"]) <= 2000
 
+    def test_matched_value_full_private_key_block_is_fully_redacted(self) -> None:
+        """FAR-3421: the condition value rides the checkpointed interrupt
+        payload; a full PEM private key must lose its body and END footer too,
+        not only the BEGIN marker."""
+        body = "MIIBWVB" * 16
+        pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+        _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem}}})
+        assert result is not None
+        assert body not in result["value"]
+        assert "-----END PRIVATE KEY-----" not in result["value"]
+        assert "<redacted>" in result["value"]
+
     def test_expression_is_bounded_in_the_payload(self) -> None:
         """FAR-688: an MCP-authored graph bypasses the REST 500-char condition
         cap, so the payload's expression member is bounded too (the checkpointer
@@ -2041,3 +2053,18 @@ def test_resolve_hitl_subject_scrubs_credentials_before_interrupt_payload() -> N
     assert "hello" in leaf_subject
     assert leaf_parent is None
     assert leaf_key is None
+
+
+def test_resolve_hitl_subject_scrubs_full_private_key_block() -> None:
+    """FAR-3421: a full PEM private key in the subject/parent must lose its
+    body before the checkpointed interrupt payload is produced."""
+    body = "MIIBWVB" * 16
+    pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
+    state = {"node": {"output": {"pem": pem}}}
+    subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
+    assert subject is not None
+    assert body not in subject
+    assert "-----END PRIVATE KEY-----" not in subject
+    assert parent is not None
+    assert body not in str(parent)
+    assert leaf_key == "output"
