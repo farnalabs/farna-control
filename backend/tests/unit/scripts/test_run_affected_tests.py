@@ -351,6 +351,22 @@ def test_default_mode_native_only_selection_is_deferred_not_failed(tmp_path, mon
     assert "deferred to CI: suite [native]" in err
 
 
+def test_pr_ready_verify_boundaries_defers_the_native_suite():
+    pr_ready_path = script_path.parent / "pr_ready.py"
+    loader = SourceFileLoader("pr_ready_for_native_boundary", str(pr_ready_path))
+    spec = spec_from_loader("pr_ready_for_native_boundary", loader)
+    assert spec is not None
+    pr_ready = module_from_spec(spec)
+    loader.exec_module(pr_ready)
+    native_test = "backend/tests/native/test_native_runner_matrix.py"
+
+    runnable, deferred = pr_ready.verify_boundaries([native_test], 40)
+
+    assert not runnable
+    assert [entry["file"] for entry in deferred] == [native_test]
+    assert "native" in str(deferred[0]["reason"])
+
+
 def test_prepush_defers_the_live_cluster_conformance_suite_with_a_reason(tmp_path, monkeypatch, capsys):
     """A change to k8s.py maps its live-cluster conformance test; it is deselected
     by the default addopts, so running it without an explicit marker collects zero
