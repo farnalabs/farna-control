@@ -156,13 +156,9 @@ def test_unmatched_api_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path
     assert "SPA-SHELLO" not in response.text
 
 
-@pytest.mark.parametrize("path", ["/library", "/pipelines/unexisting-deep-link", "/apiary"])
+@pytest.mark.parametrize("path", ["/library", "/pipelines/unexisting-deep-link", "/apiary", "/scimfoo", "/scimulator/deep"])
 def test_non_api_paths_still_fall_back_to_the_spa_shell(tmp_path: Path, path: str) -> None:
-    """The guard is first-segment ``api`` only: everything else is a SPA route.
-
-    ``/apiary`` is the discriminator that pins exact-segment matching - a bare
-    ``startswith("api")`` would wrongly turn it into a JSON 404.
-    """
+    """Non-API, non-SCIM paths fall back to the SPA shell, including lookalikes."""
     dist = _dist(tmp_path)
     _, client = _spa_app(dist)
 
@@ -171,6 +167,26 @@ def test_non_api_paths_still_fall_back_to_the_spa_shell(tmp_path: Path, path: st
     assert response.status_code == 200
     assert "SPA-SHELLO" in response.text
     assert response.headers["content-type"].startswith("text/html")
+
+
+@pytest.mark.parametrize("path", ["/scim", "/scim/", "/scim/v2/Users", "/scim/v2/Users/unknown", "/scim/other"])
+def test_unmatched_scim_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path: str) -> None:
+    dist = _dist(tmp_path)
+    client = _problem_404_client(dist)
+
+    response = client.get(path)
+
+    assert response.status_code == 404
+    content_type = response.headers["content-type"].split(";")[0].strip()
+    assert content_type in {"application/json", "application/scim+json"}
+    body = response.json()
+    if content_type == "application/json":
+        expected_type = ProblemDetail.from_type(ProblemType.NOT_FOUND, "not found").type
+        assert body["type"] == expected_type
+        assert body["status"] == 404
+    else:
+        assert body["status"] == "404"
+    assert "SPA-SHELLO" not in response.text
 
 
 def test_runtime_config_route_serves_allowlisted_keys_only(tmp_path: Path, monkeypatch: Any) -> None:
@@ -230,6 +246,29 @@ def test_a_pre_rebrand_lan_origins_spelling_is_not_honoured(tmp_path: Path) -> N
     _, client = _spa_app(dist, {stale: "192.168.1.10"})
 
     assert client.get("/", headers={"Host": "192.168.1.10"}).status_code == 403
+
+
+def test_unmatched_scim_path_when_scim_disabled_is_the_problem_404(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from farna.api import exception_handlers
+
+    monkeypatch.setattr(exception_handlers, "get_settings", lambda: SimpleNamespace(scim_enabled=False))
+    dist = _dist(tmp_path)
+    client = _problem_404_client(dist)
+
+    for path in ("/scim", "/scim/v2/Users"):
+        response = client.get(path)
+        assert response.status_code == 404
+        assert response.headers["content-type"].startswith("application/json")
+        body = response.json()
+        expected_type = ProblemDetail.from_type(ProblemType.NOT_FOUND, "not found").type
+        assert body["type"] == expected_type
+        assert body["status"] == 404
+        assert "SPA-SHELLO" not in response.text
 
 
 # ---------------------------------------------------------------------------
