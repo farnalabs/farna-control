@@ -71,6 +71,7 @@ CRASH_OBSERVE_DEADLINE_SECONDS = 720.0
 _CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 _PLATFORM = "linux/amd64"
 _VALUES_REPLICA_COUNT_ONE = "  replicaCount: 1"
+_VALUES_ENABLED_FALSE = "  enabled: false"
 _VALUES_IMAGE = "  image:"
 _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
@@ -640,9 +641,9 @@ def render_chart_values(
         "namespace:",
         "  create: false",
         "resourceQuota:",
-        "  enabled: false",
+        _VALUES_ENABLED_FALSE,
         "limitRange:",
-        "  enabled: false",
+        _VALUES_ENABLED_FALSE,
         "podSecurity:",
         "  enforce: privileged",
         "  audit: privileged",
@@ -724,7 +725,7 @@ def render_chart_values(
             f"    tag: {json.dumps(frontend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
             "migration:",
-            "  enabled: false" if saq_runner_only else "  enabled: true",
+            _VALUES_ENABLED_FALSE if saq_runner_only else "  enabled: true",
             _VALUES_IMAGE,
             f"    repository: {json.dumps(backend_repository)}",
             f"    tag: {json.dumps(backend_tag)}",

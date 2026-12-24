@@ -189,7 +189,7 @@ def test_runner_only_render_keeps_only_runner_resources_without_admin() -> None:
         "--set",
         "backend.env.SAQ_AUTH_PASSWORD=saq-password",
         "--set",
-        "backend.env.DATABASE_ADMIN_URL=postgresql://admin:secret@db:5432/modulo",
+        "backend.env.DATABASE_ADMIN_URL=postgresql://admin:secret@db:5432/farna_control",
         "--set",
         "redis.password=redis-password",
     )

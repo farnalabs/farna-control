@@ -1859,24 +1859,33 @@ def _engine_probe_main(payload: dict[str, Any]) -> int:
     return 0
 
 
-def main() -> int:
-    subcommands = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
-    if len(sys.argv) > 1 and sys.argv[1] in subcommands:
-        try:
-            payload = _parse_payload(sys.argv[2])
-        except Exception as exc:
-            prefix = CRASH_EVIDENCE_PREFIX if sys.argv[1].startswith("crash-") else PEER_ORPHAN_EVIDENCE_PREFIX if sys.argv[1] == "peer-observe" else ENGINE_PROBE_EVIDENCE_PREFIX if sys.argv[1] == "engine-probe" else ORPHAN_EVIDENCE_PREFIX
-            print(f"{prefix}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
-            return 1
-        if sys.argv[1] == "orphan-inject":
-            return _orphan_inject_main(payload)
-        if sys.argv[1] == "orphan-observe":
-            return _orphan_observe_main(payload)
-        if sys.argv[1] == "peer-observe":
-            return _peer_observe_main(payload)
-        if sys.argv[1] == "engine-probe":
-            return _engine_probe_main(payload)
-        return _crash_main(sys.argv[1], payload)
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_SUBCOMMAND_HANDLERS = {
+    "orphan-inject": _orphan_inject_main,
+    "orphan-observe": _orphan_observe_main,
+    "peer-observe": _peer_observe_main,
+    "engine-probe": _engine_probe_main,
+}
+
+
+def _subcommand_evidence_prefix(subcommand: str) -> str:
+    if subcommand.startswith("crash-"):
+        return CRASH_EVIDENCE_PREFIX
+    if subcommand == "peer-observe":
+        return PEER_ORPHAN_EVIDENCE_PREFIX
+    if subcommand == "engine-probe":
+        return ENGINE_PROBE_EVIDENCE_PREFIX
+    return ORPHAN_EVIDENCE_PREFIX
+
+
+def _run_subcommand(subcommand: str, payload: dict[str, Any]) -> int:
+    handler = _SUBCOMMAND_HANDLERS.get(subcommand)
+    if handler is not None:
+        return handler(payload)
+    return _crash_main(subcommand, payload)
+
+
+def _configure_proof_defaults() -> None:
     os.environ.setdefault("SAQ_REENQUEUE_WINDOW", "2")
     os.environ.setdefault("RUNNER_CAPACITY_GATE_ENABLED", "true")
     os.environ.setdefault("SAQ_RUNS_QUEUE", RUNS_QUEUE)
@@ -1886,7 +1895,19 @@ def main() -> int:
     os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "3")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
+
+def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command in _SUBCOMMANDS:
+        try:
+            payload = _parse_payload(sys.argv[2])
+        except Exception as exc:
+            prefix = _subcommand_evidence_prefix(command)
+            print(f"{prefix}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+            return 1
+        return _run_subcommand(command, payload)
+    _configure_proof_defaults()
     try:
         evidence = asyncio.run(run_distinct_engines_proof()) if command == "distinct-engines" else asyncio.run(run_proof(tls_mode=command == "proof-tls"))
     except EvidenceError as exc:

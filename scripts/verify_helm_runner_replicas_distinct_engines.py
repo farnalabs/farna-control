@@ -39,6 +39,7 @@ from verify_helm_runner_replicas import (
     WORKSPACE_NETWORK,
     HarnessError,
     RunnerReplicaHarness,
+    _prefixed_uuid,
     preflight_cluster_name,
     render_chart_values,
     render_dependencies_manifest,
@@ -57,6 +58,7 @@ PEER_ENGINE_ENDPOINT = f"tcp://docker-socket-proxy.{DIND_NAMESPACE_B}.svc.cluste
 ORPHAN_OBSERVE_DEADLINE_SECONDS = 420.0
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 SECONDARY_DEPLOYMENT = f"{SECONDARY_RELEASE}-saq-runner"
+ROLLOUT_TIMEOUT_ARG = "--timeout=240s"
 
 
 def _cleanup_engine_containers(
@@ -160,10 +162,10 @@ def _apply_distinct_engine_dependencies(
         harness.kube("apply-deps", "apply", "-f", str(deps_manifest), timeout=120)
         harness.kube("apply-engine-a", "apply", "-f", str(engine_a_manifest), timeout=120)
         harness.kube("apply-engine-b", "apply", "-f", str(engine_b_manifest), timeout=120)
-        harness.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", "--timeout=240s", timeout=300)
-        harness.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", "--timeout=240s", timeout=300)
-        harness.kube("wait-engine-a", "-n", DIND_NAMESPACE_A, "rollout", "status", f"deployment/{ENGINE_NAME}", "--timeout=240s", timeout=300)
-        harness.kube("wait-engine-b", "-n", DIND_NAMESPACE_B, "rollout", "status", f"deployment/{ENGINE_NAME}", "--timeout=240s", timeout=300)
+        harness.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", ROLLOUT_TIMEOUT_ARG, timeout=300)
+        harness.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", ROLLOUT_TIMEOUT_ARG, timeout=300)
+        harness.kube("wait-engine-a", "-n", DIND_NAMESPACE_A, "rollout", "status", f"deployment/{ENGINE_NAME}", ROLLOUT_TIMEOUT_ARG, timeout=300)
+        harness.kube("wait-engine-b", "-n", DIND_NAMESPACE_B, "rollout", "status", f"deployment/{ENGINE_NAME}", ROLLOUT_TIMEOUT_ARG, timeout=300)
         pod_a = _dind_pod(harness, DIND_NAMESPACE_A, "a")
         pod_b = _dind_pod(harness, DIND_NAMESPACE_B, "b")
         harness.load_workspace_image_into_dind(pod_a, bash_archive, namespace=DIND_NAMESPACE_A)
@@ -265,10 +267,11 @@ def _pod_summary(item: dict[str, Any], component: str, namespace: str) -> dict[s
     }
 
 
-def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
-    primary_items = _pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
-    secondary_items = _pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
-    runners = [_pod_summary(item, "saq-runner", APP_NAMESPACE) for item in primary_items] + [_pod_summary(item, "saq-runner", SECONDARY_NAMESPACE) for item in secondary_items]
+def _metadata_label(item: dict[str, Any], label: str) -> str:
+    return str((item.get("metadata") or {}).get("labels", {}).get(label) or "")
+
+
+def _runner_placement_by_release(runners: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     if len(runners) != 2:
         raise HarnessError(f"expected two saq-runner pods across both releases, found {runners}")
     by_release = {str(runner["release"]): runner for runner in runners}
@@ -282,6 +285,39 @@ def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
             raise HarnessError(f"runner {release} Docker host was {runner['docker_host']!r}, expected {DOCKER_HOST_PROXY!r}")
         if runner["machine_id"] != MACHINE_ID:
             raise HarnessError(f"runner {release} machine id was {runner['machine_id']!r}, expected {MACHINE_ID!r}")
+    return by_release
+
+
+def _deployment_items(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[dict[str, Any]]:
+    raw_deployments = harness.kube_text(
+        step,
+        "-n",
+        namespace,
+        "get",
+        "deployments",
+        "-l",
+        f"app.kubernetes.io/instance={release}",
+        "-o",
+        "json",
+        timeout=60,
+    )
+    return list(json.loads(raw_deployments).get("items", []))
+
+
+def _deployment_names(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[str]:
+    return sorted(str((item.get("metadata") or {}).get("name") or "") for item in _deployment_items(harness, namespace, release, step))
+
+
+def _deployment_components(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[str]:
+    return sorted(_metadata_label(item, "app.kubernetes.io/component") for item in _deployment_items(harness, namespace, release, step))
+
+
+def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
+    primary_items = _pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
+    secondary_items = _pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
+    runners = [_pod_summary(item, "saq-runner", APP_NAMESPACE) for item in primary_items] + [_pod_summary(item, "saq-runner", SECONDARY_NAMESPACE) for item in secondary_items]
+    by_release = _runner_placement_by_release(runners)
+    nodes = sorted(str(runner["node"]) for runner in runners)
     system_items = _pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
     systems = [_pod_summary(item, "saq-system", APP_NAMESPACE) for item in system_items]
     if len(systems) != 1:
@@ -290,37 +326,13 @@ def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
     if secondary_system_items:
         raise HarnessError(f"expected no secondary saq-system pod, found {len(secondary_system_items)}")
     secondary_items_all = _pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
-    secondary_components = sorted(str((item.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component") or "") for item in secondary_items_all)
+    secondary_components = sorted(_metadata_label(item, "app.kubernetes.io/component") for item in secondary_items_all)
     if secondary_components != ["saq-runner"]:
         raise HarnessError(f"secondary release pods were {secondary_components}, expected only saq-runner")
-    raw_deployments = harness.kube_text(
-        "get-secondary-deployments",
-        "-n",
-        SECONDARY_NAMESPACE,
-        "get",
-        "deployments",
-        "-l",
-        f"app.kubernetes.io/instance={SECONDARY_RELEASE}",
-        "-o",
-        "json",
-        timeout=60,
-    )
-    secondary_deployments = sorted(str((item.get("metadata") or {}).get("name") or "") for item in json.loads(raw_deployments).get("items", []))
+    secondary_deployments = _deployment_names(harness, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments")
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:
         raise HarnessError(f"secondary release deployments were {secondary_deployments}, expected [{SECONDARY_DEPLOYMENT!r}]")
-    raw_primary_deployments = harness.kube_text(
-        "get-primary-deployments",
-        "-n",
-        APP_NAMESPACE,
-        "get",
-        "deployments",
-        "-l",
-        f"app.kubernetes.io/instance={PRIMARY_RELEASE}",
-        "-o",
-        "json",
-        timeout=60,
-    )
-    primary_components = sorted(str((item.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component") or "") for item in json.loads(raw_primary_deployments).get("items", []))
+    primary_components = _deployment_components(harness, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments")
     return {
         "runner_pods": sorted(str(runner["name"]) for runner in runners),
         "runner_pod_nodes": {
@@ -498,11 +510,11 @@ def _run_distinct_engines_phases(
     cleanup_targets: list[tuple[str, str, list[str]]],
 ) -> None:
     image_tag = f"distinct-{os.getpid()}-{uuid.uuid4().hex[:6]}"
-    db_password = f"proof-db-{uuid.uuid4().hex}"
+    db_password = _prefixed_uuid("proof-db-")
     secret_key = uuid.uuid4().hex + uuid.uuid4().hex
     fernet_key = base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")
     saq_password = uuid.uuid4().hex
-    admin_password = f"Proof-{uuid.uuid4().hex}"
+    admin_password = _prefixed_uuid("Proof-")
     harness._redactions.update({db_password, secret_key, fernet_key, saq_password, admin_password})
     harness.create_cluster()
     _create_extra_namespaces(harness)
