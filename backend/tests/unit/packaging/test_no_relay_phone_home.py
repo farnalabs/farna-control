@@ -6,7 +6,7 @@ default:
 
 * OpenTelemetry export requires ``FARNA_CONTROL_TELEMETRY_ENABLED=true`` plus an
   explicit collector endpoint; both default off / empty.
-* The opt-in update check requires ``FARNA_CONTROL_UPDATE_CHECK_ENABLED=true``
+* The opt-in update check requires ``FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED=true``
   plus a configured feed URL; both default off / empty.
 * Product analytics requires an explicit endpoint URL, an instance secret, the
   instance switch (operator / env / partner-licence default) and per-org consent;
@@ -44,7 +44,7 @@ from farna.core.product_analytics.metrics_dump import metrics_dump
 from farna.core.runtime_config.store import RuntimeConfigStore
 from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.update_check.models import STATUS_DISABLED, UpdateCheckConfig
-from farna.core.update_check.service import UpdateCheckService
+from farna.core.update_check.service import UpdateCheckEgressDisabledError, UpdateCheckService
 from farna.otel_bridge.export import setup_otel, shutdown_otel
 from farna.settings import Settings
 from tests.unit.core.update_check.helpers import DictStore
@@ -61,7 +61,7 @@ _ENV_KEYS_TO_CLEAR: tuple[str, ...] = (
     "FARNA_CONTROL_PRODUCT_ANALYTICS_ENDPOINT_URL",
     "FARNA_CONTROL_PRODUCT_ANALYTICS_INSTANCE_SECRET",
     "FARNA_CONTROL_PRODUCT_ANALYTICS_ENABLED",
-    "FARNA_CONTROL_UPDATE_CHECK_ENABLED",
+    "FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED",
     "FARNA_CONTROL_UPDATE_CHECK_FEED_URL",
     "FARNA_CONTROL_LICENSE_KEY",
 )
@@ -212,7 +212,7 @@ def test_default_configuration_keeps_external_telemetry_off(default_settings: Se
     assert not default_settings.otlp_traces_endpoint
     assert not default_settings.product_analytics_endpoint_url
     assert not default_settings.product_analytics_instance_secret
-    assert default_settings.update_check_enabled is False
+    assert default_settings.update_check_egress_allowed is False
     assert not default_settings.update_check_feed_url
     assert default_settings.multi_org_enabled is False
     assert RuntimeConfigStore().get("FARNA_CONTROL_TELEMETRY_ENABLED") == "false"
@@ -229,7 +229,7 @@ _ASSERTED_DEFAULT_FIELDS: tuple[str, ...] = (
     "otlp_traces_endpoint",
     "product_analytics_endpoint_url",
     "product_analytics_instance_secret",
-    "update_check_enabled",
+    "update_check_egress_allowed",
     "update_check_feed_url",
     "multi_org_enabled",
 )
@@ -264,26 +264,30 @@ def test_default_settings_are_independent_of_ambient_env(monkeypatch: pytest.Mon
     assert not settings.otlp_traces_endpoint
     assert not settings.product_analytics_endpoint_url
     assert not settings.product_analytics_instance_secret
-    assert settings.update_check_enabled is False
+    assert settings.update_check_egress_allowed is False
     assert not settings.update_check_feed_url
     assert settings.multi_org_enabled is False
 
 
 @pytest.mark.asyncio
-async def test_stored_admin_update_check_config_beats_env_defaults(default_settings: Settings) -> None:
-    """Stored admin config can enable the check with no env, and off beats env on."""
-    stored = UpdateCheckConfig(enabled=True, feed_url="https://updates.example.test/feed.json", interval_seconds=7200)
+async def test_stored_admin_update_check_config_cannot_override_egress_ceiling(default_settings: Settings) -> None:
+    """Stored auto-check config is resolved, but the env ceiling stays the hard gate."""
+    stored = UpdateCheckConfig(auto_check_enabled=True, feed_url="https://updates.example.test/feed.json", interval_seconds=7200)
     resolved = await UpdateCheckService(settings=default_settings).resolve_config(DictStore(config=stored))
-    assert resolved.enabled is True
+    assert resolved.auto_check_enabled is True
     assert resolved.feed_url == "https://updates.example.test/feed.json"
     assert resolved.interval_seconds == 7200
 
-    env_enabled = default_settings.model_copy(update={"update_check_enabled": True, "update_check_feed_url": "https://env.example.test/feed.json"})
-    disabled_stored = UpdateCheckConfig(enabled=False)
-    resolved_off = await UpdateCheckService(settings=env_enabled).resolve_config(DictStore(config=disabled_stored))
-    assert resolved_off.enabled is False
-    assert not resolved_off.feed_url
-    assert resolved_off.interval_seconds == 86400
+    def exploding_factory() -> httpx.AsyncClient:
+        raise AssertionError("stored config must not allow egress over the env ceiling")
+
+    service = UpdateCheckService(settings=default_settings, http_client_factory=exploding_factory)
+    status = await service.get_status(DictStore(config=stored), running_version="0.0.0")
+    assert status.egress_allowed is False
+    assert status.auto_check_enabled is True
+    assert status.state == STATUS_DISABLED
+    with pytest.raises(UpdateCheckEgressDisabledError):
+        await service.run_check(DictStore(config=stored), running_version="0.0.0")
 
 
 @pytest.mark.asyncio
@@ -326,11 +330,15 @@ async def test_default_run_makes_no_outbound_relay_or_telemetry_call(
         assert isinstance(provider, TracerProvider)
         assert not span_processors(provider)
 
-        update_status = await UpdateCheckService(
+        default_update_service = UpdateCheckService(
             settings=default_settings,
             http_client_factory=_refuse_http_client,
-        ).run_check(DictStore(), running_version="0.0.0")
-        assert update_status.enabled is False
+        )
+        with pytest.raises(UpdateCheckEgressDisabledError):
+            await default_update_service.run_check(DictStore(), running_version="0.0.0")
+        update_status = await default_update_service.get_status(DictStore(), running_version="0.0.0")
+        assert update_status.egress_allowed is False
+        assert update_status.auto_check_enabled is False
         assert update_status.state == STATUS_DISABLED
         assert not update_status.feed_url
 
