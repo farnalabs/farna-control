@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "batch_head_sha": "c3a7dccf159302f9ff09905d3c7d5fed47bb19fe",
+  "batch_head_sha": "1a0885400df850d171a2c84b435ee10fe7d961d5",
   "batch_id": "1798091185-31ae2f20",
   "branch": "batch/1798091185-31ae2f20",
   "checkpointed_at": "2026-12-24T05:46:39Z",
@@ -164,13 +164,7 @@
       ],
       "number": 4658,
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3371-agents-catalogue",
       "head_sha": "e715602359b752e7f09f69d0a6c8bef6ce03b0b7",
@@ -185,7 +179,13 @@
       ],
       "number": 4659,
       "title": "feat(FAR-3371): build Agents catalogue with copy-to-edit provenance"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-547-error-forwarders",
       "head_sha": "38c59bab3b34f5be93ae2b4ca930008dd640ddd5",
@@ -274,6 +274,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T05:51:21Z",
+  "updated_at": "2026-12-24T05:56:14Z",
   "version": 1
 }
