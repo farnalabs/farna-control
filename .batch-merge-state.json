@@ -128,8 +128,8 @@
       "title": "feat(FAR-3432): move release signing secrets into protected environments"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T08:15:40Z",
+  "updated_at": "2026-12-24T08:15:45Z",
   "version": 1
 }
