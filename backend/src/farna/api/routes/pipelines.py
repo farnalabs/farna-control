@@ -492,6 +492,10 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     was advisory on save and the snapshot-introduced conflict only surfaced at
     run time.)
 
+    ``ONBOARDING_JOB_POLICY_INVALID`` is hard-blocking: a persisted
+    ``onboarding_job`` policy declaration must be valid at save time, matching
+    the run-start check so an over-scoped policy can never be authored.
+
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).

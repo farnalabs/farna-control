@@ -1138,10 +1138,6 @@ def _pipeline_graph_edge_to_dict(edge: Any) -> dict[str, Any]:
     return _edge_data_to_dict(_edge_to_data(edge))
 
 
-# ---------------------------------------------------------------------------
-# FAR-3570: persisted onboarding_job policy is enforced on graph save
-# ---------------------------------------------------------------------------
-
 _VALID_ONBOARDING_POLICY: dict[str, Any] = {
     "onboarding_job": {
         "job": "review-a-pr",

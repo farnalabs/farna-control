@@ -2110,10 +2110,28 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_materialize_rejects_invalid_config_json_policy(monkeypatch: pytest.MonkeyPatch) -> None:
-    _patch_crud(monkeypatch)
-    bundle = _make_bundle(pipeline={"config_json": {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review", "push"]}}})
+    created = _patch_crud(monkeypatch)
+    schema_id = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"config_json": {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review", "push"]}}},
+        schemas=[
+            {
+                "id": schema_id,
+                "name": "Schema A",
+                "description": "sd",
+                "abstract_name": "abs",
+                "latest_version": "1.0",
+                "definition_json": {"type": "object"},
+            }
+        ],
+    )
     with pytest.raises(ValueError, match="credential_scope_exceeded"):
         await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    created["schema"].assert_not_awaited()
+    created["sv"].assert_not_awaited()
+    created["agent"].assert_not_awaited()
+    created["pipeline"].assert_not_awaited()
+    created["prim"].assert_not_awaited()
 
 
 async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pytest.MonkeyPatch) -> None:

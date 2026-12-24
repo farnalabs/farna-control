@@ -1879,9 +1879,11 @@ class GraphValidator:
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
         registry's pipeline map with real per-pipeline facts (FAR-1743).
-        *pipeline_config*, when provided, is the snapshot's ``config_json``;
-        an optional ``onboarding_job`` declaration in it is validated and a
-        config without one behaves exactly as before.
+        *pipeline_config*, when provided, is the persisted pipeline config (the
+        snapshot's ``config_json`` at run time, the live pipeline's
+        ``config_json`` at save time); an optional ``onboarding_job``
+        declaration in it is validated and a config without one behaves exactly
+        as before.
         Returns warnings and errors. Errors block execution; warnings are
         advisory.
         """
