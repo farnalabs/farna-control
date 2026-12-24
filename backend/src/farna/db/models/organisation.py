@@ -126,7 +126,7 @@ class Organisation(SoftDeleteMixin, Base):
     # Read-only Workspace rules state (RULES-01/02): repository source, compiled
     # rule artefact, pinned digest and compiled digest. The compiled fields are
     # immutable in the product; only the repository source may change.
-    workspace_rules_json: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict, server_default=text("'{}'"))
+    workspace_rules_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True, default=dict)
 
 
 @event.listens_for(Organisation, "before_update")

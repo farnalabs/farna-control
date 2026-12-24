@@ -1,10 +1,10 @@
 """0397_workspace_rules - read-only workspace rules state on the organisation row.
 
-Adds ``organisations.workspace_rules_json``: one organisation-scoped JSONB
-document holding the repository rule source, the compiled rule artefact, its
-canonical digest and the pinned digest. The compiled artefact is never editable
-in the product (the read API exposes the state read-only and the ORM raises on
-in-place compiled artefact updates).
+Adds the nullable ``organisations.workspace_rules_json`` JSONB column: one
+organisation-scoped document holding the repository rule source, the compiled
+rule artefact, its canonical digest and the pinned digest. The compiled
+artefact is never editable in the product (the read API exposes the state
+read-only and the ORM raises on in-place compiled artefact updates).
 
 Tenancy
 -------
@@ -13,9 +13,9 @@ table-level role grants and needs no org-isolation RLS policy.
 
 Cost / safety
 -------------
-Adds one NOT NULL JSONB column with an empty-object server default so existing
-rows receive ``{}`` without a table rewrite beyond the column metadata. The ORM
-and API treat ``{}`` as the source-missing state.
+Adds one nullable JSONB column, which is expand-only: existing rows keep NULL
+and no table rewrite or backfill runs. A NULL value is read as the
+source-missing state.
 
 Downgrade
 ---------
@@ -45,8 +45,7 @@ def upgrade() -> None:
         sa.Column(
             "workspace_rules_json",
             postgresql.JSONB(astext_type=sa.Text()),
-            nullable=False,
-            server_default=sa.text("'{}'::jsonb"),
+            nullable=True,
         ),
     )
 
