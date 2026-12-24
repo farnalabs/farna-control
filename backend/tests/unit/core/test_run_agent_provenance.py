@@ -458,6 +458,27 @@ def test_reported_output_is_bounded_and_skips_sparse_or_malformed_entries() -> N
     assert not sparse.reported.outputs
 
 
+def test_reported_output_masks_secret_values_and_tokenized_url_userinfo() -> None:
+    token = "ghp_" + "a" * 36
+    outputs = {
+        _NODE_ID: {
+            "status": "complete",
+            "summary": f"opened https://x-access-token:{token}@github.com/farnalabs/farna-control.git",
+            "pr_url": f"https://x-access-token:{token}@github.com/farnalabs/farna-control/pull/5",
+        }
+    }
+    snapshot = _snapshot({_NODE_ID: _entry()})
+
+    provenance = build_run_agent_provenance(snapshot, run=_run(), outputs=outputs)
+
+    assert provenance is not None
+    output = provenance.reported.outputs[0]
+    assert token not in (output.summary or "")
+    assert token not in (output.pr_url or "")
+    assert "••••••" in (output.summary or "")
+    assert "••••••" in (output.pr_url or "")
+
+
 def test_reported_outputs_absent_for_missing_or_non_mapping_outputs() -> None:
     snapshot = _snapshot({_NODE_ID: _entry()})
 

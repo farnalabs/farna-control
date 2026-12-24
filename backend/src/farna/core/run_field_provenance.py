@@ -21,6 +21,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from farna.core.capability_manifest.provenance import ProvenanceClass, ProvenanceRecord
+from farna.core.secret_patterns import mask_secret_values_in_text
 
 __all__ = [
     "AGENT_PROVENANCE_SCHEMA_VERSION",
@@ -249,10 +250,11 @@ def _str_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _bounded_str(value: Any, limit: int) -> str | None:
+def _masked_bounded_str(value: Any, limit: int) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    return value[:limit]
+    masked = mask_secret_values_in_text(value[: limit + 256])
+    return masked[:limit]
 
 
 def _mapping_or_none(value: Any) -> Mapping[str, Any] | None:
@@ -402,9 +404,9 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
         node_output = outputs.get(node_id)
         if not isinstance(node_output, Mapping):
             continue
-        status = _bounded_str(node_output.get("status"), _MAX_REPORTED_SUMMARY_CHARS)
-        summary = _bounded_str(node_output.get("summary"), _MAX_REPORTED_SUMMARY_CHARS)
-        pr_url = _bounded_str(node_output.get("pr_url"), _MAX_REPORTED_PR_URL_CHARS)
+        status = _masked_bounded_str(node_output.get("status"), _MAX_REPORTED_SUMMARY_CHARS)
+        summary = _masked_bounded_str(node_output.get("summary"), _MAX_REPORTED_SUMMARY_CHARS)
+        pr_url = _masked_bounded_str(node_output.get("pr_url"), _MAX_REPORTED_PR_URL_CHARS)
         if status is None and summary is None and pr_url is None:
             continue
         reported.append(AgentReportedOutput(node_id=node_id, status=status, summary=summary, pr_url=pr_url))
