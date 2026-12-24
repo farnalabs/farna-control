@@ -184,11 +184,15 @@ export interface paths {
          *     appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
          *     inside the mutation transaction — an audit failure rolls the mutation back
          *     (fail-closed) — and the coarse ``api_access_put`` event records the
-         *     success/error outcome. Refuses service and break-glass accounts with 409
-         *     (the ``ck_accounts_service_privilege`` CHECK forbids the flag on them, so
-         *     this never surfaces as an IntegrityError). A revoke runs the
+         *     success/error outcome. Refuses service accounts with 409 (the
+         *     ``ck_accounts_service_privilege`` CHECK constrains non-human rows only, so
+         *     this never surfaces as an IntegrityError); break-glass and demo accounts
+         *     are human rows refused by the explicit application checks (the demo seed
+         *     forces the demo account's flag back off on every boot). A revoke runs the
          *     last-system-admin guard, which locks the counted rows so two concurrent
-         *     revokes cannot both leave the instance with no active system admin; a
+         *     revokes cannot both leave the instance with no active system admin; the
+         *     target is then re-read under its row lock so a concurrent mutation of the
+         *     same account cannot double-apply or append a duplicate audit event. A
          *     no-op request (flag already at the requested value) records nothing.
          */
         put: operations["admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put"];

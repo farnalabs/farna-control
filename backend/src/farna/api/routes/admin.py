@@ -64,7 +64,7 @@ from farna.core.runtime_config import (
     set_org_flag,
 )
 from farna.core.runtime_config.key_bridge import get_public_url
-from farna.db.crud.account import get_account_by_email, get_account_by_id
+from farna.db.crud.account import get_account_by_email, get_account_by_id, is_demo_account
 from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
 from farna.db.crud.invitations import (
@@ -149,6 +149,7 @@ _AUDIT_EVENT_SYSTEM_ADMIN_GRANTED = "user_system_admin_granted"
 _AUDIT_EVENT_SYSTEM_ADMIN_REVOKED = "user_system_admin_revoked"
 _MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT = "Service accounts cannot be granted or revoked the system admin flag (ADR 058)"
 _MSG_SYSTEM_ADMIN_BREAK_GLASS = "Break-glass accounts cannot be granted or revoked the system admin flag"
+_MSG_SYSTEM_ADMIN_DEMO_ACCOUNT = "The demo account cannot be granted or revoked the system admin flag"
 _CODE_ADMIN_ADMIN_DEACTIVATE_USER = "admin.admin_deactivate_user"
 _CODE_ADMIN_ADMIN_REACTIVATE_USER = "admin.admin_reactivate_user"
 _CODE_ADMIN_ADMIN_UPDATE_TEAM = "admin.admin_update_team"
@@ -1628,11 +1629,15 @@ async def admin_update_system_admin(
     appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
     inside the mutation transaction — an audit failure rolls the mutation back
     (fail-closed) — and the coarse ``api_access_put`` event records the
-    success/error outcome. Refuses service and break-glass accounts with 409
-    (the ``ck_accounts_service_privilege`` CHECK forbids the flag on them, so
-    this never surfaces as an IntegrityError). A revoke runs the
+    success/error outcome. Refuses service accounts with 409 (the
+    ``ck_accounts_service_privilege`` CHECK constrains non-human rows only, so
+    this never surfaces as an IntegrityError); break-glass and demo accounts
+    are human rows refused by the explicit application checks (the demo seed
+    forces the demo account's flag back off on every boot). A revoke runs the
     last-system-admin guard, which locks the counted rows so two concurrent
-    revokes cannot both leave the instance with no active system admin; a
+    revokes cannot both leave the instance with no active system admin; the
+    target is then re-read under its row lock so a concurrent mutation of the
+    same account cannot double-apply or append a duplicate audit event. A
     no-op request (flag already at the requested value) records nothing.
     """
     org_id = audit_principal.organisation_id
@@ -1647,11 +1652,20 @@ async def admin_update_system_admin(
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT)
             if account.is_break_glass:
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_BREAK_GLASS)
+            if await is_demo_account(session, account):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_DEMO_ACCOUNT)
+            await set_rls_org(session, org_id)
 
             changed = bool(account.is_system_admin) != req.is_system_admin
+            if changed and req.is_system_admin is False:
+                await assert_not_last_system_admin(session, target_account_id=user_id)
             if changed:
-                if req.is_system_admin is False:
-                    await assert_not_last_system_admin(session, target_account_id=user_id)
+                locked_account = await get_account_by_id(session, user_id, for_update=True)
+                if locked_account is None:
+                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
+                account = locked_account
+                changed = bool(account.is_system_admin) != req.is_system_admin
+            if changed:
                 account.is_system_admin = req.is_system_admin
                 await session.flush()
                 await append_audit_event(

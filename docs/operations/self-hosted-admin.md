@@ -149,7 +149,7 @@ new). The CLI command is grant-only: there is no CLI revoke command. A current
 system admin can grant or revoke the flag in the admin users surface
 (`PUT /api/v1/admin/users/{user_id}/system-admin`), which refuses a revoke that
 would leave zero active, non-break-glass human system admins and refuses
-service and break-glass accounts. When an install has no system admin, the CLI
+service, break-glass and demo accounts. When an install has no system admin, the CLI
 command remains the recovery path. `farna-control users list` shows a
 `system_admin` column so you can confirm the state.
 

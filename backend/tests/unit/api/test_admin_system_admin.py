@@ -44,6 +44,12 @@ def _make_settings() -> Settings:
     )
 
 
+@pytest.fixture(autouse=True)
+def _default_demo_predicate(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Default the shared demo-account predicate to ``False`` for route tests."""
+    monkeypatch.setattr(admin, "is_demo_account", AsyncMock(return_value=False))
+
+
 def _make_session() -> AsyncMock:
     session = AsyncMock()
     configure_rls_preamble(session)
@@ -261,6 +267,66 @@ class TestGrantAndRevoke:
         resp = system_admin_client.put(_URL, json={"is_system_admin": "true"})
         assert resp.status_code == 422
 
+    def test_revoke_rechecks_target_under_lock_and_skips_duplicate_audit(self, system_admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        stale = _account(is_system_admin=True)
+        fresh = _account(is_system_admin=False)
+        getter = AsyncMock(side_effect=[stale, fresh])
+        monkeypatch.setattr(admin, "get_account_by_id", getter)
+        monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+        guard = AsyncMock()
+        monkeypatch.setattr(admin, "assert_not_last_system_admin", guard)
+        inline_audit = AsyncMock()
+        monkeypatch.setattr(admin, "append_audit_event", inline_audit)
+        outcomes = _capture_coarse(monkeypatch)
+
+        resp = system_admin_client.put(_URL, json={"is_system_admin": False})
+
+        assert resp.status_code == 200
+        assert resp.json()["is_system_admin"] is False
+        guard.assert_awaited_once()
+        assert getter.await_count == 2
+        assert getter.await_args_list[-1].kwargs == {"for_update": True}
+        assert inline_audit.await_count == 0
+        assert not outcomes["success"]
+        assert not outcomes["error"]
+
+    def test_grant_rechecks_target_under_lock_and_skips_duplicate_audit(self, system_admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        stale = _account(is_system_admin=False)
+        fresh = _account(is_system_admin=True)
+        getter = AsyncMock(side_effect=[stale, fresh])
+        monkeypatch.setattr(admin, "get_account_by_id", getter)
+        monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+        guard = AsyncMock()
+        monkeypatch.setattr(admin, "assert_not_last_system_admin", guard)
+        inline_audit = AsyncMock()
+        monkeypatch.setattr(admin, "append_audit_event", inline_audit)
+        outcomes = _capture_coarse(monkeypatch)
+
+        resp = system_admin_client.put(_URL, json={"is_system_admin": True})
+
+        assert resp.status_code == 200
+        assert resp.json()["is_system_admin"] is True
+        assert guard.await_count == 0
+        assert getter.await_args_list[-1].kwargs == {"for_update": True}
+        assert inline_audit.await_count == 0
+        assert not outcomes["success"]
+        assert not outcomes["error"]
+
+    def test_target_vanishing_before_locked_reread_is_refused_404(self, system_admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        stale = _account(is_system_admin=False)
+        monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(side_effect=[stale, None]))
+        monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+        inline_audit = AsyncMock()
+        monkeypatch.setattr(admin, "append_audit_event", inline_audit)
+        outcomes = _capture_coarse(monkeypatch)
+
+        resp = system_admin_client.put(_URL, json={"is_system_admin": True})
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "User not found"
+        assert inline_audit.await_count == 0
+        assert outcomes["error"] == ["error"]
+
 
 class TestLastSystemAdminGuardWiring:
     def test_revoke_refusal_raises_422_and_records_error_outcome(self, system_admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -340,6 +406,25 @@ class TestRefusals:
 
         assert resp.status_code == 404
         assert resp.json()["detail"] == "User not found"
+
+    def test_demo_account_is_refused_409(self, system_admin_client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+        account = _account()
+        _patch_account(monkeypatch, account)
+        predicate = AsyncMock(return_value=True)
+        monkeypatch.setattr(admin, "is_demo_account", predicate)
+        inline_audit = AsyncMock()
+        monkeypatch.setattr(admin, "append_audit_event", inline_audit)
+        outcomes = _capture_coarse(monkeypatch)
+
+        resp = system_admin_client.put(_URL, json={"is_system_admin": True})
+
+        assert resp.status_code == 409
+        assert "demo account" in resp.json()["detail"]
+        predicate.assert_awaited_once()
+        assert predicate.await_args.args[1] is account
+        assert account.is_system_admin is False
+        assert inline_audit.await_count == 0
+        assert outcomes["error"] == ["error"]
 
 
 class TestUsersListExposesPermissionFlag:

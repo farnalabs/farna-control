@@ -399,58 +399,17 @@ async def _reset_password(url: str, email: str, password: str) -> str:
 
 
 async def _is_demo_user(session: AsyncSession, account: Any) -> bool:
-    """Positively identify the demo account so ``grant-system-admin`` can refuse it.
+    """CLI alias for the shared demo-account predicate (``db.crud.account.is_demo_account``).
 
-    The demo seed (``farna.db.seed_demo``) identifies its account two ways, and
-    both are reachable from the CLI, so this is a positive identification rather
-    than a guess:
-
-    * the configured demo email (``farna.core.demo.demo_login_config`` — the very
-      ``FARNA_CONTROL_DEMO_USER`` value ``_seed_demo_account`` looks up), and
-    * membership in the demo organisation (slug ``demo``), which is where the
-      seed places that account and stays true even after the demo feature is
-      switched off.
-
-    Either marker means the boot seed will force ``is_system_admin`` back off on
-    the next run (``_seed_demo_account``), so granting the flag would be silently
-    reverted — refusing is the honest answer. A demo feature that is disabled
-    seeds nothing, so there is no active demo account to protect in that case;
-    the org-membership marker still catches an account left behind by an earlier
-    enabled seed.
+    The predicate positively identifies the demo account by the configured
+    demo email (``FARNA_CONTROL_DEMO_USER``) or membership in the demo
+    organisation (slug ``demo``); either marker means the boot seed forces the
+    account back to a non-admin viewer on every run. ``grant-system-admin``
+    refuses it because granting the flag would be silently reverted.
     """
-    from farna.core.demo import DEMO_ORG_SLUG, demo_login_config
-    from farna.db.models.org_membership import OrgMembership
-    from farna.db.models.organisation import Organisation
-    from farna.db.rls import set_rls_org
-    from farna.settings import get_settings
+    from farna.db.crud.account import is_demo_account
 
-    email = account.email
-    if email is not None:
-        try:
-            config = demo_login_config(get_settings())
-        except Exception:
-            # A settings/config read failure must not disable the demo guard:
-            # log it so it is observable, then fall through to the demo-org
-            # membership marker (which needs no settings).
-            _log.warning("cli.users.demo_config_read_failed", exc_info=True)
-            config = None
-        if config is not None and email == config[0]:
-            return True
-
-    demo_org_id = (await session.execute(select(Organisation.id).where(Organisation.slug == DEMO_ORG_SLUG))).scalar_one_or_none()
-    if demo_org_id is None:
-        return False
-    # ``org_memberships`` is RLS-scoped; bind the demo org before the read.
-    await set_rls_org(session, demo_org_id)
-    membership = (
-        await session.execute(
-            select(OrgMembership.id).where(
-                OrgMembership.account_id == account.id,
-                OrgMembership.organisation_id == demo_org_id,
-            )
-        )
-    ).first()
-    return membership is not None
+    return await is_demo_account(session, account)
 
 
 async def _grant_system_admin(url: str, email: str) -> str:
