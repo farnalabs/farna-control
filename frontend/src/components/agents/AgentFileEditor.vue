@@ -12,7 +12,7 @@
             :aria-label="t('components.agents.AgentFileEditor.path')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm"
-            placeholder="skill/review/SKILL.md"
+            :placeholder="t('components.agents.AgentFileEditor.path_placeholder')"
             data-testid="agent-file-editor-path"
           />
           <p v-if="pathError" class="mt-1 text-xs text-destructive" role="alert" data-testid="agent-file-editor-path-error">{{ pathError }}</p>

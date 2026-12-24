@@ -1905,7 +1905,7 @@ async function publishCurrent(): Promise<void> {
     parentVersionId.value = data.id
     basedOnParentNo.value = data.version_no
     agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
-    void loadPreview(id, data.id, false)
+    void loadPreview(id, data.id, true)
     const notice = t('views.AgentEditorView.publish_success', {
       version: data.version_no,
       digest: data.bundle_digest || data.resolved_digest || t('common.not_available'),

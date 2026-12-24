@@ -22,7 +22,7 @@
             :aria-label="t('components.agents.AgentSecretEditor.env_var')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm"
-            placeholder="API_KEY"
+            :placeholder="t('components.agents.AgentSecretEditor.env_var_placeholder')"
             data-testid="agent-secret-editor-env-var"
           />
           <p v-if="envVarMessage" class="mt-1 text-xs text-destructive" role="alert" data-testid="agent-secret-editor-env-error">{{ envVarMessage }}</p>
@@ -35,7 +35,7 @@
             :aria-label="t('components.agents.AgentSecretEditor.reference')"
             type="text"
             class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-sm"
-            placeholder="secretref://API_KEY"
+            :placeholder="t('components.agents.AgentSecretEditor.reference_placeholder')"
             data-testid="agent-secret-editor-reference"
           />
           <p class="mt-1 text-xs text-muted-foreground">{{ t('components.agents.AgentSecretEditor.reference_help') }}</p>
