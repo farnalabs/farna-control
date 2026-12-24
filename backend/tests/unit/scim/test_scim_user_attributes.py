@@ -410,6 +410,74 @@ def test_user_to_scim_emails_fall_back_to_primary_work_address() -> None:
     assert payload["emails"] == [{"value": "fallback@example.com", "type": "work", "primary": True}]
 
 
+def test_user_to_scim_omits_explicitly_unassigned_attributes() -> None:
+    account = make_user(
+        email="fallback@example.com",
+        display_name="Account Name",
+        scim_display_name="Stored Display",
+        scim_name_given="Stored",
+        scim_name_family="Name",
+        scim_emails=[{"value": "stored@example.com", "type": "work", "primary": True}],
+        scim_unassigned=["displayName", "name", "emails", "active"],
+    )
+    payload = _user_to_scim(account, BASE_URL, active=True)
+    assert "displayName" not in payload
+    assert "name" not in payload
+    assert "emails" not in payload
+    assert "active" not in payload
+
+
+def test_user_to_scim_unassigned_name_sub_attribute_renders_as_unassigned() -> None:
+    account = make_user(scim_name_given="Stored", scim_name_family="Name", scim_unassigned=["name.givenName"])
+    payload = _user_to_scim(account, BASE_URL)
+    assert payload["name"] == {
+        "formatted": "Name",
+        "givenName": None,
+        "middleName": None,
+        "familyName": "Name",
+    }
+
+
+def test_user_to_scim_each_unassigned_name_sub_attribute_renders_as_null() -> None:
+    account = make_user(
+        scim_name_given="Jane",
+        scim_name_middle="Q",
+        scim_name_family="Doe",
+        scim_name_formatted="Jane Q. Doe",
+        scim_unassigned=["name.formatted", "name.middleName", "name.familyName"],
+    )
+    payload = _user_to_scim(account, BASE_URL)
+    assert payload["name"] == {
+        "formatted": None,
+        "givenName": "Jane",
+        "middleName": None,
+        "familyName": None,
+    }
+
+
+def test_user_to_scim_account_name_fallback_respects_unassigned_sub_markers() -> None:
+    account = make_user(
+        display_name="Fallback Name",
+        scim_unassigned=["name.formatted", "name.givenName", "name.middleName", "name.familyName"],
+    )
+    payload = _user_to_scim(account, BASE_URL)
+    assert payload["name"] == {
+        "formatted": None,
+        "givenName": None,
+        "middleName": None,
+        "familyName": None,
+    }
+
+
+def test_user_to_scim_never_stored_fallbacks_still_render_without_markers() -> None:
+    account = make_user(display_name="Fallback Name", scim_unassigned=None)
+    payload = _user_to_scim(account, BASE_URL, active=True)
+    assert payload["displayName"] == "Fallback Name"
+    assert payload["name"]["givenName"] == "Fallback"
+    assert payload["emails"] == [{"value": "jane@example.com", "type": "work", "primary": True}]
+    assert payload["active"] is True
+
+
 def test_user_to_scim_emails_render_skipped_when_stored_list_has_no_valid_entry() -> None:
     account = make_user(email="fallback@example.com", scim_emails=["not-a-mapping", {"type": "work"}])
     payload = _user_to_scim(account, BASE_URL)
@@ -851,17 +919,16 @@ def test_patch_name_part_change_clears_stale_formatted_name() -> None:
 
 
 @pytest.mark.parametrize(
-    ("attributes", "expected"),
+    "attributes",
     [
-        pytest.param({"scim_name_formatted": "Janet Q. Doe"}, "Janet Q. Doe", id="formatted"),
-        pytest.param({"scim_name_given": "Janet", "scim_name_family": "Doe"}, "Janet Doe", id="given-family"),
-        pytest.param({}, "jane@example.com", id="email-fallback"),
-        pytest.param({"email": ""}, "", id="empty-fallback"),
+        pytest.param({"scim_name_formatted": "Janet Q. Doe"}, id="formatted"),
+        pytest.param({"scim_name_given": "Janet", "scim_name_family": "Doe"}, id="given-family"),
+        pytest.param({}, id="email-fallback"),
+        pytest.param({"email": ""}, id="empty-fallback"),
     ],
 )
-def test_patch_remove_display_name_rederives_account_display_name(
+def test_patch_remove_display_name_marks_unassigned_without_rederiving(
     attributes: dict[str, str],
-    expected: str,
 ) -> None:
     account = _Account(display_name="Stale Name")
     account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
@@ -869,7 +936,8 @@ def test_patch_remove_display_name_rederives_account_display_name(
         setattr(account, attribute, value)
     _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
     assert account.scim_display_name is None  # type: ignore[attr-defined]
-    assert account.display_name == expected
+    assert account.display_name == "Stale Name"
+    assert account.scim_unassigned == ["displayName"]  # type: ignore[attr-defined]
 
 
 def test_patch_name_parts_combined_over_the_bound_is_invalid_value() -> None:
@@ -903,7 +971,7 @@ def test_patch_name_object_combined_over_the_bound_is_invalid_value() -> None:
     assert account.display_name == "Jane Doe"
 
 
-def test_patch_remove_display_name_bounds_the_rederived_account_display_name() -> None:
+def test_patch_remove_display_name_preserves_account_display_name_with_long_name_parts() -> None:
     given = "g" * SCIM_STRING_MAX_LENGTH
     family = "f" * SCIM_STRING_MAX_LENGTH
     account = _Account()
@@ -911,15 +979,17 @@ def test_patch_remove_display_name_bounds_the_rederived_account_display_name() -
     account.scim_name_given = given  # type: ignore[attr-defined]
     account.scim_name_family = family  # type: ignore[attr-defined]
     _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
-    assert account.display_name == given
+    assert account.display_name == "Jane Doe"
+    assert account.scim_unassigned == ["displayName"]  # type: ignore[attr-defined]
 
 
-def test_patch_remove_display_name_bounds_the_email_fallback() -> None:
+def test_patch_remove_display_name_preserves_account_display_name_with_long_email() -> None:
     email = "e" * USERNAME_MAX_LENGTH
     account = _Account(email=email)
     account.scim_display_name = "Stale Name"  # type: ignore[attr-defined]
     _apply(account, [type("Op", (), {"op": "remove", "path": "displayName"})()])
-    assert account.display_name == email[:SCIM_STRING_MAX_LENGTH]
+    assert account.display_name == "Jane Doe"
+    assert account.scim_unassigned == ["displayName"]  # type: ignore[attr-defined]
 
 
 def test_patch_removes_display_name_and_name_parts() -> None:
@@ -944,6 +1014,8 @@ def test_patch_removes_display_name_and_name_parts() -> None:
     assert account.scim_name_middle is None  # type: ignore[attr-defined]
     assert account.scim_name_family is None  # type: ignore[attr-defined]
     assert account.scim_name_formatted is None  # type: ignore[attr-defined]
+    assert "displayName" in account.scim_unassigned  # type: ignore[attr-defined]
+    assert "name" in account.scim_unassigned  # type: ignore[attr-defined]
 
 
 def test_patch_name_object_add_merges_and_replace_resets() -> None:
@@ -975,12 +1047,13 @@ def test_patch_name_object_add_clears_stale_formatted_name() -> None:
     assert account.display_name == "Janet Doe"
 
 
-def test_patch_name_remove_clears_everything() -> None:
+def test_patch_name_remove_clears_everything_and_marks_name_unassigned() -> None:
     account = _Account()
     account.scim_name_given = "Jane"  # type: ignore[attr-defined]
     _apply(account, [type("Op", (), {"op": "remove", "path": "name"})()])
-    assert not account.display_name
+    assert account.display_name == "Jane Doe"
     assert account.scim_name_given is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["name"]  # type: ignore[attr-defined]
 
 
 def test_patch_emails_replace_add_remove_and_value_filter() -> None:
@@ -1032,10 +1105,10 @@ def test_patch_emails_replace_add_remove_and_value_filter() -> None:
     assert account.scim_emails is None  # type: ignore[attr-defined]
 
 
-def test_patch_emails_add_uses_derived_primary_when_nothing_stored() -> None:
+def test_patch_emails_add_without_stored_list_uses_incoming_values() -> None:
     account = _Account(email="jane@example.com")
     _apply(account, [type("Op", (), {"op": "add", "path": "emails", "value": [{"value": "extra@example.com"}]})()])
-    assert [entry["value"] for entry in account.scim_emails] == ["jane@example.com", "extra@example.com"]  # type: ignore[attr-defined]
+    assert account.scim_emails == [{"value": "extra@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
 
 
 def test_patch_emails_value_filter_on_unset_derived_list() -> None:
@@ -1081,11 +1154,12 @@ def test_patch_emails_add_demotes_new_primary_when_one_exists() -> None:
     ]
 
 
-def test_patch_emails_replace_empty_clears_stored_list() -> None:
+def test_patch_emails_replace_empty_clears_stored_list_and_marks_unassigned() -> None:
     account = _Account()
     account.scim_emails = [{"value": "a@example.com", "type": "work", "primary": True}]  # type: ignore[attr-defined]
     _apply(account, [type("Op", (), {"op": "replace", "path": "emails", "value": []})()])
     assert account.scim_emails is None  # type: ignore[attr-defined]
+    assert account.scim_unassigned == ["emails"]  # type: ignore[attr-defined]
 
 
 def test_patch_current_emails_empty_when_account_email_missing() -> None:
@@ -1243,11 +1317,13 @@ def test_attributes_from_account_extracts_emails_and_strings() -> None:
         scim_display_name="Display",
         scim_name_given="Jane",
         scim_emails=[{"value": "a@example.com", "type": "work", "primary": True}, "skip"],
+        scim_unassigned=["displayName", "name", 123],
     )
     attributes = scim_user_attributes_from_account(account)
     assert attributes.display_name == "Display"
     assert attributes.name_given == "Jane"
     assert attributes.emails == [{"value": "a@example.com", "type": "work", "primary": True}]
+    assert attributes.unassigned == ["displayName", "name"]
 
 
 async def test_set_user_attributes_writes_every_column_and_refreshes() -> None:
@@ -1274,6 +1350,7 @@ async def test_set_user_attributes_writes_every_column_and_refreshes() -> None:
                 organization="Farnalabs",
                 employee_number="E-42",
                 manager_value=str(USER_ID),
+                unassigned=["name", "emails"],
             ),
         )
     assert result is membership
@@ -1288,6 +1365,7 @@ async def test_set_user_attributes_writes_every_column_and_refreshes() -> None:
     assert membership.scim_organization == "Farnalabs"
     assert membership.scim_employee_number == "E-42"
     assert membership.scim_manager_value == str(USER_ID)
+    assert membership.scim_unassigned == ["emails", "name"]
     session.flush.assert_awaited_once()
     session.refresh.assert_awaited_once_with(membership)
 
@@ -1436,23 +1514,26 @@ async def test_manager_display_map_skips_invalid_values_and_resolves_display_nam
     fallback_id = uuid.uuid4()
     non_string_id = uuid.uuid4()
     nameless_id = uuid.uuid4()
+    unassigned_id = uuid.uuid4()
     result = MagicMock()
     result.all.return_value = [
-        (USER_ID, "Account Display", "SCIM Display"),
-        (fallback_id, "Fallback Display", None),
-        (non_string_id, "Non String SCIM", 123),
-        (nameless_id, None, None),
+        (USER_ID, "Account Display", "SCIM Display", None),
+        (fallback_id, "Fallback Display", None, None),
+        (non_string_id, "Non String SCIM", 123, None),
+        (nameless_id, None, None, None),
+        (unassigned_id, "Account Display", None, ["displayName"]),
     ]
     session.execute = AsyncMock(return_value=result)
     resolved = await scim_user_manager_display_map(
         session,
         ORG_ID,
-        [str(USER_ID), str(fallback_id), str(non_string_id), str(nameless_id)],
+        [str(USER_ID), str(fallback_id), str(non_string_id), str(nameless_id), str(unassigned_id)],
     )
     assert resolved[str(USER_ID)] == "SCIM Display"
     assert resolved[str(fallback_id)] == "Fallback Display"
     assert resolved[str(non_string_id)] == "Non String SCIM"
     assert str(nameless_id) not in resolved
+    assert str(unassigned_id) not in resolved
 
 
 # ── Routes: create / replace / patch round-trip ──────────────────────
