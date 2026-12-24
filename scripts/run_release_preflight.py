@@ -54,6 +54,82 @@ _WINDOWS_ARTIFACTS_ARTIFACT = "windows-native-artifacts"
 _WINDOWS_PAYLOAD_SHA256_ENV = "WINDOWS_PAYLOAD_SHA256"
 _WINDOWS_ARTIFACT_DOWNLOAD_TIMEOUT_SECONDS = 300
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_INNO_PINS_PATH = "scripts/bundle-versions-windows.env"
+_PINNED_INNO_SETUP_RE = re.compile(
+    r"\bInstall-PinnedInnoSetup\b[^\r\n]*\s-PinsPath\s+['\"]?" + re.escape(_INNO_PINS_PATH) + r"['\"]?(?:\s|$)",
+    re.IGNORECASE,
+)
+_REQUIRE_ISCC_RE = re.compile(
+    r"\btest-windows-installer\.ps1\b[^\r\n]*\s-RequireIscc\b(?!\s*:\s*\$?false)",
+    re.IGNORECASE,
+)
+
+
+def _consume_single_quoted(line: str, index: int, chars: list[str]) -> int:
+    length = len(line)
+    chars.append(line[index])
+    index += 1
+    while index < length:
+        char = line[index]
+        chars.append(char)
+        if char == "'":
+            if index + 1 < length and line[index + 1] == "'":
+                chars.append(line[index + 1])
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return index
+
+
+def _consume_double_quoted(line: str, index: int, chars: list[str]) -> int:
+    length = len(line)
+    chars.append(line[index])
+    index += 1
+    while index < length:
+        char = line[index]
+        chars.append(char)
+        if char == "`" and index + 1 < length:
+            chars.append(line[index + 1])
+            index += 2
+            continue
+        if char == '"':
+            if index + 1 < length and line[index + 1] == '"':
+                chars.append(line[index + 1])
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return index
+
+
+def _strip_inline_comment(line: str) -> str:
+    chars: list[str] = []
+    index = 0
+    length = len(line)
+    while index < length:
+        char = line[index]
+        if char == "'":
+            index = _consume_single_quoted(line, index, chars)
+        elif char == '"':
+            index = _consume_double_quoted(line, index, chars)
+        elif char == "`" and index + 1 < length:
+            chars.append(line[index : index + 2])
+            index += 2
+        elif char == "#":
+            break
+        else:
+            chars.append(char)
+            index += 1
+    return "".join(chars)
+
+
+def _strip_powershell_comments(content: str) -> str:
+    def _blank_block(match: re.Match[str]) -> str:
+        return "".join("\n" if ch == "\n" else " " for ch in match.group(0))
+
+    without_blocks = re.sub(r"<#.*?#>", _blank_block, content, flags=re.DOTALL)
+    return "\n".join(_strip_inline_comment(line) for line in without_blocks.splitlines())
 
 
 def _normalise_sha256(value: str) -> str:
@@ -457,11 +533,19 @@ class ReleasePreflightChecker:
             workflow_content = win_workflow.read_text(encoding="utf-8")
         except OSError as exc:
             return PreflightCheckResult(name, False, f"Could not read windows-installer.yml: {exc}")
-        if "Find-Iscc" not in workflow_content:
+        cleaned_workflow = _strip_powershell_comments(workflow_content)
+        active_lines = [stripped for line in cleaned_workflow.splitlines() if (stripped := line.strip())]
+        if not any(_PINNED_INNO_SETUP_RE.search(line) for line in active_lines):
             return PreflightCheckResult(
                 name,
                 False,
-                "windows-installer.yml does not define Inno Setup probe (Find-Iscc)",
+                "windows-installer.yml does not install pinned Inno Setup (Install-PinnedInnoSetup -PinsPath scripts/bundle-versions-windows.env)",
+            )
+        if not any(_REQUIRE_ISCC_RE.search(line) for line in active_lines):
+            return PreflightCheckResult(
+                name,
+                False,
+                "windows-installer.yml does not require the Inno Setup compile proof (-RequireIscc)",
             )
 
         launcher_helper = self.repo_root / "scripts" / "create-windows-launcher.ps1"
@@ -475,7 +559,7 @@ class ReleasePreflightChecker:
         return PreflightCheckResult(
             name,
             True,
-            f"Inno Setup workflow probe, modulo.iss preprocessor syntax, and launcher script verified{self._local_iscc_note()}",
+            f"Inno Setup workflow proof (pinned install and -RequireIscc compile gate), modulo.iss preprocessor syntax, and launcher script verified{self._local_iscc_note()}",
         )
 
     @staticmethod
