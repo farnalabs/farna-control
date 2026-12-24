@@ -270,8 +270,8 @@
       "title": "feat(FAR-3559): prove TLS endpoint and crash orphan recovery"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T05:46:39Z",
+  "updated_at": "2026-12-24T05:46:42Z",
   "version": 1
 }
