@@ -685,6 +685,38 @@ def assert_org_role(
         )
 
 
+def effective_permission_denied(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> PermissionDenied | None:
+    """Return the accurate denial for a missing effective permission, or ``None``.
+
+    Mirrors ``has_effective_permission`` (grant-set leg first, then the live org
+    role floor) while preserving which leg denied: a grant-set denial carries
+    ``reason="not_granted"``; a role shortfall carries the caller's actual role.
+    """
+    if not grants_permit(grants, permission):
+        return PermissionDenied(
+            permission=permission,
+            required_role=resolve_required(permission),
+            actual_role=None,
+            reason="not_granted",
+        )
+    try:
+        assert_org_role(
+            role,
+            resolve_required(permission),
+            permission,
+            kill_switch_eligible=kill_switch_eligible,
+        )
+    except PermissionDenied as exc:
+        return exc
+    return None
+
+
 def has_effective_permission(
     role: str | None,
     grants: frozenset[str] | None,
@@ -699,21 +731,7 @@ def has_effective_permission(
     any) must permit it. Pass ``kill_switch_eligible=False`` for sensitive
     checks that must not be lifted by the org authz-enforce kill switch.
     """
-    required = resolve_required(permission)
-
-    def _role_check() -> bool:
-        try:
-            assert_org_role(
-                role,
-                required,
-                permission,
-                kill_switch_eligible=kill_switch_eligible,
-            )
-        except PermissionDenied:
-            return False
-        return True
-
-    return grants_and_role(grants, permission, _role_check)
+    return effective_permission_denied(role, grants, permission, kill_switch_eligible=kill_switch_eligible) is None
 
 
 def _clamp_role(minted_role: str, live_role: str | None) -> str:

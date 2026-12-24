@@ -819,3 +819,54 @@ def test_agent_version_secret_refs_require_secret_use_permission(api: tuple[Test
     assert fetched.status_code == 200, fetched.text
     assert fetched.json()["secret_refs"][0]["secret_key"] == "\u2022" * 6
     assert fetched.json()["secret_refs"][0]["purpose"] == "model"
+
+
+def test_agent_version_empty_secret_refs_allowed_without_secret_use_grant(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="secret-empty-gate")
+    agent_id = agent["id"]
+    denied = TenantPrincipal(
+        username="grantless-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update"}),
+    )
+    allowed = TenantPrincipal(
+        username="secret-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update", "agent.list", "secret.use"}),
+    )
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=[]))
+    assert created.status_code == 201, created.text
+    version = created.json()
+    assert version["secret_refs"] == []
+    updated = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [], "model_class": "builder"},
+    )
+    assert updated.status_code == 200, updated.text
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    bound = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [{"env_var": "SERVICE_KEY", "secret_key": "secretref://SERVICE_KEY"}]},
+    )
+    assert bound.status_code == 200, bound.text
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_clear = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": []},
+    )
+    assert denied_clear.status_code == 403, denied_clear.text
+    assert "secret.use" in denied_clear.json()["detail"]
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    fetched = client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["secret_refs"][0]["env_var"] == "SERVICE_KEY"

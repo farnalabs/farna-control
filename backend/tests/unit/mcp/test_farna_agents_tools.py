@@ -486,3 +486,27 @@ async def test_mcp_agent_version_secret_refs_require_secret_use_permission(mcp_e
         assert fetched["secret_refs"][0]["purpose"] is None
     finally:
         _ctx_key_grants.reset(token)
+
+
+async def test_mcp_agent_version_empty_secret_refs_allowed_without_secret_use_grant(mcp_env: Any, registry: None) -> None:
+    from farna.api.mcp_server import _ctx_key_grants
+
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Empty Secret Gate MCP", slug="empty-secret-gate-mcp")
+    definition = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {"read": "allow"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "secret_refs": [],
+    }
+    token = _ctx_key_grants.set(frozenset({"agent.update"}))
+    try:
+        created = await farna_agent_versions.create_agent_version(str(agent.id), definition)
+        assert created["status"] == "draft", created
+        assert created["secret_refs"] == []
+        updated = await farna_agent_versions.update_agent_version(str(agent.id), created["id"], {"secret_refs": []})
+        assert updated.get("error") is None, updated
+    finally:
+        _ctx_key_grants.reset(token)

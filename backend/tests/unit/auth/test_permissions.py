@@ -275,3 +275,27 @@ def test_secret_use_minimal_key_and_effective_permission_helper() -> None:
     assert has_effective_permission("operator", frozenset({"library.manage"}), SECRET_USE_PERMISSION) is False
     assert has_effective_permission("viewer", frozenset({SECRET_USE_PERMISSION}), SECRET_USE_PERMISSION) is False
     assert has_effective_permission("runner", None, SECRET_USE_PERMISSION) is False
+
+
+def test_effective_permission_denied_distinguishes_grant_and_role_denials() -> None:
+    from farna.auth.permissions import SECRET_USE_PERMISSION, effective_permission_denied
+
+    assert effective_permission_denied("operator", None, SECRET_USE_PERMISSION, kill_switch_eligible=False) is None
+    grant_denied = effective_permission_denied(
+        "operator",
+        frozenset({"library.manage"}),
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
+    assert grant_denied is not None
+    assert grant_denied.reason == "not_granted"
+    assert grant_denied.actual_role is None
+    role_denied = effective_permission_denied(
+        "viewer",
+        frozenset({SECRET_USE_PERMISSION}),
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
+    assert role_denied is not None
+    assert role_denied.reason == "insufficient"
+    assert role_denied.actual_role == "viewer"

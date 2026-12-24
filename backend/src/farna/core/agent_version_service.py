@@ -617,18 +617,38 @@ async def _prepare_children(
     return prepared
 
 
+def _secret_refs_written(
+    payload: Mapping[str, Any],
+    existing_children: AgentVersionChildren | None = None,
+) -> bool:
+    """Whether ``payload`` writes secret references or clears existing bindings."""
+    if "secret_refs" not in payload:
+        return False
+    if payload.get("secret_refs"):
+        return True
+    if existing_children is None:
+        return False
+    return any(row.mode != "remove" for row in existing_children.secret_refs)
+
+
 def _enforce_secret_use_permission(
     payload: Mapping[str, Any],
     secret_use_allowed: bool,
+    *,
+    existing_children: AgentVersionChildren | None = None,
+    denial: PermissionDenied | None = None,
 ) -> None:
     """Fail closed when secret references are written without effective ``secret.use``."""
-    if "secret_refs" in payload and not secret_use_allowed:
-        raise PermissionDenied(
-            permission=SECRET_USE_PERMISSION,
-            required_role=resolve_required(SECRET_USE_PERMISSION),
-            actual_role=None,
-            reason="not_granted",
-        )
+    if secret_use_allowed or not _secret_refs_written(payload, existing_children):
+        return
+    if denial is not None:
+        raise denial
+    raise PermissionDenied(
+        permission=SECRET_USE_PERMISSION,
+        required_role=resolve_required(SECRET_USE_PERMISSION),
+        actual_role=None,
+        reason="not_granted",
+    )
 
 
 async def _audit(
@@ -782,6 +802,7 @@ async def create_draft_version_service(
     payload: Mapping[str, Any],
     source: str = "authored",
     secret_use_allowed: bool = False,
+    secret_use_denial: PermissionDenied | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Create a new draft agent version with validated composition children."""
     agent = await lock_agent(session, agent_id, org_id=org_id)
@@ -808,7 +829,7 @@ async def create_draft_version_service(
         raise _validation("source is invalid")
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
-    _enforce_secret_use_permission(payload, secret_use_allowed)
+    _enforce_secret_use_permission(payload, secret_use_allowed, denial=secret_use_denial)
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
     created = await create_agent_version(
@@ -856,6 +877,7 @@ async def update_draft_version_service(
     version_id: uuid.UUID,
     payload: Mapping[str, Any],
     secret_use_allowed: bool = False,
+    secret_use_denial: PermissionDenied | None = None,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Edit a draft agent version and replace any supplied child-row collections."""
     agent = await lock_agent(session, agent_id, org_id=org_id)
@@ -869,7 +891,12 @@ async def update_draft_version_service(
     existing_children = await children_for_version(session, org_id=org_id, version_id=version.id)
     cleaned = await _clean_scalar_payload(session, org_id=org_id, agent=agent, payload=payload, existing=version)
     parent_id = cleaned.get("parent_version_id", version.parent_version_id)
-    _enforce_secret_use_permission(payload, secret_use_allowed)
+    _enforce_secret_use_permission(
+        payload,
+        secret_use_allowed,
+        existing_children=existing_children,
+        denial=secret_use_denial,
+    )
     prepared = await _prepare_children(
         session,
         org_id=org_id,

@@ -2231,3 +2231,77 @@ def test_resolved_snippet_version_ids_handles_malformed_and_deduplicates() -> No
             ],
         }
     ) == [snippet_version_id]
+
+
+async def test_secret_use_gate_only_when_secret_refs_are_written(engine: AsyncEngine, registry: None) -> None:
+    from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied
+
+    factory = session_factory(engine)
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session)
+        await seed_secret(session, "OPENAI_KEY")
+        empty_draft, empty_children = await create_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            payload=_version_payload(secret_refs=[]),
+        )
+        assert empty_children.secret_refs == []
+        updated, _ = await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=empty_draft.id,
+            payload={"secret_refs": []},
+        )
+        assert updated.id == empty_draft.id
+
+        with pytest.raises(PermissionDenied) as created_denied:
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]),
+            )
+        assert created_denied.value.reason == "not_granted"
+        assert created_denied.value.actual_role is None
+
+        role_denial = PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role="operator",
+            actual_role="viewer",
+            reason="insufficient",
+        )
+        with pytest.raises(PermissionDenied) as role_denied:
+            await create_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                payload=_version_payload(secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]),
+                secret_use_denial=role_denial,
+            )
+        assert role_denied.value.actual_role == "viewer"
+        assert "got 'viewer'" in str(role_denied.value)
+
+        await update_draft_version_service(
+            session,
+            org_id=ORG_ID,
+            account_id=ACCOUNT_ID,
+            agent_id=agent.id,
+            version_id=empty_draft.id,
+            payload={"secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}]},
+            secret_use_allowed=True,
+        )
+        with pytest.raises(PermissionDenied):
+            await update_draft_version_service(
+                session,
+                org_id=ORG_ID,
+                account_id=ACCOUNT_ID,
+                agent_id=agent.id,
+                version_id=empty_draft.id,
+                payload={"secret_refs": []},
+            )

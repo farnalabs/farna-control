@@ -16,7 +16,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
-from farna.auth.permissions import SECRET_USE_PERMISSION, has_effective_permission
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, effective_permission_denied
 from farna.core.agent_version_service import (
     archive_agent_version_service,
     create_draft_version_service,
@@ -246,9 +246,9 @@ class AgentExportResponse(BaseModel):
     snippets: list[AgentExportSnippet]
 
 
-def _secret_use_allowed(principal: TenantPrincipal) -> bool:
-    """Whether the caller effectively holds ``secret.use`` for secret refs."""
-    return has_effective_permission(
+def _secret_use_denial(principal: TenantPrincipal) -> PermissionDenied | None:
+    """The accurate denial when the caller lacks effective ``secret.use``, else ``None``."""
+    return effective_permission_denied(
         principal.org_role,
         principal.key_grants,
         SECRET_USE_PERMISSION,
@@ -380,13 +380,15 @@ async def create_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        secret_use_denial = _secret_use_denial(principal)
         version, children = await create_draft_version_service(
             session,
             org_id=principal.organisation_id,
             account_id=principal.account_id,
             agent_id=agent_id,
             payload=payload,
-            secret_use_allowed=_secret_use_allowed(principal),
+            secret_use_allowed=secret_use_denial is None,
+            secret_use_denial=secret_use_denial,
         )
         await session.refresh(version)
         return _version_response(version, children)
@@ -430,6 +432,7 @@ async def update_agent_version_endpoint(
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
+        secret_use_denial = _secret_use_denial(principal)
         version, children = await update_draft_version_service(
             session,
             org_id=principal.organisation_id,
@@ -437,7 +440,8 @@ async def update_agent_version_endpoint(
             agent_id=agent_id,
             version_id=version_id,
             payload=payload,
-            secret_use_allowed=_secret_use_allowed(principal),
+            secret_use_allowed=secret_use_denial is None,
+            secret_use_denial=secret_use_denial,
         )
         await session.refresh(version)
         return _version_response(version, children)
