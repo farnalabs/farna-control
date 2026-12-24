@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "57232e936bf2558280cc747d1d7ce3465be1995f",
+  "batch_head_sha": "36fdabb1a62c179eb4db579387d5f3ec204462c6",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798076909-e04a0844::4686": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798076909-e04a0844",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-24T02:50:49Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4686,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "74d823cd-9634-40cc-a86d-947b6f42044d",
   "created_at": "2026-12-24T01:48:29Z",
   "dispatched_at": null,
@@ -204,13 +187,7 @@
       ],
       "number": 4683,
       "title": "feat(FAR-2812): add NOT PROVEN to run summaries and evidence"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3388-ticket-pr-evidence",
       "head_sha": "a98b07bdc2c203db6acaa2662664f75b4c6ca7ac",
@@ -228,8 +205,13 @@
       "title": "feat(FAR-3388): record governed ticket-to-PR evidence with idempotent triggers"
     }
   ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T02:51:22Z",
+  "updated_at": "2026-12-24T02:55:32Z",
   "version": 1
 }
