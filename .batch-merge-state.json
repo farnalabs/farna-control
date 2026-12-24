@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "647b2d73d34f67e36d1d73142a909a66097eec2a",
   "batch_head_sha": "afa1ffee57ea4f50e3d7c69b10d042e767a4ec7c",
   "batch_id": "1798152804-da004d4d",
@@ -37,7 +37,7 @@
     }
   ],
   "created_at": "2026-12-24T22:53:25Z",
-  "dispatched_at": "2026-12-24T22:54:08Z",
+  "dispatched_at": "2026-12-24T23:47:23Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -160,37 +160,6 @@
       "title": "feat(FAR-3387): build read-only Workspace rules surface with drift states"
     }
   ],
-  "failed_at": "2026-12-24T23:19:35Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159769557159,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159769701393,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159769557159,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159769701393,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51681835954
-  },
   "included": [
     {
       "head_ref": "deliver/far-1465-audit-chain-continuity",
@@ -251,8 +220,10 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51681835954
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -266,25 +237,8 @@
     }
   ],
   "repair_commit": "afa1ffee57ea4f50e3d7c69b10d042e767a4ec7c",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51681835954
-  },
-  "run_id": 51681835954,
-  "updated_at": "2026-12-24T23:47:20Z",
-  "validation_conclusion": "failure",
+  "run_id": 51688830679,
+  "updated_at": "2026-12-24T23:47:54Z",
   "validation_pr_number": 4744,
   "version": 1
 }
