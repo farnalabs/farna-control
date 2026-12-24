@@ -8205,6 +8205,19 @@ elements:
       - testid: agent-versions-load-more-error
         type: element
         dynamic_testid: false
+      - {testid: agent-versions-compare-controls, type: element, dynamic_testid: false}
+      - {testid: agent-versions-compare-base, type: select, dynamic_testid: false}
+      - {testid: agent-versions-compare-target, type: select, dynamic_testid: false}
+      - {testid: agent-version-compare, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-version-compare-loading, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-error, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-base, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-target, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-added, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-removed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-changed, type: element, dynamic_testid: false}
+      - {testid: agent-version-compare-no-changes, type: element, dynamic_testid: false}
     /agents/new:
       - testid: agent-editor-name
         type: input
@@ -8379,6 +8392,8 @@ elements:
       - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
       - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
       - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
     /agents/:id/edit:
       - testid: agent-editor-name
         type: input
@@ -8553,6 +8568,8 @@ elements:
       - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
       - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
       - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-tools-changed, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-tools, type: element, dynamic_testid: false}
 features:
     feat-auth:
         description: OAuth authorization, sessions, and user profile

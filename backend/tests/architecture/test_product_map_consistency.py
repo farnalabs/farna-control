@@ -823,7 +823,10 @@ OWNED_PAGES = {
         "frontend/src/components/agents/AgentInheritanceSummary.vue",
         "frontend/src/components/agents/AgentResolvedPreview.vue",
     ),
-    "/agents/:id/versions": "frontend/src/views/agents/AgentVersionsView.vue",
+    "/agents/:id/versions": (
+        "frontend/src/views/agents/AgentVersionsView.vue",
+        "frontend/src/components/agents/AgentVersionCompare.vue",
+    ),
     # FAR-2901: one form view serves the agent create and edit routes.
     "/agents/new": (
         "frontend/src/views/AgentEditorView.vue",

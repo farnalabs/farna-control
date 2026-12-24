@@ -125,6 +125,11 @@ const usedByLabel = computed(() => {
 const parentLabel = computed(() => {
   const parentNo = currentVersion.value?.parent_version_no ?? agent.value?.current_version_parent_no
   if (parentNo == null) return ''
+  const parentName =
+    currentVersion.value?.parent_agent_name
+    ?? agent.value?.current_version_parent_agent_name
+    ?? ''
+  if (parentName) return `${parentName} v${parentNo}`
   return t('views.AgentDetailView.parent_version_label', { version: parentNo })
 })
 

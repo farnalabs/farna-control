@@ -100,6 +100,19 @@ under `/agents` alongside the agent detail and version-history routes.
       preserved; references are validated as secretref:// or template references
       and never secret values
       <!-- behaviour: agents-11 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::keeps secret references read-only and omits them from the payload without secret.use, frontend/src/__tests__/agentResourceEditors.spec.ts::shows a read-only notice without secret.use and never renders values, frontend/src/__tests__/agentResourceEditors.spec.ts::binds validated references only and overrides inherited env keys -->
+- [x] The versions page offers a read-only comparison of two saved versions,
+      fetching each version preview and rendering two-column resolved summaries
+      plus added, removed and changed field lists with escaped plain text, and
+      reports self-comparison or fetch errors inline
+      <!-- behaviour: agents-12 | tests: frontend/src/__tests__/AgentsManagementViews.spec.ts::compares two agent versions read-only from the versions page, frontend/src/__tests__/agentResourceEditors.spec.ts::renders two-column summaries with added removed and changed items, frontend/src/__tests__/agentResourceEditors.spec.ts::renders no-change loading error and retry states -->
+- [x] Agent and agent-version responses expose parent_agent_id and
+      parent_agent_name (and current_version_parent_agent_id/name on agents) so
+      the editor and detail page render Based on the parent agent name and
+      version; the editor fetches the parent agent's versions directly with
+      cursor pagination, auto-detects a newer parent version and rebases a draft
+      without sending masked secret references while preserving stored secret
+      refs
+      <!-- behaviour: agents-13 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs, frontend/src/__tests__/AgentEditorResources.spec.ts::loads a cross-agent parent directly with cursor pagination and shows its name, frontend/src/__tests__/AgentEditorResources.spec.ts::shows a newer parent version and rebases only through the explicit action, frontend/src/__tests__/AgentsManagementViews.spec.ts::renders the parent agent name on the detail page when provided -->
 
 ## Known Gaps
 

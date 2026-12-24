@@ -451,6 +451,7 @@
             :show-parent-check="showParentCheck"
             :checking-parent="checkingParent"
             :check-message="parentCheckMessage"
+            :check-error="parentCheckError"
             @rebase="rebaseOntoNewerParent"
             @check-parent="checkParentUpdates"
           />
@@ -607,6 +608,7 @@ import {
 } from '../composables/useAgentInheritance'
 import {
   filePathError,
+  isMaskedSecretValue,
   isPermissionValue,
   isPermissionWidening,
   isValidCapability,
@@ -736,8 +738,11 @@ const previewVersionId = ref<string | null>(null)
 const parentNewerVersion = ref<ParentNewerVersion | null>(null)
 const parentNewerRecord = ref<AgentVersionResponse | null>(null)
 const parentContext = ref<ParentContext | null>(null)
+const parentAgentId = ref<string | null>(null)
+const parentAgentName = ref('')
 const parentChecked = ref(false)
 const parentCheckMessage = ref('')
+const parentCheckError = ref(false)
 const checkingParent = ref(false)
 const rebasing = ref(false)
 const inheritanceNotice = ref<string | null>(null)
@@ -785,7 +790,7 @@ const inheritanceParentLabel = computed(() => {
   }
   if (basedOnParentNo.value == null) return ''
   const parentIsOwnVersion = agentVersions.value.some((version) => version.id === parentVersionId.value)
-  const parentName = parentContext.value?.agentName || (parentIsOwnVersion ? form.name : '')
+  const parentName = parentAgentName.value || parentContext.value?.agentName || (parentIsOwnVersion ? form.name : '')
   if (!parentName) return t('views.AgentEditorView.parent_version_label', { version: basedOnParentNo.value })
   return `${parentName} v${basedOnParentNo.value}`
 })
@@ -996,41 +1001,107 @@ function recomputeParentNewer(): void {
   parentNewerRecord.value = null
 }
 
+async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersionResponse[]> {
+  const items: AgentVersionResponse[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < 50; page += 1) {
+    const query: { limit: number; cursor?: string } = { limit: 100 }
+    if (cursor) query.cursor = cursor
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
+      params: {
+        path: { agent_id: targetAgentId },
+        query,
+      },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const batch = (response.data?.items ?? []) as AgentVersionResponse[]
+    items.push(...batch)
+    if (!response.data?.has_more) break
+    const nextCursor: string | null = response.data?.next_cursor ?? null
+    if (!nextCursor || nextCursor === cursor) break
+    cursor = nextCursor
+  }
+  return items
+}
+
+async function loadParentContext(
+  versionIdParent: string,
+  targetAgentId: string,
+  targetAgentName: string,
+): Promise<AgentVersionResponse | null> {
+  const versions = await fetchAllParentVersions(targetAgentId)
+  parentContext.value = {
+    agentId: targetAgentId,
+    agentName: targetAgentName,
+    versionId: versionIdParent,
+    versions,
+  }
+  parentChecked.value = true
+  const parentVersion = versions.find((version) => version.id === versionIdParent) ?? null
+  if (parentVersion) {
+    setParentNewerFromVersions(targetAgentName, versions, parentVersion.version_no ?? null)
+  }
+  return parentVersion
+}
+
 async function checkParentUpdates(): Promise<void> {
   if (checkingParent.value) return
   const parentId = parentVersionId.value
   if (!isEdit.value || !parentId) return
   checkingParent.value = true
   parentCheckMessage.value = ''
+  parentCheckError.value = false
   try {
-    const agentsResponse = await api.GET('/api/v1/agents', { params: { query: { page: 1, page_size: 100 } } })
-    if (agentsResponse.error) throw new Error(formatApiError(agentsResponse.error))
-    const candidates = (agentsResponse.data?.items ?? [])
-      .filter((agent) => agent.id !== agentId.value)
-      .slice(0, 25)
-    for (const candidate of candidates) {
-      const versionsResponse = await api.GET('/api/v1/agents/{agent_id}/versions', {
-        params: { path: { agent_id: candidate.id }, query: { limit: 100 } },
-      })
-      if (versionsResponse.error) continue
-      const items = (versionsResponse.data?.items ?? []) as AgentVersionResponse[]
-      const parentVersion = items.find((version) => version.id === parentId)
-      if (!parentVersion) continue
-      parentContext.value = {
-        agentId: candidate.id,
-        agentName: candidate.name,
-        versionId: parentId,
-        versions: items,
-      }
-      parentChecked.value = true
-      setParentNewerFromVersions(candidate.name, items, parentVersion.version_no ?? null)
-      if (!parentNewerVersion.value) {
+    if (parentAgentId.value) {
+      const name = parentAgentName.value || parentAgentId.value.slice(0, 8)
+      const parentVersion = await loadParentContext(parentId, parentAgentId.value, name)
+      if (!parentVersion) {
+        parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
+      } else if (!parentNewerVersion.value) {
         parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
       }
       return
     }
-    parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
+    let resolved = false
+    for (let page = 1; page <= 50 && !resolved; page += 1) {
+      const agentsResponse = await api.GET('/api/v1/agents', { params: { query: { page, page_size: 100 } } })
+      if (agentsResponse.error) throw new Error(formatApiError(agentsResponse.error))
+      const candidates = agentsResponse.data?.items ?? []
+      if (candidates.length === 0) break
+      for (const candidate of candidates) {
+        if (candidate.id === agentId.value) continue
+        let versions: AgentVersionResponse[]
+        try {
+          versions = await fetchAllParentVersions(candidate.id)
+        } catch {
+          continue
+        }
+        const parentVersion = versions.find((version) => version.id === parentId)
+        if (!parentVersion) continue
+        parentAgentId.value = candidate.id
+        parentAgentName.value = candidate.name
+        parentContext.value = {
+          agentId: candidate.id,
+          agentName: candidate.name,
+          versionId: parentId,
+          versions,
+        }
+        parentChecked.value = true
+        setParentNewerFromVersions(candidate.name, versions, parentVersion.version_no ?? null)
+        if (!parentNewerVersion.value) {
+          parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
+        }
+        resolved = true
+        break
+      }
+      const total = agentsResponse.data?.total ?? candidates.length
+      if (page * 100 >= total) break
+    }
+    if (!resolved) {
+      parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
+    }
   } catch (err) {
+    parentCheckError.value = true
     parentCheckMessage.value = formatApiError(err)
   } finally {
     checkingParent.value = false
@@ -1061,8 +1132,41 @@ async function rebaseOntoNewerParent(): Promise<void> {
   }
   rebasing.value = true
   try {
-    const id = await saveAgentBasics()
+    const id = agentId.value
     if (!id) return
+    const existingDraftId = draftVersionId.value
+    if (existingDraftId) {
+      const body = versionUpdateBody({ omitSecretRefs: true })
+      body.parent_version_id = newer.id
+      const { error: err } = await api.PATCH('/api/v1/agents/{agent_id}/versions/{version_id}', {
+        params: { path: { agent_id: id, version_id: existingDraftId } },
+        body,
+      })
+      if (err) {
+        submitError.value = formatApiError(err)
+        return
+      }
+      parentVersionId.value = newer.id
+      basedOnParentNo.value = newer.version_no
+      parentNewerVersion.value = null
+      parentNewerRecord.value = null
+      agentVersions.value = agentVersions.value.map((version) =>
+        version.id === existingDraftId
+          ? {
+              ...version,
+              parent_version_id: newer.id,
+              parent_version_no: newer.version_no,
+              parent_agent_id: parentAgentId.value,
+              parent_agent_name: parentAgentName.value || null,
+            }
+          : version,
+      )
+      inheritanceNotice.value = t('views.AgentEditorView.parent_updated_notice', {
+        version: newer.version_no,
+      })
+      await loadPreview(id, existingDraftId, false)
+      return
+    }
     const body = versionCreateBody()
     body.parent_version_id = newer.id
     const { data, error: err } = await api.POST('/api/v1/agents/{agent_id}/versions', {
@@ -1141,8 +1245,11 @@ function resetResourceState(): void {
   parentNewerVersion.value = null
   parentNewerRecord.value = null
   parentContext.value = null
+  parentAgentId.value = null
+  parentAgentName.value = ''
   parentChecked.value = false
   parentCheckMessage.value = ''
+  parentCheckError.value = false
   checkingParent.value = false
   rebasing.value = false
   inheritanceNotice.value = null
@@ -1400,6 +1507,8 @@ function applySourceVersion(): void {
   if (!version.output_schema_id && agent.output_schema_id) form.output_schema_id = agent.output_schema_id
   parentVersionId.value = version.id
   basedOnParentNo.value = version.version_no
+  parentAgentId.value = agent.id
+  parentAgentName.value = agent.name
   startFromLibraryId.value = null
   if (form.kind === 'harness' && selectedAgentId.value) {
     void ensureResourceCatalogs()
@@ -1560,15 +1669,21 @@ const { loading, error, fetched, load: reload } = useDataFetch<null>(
           applyVersionResources(draft)
           parentVersionId.value = draft.parent_version_id ?? ''
           basedOnParentNo.value = draft.parent_version_no ?? null
+          parentAgentId.value = draft.parent_agent_id ?? null
+          parentAgentName.value = draft.parent_agent_name ?? ''
         } else {
           const current = agentVersions.value.find((version) => version.id === agentResp.data.current_version_id)
           if (current) {
             applyVersionConfig(current)
             parentVersionId.value = current.id
             basedOnParentNo.value = current.version_no
+            parentAgentId.value = agentId.value
+            parentAgentName.value = agentResp.data.name
           } else {
             parentVersionId.value = agentResp.data.current_version_id ?? ''
             basedOnParentNo.value = null
+            parentAgentId.value = null
+            parentAgentName.value = ''
           }
         }
         await ensureResourceCatalogs()
@@ -1578,6 +1693,14 @@ const { loading, error, fetched, load: reload } = useDataFetch<null>(
           await loadPreview(agentId.value, agentResp.data.current_version_id, true)
         }
         recomputeParentNewer()
+        if (draft && parentAgentId.value && parentAgentId.value !== agentId.value && parentVersionId.value) {
+          try {
+            await loadParentContext(parentVersionId.value, parentAgentId.value, parentAgentName.value)
+          } catch (err) {
+            parentCheckError.value = true
+            parentCheckMessage.value = formatApiError(err)
+          }
+        }
       }
     } else if (startMode.value === 'existing') {
       await loadSourceAgents()
@@ -1745,12 +1868,17 @@ function versionCreateBody(): AgentVersionCreate {
     files: cleanFileOps(),
     mcp_servers: cleanMcpOps(),
   }
-  if (canEditSecrets.value) body.secret_refs = cleanSecretOps()
+  if (canEditSecrets.value) {
+    const explicitSecrets = cleanSecretOps().filter(
+      (op) => op.mode === 'remove' || !isMaskedSecretValue(op.secret_key),
+    )
+    if (explicitSecrets.length > 0) body.secret_refs = explicitSecrets
+  }
   if (parentVersionId.value) body.parent_version_id = parentVersionId.value
   return body
 }
 
-function versionUpdateBody(): AgentVersionUpdate {
+function versionUpdateBody(options: { omitSecretRefs?: boolean } = {}): AgentVersionUpdate {
   const created = versionCreateBody()
   const body: AgentVersionUpdate = {
     parent_version_id: parentVersionId.value || null,
@@ -1767,7 +1895,7 @@ function versionUpdateBody(): AgentVersionUpdate {
     files: created.files,
     mcp_servers: created.mcp_servers,
   }
-  if (canEditSecrets.value) body.secret_refs = cleanSecretOps()
+  if (canEditSecrets.value && !options.omitSecretRefs) body.secret_refs = cleanSecretOps()
   return body
 }
 
@@ -1904,6 +2032,8 @@ async function publishCurrent(): Promise<void> {
     draftVersionId.value = null
     parentVersionId.value = data.id
     basedOnParentNo.value = data.version_no
+    parentAgentId.value = agentId.value
+    parentAgentName.value = form.name
     agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
     void loadPreview(id, data.id, true)
     const notice = t('views.AgentEditorView.publish_success', {

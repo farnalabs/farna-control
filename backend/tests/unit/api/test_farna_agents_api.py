@@ -742,3 +742,56 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
     by_version = {item["id"]: item for item in versions}
     assert by_version[first["id"]]["parent_version_no"] is None
     assert by_version[second_body["id"]]["parent_version_no"] == 1
+
+
+def test_agent_version_parent_agent_metadata_and_rebase_preserves_secret_refs(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    source = _create_harness_agent(client, engine, slug="parent-source")
+    first = _publish_version(client, source["id"])
+    second = _publish_version(client, source["id"], parent_version_id=first["id"])
+    assert second["version_no"] == 2
+
+    child = _create_harness_agent(client, engine, slug="parent-child")
+    draft_resp = client.post(
+        f"/api/v1/agents/{child['id']}/versions",
+        json=_version_payload(
+            parent_version_id=first["id"],
+            secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://API_KEY", "purpose": "api"}],
+        ),
+    )
+    assert draft_resp.status_code == 201, draft_resp.text
+    draft = draft_resp.json()
+    assert draft["parent_agent_id"] == source["id"]
+    assert draft["parent_agent_name"] == source["name"]
+    assert draft["parent_version_no"] == 1
+    assert draft["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    fetched = client.get(f"/api/v1/agents/{child['id']}/versions/{draft['id']}")
+    assert fetched.status_code == 200
+    assert fetched.json()["parent_agent_id"] == source["id"]
+    assert fetched.json()["parent_agent_name"] == source["name"]
+    listed = client.get(f"/api/v1/agents/{child['id']}/versions").json()["items"]
+    assert listed[0]["parent_agent_id"] == source["id"]
+    assert listed[0]["parent_agent_name"] == source["name"]
+
+    rebased = client.patch(
+        f"/api/v1/agents/{child['id']}/versions/{draft['id']}",
+        json={"parent_version_id": second["id"]},
+    )
+    assert rebased.status_code == 200, rebased.text
+    rebased_body = rebased.json()
+    assert rebased_body["parent_version_no"] == 2
+    assert rebased_body["parent_agent_id"] == source["id"]
+    assert rebased_body["parent_agent_name"] == source["name"]
+    assert rebased_body["secret_refs"] == [{"env_var": "API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": "api"}]
+
+    published_child = _create_harness_agent(client, engine, slug="parent-child-published")
+    _publish_version(client, published_child["id"], parent_version_id=second["id"])
+    detail = client.get(f"/api/v1/agents/{published_child['id']}").json()
+    assert detail["current_version_parent_no"] == 2
+    assert detail["current_version_parent_agent_id"] == source["id"]
+    assert detail["current_version_parent_agent_name"] == source["name"]
+    agents_list = client.get("/api/v1/agents").json()["items"]
+    by_id = {item["id"]: item for item in agents_list}
+    assert by_id[published_child["id"]]["current_version_parent_agent_id"] == source["id"]
+    assert by_id[published_child["id"]]["current_version_parent_agent_name"] == source["name"]

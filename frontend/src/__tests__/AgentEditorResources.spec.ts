@@ -268,12 +268,140 @@ describe('AgentEditorView resource editors and inheritance', () => {
     expect(notice.text()).toContain('v2')
     expect(apiPOST).not.toHaveBeenCalled()
     await wrapper.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
-    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalled())
-    const [url, options] = apiPOST.mock.calls[0]
-    expect(url).toBe(VERSION_URL)
-    expect((options.body as Record<string, unknown>).parent_version_id).toBe('ver-2')
+    await vi.waitFor(() => expect(apiPATCH.mock.calls.some((call) => call[0] === VERSION_PATCH_URL)).toBe(true))
+    const patch = apiPATCH.mock.calls.find((call) => call[0] === VERSION_PATCH_URL)
+    const body = patch?.[1].body as Record<string, unknown>
+    expect(body.parent_version_id).toBe('ver-2')
+    expect('secret_refs' in body).toBe(false)
+    expect(JSON.stringify(body)).not.toContain('\u2022')
+    expect(apiPOST).not.toHaveBeenCalled()
+    expect(apiPATCH.mock.calls.some((call) => call[0] === '/api/v1/agents/{agent_id}')).toBe(false)
     await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-inheritance-notice"]').exists()).toBe(true))
     expect(wrapper.find('[data-testid="agent-inheritance-notice"]').text()).toContain('v2')
+    wrapper.unmount()
+  })
+
+  it('loads a cross-agent parent directly with cursor pagination and shows its name', async () => {
+    const draft = draftVersion({
+      id: 'draft-1',
+      version_no: 2,
+      parent_version_id: 'source-v1',
+      parent_version_no: 1,
+      parent_agent_id: 'source-agent',
+      parent_agent_name: 'Base Agent',
+    })
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string }; query?: { cursor?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.update', 'agent.publish', 'secret.use'] } })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] } })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents/{agent_id}') {
+        return Promise.resolve({
+          data: { id: 'agent-1', name: 'Child Agent', description: 'D', kind: 'harness', slug: 'child', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true },
+        })
+      }
+      if (url === VERSION_URL) {
+        if (init?.params?.path?.agent_id === 'source-agent') {
+          if (init?.params?.query?.cursor === 'cursor-2') {
+            return Promise.resolve({ data: { items: [{ ...draftVersion(), id: 'source-v2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null }], has_more: false } })
+          }
+          return Promise.resolve({ data: { items: [{ ...draftVersion(), id: 'source-v1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null }], has_more: true, next_cursor: 'cursor-2' } })
+        }
+        return Promise.resolve({ data: { items: [draft], has_more: false } })
+      }
+      if (url === PREVIEW_URL) return Promise.resolve({ data: previewPayload })
+      if (url === '/api/v1/snippets') return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/mcp-servers') return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    apiPATCH.mockImplementation((url: string) => {
+      if (url === VERSION_PATCH_URL) return Promise.resolve({ data: { id: 'draft-1' } })
+      return Promise.resolve({ data: {} })
+    })
+    const wrapper = await mountEdit()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-based-on"]').text()).toContain('Base Agent v1')
+    const notice = wrapper.find('[data-testid="agent-inheritance-parent-newer"]')
+    expect(notice.exists()).toBe(true)
+    expect(notice.text()).toContain('v2')
+    const sourceCalls = apiGET.mock.calls.filter(
+      (call) => call[0] === VERSION_URL && (call[1] as { params?: { path?: { agent_id?: string } } })?.params?.path?.agent_id === 'source-agent',
+    )
+    expect(sourceCalls.length).toBeGreaterThanOrEqual(2)
+    wrapper.unmount()
+  })
+
+  it('discovers a legacy cross-agent parent through the check action', async () => {
+    const draft = draftVersion({ parent_version_id: 'source-v1', parent_version_no: 1 })
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.update', 'agent.publish', 'secret.use'] } })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] } })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents/{agent_id}') {
+        return Promise.resolve({ data: { id: 'agent-1', name: 'Child Agent', description: 'D', kind: 'harness', slug: 'child', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true } })
+      }
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({ data: { items: [{ id: 'source-agent', name: 'Base Agent' }], total: 1 } })
+      }
+      if (url === VERSION_URL) {
+        if (init?.params?.path?.agent_id === 'source-agent') {
+          return Promise.resolve({
+            data: {
+              items: [
+                { ...draftVersion(), id: 'source-v1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null },
+                { ...draftVersion(), id: 'source-v2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null },
+              ],
+              has_more: false,
+            },
+          })
+        }
+        return Promise.resolve({ data: { items: [draft], has_more: false } })
+      }
+      if (url === PREVIEW_URL) return Promise.resolve({ data: previewPayload })
+      if (url === '/api/v1/snippets') return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/mcp-servers') return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    apiPATCH.mockResolvedValue({ data: { id: 'draft-1' } })
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-parent"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-based-on"]').text()).toContain('Base Agent v1')
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').text()).toContain('v2')
+    wrapper.unmount()
+  })
+
+  it('announces parent lookup errors assertively', async () => {
+    const draft = draftVersion({
+      parent_version_id: 'source-v1',
+      parent_version_no: 1,
+      parent_agent_id: 'source-agent',
+      parent_agent_name: 'Base Agent',
+    })
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.update', 'agent.publish', 'secret.use'] } })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] } })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents/{agent_id}') {
+        return Promise.resolve({ data: { id: 'agent-1', name: 'Child Agent', description: 'D', kind: 'harness', slug: 'child', prompt_template: 'P', model_backend_id: 'mb-1', input_schema_id: 'schema-1', output_schema_id: 'schema-1', current_version_id: null, template_id: null, required_environment_capabilities: [], agent_commands: null, is_executable: true } })
+      }
+      if (url === VERSION_URL) {
+        if (init?.params?.path?.agent_id === 'source-agent') {
+          return Promise.resolve({ data: undefined, error: { detail: 'parent versions unavailable' } })
+        }
+        return Promise.resolve({ data: { items: [draft], has_more: false } })
+      }
+      if (url === PREVIEW_URL) return Promise.resolve({ data: previewPayload })
+      if (url === '/api/v1/snippets') return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/mcp-servers') return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    const wrapper = await mountEdit()
+    await flushPromises()
+    const message = wrapper.find('[data-testid="agent-inheritance-check-message"]')
+    expect(message.text()).toContain('parent versions unavailable')
+    expect(message.attributes('aria-live')).toBe('assertive')
+    expect(message.attributes('role')).toBe('alert')
     wrapper.unmount()
   })
 })

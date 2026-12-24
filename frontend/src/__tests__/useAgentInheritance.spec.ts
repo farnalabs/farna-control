@@ -106,8 +106,17 @@ describe('agent inheritance helpers', () => {
         ],
         permission: [{ targetKey: 'read', value: 'ask', origin: 'override' }],
         capability: [{ targetKey: 'docker', origin: 'version' }],
-        override: [{ field: 'modelClass', targetKey: 'modelClass', value: 'reviewer', previousValue: 'builder' }],
-        removed: [{ field: 'file', targetKey: 'command/old.md' }],
+        override: [
+          { field: 'modelClass', targetKey: 'modelClass', value: 'reviewer', previousValue: 'builder' },
+          { field: 'file', targetKey: 'skill/review/SKILL.md', previousVersionId: 'p1' },
+          { field: 'mcpServer', targetKey: 'mcp-1', previousVersionId: 'p1' },
+          { field: 'secretRef', targetKey: 'API_KEY', previousVersionId: 'p1' },
+        ],
+        removed: [
+          { field: 'file', targetKey: 'command/old.md' },
+          { field: 'mcpServer', targetKey: 'mcp-2' },
+          { field: 'secretRef', targetKey: 'OLD_KEY' },
+        ],
       },
     })
     expect(summary.inherited.map((item) => item.key)).toContain('snippet-role-role-base')
@@ -118,6 +127,13 @@ describe('agent inheritance helpers', () => {
     expect(summary.changed.map((item) => item.key)).toContain('permission-read')
     expect(summary.changed.map((item) => item.key)).toContain('capability-docker')
     expect(summary.changed.map((item) => item.key)).toContain('override-model_class-modelClass')
+    expect(summary.changed.filter((item) => item.key === 'mcp-mcp-1')).toHaveLength(1)
+    expect(summary.changed.find((item) => item.key === 'mcp-mcp-1')?.field).toBe('mcp_server')
+    expect(summary.changed.some((item) => item.key === 'secret-API_KEY')).toBe(false)
+    expect(summary.inherited.filter((item) => item.key === 'file-skill/review/SKILL.md')).toHaveLength(1)
+    expect(summary.inherited.filter((item) => item.key === 'secret-API_KEY')).toHaveLength(1)
     expect(summary.removed.map((item) => item.key)).toContain('removed-file-command/old.md')
+    expect(summary.removed.find((item) => item.key === 'removed-mcp_server-mcp-2')?.field).toBe('mcp_server')
+    expect(summary.removed.find((item) => item.key === 'removed-secret_ref-OLD_KEY')?.field).toBe('secret_ref')
   })
 })

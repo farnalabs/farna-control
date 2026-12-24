@@ -15,6 +15,8 @@ import AgentSecretEditor from '../components/agents/AgentSecretEditor.vue'
 import AgentPermissionsEditor from '../components/agents/AgentPermissionsEditor.vue'
 import AgentInheritanceSummary from '../components/agents/AgentInheritanceSummary.vue'
 import AgentResolvedPreview from '../components/agents/AgentResolvedPreview.vue'
+import AgentVersionCompare from '../components/agents/AgentVersionCompare.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import type { AgentPreviewView } from '../composables/useAgentInheritance'
 
 beforeEach(() => {
@@ -145,7 +147,7 @@ describe('AgentMcpEditor', () => {
       transport: 'http',
       approval_status: 'approved',
       tools_hash: 'a'.repeat(64),
-      tools_json: [{ name: 'read_file' }],
+      tools_json: [{ name: 'read_file' }, { name: 'write_file' }],
     },
     {
       id: 'mcp-blocked',
@@ -173,16 +175,34 @@ describe('AgentMcpEditor', () => {
     wrapper.unmount()
   })
 
-  it('repins and removes inherited MCP refs and flags unknown server status', async () => {
+  it('repins inherited MCP refs against the current observed hash with chosen tools', async () => {
     const inherited = [
       { mcpServerId: 'mcp-approved', transport: 'http', toolsHash: 'b'.repeat(64), allowedTools: ['read_file'], origin: 'parent' },
+    ]
+    const wrapper = mount(AgentMcpEditor, { props: { modelValue: [], inherited, servers } })
+    expect(wrapper.find('[data-testid="agent-mcp-editor-tools-changed"]').text()).toContain('a'.repeat(64))
+    expect(wrapper.find('[data-testid="agent-mcp-editor-repin-tools"]').exists()).toBe(true)
+    const boxes = wrapper.findAllComponents(Checkbox)
+    const writeBox = boxes.find((box) => box.props('modelValue') === false)
+    expect(writeBox).toBeTruthy()
+    await writeBox!.vm.$emit('update:modelValue', true)
+    await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[0].trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: ['read_file', 'write_file'] },
+    ])
+    wrapper.unmount()
+  })
+
+  it('repins and removes inherited MCP refs and flags unknown server status', async () => {
+    const inherited = [
+      { mcpServerId: 'mcp-approved', transport: 'http', toolsHash: 'a'.repeat(64), allowedTools: ['read_file'], origin: 'parent' },
       { mcpServerId: 'mcp-gone', transport: 'http', toolsHash: 'c'.repeat(64), origin: 'parent' },
     ]
     const wrapper = mount(AgentMcpEditor, { props: { modelValue: [], inherited, servers } })
     expect(wrapper.text()).toContain('Server not visible')
     await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[0].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
-      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'b'.repeat(64), allowed_tools: ['read_file'] },
+      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: ['read_file'] },
     ])
     await wrapper.findAll('[data-testid="agent-mcp-editor-remove-inherited"]')[1].trigger('click')
     expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
@@ -340,6 +360,58 @@ describe('AgentInheritanceSummary and AgentResolvedPreview', () => {
     expect(wrapper.emitted('rebase')).toHaveLength(1)
     await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
     expect(wrapper.emitted('check-parent')).toHaveLength(1)
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').attributes('aria-live')).toBe('polite')
+    wrapper.unmount()
+  })
+
+  it('announces parent check messages politely and errors assertively', async () => {
+    const polite = mount(AgentInheritanceSummary, {
+      props: { preview, checkMessage: 'No newer parent version was found.' },
+    })
+    const message = polite.find('[data-testid="agent-inheritance-check-message"]')
+    expect(message.attributes('aria-live')).toBe('polite')
+    expect(message.attributes('role')).toBeUndefined()
+    polite.unmount()
+    const error = mount(AgentInheritanceSummary, {
+      props: { preview, checkMessage: 'Parent lookup failed.', checkError: true },
+    })
+    const errorMessage = error.find('[data-testid="agent-inheritance-check-message"]')
+    expect(errorMessage.attributes('aria-live')).toBe('assertive')
+    expect(errorMessage.attributes('role')).toBe('alert')
+    error.unmount()
+  })
+
+  it('renders translated file MCP and secret field labels without duplicate override rows', () => {
+    const wrapper = mount(AgentInheritanceSummary, {
+      props: {
+        preview: {
+          resolved_json: {
+            files: [{ path: 'skill/review/SKILL.md', sha256: 'f'.repeat(64), origin: 'override' }],
+            mcpServers: [{ mcpServerId: 'mcp-1', toolsHash: 'a'.repeat(64), origin: 'override' }],
+            secretRefs: [{ envVar: 'API_KEY', vaultKey: '\u2022\u2022\u2022\u2022\u2022\u2022', origin: 'override' }],
+          },
+          provenance: {
+            override: [
+              { field: 'file', targetKey: 'skill/review/SKILL.md' },
+              { field: 'mcpServer', targetKey: 'mcp-1' },
+              { field: 'secretRef', targetKey: 'API_KEY' },
+            ],
+            removed: [
+              { field: 'mcpServer', targetKey: 'mcp-old' },
+              { field: 'secretRef', targetKey: 'OLD_KEY' },
+            ],
+          },
+        },
+      },
+    })
+    const changed = wrapper.find('[data-testid="agent-inheritance-changed-list"]')
+    expect(changed.findAll('li')).toHaveLength(3)
+    expect(changed.text()).toContain('File')
+    expect(changed.text()).toContain('MCP server')
+    expect(changed.text()).toContain('Secret reference')
+    const removed = wrapper.find('[data-testid="agent-inheritance-removed-list"]')
+    expect(removed.text()).toContain('MCP server')
+    expect(removed.text()).toContain('Secret reference')
     wrapper.unmount()
   })
 
@@ -364,6 +436,69 @@ describe('AgentInheritanceSummary and AgentResolvedPreview', () => {
     loading.unmount()
     const error = mount(AgentResolvedPreview, { props: { error: 'preview failed' } })
     expect(error.find('[data-testid="agent-resolved-preview-error"]').text()).toContain('preview failed')
+    error.unmount()
+  })
+})
+
+describe('AgentVersionCompare', () => {
+  const base: AgentPreviewView = {
+    resolved_digest: 'base-digest',
+    resolved_json: {
+      harness: 'opencodev1',
+      model: { modelClass: 'builder', modelId: 'model-a' },
+      roleSnippets: [{ targetKey: 'role-a', slug: 'role-a', snippetVersionId: 'sv-1', bodySha256: 'h1' }],
+      guidanceSnippets: [],
+      files: [{ path: 'skill/a/SKILL.md', content: 'A', sha256: 'a1' }],
+      mcpServers: [{ mcpServerId: 'mcp-1', toolsHash: 't1', allowedTools: ['read'] }],
+      secretRefs: [{ envVar: 'API_KEY', vaultKey: '\u2022\u2022\u2022\u2022\u2022\u2022', purpose: 'api' }],
+      permissions: { read: 'allow', write: 'deny' },
+      requiredEnvironmentCapabilities: ['harness:opencodev1'],
+    },
+  }
+  const target: AgentPreviewView = {
+    resolved_digest: 'target-digest',
+    resolved_json: {
+      harness: 'opencodev1',
+      model: { modelClass: 'reviewer', modelId: 'model-b' },
+      roleSnippets: [{ targetKey: 'role-a', slug: 'role-a', snippetVersionId: 'sv-2', bodySha256: 'h2' }],
+      guidanceSnippets: [{ targetKey: 'guide-new', slug: 'guide-new', snippetVersionId: 'sv-9', bodySha256: 'h9' }],
+      files: [{ path: 'skill/a/SKILL.md', content: 'B', sha256: 'a2' }, { path: 'command/new.md', content: 'N', sha256: 'n1' }],
+      mcpServers: [],
+      secretRefs: [{ envVar: 'API_KEY', vaultKey: '\u2022\u2022\u2022\u2022\u2022\u2022', purpose: 'api2' }],
+      permissions: { read: 'deny' },
+      requiredEnvironmentCapabilities: ['harness:opencodev1', 'model:builder'],
+    },
+  }
+
+  it('renders two-column summaries with added removed and changed items', () => {
+    const wrapper = mount(AgentVersionCompare, {
+      props: { base, compare: target, baseLabel: 'v1', compareLabel: 'v2' },
+    })
+    expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('base-digest')
+    expect(wrapper.find('[data-testid="agent-version-compare-target"]').text()).toContain('target-digest')
+    expect(wrapper.find('[data-testid="agent-version-compare-added"]').text()).toContain('guide-new')
+    expect(wrapper.find('[data-testid="agent-version-compare-added"]').text()).toContain('model:builder')
+    expect(wrapper.find('[data-testid="agent-version-compare-removed"]').text()).toContain('mcp-1')
+    expect(wrapper.find('[data-testid="agent-version-compare-removed"]').text()).toContain('write')
+    const changed = wrapper.find('[data-testid="agent-version-compare-changed"]')
+    expect(changed.text()).toContain('reviewer')
+    expect(changed.text()).toContain('sv-2')
+    expect(changed.text()).toContain('API_KEY')
+    wrapper.unmount()
+  })
+
+  it('renders no-change loading error and retry states', async () => {
+    const same = mount(AgentVersionCompare, { props: { base, compare: base } })
+    expect(same.find('[data-testid="agent-version-compare-no-changes"]').exists()).toBe(true)
+    same.unmount()
+    const loading = mount(AgentVersionCompare, { props: { loading: true } })
+    expect(loading.find('[data-testid="agent-version-compare-loading"]').exists()).toBe(true)
+    loading.unmount()
+    const onRetry = vi.fn()
+    const error = mount(AgentVersionCompare, { props: { error: 'compare failed', onRetry } })
+    expect(error.find('[data-testid="agent-version-compare-error"]').text()).toContain('compare failed')
+    await error.find('[data-testid="agent-version-compare-refresh"]').trigger('click')
+    expect(onRetry).toHaveBeenCalled()
     error.unmount()
   })
 })

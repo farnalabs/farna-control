@@ -26,13 +26,20 @@
     <p class="mt-2 text-xs text-muted-foreground" data-testid="agent-inheritance-pinned-note">
       {{ t('components.agents.AgentInheritanceSummary.pinned_note') }}
     </p>
-    <p v-if="checkMessage" class="mt-1 text-xs text-muted-foreground" data-testid="agent-inheritance-check-message">
+    <p
+      class="mt-1 text-xs"
+      :class="checkError ? 'text-destructive' : 'text-muted-foreground'"
+      :aria-live="checkError ? 'assertive' : 'polite'"
+      :role="checkError ? 'alert' : undefined"
+      data-testid="agent-inheritance-check-message"
+    >
       {{ checkMessage }}
     </p>
 
     <Notice
       v-if="parentNewerVersion"
       variant="warning"
+      live="polite"
       class="mt-3"
       data-testid="agent-inheritance-parent-newer"
       :title="t('components.agents.AgentInheritanceSummary.parent_newer_title', { version: parentNewerVersion.version_no })"
@@ -153,6 +160,7 @@ const props = withDefaults(defineProps<{
   showParentCheck?: boolean
   checkingParent?: boolean
   checkMessage?: string
+  checkError?: boolean
   rebaseLabel?: string
 }>(), {
   preview: null,
@@ -163,6 +171,7 @@ const props = withDefaults(defineProps<{
   showParentCheck: false,
   checkingParent: false,
   checkMessage: '',
+  checkError: false,
   rebaseLabel: '',
 })
 

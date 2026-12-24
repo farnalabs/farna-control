@@ -153,6 +153,18 @@ export function resolvedModelOf(preview: AgentPreviewView | null | undefined): A
   return resolved && typeof resolved === 'object' ? resolved : {}
 }
 
+const NORMALISED_INHERITANCE_FIELDS: Record<string, string> = {
+  modelClass: 'model_class',
+  mcpServer: 'mcp_server',
+  mcp_server: 'mcp_server',
+  secretRef: 'secret_ref',
+  secret_ref: 'secret_ref',
+}
+
+export function normaliseInheritanceField(field: string): string {
+  return NORMALISED_INHERITANCE_FIELDS[field] ?? field
+}
+
 export function isAddedOrChangedOrigin(origin: string | null | undefined): boolean {
   return origin === 'version' || origin === 'override'
 }
@@ -255,11 +267,21 @@ export function summariseInheritance(preview: AgentPreviewView | null | undefine
     else inherited.push(item)
   }
 
+  const derivedOverrideFields = new Set([
+    'permission',
+    'capability',
+    'snippet',
+    'file',
+    'mcpServer',
+    'mcp_server',
+    'secretRef',
+    'secret_ref',
+  ])
   for (const entry of provenance.override ?? []) {
     const field = String(entry.field ?? '')
-    if (['permission', 'capability', 'snippet'].includes(field)) continue
+    if (derivedOverrideFields.has(field)) continue
     const targetKey = String(entry.targetKey ?? '')
-    const normalisedField = field === 'modelClass' ? 'model_class' : field
+    const normalisedField = normaliseInheritanceField(field)
     changed.push({
       key: `override-${normalisedField}-${targetKey}`,
       field: normalisedField,
@@ -270,7 +292,7 @@ export function summariseInheritance(preview: AgentPreviewView | null | undefine
   }
 
   for (const entry of provenance.removed ?? []) {
-    const field = String(entry.field ?? '')
+    const field = normaliseInheritanceField(String(entry.field ?? ''))
     const targetKey = String(entry.targetKey ?? '')
     removed.push({
       key: `removed-${field}-${targetKey}`,

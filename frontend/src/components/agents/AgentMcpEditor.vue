@@ -95,9 +95,26 @@
           <p v-if="entry.toolsHash" class="mt-1 break-all font-mono text-muted-foreground">
             {{ t('components.agents.AgentMcpEditor.tools_hash', { hash: safePreview(entry.toolsHash) }) }}
           </p>
+          <p v-if="serverToolsChanged(entry)" class="mt-1 text-xs text-destructive" data-testid="agent-mcp-editor-tools-changed">
+            {{ t('components.agents.AgentMcpEditor.tools_changed_warning', { hash: safePreview(serverToolsHash(entry) ?? '') }) }}
+          </p>
           <p v-if="(entry.allowedTools ?? []).length > 0" class="mt-1 text-muted-foreground">
             {{ t('components.agents.AgentMcpEditor.allowed_tools_display', { tools: safePreview((entry.allowedTools ?? []).join(', ')) }) }}
           </p>
+          <div v-if="repinToolNames(entry).length > 0" class="mt-2" data-testid="agent-mcp-editor-repin-tools">
+            <p class="mb-1 text-xs font-medium">{{ t('components.agents.AgentMcpEditor.repin_tools_label') }}</p>
+            <div class="flex flex-wrap gap-2">
+              <Checkbox
+                v-for="tool in repinToolNames(entry)"
+                :key="tool"
+                :model-value="repinToolsFor(entry).includes(tool)"
+                :data-testid="`agent-mcp-editor-repin-tool-${entry.mcpServerId}-${tool}`"
+                @update:model-value="toggleRepinTool(entry, tool, $event)"
+              >
+                <span class="font-mono text-xs">{{ tool }}</span>
+              </Checkbox>
+            </div>
+          </div>
         </li>
       </ul>
     </div>
@@ -178,6 +195,7 @@ const { safePreview } = useAgentDisplay()
 
 const serverId = ref('')
 const allowedTools = ref<string[]>([])
+const repinSelections = ref<Record<string, string[]>>({})
 const error = ref<string | null>(null)
 
 const approvedServers = computed(() => props.servers.filter((server) => server.approval_status === 'approved'))
@@ -236,15 +254,51 @@ function addServer(): void {
   allowedTools.value = []
 }
 
+function currentServerFor(entry: ResolvedMcpServerEntry): McpServerLite | null {
+  if (!entry.mcpServerId) return null
+  return props.servers.find((server) => server.id === entry.mcpServerId) ?? null
+}
+
+function serverToolsHash(entry: ResolvedMcpServerEntry): string | null {
+  const server = currentServerFor(entry)
+  return server?.tools_hash ?? entry.toolsHash ?? null
+}
+
+function serverToolsChanged(entry: ResolvedMcpServerEntry): boolean {
+  const server = currentServerFor(entry)
+  if (!server?.tools_hash || !entry.toolsHash) return false
+  return server.tools_hash !== entry.toolsHash
+}
+
+function repinToolNames(entry: ResolvedMcpServerEntry): string[] {
+  return toolNamesFor(currentServerFor(entry))
+}
+
+function repinToolsFor(entry: ResolvedMcpServerEntry): string[] {
+  if (!entry.mcpServerId) return []
+  const selected = repinSelections.value[entry.mcpServerId]
+  if (selected) return selected
+  return [...(entry.allowedTools ?? [])]
+}
+
+function toggleRepinTool(entry: ResolvedMcpServerEntry, tool: string, checked: boolean | undefined): void {
+  if (!entry.mcpServerId) return
+  const next = new Set(repinToolsFor(entry))
+  if (checked) next.add(tool)
+  else next.delete(tool)
+  repinSelections.value = { ...repinSelections.value, [entry.mcpServerId]: [...next].sort() }
+}
+
 function repinInherited(entry: ResolvedMcpServerEntry): void {
   error.value = null
   if (!entry.mcpServerId) return
+  const selectedTools = repinToolsFor(entry)
   const existingIndex = props.modelValue.findIndex((op) => op.mcp_server_id === entry.mcpServerId)
   const next: AgentMcpOperation = {
     mcp_server_id: entry.mcpServerId,
     mode: 'repin',
-    tools_hash: entry.toolsHash ?? null,
-    allowed_tools: entry.allowedTools && entry.allowedTools.length > 0 ? [...entry.allowedTools] : null,
+    tools_hash: serverToolsHash(entry),
+    allowed_tools: selectedTools.length > 0 ? [...selectedTools] : null,
   }
   if (existingIndex >= 0) {
     const rows = [...props.modelValue]
