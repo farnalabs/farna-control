@@ -205,7 +205,7 @@ def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
         occurred_at=_AWARE,
     )
     details = dict(event.details)
-    assert details["target"] == "See <host-path> for details"
+    assert details["target"] == "See <host-path>"
     assert details["credential_scopes"] == (
         "..<host-path>",
         "<host-path>",
@@ -219,6 +219,33 @@ def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
         "<host-path>",
         "<host-path>",
     )
+
+
+def test_audit_scrubs_terminal_space_paths_and_url_windows_forms() -> None:
+    event = build_audit_event(
+        AuditEventType.AUTHENTICATED,
+        job=JobKind.FIND_AND_FIX,
+        details={
+            "credential_identity": "bot",
+            "target": "/home/dev/my repo",
+            "credential_scopes": (
+                "/Users/Alice Smith",
+                "/mnt/data/my file.txt",
+                "C:\\Program Files",
+                "C:\\Program Files (x86)\\App\\x",
+                "C:Users/dev/secret.txt",
+                "C:Windows/System32",
+                "file://localhost/Users/dev/x",
+                "file://localhost/home/dev/x",
+                "$Env:USERPROFILE\\x",
+                "\\Program Files (x86)\\App\\x",
+            ),
+        },
+        occurred_at=_AWARE,
+    )
+    details = dict(event.details)
+    assert details["target"] == "<host-path>"
+    assert details["credential_scopes"] == ("<host-path>",) * 10
 
 
 def test_audit_accepts_frozenset_scopes_from_validator() -> None:
