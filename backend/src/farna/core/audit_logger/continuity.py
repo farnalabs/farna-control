@@ -167,19 +167,13 @@ async def _read_active_run_count(session: AsyncSession, org_id: uuid.UUID) -> in
 
 
 def _break_detected(verify_result: dict[str, Any], *, truncated: bool) -> bool:
-    """Whether a not-valid verify result names an actual integrity break.
-
-    A truncated check compares the chain head against the last event in the
-    checked prefix, so ``chain_head_match`` is naturally false there - that is
-    an incomplete check, not evidence of tampering. Only a hash break or an
-    event-count mismatch is an integrity break on a truncated result.
-    """
+    """Whether a not-valid verify result names an actual integrity break."""
     first_gap_index = verify_result.get("first_gap_index")
-    chain_head_match = verify_result.get("chain_head_match")
-    chain_count_mismatch = verify_result.get("chain_count_mismatch")
-    if first_gap_index is not None or chain_count_mismatch is True:
+    if first_gap_index is not None:
         return True
-    return not truncated and chain_head_match is False
+    if truncated:
+        return False
+    return verify_result.get("chain_head_match") is False or verify_result.get("chain_count_mismatch") is True
 
 
 def _lapse_gap(
@@ -403,7 +397,7 @@ async def _apply_org(
         )
         return "notify"
 
-    if status == STATUS_VERIFIED and state is not None:
+    if status not in GAP_STATUSES and state is not None:
         try:
             await redis_client.delete(key)
         except asyncio.CancelledError:

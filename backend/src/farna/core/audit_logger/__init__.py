@@ -512,7 +512,7 @@ async def _verify_chain_once(
 
     no_head_corruption = head is not None or total_events == 0
     valid = not truncated and (chain_head_match is not False) and no_head_corruption and not count_mismatch
-    retryable = not truncated and (chain_head_match is False or count_mismatch is True)
+    retryable = count_mismatch is True or (not truncated and chain_head_match is False)
 
     return (
         _make_verify_result(

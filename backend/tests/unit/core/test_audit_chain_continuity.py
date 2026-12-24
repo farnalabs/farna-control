@@ -344,6 +344,27 @@ class TestEvaluateChainContinuity:
         assert continuity["gap"] is not None
         assert "no new audit events" in str(continuity["reason"])
 
+    async def test_chain_continuity_treats_a_truncated_count_mismatch_as_unverified(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "truncated-count-mismatch")
+        await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        continuity = await evaluate_chain_continuity(
+            session,
+            org_id,
+            now=_NOW,
+            verify_result={
+                "valid": False,
+                "total_events": 5,
+                "truncated": True,
+                "first_gap_index": None,
+                "chain_head_match": False,
+                "chain_count_mismatch": True,
+                "detail": None,
+            },
+        )
+
+        assert continuity["status"] == STATUS_UNVERIFIED
+
     async def test_chain_continuity_uses_env_gap_threshold(
         self,
         session: AsyncSession,
@@ -951,6 +972,39 @@ class TestContinuityAlertSweepEdgeArms:
         assert result["orgs_evaluated"] == 1
         assert result["alerts"] == 0
         assert result["cleared"] == 0
+
+    async def test_alert_sweep_clears_state_when_an_unverified_chain_has_no_gap(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cleared Head Org", slug="cleared-head-org"))
+            await session.flush()
+            session.add(
+                AuditChainHead(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    last_event_hash="",
+                    last_event_id=None,
+                    event_count=0,
+                )
+            )
+            await session.flush()
+
+        redis = _FakeRedis()
+        key = audit_chain_state_key(org_id)
+        redis.store[key] = '{"status":"lapse_detected"}'
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["cleared"] == 1
+        assert key not in redis.store
 
     async def test_alert_sweep_holds_for_a_verified_org_without_open_state(
         self,

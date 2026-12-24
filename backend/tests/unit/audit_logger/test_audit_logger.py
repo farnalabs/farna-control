@@ -621,6 +621,38 @@ class TestVerifyChain:
         assert result["valid"] is True
         assert "FOR UPDATE" not in " ".join(statements).upper()
 
+    async def test_verify_retries_a_truncated_chain_after_a_concurrent_append(self, session):
+        org_id = uuid.uuid4()
+        event_id1 = uuid.uuid4()
+        e1 = _make_event(event_id=event_id1, org_id=org_id, event_type="e1", previous_hash=None, created_at_val="t1")
+        head = MagicMock()
+        head.last_event_hash = "later-event-hash"
+        head.event_count = 3
+        results = [
+            _scalar_result(2),
+            _scalars_result([e1]),
+            _head_result(head),
+            _scalar_result(3),
+            _scalars_result([e1]),
+            _head_result(head),
+        ]
+        call_count = 0
+
+        async def _execute(*a, **kw):
+            nonlocal call_count
+            result = results[min(call_count, len(results) - 1)]
+            call_count += 1
+            return result
+
+        session.execute = _execute
+
+        result = await verify_chain(session, org_id, max_events=1)
+
+        assert result["truncated"] is True
+        assert result["valid"] is False
+        assert result["chain_count_mismatch"] is False
+        assert call_count == 6
+
 
 class TestExportChain:
     @pytest.fixture
