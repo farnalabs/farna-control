@@ -328,10 +328,6 @@ async def _collect_audit_chain(
         "the events themselves are recorded on every tier"
     )
     loaded_head = await get_chain_head(session, organisation_id)
-    # Snapshot the head's scalar fields BEFORE evaluate_chain_continuity runs:
-    # verify_chain refreshes the identity-mapped AuditChainHead in place
-    # (populate_existing=True), so reading the ORM attributes afterwards would
-    # report a post-append head alongside the earlier windowed event_count.
     head_snapshot = (loaded_head.last_event_hash, loaded_head.last_event_id, int(loaded_head.event_count)) if loaded_head is not None else None
     # Served by ix_audit_events_org_created_at (migration 0155): the count and
     # both min/max bounds are answered from one (organisation_id, created_at)

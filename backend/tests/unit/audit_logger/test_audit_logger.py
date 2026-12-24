@@ -790,8 +790,6 @@ class TestVerifyChainConcurrentSession:
 
         try:
             async with maker() as inner:
-                # Preload the head into the session identity map (the evidence
-                # index does exactly this before calling verify).
                 preloaded = await get_chain_head(inner, org_id)
                 assert preloaded is not None
                 assert preloaded.event_count == 1

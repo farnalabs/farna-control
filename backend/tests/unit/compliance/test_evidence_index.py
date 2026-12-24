@@ -1364,9 +1364,6 @@ class TestAuditChainContinuityMarker:
         original_event_id = original_head.last_event_id
 
         async def refreshing_continuity(db_session: AsyncSession, organisation_id: uuid.UUID) -> dict[str, object]:
-            # verify_chain re-reads the head with populate_existing=True, which
-            # refreshes the SAME identity-mapped AuditChainHead in place. Simulate
-            # that refresh after _collect_audit_chain captured its preload.
             refreshed = await evidence_index_module.get_chain_head(db_session, organisation_id)
             assert refreshed is not None
             set_committed_value(refreshed, "last_event_hash", "f" * 64)
