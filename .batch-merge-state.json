@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "a5847823067849661d3ce80f20d958e10db5891f",
-  "batch_head_sha": "a5847823067849661d3ce80f20d958e10db5891f",
+  "batch_head_sha": "6b8b5d799f7b73f51c1f64fe7ebb7c0f06bd4583",
   "batch_id": "1798120829-083b0a91",
   "branch": "batch/1798120829-083b0a91",
-  "checkpointed_at": "2026-12-24T14:00:43Z",
+  "checkpointed_at": "2026-12-24T14:00:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T14:00:48Z",
+      "head_sha": "6b8b5d799f7b73f51c1f64fe7ebb7c0f06bd4583",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4705
+    }
+  ],
   "created_at": "2026-12-24T14:00:29Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "real-roll-from-defect",
       "head_sha": "5bbfb5a15c79243342bfadf21d7540d0e5cb2190",
@@ -124,7 +127,13 @@
       ],
       "number": 4705,
       "title": "test(FAR-3339): classify pre-fix v0.4.10 readiness 503s and prove a clean zero-5xx roll"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/deploy-1798117740",
       "head_sha": "9f9bbbe010fe35b6f2b4403ac278f6ff948bdcb6",
@@ -151,6 +160,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T14:00:43Z",
+  "updated_at": "2026-12-24T14:00:48Z",
   "version": 1
 }
