@@ -239,7 +239,6 @@ class GiteaConnector(ConnectorBase):
         )
         r.raise_for_status()
         info: dict[str, Any] = r.json()
-        # Gitea returns content as base64-encoded string
         if "content" in info and info.get("encoding") == "base64":
             info["content"] = base64.b64decode(info["content"]).decode("utf-8")
         return ConnectorResult(records=[info])
@@ -279,7 +278,6 @@ class GiteaConnector(ConnectorBase):
             body["branch"] = payload.data["branch"]
         if payload.data.get("sha"):
             body["sha"] = payload.data["sha"]
-        # Gitea uses PUT for create/update of file contents
         r = await client.put(f"/repos/{owner_repo}/contents/{path}", json=body)
         r.raise_for_status()
         result: dict[str, Any] = r.json()

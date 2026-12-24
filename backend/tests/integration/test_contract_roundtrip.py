@@ -1426,10 +1426,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
     {
-        # FAR-3565 added the provider-neutral code-source surface. Every route
-        # needs a seeded connector with decryptable credentials, which the
-        # fixed-sample harness does not provision, so each response wire shape
-        # is pinned deterministically against its named model.
         "path": "/api/v1/connectors/{connector_id}/code-source",
         "method": "get",
         "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
@@ -2414,8 +2410,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
-    # FAR-3565 code-source surface: deterministic-only samples carrying every
-    # required key of the descriptor, bounded-list, and operation responses.
     "/api/v1/connectors/{connector_id}/code-source": {
         "provider": "github",
         "capabilities": ["list_repositories", "list_branches", "read_file"],

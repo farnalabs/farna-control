@@ -2922,3 +2922,18 @@ def test_code_source_operation_endpoint_rejects_unknown_operation(client: TestCl
             json={"operation": "delete_everything"},
         )
     assert resp.status_code == 422
+
+
+def test_code_source_read_routes_allow_viewer(viewer_client: TestClient) -> None:
+    resp = _get_code_source(viewer_client, f"/api/v1/connectors/{_CONNECTOR_ID}/code-source")
+    assert resp.status_code == 200, resp.text
+
+
+def test_code_source_operation_endpoint_forbids_viewer(viewer_client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub()
+    with secret_patch, hub_patch, rls_patch, user_patch:
+        resp = viewer_client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
+        )
+    assert resp.status_code == 403, resp.text
