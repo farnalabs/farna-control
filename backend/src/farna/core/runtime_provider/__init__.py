@@ -24,6 +24,7 @@ from farna.core.runtime_provider.docker_endpoint import (
     docker_provider_would_register,
     scrub_url_credentials,
 )
+from farna.core.runtime_provider.workspace_naming import WORKSPACE_DIR_PREFIX
 from farna.execution_environment_capabilities import (
     provider_source_for_type,
     runtime_provider_class_for_type,
@@ -36,7 +37,8 @@ _log = logging.getLogger(__name__)
 #: container names and local host workspace directories), so both tiers
 #: agree on workspace naming without concrete providers importing each
 #: other.
-WORKSPACE_DIR_PREFIX = "modulo-workspace-"
+#
+# Re-exported from ``workspace_naming`` so both tiers share one definition.
 
 # Re-export for callers that import from this module.
 __all__ = [

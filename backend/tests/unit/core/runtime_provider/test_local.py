@@ -36,6 +36,7 @@ from farna.core.runtime_provider.local import (
     effective_local_concurrency,
 )
 from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxExecutorUnavailableError, local_unsupported_controls
+from farna.core.runtime_provider.workspace_naming import WORKSPACE_DIR_PREFIX
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 
@@ -79,6 +80,12 @@ class TestLifecycle:
 
         await provider.destroy_workspace(ref)
         assert ref not in provider._workspaces
+
+    async def test_create_workspace_uses_brand_neutral_shared_prefix(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
+        ref = await provider.create_workspace(spec)
+        assert WORKSPACE_DIR_PREFIX == "farna-workspace-"
+        assert Path(provider._workspaces[ref]).name.startswith(f"{WORKSPACE_DIR_PREFIX}{spec.environment_profile_id}-")
+        await provider.destroy_workspace(ref)
 
     async def test_get_workspace_status(self, provider: LocalRuntimeProvider, spec: WorkspaceSpec) -> None:
         ref = await provider.create_workspace(spec)

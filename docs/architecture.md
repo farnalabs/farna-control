@@ -1430,6 +1430,60 @@ definition and swaps one slot to an explicitly reference-derived test adapter
 pipeline graph definition is unchanged and the capability decision and governance
 fields match.
 
+### Governed ticket-to-PR loop
+
+`backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
+loop against a run created by the tracker event intake path. A tracker
+`webhook` trigger opts in through `config_json.ticket_to_pr` naming the
+repository, base branch and the Linear tracker and GitHub source-host connector
+instances; `backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves
+those connectors through `ConnectorHub` (credentials decrypted once for the
+delivery and discarded) and wraps them in the composition-root tracker and
+source-host adapters. The control-plane policy decision point authors the
+`farna-control-ticket-to-pr-writes` bundle and, before any external write,
+records and enforces an allowing decision for `source_host.branch.create`,
+`source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
+missing matching rule raises `PolicyWriteRefusedError` before any branch, pull
+request or tracker write executes. The pending delivery claim is committed in
+its own transaction before the external writes and holds a write lease
+that is refreshed while the run is active, so a concurrent trigger records a
+pending deduplicated outcome instead of executing a second write. The claimed
+repository and base branch are stored on the delivery so a resume uses the
+original base branch. Before each external write the
+loop records a durable per-step intent on the delivery row (branch, pull request
+or ticket link), and each completed step is recorded in its own transaction, so
+a partial failure keeps a visible pending claim that refuses a duplicate write.
+Creating the branch seeds an initial empty commit above the base commit (the
+`source_host.branch.create` write action covers the branch and that initial
+commit) so the branch differs from its base before the pull request is opened.
+An explicit policy gate resumes a pending delivery only after re-verifying the
+recorded policy decisions: each recorded decision id must exist in the
+organisation with an allowing outcome that covers all three write actions, and
+the supplied gate is evaluated freshly for the resuming run, so a deny, a
+missing record or a fabricated decision id refuses the resume before any write.
+When a write succeeded externally but its completion marker was not persisted,
+the resumed run reads the existing branch ref, the open pull request for the
+branch and base, or the existing tracker linkage comment before creating
+anything, reconciling the step instead of duplicating it; if a lookup fails the
+delivery stays pending and no duplicate write is attempted. On success the loop
+records ticket
+linkage and pull-request evidence as per-field provenance records (observed
+provider fields, a derived branch name with a named method, unavailable fields
+with a reason) in the append-only evidence store under the run producer's
+`ticket_to_pr_` keys and in one `ticket_to_pr_deliveries` row (migration 0393,
+RLS enabled and forced, with the composite `(organisation_id, created_at)`
+index). The delivery's unique
+`(organisation, ticket_ref, repository)` key makes the loop idempotent: a
+repeated trigger for a completed ticket returns the existing delivery and
+records a `deduplicated` outcome without a second branch, pull-request or
+linkage write. A trigger on a pending delivery without a resuming explicit gate
+records a `pending` outcome (`deduplicated` true) without a write, while a
+trigger with an explicit gate resumes the remaining steps under the verified
+policy gate and lease. The end-to-end proof run drives the real tracker-intake route and
+background delivery, real Postgres, the real composition-root adapters and the
+real policy decision and enforcement points with in-process provider HTTP wire
+fixtures; it does not claim live provider parity.
+
 ### Conformance CI cell matrix
 
 `backend/src/farna/ci_cell_matrix/` defines the conformance CI cell matrix as one
