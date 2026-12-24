@@ -745,6 +745,7 @@ pytest_add_cli_args_stats_run = ["-n", "4"]
 # selection is pure wall-clock on every run (~2 min for graph_validator alone).
 pytest_add_cli_args_test_selection = [
     "tests/unit/graph_validator",
+    "tests/unit/core/test_environment_profile_binding_p0.py",
     "tests/unit/core/test_snapshot_agent_pinning.py",
     "tests/unit/db/test_rls.py",
     "tests/unit/db/test_rls_multibackend.py",
