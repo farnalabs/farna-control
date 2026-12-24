@@ -219,6 +219,8 @@ def replay_tracker_record(record: Mapping[str, Any]) -> WireReplayResult:
             return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
         if operation == "link_ticket":
             return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
+        if operation == "find_ticket_link":
+            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
         raise ConformanceKitError(f"unsupported reference tracker operation {operation!r}")
 
     try:
@@ -248,6 +250,14 @@ def replay_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
             return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
         if operation == "read_pull_request":
             return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+        if operation == "read_branch":
+            return await adapter.read_branch(arguments["repo"], arguments["branch"])
+        if operation == "find_pull_request":
+            return await adapter.find_pull_request(
+                arguments["repo"],
+                head=arguments["head"],
+                base=arguments.get("base", "main"),
+            )
         if operation == "create_pull_request":
             return await adapter.create_pull_request(
                 arguments["repo"],

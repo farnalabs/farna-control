@@ -671,7 +671,6 @@ routes:
         sidebar_order: 80
         type: form_page
         <<: *community
-        visibility: unreleased
         deprecated: false
 
     /admin/users:

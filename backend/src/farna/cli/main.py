@@ -526,6 +526,31 @@ def _echo_degraded(payload: dict[str, Any], *, with_resume_hint: bool = False) -
         click.echo("resume with: farna-control start --clear-degraded")
 
 
+def _echo_restore(payload: dict[str, Any]) -> None:
+    """Print the restore-protocol line for the human status readout.
+
+    A pending restore whose credential re-encryption has not completed is the
+    mixed-key state (restored rows still encrypted under the previous
+    FERNET_KEY); it is named explicitly so it cannot go unnoticed.
+    """
+    restore = payload.get("restore")
+    if not isinstance(restore, dict):
+        return
+    state = restore.get("state")
+    if state == "corrupt":
+        click.echo(f"restore: marker unreadable ({restore.get('problem')})")
+        return
+    if state == "completed":
+        credentials = "re-encrypted" if restore.get("credentials_reencrypted") else "unchanged"
+        click.echo(f"restore: completed from {restore.get('backup_dir')} (credentials {credentials})")
+        return
+    pending = restore.get("steps_pending") or []
+    pending_text = ", ".join(str(step) for step in pending) if isinstance(pending, list) else str(pending)
+    click.echo(f"restore: INCOMPLETE state={state} pending={pending_text} — run `farna-control start` to complete")
+    if restore.get("mixed_key_pending"):
+        click.echo("restore: MIXED KEY — restored credentials are still encrypted with the previous FERNET_KEY until credential re-encryption completes")
+
+
 @cli.command("status")
 @click.option(
     "--data-dir",
@@ -549,10 +574,12 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         # secrets file and no empty component table with a dangling header.
         _echo_status_url(payload)
         _echo_degraded(payload)
+        _echo_restore(payload)
         return
     if payload.get("error"):
         click.echo(f"error: {payload['error']}")
     _echo_degraded(payload, with_resume_hint=True)
+    _echo_restore(payload)
     click.echo(f"initialized: {payload.get('initialized', False)}")
     _echo_status_url(payload)
     launcher = payload.get("launcher")

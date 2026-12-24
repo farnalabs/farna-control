@@ -36,6 +36,10 @@ class _FakeTrackerConnector:
     async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
         return {"issue_id": issue_ref, "body": body}
 
+    async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
+        del issue_ref
+        return []
+
 
 @pytest.fixture
 async def engine() -> AsyncGenerator[AsyncEngine, None]:
