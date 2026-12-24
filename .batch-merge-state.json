@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
-  "batch_head_sha": "0bf2117933fe5157151509cafb3265e04506b70e",
+  "batch_head_sha": "eea3b37af8513970acfaccaaa5b34072c2c6e13c",
   "batch_id": "1798143566-7eb7adfa",
   "branch": "batch/1798143566-7eb7adfa",
-  "checkpointed_at": "2026-12-24T20:19:45Z",
+  "checkpointed_at": "2026-12-24T20:19:48Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 5,
       "pr_number": 4723
+    },
+    {
+      "checkpointed_at": "2026-12-24T20:19:48Z",
+      "head_sha": "eea3b37af8513970acfaccaaa5b34072c2c6e13c",
+      "included_count": 2,
+      "pending_count": 4,
+      "pr_number": 4726
     }
   ],
   "created_at": "2026-12-24T20:19:26Z",
@@ -181,13 +188,7 @@
       ],
       "number": 4723,
       "title": "feat(FAR-1768): add OpenBao external secrets backend"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3581-runtime-config-spacing",
       "head_sha": "9b062e0805e55eb52e038b2ba088b95605b315d2",
@@ -198,7 +199,13 @@
       ],
       "number": 4726,
       "title": "fix(FAR-3581): add spacing below the Reload from env row"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3582-hide-system-config",
       "head_sha": "b65938f490cf0311de8d692ea7ec88edd31157b0",
@@ -248,6 +255,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T20:19:45Z",
+  "updated_at": "2026-12-24T20:19:48Z",
   "version": 1
 }
