@@ -4769,13 +4769,15 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
-    # The approval gate is the `approve` job bound to verifier-release; the
-    # build call carries no environment so its Azure OIDC subject stays the
-    # main-branch binding.
+    # The approval gate and the signing jobs are bound to verifier-release
+    # (FAR-3432). A reusable-workflow caller job cannot declare `environment`
+    # (GitHub rejects it on a `uses` job), so this call passes the secret names
+    # and verifier-binaries.yml's build job declares verifier-release.
+    assert "environment" not in build
     assert "environment" not in build["with"]
     assert build["with"]["require_signing"] is True
     assert workflow["jobs"]["approve"]["environment"] == "verifier-release"
-    assert "environment" not in workflow["jobs"]["release"]
+    assert workflow["jobs"]["release"]["environment"] == "verifier-release"
     assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
 
     # The build helper enforces the equality and FAILS on a mismatch.
@@ -4855,3 +4857,131 @@ def test_the_verifier_pypi_job_runs_the_state_helper_from_the_workflow_commit() 
     # release commit.
     verify = next(step for step in steps if step.get("name") == "Verify the PyPI publication against this build")
     assert "../../scripts/pypi_publication_state.py" in verify["run"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3432: release signing secrets are scoped to protected GitHub Environments.
+# ---------------------------------------------------------------------------
+_RELEASE_SIGNING_SECRETS = frozenset(
+    {
+        "MINISIGN_SECRET_KEY",
+        "PYPI_TOKEN",
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
+    }
+)
+_RELEASE_ENV_WORKFLOWS = (
+    "release-unified.yml",
+    "macos-staple-retry.yml",
+    "bundle-release.yml",
+    "windows-installer.yml",
+    "macos-installer.yml",
+    "signing-canary.yml",
+    "verifier-release.yml",
+    "verifier-binaries.yml",
+)
+_VERIFIER_BUILD_ENVIRONMENT = "${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}"
+_EXPECTED_RELEASE_ENVIRONMENTS = {
+    ("release-unified.yml", "preflight"): "release",
+    ("release-unified.yml", "final-release-manifest"): "release",
+    ("release-unified.yml", "promote-compose"): "release",
+    ("release-unified.yml", "publish-pypi"): "pypi",
+    ("macos-staple-retry.yml", "staple"): "release",
+    ("macos-staple-retry.yml", "publish-stapled"): "release",
+    ("bundle-release.yml", "publish-release"): "release",
+    ("windows-installer.yml", "build"): "release",
+    ("windows-installer.yml", "sign"): "release",
+    ("macos-installer.yml", "build"): "release",
+    ("signing-canary.yml", "sign-and-verify"): "release",
+    ("verifier-release.yml", "release"): "verifier-release",
+    ("verifier-release.yml", "publish-pypi"): "pypi",
+    ("verifier-binaries.yml", "build-and-smoke"): _VERIFIER_BUILD_ENVIRONMENT,
+}
+_VERIFIER_CALLER_JOB = ("verifier-release.yml", "build")
+_VERIFIER_CALL_SECRETS = frozenset(
+    {
+        "AZURE_CLIENT_ID",
+        "AZURE_TENANT_ID",
+        "AZURE_SUBSCRIPTION_ID",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_P12",
+        "MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD",
+        "MACOS_NOTARY_API_KEY_P8",
+        "MACOS_NOTARY_KEY_ID",
+        "MACOS_NOTARY_ISSUER_ID",
+    }
+)
+
+
+def _release_environment_workflow_documents() -> dict[str, dict[str, Any]]:
+    return {name: yaml.safe_load((WORKFLOWS_DIR / name).read_text(encoding="utf-8")) for name in _RELEASE_ENV_WORKFLOWS}
+
+
+def _jobs_referencing_signing_secrets(documents: dict[str, dict[str, Any]]) -> dict[tuple[str, str], dict[str, Any]]:
+    referencing: dict[tuple[str, str], dict[str, Any]] = {}
+    for name, workflow in documents.items():
+        for job_id, job in workflow["jobs"].items():
+            serialised = json.dumps(job)
+            if any(f"secrets.{secret}" in serialised for secret in _RELEASE_SIGNING_SECRETS):
+                referencing[(name, job_id)] = job
+    return referencing
+
+
+def _declared_environment(job: dict[str, Any]) -> Any:
+    environment = job.get("environment")
+    if isinstance(environment, dict):
+        return environment.get("name")
+    return environment
+
+
+def test_every_job_reading_a_release_signing_secret_declares_its_environment() -> None:
+    """FAR-3432: no job reads a release signing secret without its environment."""
+    referencing = _jobs_referencing_signing_secrets(_release_environment_workflow_documents())
+    readable = {key: job for key, job in referencing.items() if key != _VERIFIER_CALLER_JOB}
+    declared = {key: _declared_environment(job) for key, job in readable.items()}
+    wrong = {key: value for key, value in declared.items() if _EXPECTED_RELEASE_ENVIRONMENTS.get(key) != value}
+    missing = sorted(set(_EXPECTED_RELEASE_ENVIRONMENTS) - set(declared))
+    unexpected = sorted(set(declared) - set(_EXPECTED_RELEASE_ENVIRONMENTS))
+    assert declared == _EXPECTED_RELEASE_ENVIRONMENTS, f"every job reading a release signing secret must declare its environment: missing={missing}, unexpected={unexpected}, wrong={wrong}"
+
+
+def test_signing_reusable_workflow_callers_pass_secret_names_and_the_callee_declares_the_environment() -> None:
+    """A reusable-workflow caller job cannot declare `environment` (GitHub rejects it)."""
+    documents = _release_environment_workflow_documents()
+    release_jobs = documents["release-unified.yml"]["jobs"]
+    for job_id, callee in (("windows-installer", "windows-installer.yml"), ("macos-installer", "macos-installer.yml")):
+        caller = release_jobs[job_id]
+        assert caller["uses"] == f"./.github/workflows/{callee}"
+        assert caller["secrets"] == "inherit"
+        assert "environment" not in caller
+    referencing = _jobs_referencing_signing_secrets(documents)
+    assert _VERIFIER_CALLER_JOB in referencing
+    verifier_caller = referencing[_VERIFIER_CALLER_JOB]
+    assert verifier_caller["uses"] == "./.github/workflows/verifier-binaries.yml"
+    assert "environment" not in verifier_caller
+    assert set(verifier_caller["secrets"]) == _VERIFIER_CALL_SECRETS
+    callee = documents["verifier-binaries.yml"]["jobs"]["build-and-smoke"]
+    assert _declared_environment(callee) == _VERIFIER_BUILD_ENVIRONMENT
+
+
+def test_publish_jobs_keep_the_pypi_environment() -> None:
+    documents = _release_environment_workflow_documents()
+    for name in ("release-unified.yml", "verifier-release.yml"):
+        assert documents[name]["jobs"]["publish-pypi"]["environment"] == "pypi"
+
+
+def test_release_process_doc_documents_the_environment_scope_and_azure_subjects() -> None:
+    doc = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
+    assert "https://token.actions.githubusercontent.com" in doc
+    assert "api://AzureADTokenExchange" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:release" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release" in doc
+    assert "`pypi`" in doc
+    assert "`release`" in doc
+    assert "`verifier-release`" in doc
+    assert "`verifier-ci`" in doc

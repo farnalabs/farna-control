@@ -14,10 +14,14 @@
 # This workflow is a REUSABLE workflow only (workflow_call); it declares no
 # pull_request trigger and holds the signing steps.
 #
-# Signing credentials (FAR-3448): the verifier release REUSES the repository's
-# EXISTING release signing credentials - no new credentials are needed. They are
-# repository secrets, the same names the product release workflows read:
-#   * Windows: Azure Trusted Signing via OIDC federation, using the repository
+# Signing credentials (FAR-3448 / FAR-3432): the verifier release REUSES the
+# existing release signing credentials - no new credentials are needed. The
+# signing secrets live in the `verifier-release` GitHub Environment for the
+# verifier release and are read by this workflow's `build-and-smoke` job, which
+# declares that environment when the caller requires signing
+# (`require_signing: true`). The names are shared with the product release
+# workflows, which scope them to the `release` environment:
+#   * Windows: Azure Trusted Signing via OIDC federation, using the signing
 #     secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. The
 #     Azure/trusted-signing-action call mirrors signing-canary.yml and
 #     windows-installer.yml (endpoint https://eus.codesigning.azure.net/,
@@ -27,25 +31,23 @@
 #     secrets MACOS_NOTARY_API_KEY_P8, MACOS_NOTARY_KEY_ID and
 #     MACOS_NOTARY_ISSUER_ID (the same names and steps macos-installer.yml
 #     uses).
-# MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job and
-# remains repository-scoped today, like the product release workflows.
+# MINISIGN_SECRET_KEY is read directly by verifier-release.yml's release job,
+# which also declares the `verifier-release` environment.
 #
-# Approval gate and OIDC subject (FAR-3262 / FAR-3448): verifier-release.yml runs
+# Approval gate and OIDC subject (FAR-3262 / FAR-3432): verifier-release.yml runs
 # a lightweight `approve` job bound to the `verifier-release` GitHub Environment,
 # which the verifier release REQUIRES an operator to create RESTRICTED TO THE
 # `main` BRANCH with REQUIRED REVIEWERS (mandatory: a release pauses for human
-# approval before the build and release jobs start). That environment is the
-# release APPROVAL GATE, not a secret boundary: the signing credentials are
-# repository secrets shared with the product release workflows today, and moving
-# shared secrets into a protected environment for every release workflow is
-# tracked under FAR-3432. Because those credentials are repository-scoped, a
-# same-repo pull_request workflow that edits a workflow file can read repository
-# secrets; fork pull requests receive none. This reusable workflow is deliberately
-# NOT bound to a GitHub Environment: its signing job runs with the caller's
-# main-branch OIDC subject (repo:farnalabs/farna-control:ref:refs/heads/main),
-# which is the subject the existing Azure federated credential matches - putting
-# the job in an environment would change the OIDC subject to
-# repo:farnalabs/farna-control:environment:<name> and break the Azure login.
+# approval before the build and release jobs start). The signing jobs also
+# declare `verifier-release`, so they read the environment secrets and mint the
+# environment's Azure OIDC subject; the operator adds the matching Azure
+# federated credential (see docs/release-process.md). The unsigned PR-CI caller
+# (verifier-ci.yml, `require_signing: false`) binds `build-and-smoke` to the
+# unprotected `verifier-ci` environment instead, so it reads no signing secrets
+# and is not gated by the release environment rules. A reusable-workflow caller
+# job cannot declare `environment`; the caller passes the secret names and this
+# called job declares the environment, where the environment secret takes
+# precedence.
 #
 # Code signing: the Windows binary is Authenticode signed with Azure Trusted
 # Signing and the macOS binaries are Developer ID signed and notarized with the
@@ -66,33 +68,33 @@ on:
         required: true
         type: string
       require_signing:
-        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so the build gate stays usable without secrets. A half-configured group always fails. The caller supplies the signing credentials as repository secrets (FAR-3448); the release's approval gate is a separate job in verifier-release.yml, never an environment on this reusable workflow."
+        description: "When true (verifier-release.yml), an all-empty platform signing credential group is a hard failure instead of a warning. When false (verifier-ci.yml), an all-empty group emits a loud warning and continues unsigned so the build gate stays usable without secrets. A half-configured group always fails. The release caller supplies the signing secret names and the build job declares the verifier-release environment; the PR-CI caller passes no signing secrets and the build job binds the unprotected verifier-ci environment."
         required: true
         type: boolean
     secrets:
       AZURE_CLIENT_ID:
-        description: "Azure AD application (client) ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        description: "Azure AD application (client) ID for Azure Trusted Signing OIDC login. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       AZURE_TENANT_ID:
-        description: "Azure AD tenant ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        description: "Azure AD tenant ID for Azure Trusted Signing OIDC login. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       AZURE_SUBSCRIPTION_ID:
-        description: "Azure subscription ID for Azure Trusted Signing OIDC login. Repository secret shared with the product release workflows (no new credential)."
+        description: "Azure subscription ID for Azure Trusted Signing OIDC login. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       MACOS_DEVELOPER_ID_CERTIFICATE_P12:
-        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Repository secret shared with the product release workflows (no new credential)."
+        description: "Base64-encoded Developer ID Application P12 for the macOS verifier binaries. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD:
-        description: "Password for MACOS_DEVELOPER_ID_CERTIFICATE_P12. Repository secret shared with the product release workflows (no new credential)."
+        description: "Password for MACOS_DEVELOPER_ID_CERTIFICATE_P12. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       MACOS_NOTARY_API_KEY_P8:
-        description: "Base64-encoded Apple notary API key (.p8) for notarytool. Repository secret shared with the product release workflows (no new credential)."
+        description: "Base64-encoded Apple notary API key (.p8) for notarytool. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       MACOS_NOTARY_KEY_ID:
-        description: "Apple notary API key id for notarytool --key-id. Repository secret shared with the product release workflows (no new credential)."
+        description: "Apple notary API key id for notarytool --key-id. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
       MACOS_NOTARY_ISSUER_ID:
-        description: "Apple notary API key issuer id for notarytool --issuer. Repository secret shared with the product release workflows (no new credential)."
+        description: "Apple notary API key issuer id for notarytool --issuer. Verifier-release environment secret (shared name with the product release workflows; no new credential)."
         required: false
 
 # No `permissions:` block here or on the job: a called workflow that declares
@@ -117,23 +119,21 @@ jobs:
   build-and-smoke:
     name: Build and smoke ${{ matrix.os_name }} ${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
-    # NO `environment:` on purpose. The release approval gate is the lightweight
-    # `approve` job in verifier-release.yml (bound to the `verifier-release`
-    # GitHub Environment), not this reusable workflow: a job bound to an
-    # environment mints an OIDC subject of
-    # repo:farnalabs/farna-control:environment:<name>, while the existing Azure
-    # federated credential is bound to the product signing jobs' main-branch
-    # subject repo:farnalabs/farna-control:ref:refs/heads/main. Keeping this job
-    # environment-free preserves that subject. The signing credentials are
-    # repository secrets shared with the product release workflows (FAR-3448).
-    # No job-level permissions either: the job inherits what the caller grants.
-    # The release caller grants id-token: write for Azure OIDC federation; the
-    # CI caller grants only contents: read, and the Windows login/signing steps
-    # (gated on the signing secret group, which CI leaves empty) never run.
+    # Environment scope (FAR-3432): signed runs (`require_signing: true`, only
+    # verifier-release.yml) bind this job to the `verifier-release` environment
+    # so it reads the environment-scoped signing secrets and mints that
+    # environment's Azure OIDC subject. Unsigned PR CI (`require_signing: false`,
+    # verifier-ci.yml) binds the same job to the unprotected `verifier-ci`
+    # environment: it passes no signing secrets, grants no id-token permission,
+    # and its signing steps stay gated out. No job-level permissions: the job
+    # inherits what the caller grants (the release caller grants id-token: write;
+    # the CI caller grants contents: read only).
     # Per-matrix timeout: macOS carries notarytool --wait (90m) plus a 45m
     # notarytool info poll budget (FAR-2577-style) and needs 180m with margin;
     # the other platforms finish well within 60m.
     timeout-minutes: ${{ matrix.timeout_minutes }}
+    environment:
+      name: ${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}
     strategy:
       fail-fast: false
       matrix:

@@ -401,6 +401,7 @@ jobs:
     if: needs.resolve-target.outputs.completed != 'true' && needs.resolve-target.outputs.architectures != ''
     runs-on: macos-15
     timeout-minutes: 60
+    environment: release
     permissions:
       contents: read
       actions: read
@@ -646,6 +647,7 @@ jobs:
       needs.resolve-target.outputs.release_tag != ''
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
+    environment: release
     permissions:
       contents: write
       actions: read
