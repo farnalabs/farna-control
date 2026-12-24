@@ -479,6 +479,7 @@
           </div>
         </div>
       </BaseCard>
+      <RunNotProven :items="run.not_proven" />
       <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
       <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
@@ -1078,6 +1079,7 @@ import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
@@ -1248,9 +1250,7 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
-
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
-
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
     enforced: 'bg-success/10 text-success-text',

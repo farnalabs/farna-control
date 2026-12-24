@@ -150,17 +150,7 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
     "token_families": "refresh-token rotation and credential-change revocation, pinned to (family_id, account_id)",
 }
 
-# The tenant-table census is deliberate: if a table drops out of RLS (or a new
-# tenant table appears without one), the count changes and this gate must be
-# updated as a reviewed act rather than silently drifting. Currently 112 public
-# tables carry both ``relrowsecurity`` and ``organisation_id`` (0368 moved the
-# last two application-owned tables in; 0382 adds ``onboarding_dismissal``;
-# 0389 adds ``policy_decisions``; migration 0386's R1 expand-only Eval->Check
-# migration adds six org-scoped Check tables alongside the retained legacy
-# tables; the three runtime-managed LangGraph checkpoint tables still carry
-# ``organisation_id`` without RLS and are outside ADR 070's invariant by
-# definition).
-_EXPECTED_TENANT_TABLE_COUNT = 112
+_EXPECTED_TENANT_TABLE_COUNT = 113
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -913,6 +903,16 @@ async def test_policy_decisions_enables_and_forces_row_level_security(db_engine:
         assert policy_names == {"rls_org_isolation"}, f"unexpected policy set on policy_decisions: {sorted(policy_names)}"
 
 
+async def test_ticket_to_pr_deliveries_enables_and_forces_row_level_security(db_engine: AsyncEngine) -> None:
+    """Migration 0393 must ENABLE and FORCE RLS on ticket_to_pr_deliveries."""
+    async with db_engine.connect() as conn:
+        row = (await conn.execute(text("SELECT relrowsecurity, relforcerowsecurity FROM pg_class WHERE oid = to_regclass('public.ticket_to_pr_deliveries')"))).one()
+        assert row.relrowsecurity, "ENABLE ROW LEVEL SECURITY missing"
+        assert row.relforcerowsecurity, "FORCE ROW LEVEL SECURITY missing — owner would bypass RLS"
+        policy_names = {name for (name,) in (await conn.execute(text("SELECT policyname FROM pg_policies WHERE tablename = 'ticket_to_pr_deliveries'"))).fetchall()}
+        assert policy_names == {"rls_org_isolation"}, f"unexpected policy set on ticket_to_pr_deliveries: {sorted(policy_names)}"
+
+
 async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     db_engine: AsyncEngine,
     tenant_policy_census: dict[str, TablePolicies],
@@ -920,7 +920,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 112-table
+    but are keyed by another tenant column, so they sit outside the 113-table
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than
@@ -1225,9 +1225,18 @@ def test_widened_arms_are_recorded_order_independently(predicate: str, expected_
 # ``onboarding_progress`` is org-scoped by design and is the subject of migration
 # 0366: its org-unset probe is the behavioural proof that an unset context yields
 # zero rows instead of the ``DBAPIError`` the 0351 predicate raised.
-_BEHAVIOURAL_TABLES: tuple[str, ...] = ("pipelines", "runs", "connector_instances", "model_backends", "system_maps", "onboarding_progress", "policy_decisions")
+_BEHAVIOURAL_TABLES: tuple[str, ...] = (
+    "pipelines",
+    "runs",
+    "connector_instances",
+    "model_backends",
+    "system_maps",
+    "onboarding_progress",
+    "policy_decisions",
+    "ticket_to_pr_deliveries",
+)
 _TEAM_SCOPED_TABLES: frozenset[str] = frozenset({"pipelines", "connector_instances", "model_backends", "system_maps"})
-_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions"})
+_ORG_SCOPED_TABLES: frozenset[str] = frozenset({"runs", "onboarding_progress", "policy_decisions", "ticket_to_pr_deliveries"})
 
 # Rows seeded per behavioural table. Every table except ``onboarding_progress``
 # gets two rows per organisation so the cross-team probe has a sibling team to be
@@ -1243,6 +1252,7 @@ _BEHAVIOURAL_ROW_ALIASES: dict[str, tuple[str, ...]] = {
     "system_maps": ("a1", "a2", "b1", "b2"),
     "onboarding_progress": ("a1", "b1"),
     "policy_decisions": ("a1", "a2", "b1", "b2"),
+    "ticket_to_pr_deliveries": ("a1", "a2", "b1", "b2"),
 }
 
 _ROW_SELECTS: dict[str, str] = {
@@ -1253,6 +1263,7 @@ _ROW_SELECTS: dict[str, str] = {
     "system_maps": "SELECT id::text FROM system_maps WHERE id = ANY(:ids)",
     "onboarding_progress": "SELECT id::text FROM onboarding_progress WHERE id = ANY(:ids)",
     "policy_decisions": "SELECT id::text FROM policy_decisions WHERE id = ANY(:ids)",
+    "ticket_to_pr_deliveries": "SELECT id::text FROM ticket_to_pr_deliveries WHERE id = ANY(:ids)",
 }
 
 _ORGANISATION_INSERT = "INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"
@@ -1283,6 +1294,7 @@ _POLICY_DECISION_INSERT = (
     "VALUES (:id, :oid, 'control_plane', :subject, 'sandbox.dispatch', 'allow', 'matched_policy_rule:allow-sandbox-dispatch', "
     "'farna-control-floor', '2026.12.1', :digest, '{}'::jsonb)"
 )
+_TICKET_TO_PR_DELIVERY_INSERT = "INSERT INTO ticket_to_pr_deliveries (id, organisation_id, ticket_ref, repository, status, branch_name) VALUES (:id, :oid, :ticket_ref, 'acme/repo', 'pending', :branch_name)"
 
 
 @dataclass(frozen=True)
@@ -1356,6 +1368,15 @@ async def _seed_tenant_world(db_engine: AsyncEngine) -> TenantSeed:
                     "digest": "dbde40bba3e263ea85db8f1590a44e88070372d2a4082522c8d001bedef97d84",
                 },
             )
+            await conn.execute(
+                text(_TICKET_TO_PR_DELIVERY_INSERT),
+                {
+                    "id": str(rows["ticket_to_pr_deliveries"][alias]),
+                    "oid": org_id,
+                    "ticket_ref": f"{slug}-ticket-{alias}",
+                    "branch_name": f"farna/ticket/{slug}-{alias}",
+                },
+            )
 
         # One ``onboarding_progress`` row per organisation (unique on
         # ``organisation_id``): the org-unset probe only proves "zero rows" if a
@@ -1384,6 +1405,7 @@ async def _cleanup_tenant_world(db_engine: AsyncEngine, seed: TenantSeed) -> Non
     account_ids = [str(seed.account_a1), str(seed.account_a2), str(seed.account_b1), str(seed.account_b2)]
     async with db_engine.connect() as conn, conn.begin():
         for statement in (
+            "DELETE FROM ticket_to_pr_deliveries WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM runs WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipeline_snapshots WHERE organisation_id = ANY(:orgs)",
             "DELETE FROM pipelines WHERE organisation_id = ANY(:orgs)",

@@ -265,6 +265,14 @@ async def test_real_run_record_verifies_offline_and_tampering_fails(
     assert provenance["total_cost_usd"]["provenance_class"] == "unavailable"
     assert provenance["total_cost_usd"]["reason"] == "Total cost has not been reported for this run."
 
+    # FAR-2812: the signed record carries the NOT PROVEN field; the seeded run
+    # has no recorded seam coverage and an agent-reported delivery URL.
+    assert record["not_proven"] == [
+        "seam_coverage: guardrail seam coverage was not recorded for this run",
+        "run_classification.delivered_pr_urls: reported by agent; not independently verified by Farna Control",
+        "total_cost_usd: Total cost has not been reported for this run.",
+    ]
+
     # Contract round-trip: the API run detail carries the SAME table as the
     # signed evidence record.
     token = create_access_token(
@@ -286,6 +294,7 @@ async def test_real_run_record_verifies_offline_and_tampering_fails(
     assert detail_response.status_code == 200, detail_response.text
     detail = detail_response.json()
     assert detail["field_provenance"] == record["field_provenance"]
+    assert detail["not_proven"] == record["not_proven"]
     assert detail["status"] == record["status"]
     assert detail["run_classification"] == record["run_classification"]
 

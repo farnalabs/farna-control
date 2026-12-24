@@ -636,15 +636,15 @@ VARIANTS: Final[dict[str, Variant]] = {
 # ---------------------------------------------------------------------------
 # Generic exhaustive exploration.
 # ---------------------------------------------------------------------------
-def _explore[StateT](
-    initial: Iterable[StateT],
-    successors: Callable[[StateT], Iterable[tuple[str, StateT]]],
-) -> tuple[tuple[StateT, ...], tuple[tuple[StateT, str, StateT], ...]]:
+def _explore(
+    initial: Iterable[Any],
+    successors: Callable[[Any], Iterable[tuple[str, Any]]],
+) -> tuple[tuple[Any, ...], tuple[tuple[Any, str, Any], ...]]:
     """BFS to exhaustion over a finite state graph, recording every edge once."""
-    seen: list[StateT] = []
-    known: set[StateT] = set()
-    queue: deque[StateT] = deque()
-    edges: list[tuple[StateT, str, StateT]] = []
+    seen: list[Any] = []
+    known: set[Any] = set()
+    queue: deque[Any] = deque()
+    edges: list[tuple[Any, str, Any]] = []
     for state in initial:
         if state not in known:
             known.add(state)
@@ -1439,18 +1439,18 @@ def _restore_goal(state: RestoreState) -> bool:
     return state.phase == PHASE_RESTORE_IDLE and RELEASE_SCHEMA[state.current] == state.schema
 
 
-def _shortest_operator_cost[StateT](
-    start: StateT,
-    edges: tuple[tuple[StateT, str, StateT], ...],
-    goal: Callable[[StateT], bool],
+def _shortest_operator_cost(
+    start: Any,
+    edges: tuple[tuple[Any, str, Any], ...],
+    goal: Callable[[Any], bool],
     max_operator_actions: int,
 ) -> int | None:
     """Minimum number of operator edges on a path to a goal, or None if unreachable/beyond the cap."""
-    adjacency: dict[StateT, list[tuple[str, StateT]]] = {}
+    adjacency: dict[Any, list[tuple[str, Any]]] = {}
     for src, action, dst in edges:
         adjacency.setdefault(src, []).append((action, dst))
-    best: dict[tuple[StateT, int], int] = {}
-    queue: deque[tuple[StateT, int, int]] = deque([(start, 0, 0)])
+    best: dict[tuple[Any, int], int] = {}
+    queue: deque[tuple[Any, int, int]] = deque([(start, 0, 0)])
     best[(start, 0)] = 0
     while queue:
         node, used, steps = queue.popleft()
