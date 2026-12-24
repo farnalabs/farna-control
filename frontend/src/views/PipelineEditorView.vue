@@ -1702,7 +1702,6 @@
               </div>
             </dd>
           </div>
-          <!-- Agent version picker (sandbox_agent): exact published version UUID -->
           <NodeAgentVersionSection
             v-if="selectedNodeData.node_type === 'sandbox_agent'"
             :node-id="selectedNodeData.id"
