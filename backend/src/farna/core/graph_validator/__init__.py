@@ -3814,7 +3814,7 @@ class GraphValidator:
                     if pin_entry is None and version is None:
                         continue
                     subject_label, required = _version_required_capabilities(version, pin_entry)
-                    _check_required_capabilities(subject_label, required, profile, profile_caps, result, node_id=node_key)
+                    _check_required_capabilities(subject_label, required, profile, profile_caps, result, node_id=node_id)
                     continue
                 parsed_agent = try_parse_uuid(node.get("agent_id"))
                 if parsed_agent is None or parsed_agent in seen_agent_ids:
@@ -3822,7 +3822,7 @@ class GraphValidator:
                 seen_agent_ids.add(parsed_agent)
                 agent = agents_by_id.get(parsed_agent)
                 if agent is not None:
-                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_key)
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=node_id)
 
     async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
         self,
