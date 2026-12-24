@@ -61,6 +61,7 @@ PEER_ENGINE_ENDPOINT = f"tcp://docker-socket-proxy.{DIND_NAMESPACE_B}.svc.cluste
 ORPHAN_OBSERVE_DEADLINE_SECONDS = 420.0
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 SECONDARY_DEPLOYMENT = f"{SECONDARY_RELEASE}-saq-runner"
+PRIMARY_DEPLOYMENT_COMPONENTS = ["backend", "frontend", "saq-runner", "saq-system"]
 ROLLOUT_TIMEOUT_ARG = "--timeout=240s"
 
 
@@ -336,6 +337,8 @@ def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:
         raise HarnessError(f"secondary release deployments were {secondary_deployments}, expected [{SECONDARY_DEPLOYMENT!r}]")
     primary_components = _deployment_components(harness, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments")
+    if primary_components != PRIMARY_DEPLOYMENT_COMPONENTS:
+        raise HarnessError(f"primary release deployments were {primary_components}, expected {PRIMARY_DEPLOYMENT_COMPONENTS}")
     return {
         "runner_pods": sorted(str(runner["name"]) for runner in runners),
         "runner_pod_nodes": {

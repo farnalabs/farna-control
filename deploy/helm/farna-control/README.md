@@ -200,13 +200,14 @@ The two-replica Helm topology is proven end to end in kind by
 ##### Distinct Docker engines with a runner-only release
 
 `saqRunnerOnly: true` (default `false`) renders only the `saq-runner`
-Deployment plus the ServiceAccount, Secret and ConfigMap it consumes: no
-backend, frontend, `saq-system`, migration Job, Service, Namespace, quota,
-LimitRange, workspace NetworkPolicy, PDB for other workloads, snapshot PVC or
-evidence-signing Secret. Use it for an additional runner deployment that shares
-the primary release's external Postgres and Redis (`redis.embedded` must be
-`false`; the chart fails at render otherwise) while pointing `saqRunner.env` at
-its own Docker endpoint:
+Deployment plus the ServiceAccount, Secret and ConfigMap it consumes, and the
+runner-scoped PodDisruptionBudget when `pdb.enabled=true` and
+`saqRunner.replicaCount>=2`: no backend, frontend, `saq-system`, migration Job,
+Service, Namespace, quota, LimitRange, workspace NetworkPolicy, PDB for other
+workloads, snapshot PVC or evidence-signing Secret. Use it for an additional
+runner deployment that shares the primary release's external Postgres and Redis
+(`redis.embedded` must be `false`; the chart fails at render otherwise) while
+pointing `saqRunner.env` at its own Docker endpoint:
 
 ```yaml
 # second release, installed in its own namespace alongside the primary release

@@ -283,6 +283,40 @@ def test_runner_only_render_skips_migration_job_even_when_migration_values_remai
     assert "PersistentVolumeClaim" not in kinds
 
 
+def test_runner_only_render_forces_skip_boot_migration_when_migration_disabled() -> None:
+    docs = _render_raw_docs("--set", "saqRunnerOnly=true", "--set", "migration.enabled=false")
+    deployment = _runner_deployment(docs)
+    env = _runner_env(deployment)
+    assert env["FARNA_CONTROL_SKIP_BOOT_MIGRATION"] == "1"
+    assert "Job" not in [doc["kind"] for doc in docs]
+
+
+def test_runner_only_render_omits_ingress_and_hpa_even_when_enabled() -> None:
+    docs = _render_raw_docs(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "ingress.enabled=true",
+        "--set",
+        "autoscaling.enabled=true",
+    )
+    kinds = [doc["kind"] for doc in docs]
+    assert "Ingress" not in kinds
+    assert "HorizontalPodAutoscaler" not in kinds
+
+
+def test_default_render_emits_ingress_and_hpa_when_enabled() -> None:
+    docs = _render(
+        "--set",
+        "ingress.enabled=true",
+        "--set",
+        "autoscaling.enabled=true",
+    )
+    kinds = [doc["kind"] for doc in docs]
+    assert "Ingress" in kinds
+    assert kinds.count("HorizontalPodAutoscaler") == 2
+
+
 def test_runner_only_render_rejects_embedded_redis() -> None:
     result = _render_raw(
         "--set",

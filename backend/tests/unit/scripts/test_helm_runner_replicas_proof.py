@@ -1997,3 +1997,65 @@ def test_distinct_finalize_records_cleanup_failure_and_fails_proof(monkeypatch: 
     written = json.loads((tmp_path / "evidence" / "matrix.json").read_text(encoding="utf-8"))
     assert written["passed"] is False
     assert len(written["cleanup_errors"]) == 1
+
+
+def _placement_harness(monkeypatch: pytest.MonkeyPatch, primary_components: list[str] | None = None) -> RunnerReplicaHarness:
+    harness = RunnerReplicaHarness(cluster="placement-distinct", context="kind-placement-distinct")
+    components = primary_components or list(distinct.PRIMARY_DEPLOYMENT_COMPONENTS)
+
+    def pod(name: str, node: str, release: str, component: str = "saq-runner") -> dict[str, Any]:
+        env = (
+            [
+                {"name": "FARNA_CONTROL_DOCKER_HOST", "value": distinct.DOCKER_HOST_PROXY},
+                {"name": "FARNA_CONTROL_RUNNER_MACHINE_ID", "value": MACHINE_ID},
+            ]
+            if component == "saq-runner"
+            else []
+        )
+        return {
+            "metadata": {
+                "name": name,
+                "labels": {
+                    "app.kubernetes.io/instance": release,
+                    "app.kubernetes.io/component": component,
+                },
+            },
+            "spec": {"nodeName": node, "containers": [{"name": component, "env": env}]},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+        }
+
+    def fake_kube_text(name: str, *args: str, **kwargs: Any) -> str:
+        namespace = args[args.index("-n") + 1]
+        resource = args[args.index("get") + 1]
+        selector = args[args.index("-l") + 1] if "-l" in args else ""
+        if resource == "pods":
+            if namespace == APP_NAMESPACE and "component=saq-runner" in selector:
+                return json.dumps({"items": [pod("primary-runner", "worker", distinct.PRIMARY_RELEASE)]})
+            if namespace == APP_NAMESPACE and "component=saq-system" in selector:
+                return json.dumps({"items": [pod("primary-system", "worker", distinct.PRIMARY_RELEASE, "saq-system")]})
+            if namespace == distinct.SECONDARY_NAMESPACE and "component=saq-runner" in selector:
+                return json.dumps({"items": [pod("secondary-runner", "worker2", distinct.SECONDARY_RELEASE)]})
+            if namespace == distinct.SECONDARY_NAMESPACE and "component=saq-system" in selector:
+                return json.dumps({"items": []})
+            if namespace == distinct.SECONDARY_NAMESPACE:
+                return json.dumps({"items": [pod("secondary-runner", "worker2", distinct.SECONDARY_RELEASE)]})
+        if resource == "deployments":
+            if namespace == distinct.SECONDARY_NAMESPACE:
+                return json.dumps({"items": [{"metadata": {"name": distinct.SECONDARY_DEPLOYMENT}}]})
+            if namespace == APP_NAMESPACE:
+                return json.dumps({"items": [{"metadata": {"labels": {"app.kubernetes.io/component": component}}} for component in components]})
+        raise AssertionError(f"unexpected kube query {args}")
+
+    monkeypatch.setattr(harness, "kube_text", fake_kube_text)
+    return harness
+
+
+def test_distinct_placement_asserts_primary_release_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    placement = distinct._placement(_placement_harness(monkeypatch))
+    assert placement["primary_release_components"] == distinct.PRIMARY_DEPLOYMENT_COMPONENTS
+    assert placement["secondary_release_deployments"] == [distinct.SECONDARY_DEPLOYMENT]
+
+
+def test_distinct_placement_rejects_unexpected_primary_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(HarnessError, match="primary release deployments were"):
+        distinct._placement(_placement_harness(monkeypatch, ["backend", "frontend", "saq-runner"]))
