@@ -35,6 +35,8 @@ AGENT_VERSION_SOURCES: tuple[str, ...] = ("authored", "migration", "library", "i
 AGENT_VERSION_SNIPPET_MODES: tuple[str, ...] = ("include", "override", "append", "remove")
 
 _SECRET_REF_PREFIX = "secretref://"
+_AGENT_VERSIONS_ID = "agent_versions.id"
+_AGENT_VERSIONS_ORGANISATION_ID = "agent_versions.organisation_id"
 
 
 def _in_check(column: str, values: tuple[str, ...]) -> str:
@@ -58,7 +60,7 @@ class AgentVersion(OrgScoped):
         ),
         ForeignKeyConstraint(
             ["parent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORGANISATION_ID],
             ondelete="RESTRICT",
             name="fk_agent_versions_parent",
         ),
@@ -161,7 +163,7 @@ class AgentVersionSnippet(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORGANISATION_ID],
             ondelete="CASCADE",
             name="fk_agent_version_snippets_version",
         ),
@@ -200,7 +202,7 @@ class AgentVersionFile(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORGANISATION_ID],
             ondelete="CASCADE",
             name="fk_agent_version_files_version",
         ),
@@ -228,7 +230,7 @@ class AgentVersionMcpServer(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORGANISATION_ID],
             ondelete="CASCADE",
             name="fk_agent_version_mcp_servers_version",
         ),
@@ -256,7 +258,7 @@ class AgentVersionSecretRef(OrgScoped):
     __table_args__ = (
         ForeignKeyConstraint(
             ["agent_version_id", "organisation_id"],
-            ["agent_versions.id", "agent_versions.organisation_id"],
+            [_AGENT_VERSIONS_ID, _AGENT_VERSIONS_ORGANISATION_ID],
             ondelete="CASCADE",
             name="fk_agent_version_secret_refs_version",
         ),
