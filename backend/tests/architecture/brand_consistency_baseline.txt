@@ -451,6 +451,7 @@ backend/tests/unit/cli/test_main_coverage_extra.py	11
 backend/tests/unit/cli/test_main_group.py	9
 backend/tests/unit/cli/test_migrate.py	1
 backend/tests/unit/cli/test_migrate_org.py	1
+backend/tests/unit/cli/test_restore_protocol_cli.py	1
 backend/tests/unit/cli/test_support_command.py	3
 backend/tests/unit/cli/test_users_cli.py	12
 backend/tests/unit/compliance/test_mapping_pack.py	9

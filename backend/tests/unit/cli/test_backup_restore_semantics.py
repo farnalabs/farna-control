@@ -662,6 +662,22 @@ def test_restore_reruns_promoted_posture_bootstrap(tmp_path: Path) -> None:
     assert admin_url
 
 
+def test_restore_drops_sentinel_from_raw_restore_url_not_admin_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sentinel lives in the restored database, not DATABASE_ADMIN_URL."""
+    monkeypatch.setenv("DATABASE_ADMIN_URL", "postgresql://farna_admin:adminpw@127.0.0.1:5432/farna_control")
+    archive = _make_archive(tmp_path, MANIFEST_VERSION, None)
+    posture_mock = MagicMock()
+    raw_url = "postgresql://restore_admin:restorepw@127.0.0.1:5432/farna_control"
+    with contextlib.ExitStack() as stack:
+        _enter_restore_patches(stack, lock=MagicMock())
+        stack.enter_context(patch("farna.cli.backup._ensure_restore_posture", posture_mock))
+        args = ["restore", str(archive), "--yes", "--db-url", raw_url]
+        result = CliRunner().invoke(cli, args)
+    assert result.exit_code == 0, result.output
+    assert posture_mock.call_args.kwargs["restore_url"] == raw_url
+    assert posture_mock.call_args.args[0].startswith("postgresql://farna_admin")
+
+
 def test_restore_resolves_app_role_from_configuration_not_db_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """FAR-2021: the app role comes from DATABASE_URL, never from --db-url.
 
@@ -732,7 +748,11 @@ def test_restore_fails_when_posture_verification_fails(tmp_path: Path) -> None:
 def test_ensure_restore_posture_raises_typed_error_naming_the_check() -> None:
     """FAR-2021: the posture helper itself raises, naming the failing check."""
     failing = AsyncMock(side_effect=RuntimeError("farna_control_app has BYPASSRLS"))
-    with patch("farna.db.bootstrap_role.bootstrap_roles", failing), pytest.raises(RestorePostureError) as excinfo:
+    with (
+        patch("farna.cli.backup._drop_restore_commit_sentinel"),
+        patch("farna.db.bootstrap_role.bootstrap_roles", failing),
+        pytest.raises(RestorePostureError) as excinfo,
+    ):
         backup_mod._ensure_restore_posture(
             "postgresql://modulo_admin:adminpw@127.0.0.1:5432/farna_control",
             "postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:5432/farna_control",
@@ -744,7 +764,10 @@ def test_ensure_restore_posture_raises_typed_error_naming_the_check() -> None:
 
 def test_ensure_restore_posture_echoes_the_application_role_on_success(capsys: pytest.CaptureFixture[str]) -> None:
     """FAR-2021: a SUCCESSFUL posture re-run says which role it configured."""
-    with patch("farna.db.bootstrap_role.bootstrap_roles", AsyncMock()):
+    with (
+        patch("farna.cli.backup._drop_restore_commit_sentinel"),
+        patch("farna.db.bootstrap_role.bootstrap_roles", AsyncMock()),
+    ):
         backup_mod._ensure_restore_posture(
             "postgresql://modulo_admin:adminpw@127.0.0.1:5432/farna_control",
             "postgresql+asyncpg://farna_control_app:apppw@127.0.0.1:5432/farna_control",

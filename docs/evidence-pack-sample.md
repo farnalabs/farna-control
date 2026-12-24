@@ -17,16 +17,17 @@ every way the verification claims; only the data is fictional.
 
 | File | Size | SHA-256 |
 |---|---|---|
-| [`pack.json`](examples/evidence-pack/pack.json) | 4371 bytes | `46f3f4a0419beefa516c3f6c3f73d40df0d130ec8af60e9ce6b8ceaa1c78d214` |
-| [`tampered-pack.json`](examples/evidence-pack/tampered-pack.json) | 4371 bytes | `cef13324f4a3d63a226698210ef3f12759122a2093a13b0c2bd6e3f1b799d810` |
-| [`verification-key.pem`](examples/evidence-pack/verification-key.pem) | 113 bytes | `d06bdc79dde8339d2d8635ccff8d7e422e2a3cbfeab35408eca6e3e8c93c4b70` |
+| [`pack.json`](examples/evidence-pack/pack.json) | 5436 bytes | `2bc718d9c9772179f047ffa2ad4560ce85f3cde32a2fc8dc5d9361313c5b593a` |
+| [`tampered-pack.json`](examples/evidence-pack/tampered-pack.json) | 5436 bytes | `468c1b9f79344ace1d7fc37f2403642a3429e9d69f186838a29b30636b886064` |
+| [`verification-key.pem`](examples/evidence-pack/verification-key.pem) | 113 bytes | `47cb21d0ef72391c752c83700dcf17e7131ba1dab5833a92f2ec52a7a4fb3c01` |
 
 `pack.json` is the intact pack: the canonical manifest, the Ed25519 signature
-(key id `92ffc163723eef3b`), the published public key, and two bundle files
+(key id `fae72372d11a2441`), the published public key, and two bundle files
 (`audit-events.ndjson` with three audit events, and `run-record.json` with one
-run's delivery record), each carried as base64 and digests in the signed
-manifest. `tampered-pack.json` carries the same manifest and the same signature,
-with one byte of `run-record.json` changed after signing.
+run's delivery record, its per-field provenance and its NOT PROVEN list), each
+carried as base64 and digests in the signed manifest. `tampered-pack.json`
+carries the same manifest and the same signature, with one byte of
+`run-record.json` changed after signing.
 
 The digests above are of the committed files exactly as they are stored (UTF-8,
 LF line endings), so `sha256sum` on a fresh checkout reproduces them.
@@ -57,7 +58,7 @@ is produced and what the mechanism is for.
 uv run --project backend python scripts/verify_evidence_pack.py docs/examples/evidence-pack/pack.json --public-key docs/examples/evidence-pack/verification-key.pem
 ```
 
-Captured 2026-12-13, verbatim, on Windows with Python 3.13.3 and
+Captured 2026-12-23, verbatim, on Linux with Python 3.12.4 and
 `cryptography` 51.0.1. Standard output:
 
 ```
@@ -79,7 +80,7 @@ Exit code: `0`.
 uv run --project backend python scripts/verify_evidence_pack.py docs/examples/evidence-pack/tampered-pack.json --public-key docs/examples/evidence-pack/verification-key.pem
 ```
 
-Captured 2026-12-13, verbatim, same environment. Standard output:
+Captured 2026-12-23, verbatim, same environment. Standard output:
 
 ```
 INVALID
@@ -102,12 +103,12 @@ covers by digest, which is exactly the case the digest check exists for.
 
 ## What changed in the tampered copy
 
-One byte, at offset 737 of `run-record.json`: the first character of the run's
+One byte, at offset 1535 of `run-record.json`: the first character of the run's
 `"status":"complete"` value was changed from `c` to `b`. The file stays valid
 JSON and its length does not change; only its SHA-256 changes, from
-`de31eab45b0f4d519c80eef12a70ce9f610bd22249fa49c97d2997e778ba6e80` (the value
+`be2969c85bceb32cfc6a4f73a798952bdc695b1634d111c8c802ca6ca62518d5` (the value
 in the signed manifest) to
-`0024fb665c680e36500a5b3c1a4c7850b72eea1e50a903ff83aec0a278d659e8`. The
+`7182a94be8ebbc53a42bae673aa4b9ee18ae280b917769c52f103e00762456e4`. The
 mutation is applied by code in the generator rather than by hand, so this exact
 change is reproducible.
 

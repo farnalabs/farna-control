@@ -220,9 +220,13 @@ def _creation_filetime(pid: int) -> tuple[int, int] | None:
     import ctypes
 
     kernel32 = _kernel32()
-    handle = int(kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid))
-    if not handle:
+    raw_handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not raw_handle:
+        # OpenProcess restype is c_void_p: a NULL handle (no such process, or
+        # access denied) comes back as None, and the documented "None = unknown"
+        # contract means an unreadable identity is null, never a TypeError.
         return None
+    handle = int(raw_handle)
     try:
         creation = ctypes.c_uint64(0)
         exit_time = ctypes.c_uint64(0)
