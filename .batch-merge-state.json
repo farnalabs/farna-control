@@ -1,9 +1,28 @@
 {
   "attempt": 2,
   "base_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
-  "batch_head_sha": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
+  "batch_head_sha": "0d0b5ae583645010d8f66396a1f32475c47cc9f0",
   "batch_id": "1798067009-5d5ecf97",
   "branch": "batch/1798067009-5d5ecf97",
+  "branch_head_reconciliation": {
+    "actual": "0d0b5ae583645010d8f66396a1f32475c47cc9f0",
+    "actual_head": "0d0b5ae583645010d8f66396a1f32475c47cc9f0",
+    "count": 1,
+    "expected": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
+    "expected_head": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
+    "history": [
+      {
+        "actual": "0d0b5ae583645010d8f66396a1f32475c47cc9f0",
+        "actual_head": "0d0b5ae583645010d8f66396a1f32475c47cc9f0",
+        "expected": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
+        "expected_head": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
+        "reconciled": true,
+        "reconciled_at": "2026-12-24T00:49:51Z"
+      }
+    ],
+    "reconciled": true,
+    "reconciled_at": "2026-12-24T00:49:51Z"
+  },
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
@@ -263,7 +282,7 @@
   ],
   "repair_commit": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
   "run_id": 51471799158,
-  "updated_at": "2026-12-24T00:49:37Z",
+  "updated_at": "2026-12-24T00:49:51Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4685,
   "version": 1
