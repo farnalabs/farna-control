@@ -348,6 +348,10 @@ async def _agent_definition_issues(
     refs, file paths/content, schema_profile/kind/harness, MCP references and
     vault-backed secret references) without writing anything, so preflight and
     install cannot disagree about a malformed or unresolvable definition.
+    Schema references are passed as resolved-empty here: unresolved refs are
+    omitted with warnings by install (or resolved from bundle-provided schemas),
+    so preflight matches that outcome rather than rejecting the bundle's source
+    schema UUIDs before those schemas exist.
     """
     issues: list[PreflightIssue] = []
     agents = bundle.get("agents")
@@ -365,6 +369,7 @@ async def _agent_definition_issues(
                 agent_name,
                 agent,
                 created_by=uuid.uuid4(),
+                resolved_agent_fields={},
                 secret_use_allowed=secret_use_allowed,
             )
         except PermissionDenied as exc:

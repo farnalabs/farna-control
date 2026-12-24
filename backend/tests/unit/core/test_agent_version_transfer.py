@@ -754,7 +754,10 @@ async def test_plan_without_explicit_status_defaults_by_kind(session: AsyncSessi
 
 
 async def test_plan_valid_schema_ids_and_bad_field_variants(session: AsyncSession) -> None:
-    schema_id = uuid.uuid4()
+    from tests.unit.api.farna_agents_db import seed_schema
+
+    schema = await seed_schema(session)
+    schema_id = schema.id
     plan = await plan_agent_version_import(
         session,
         ORG_ID,
@@ -793,6 +796,128 @@ async def test_plan_valid_schema_ids_and_bad_field_variants(session: AsyncSessio
             ),
             created_by=ACCOUNT_ID,
         )
+
+
+async def test_plan_uses_resolved_agent_schema_fields_without_export_fallback(session: AsyncSession) -> None:
+    source_input = uuid.uuid4()
+    source_output = uuid.uuid4()
+    ad = _minimal_ad(
+        input_schema_id=str(source_input),
+        input_schema_version="2.0",
+        output_schema_id=str(source_output),
+        output_schema_version="3.0",
+    )
+    unresolved = await plan_agent_version_import(
+        session,
+        ORG_ID,
+        "Unresolved",
+        ad,
+        created_by=ACCOUNT_ID,
+        resolved_agent_fields={"kind": "inline_llm"},
+    )
+    assert unresolved is not None
+    assert unresolved.version_fields["input_schema_id"] is None
+    assert unresolved.version_fields["input_schema_version"] is None
+    assert unresolved.version_fields["output_schema_id"] is None
+    assert unresolved.version_fields["output_schema_version"] is None
+    from farna.db.models.schema import SchemaVersion
+    from tests.unit.api.farna_agents_db import seed_schema
+
+    input_schema = await seed_schema(session, name="input-schema")
+    output_schema = await seed_schema(session, name="output-schema")
+    session.add(
+        SchemaVersion(
+            organisation_id=ORG_ID,
+            schema_id=input_schema.id,
+            version="4.0",
+            version_number=2,
+            definition_json={"type": "object"},
+            account_id=ACCOUNT_ID,
+        )
+    )
+    session.add(
+        SchemaVersion(
+            organisation_id=ORG_ID,
+            schema_id=output_schema.id,
+            version="5.0",
+            version_number=2,
+            definition_json={"type": "object"},
+            account_id=ACCOUNT_ID,
+        )
+    )
+    await session.flush()
+    local_input = input_schema.id
+    local_output = output_schema.id
+    resolved = await plan_agent_version_import(
+        session,
+        ORG_ID,
+        "Resolved",
+        ad,
+        created_by=ACCOUNT_ID,
+        resolved_agent_fields={
+            "kind": "inline_llm",
+            "input_schema_id": local_input,
+            "input_schema_version": "4.0",
+            "output_schema_id": local_output,
+            "output_schema_version": "5.0",
+        },
+    )
+    assert resolved is not None
+    assert resolved.version_fields["input_schema_id"] == local_input
+    assert resolved.version_fields["input_schema_version"] == "4.0"
+    assert resolved.version_fields["output_schema_id"] == local_output
+    assert resolved.version_fields["output_schema_version"] == "5.0"
+
+
+async def test_plan_rejects_resolved_schema_references_missing_in_org(session: AsyncSession) -> None:
+    from tests.unit.api.farna_agents_db import seed_schema
+
+    schema = await seed_schema(session, name="versioned-schema")
+    for field in ("input_schema_id", "output_schema_id"):
+        with pytest.raises(ValueError, match=f"{field} references a schema version"):
+            await plan_agent_version_import(
+                session,
+                ORG_ID,
+                "Missing Schema",
+                _minimal_ad(),
+                created_by=ACCOUNT_ID,
+                resolved_agent_fields={
+                    "kind": "inline_llm",
+                    field: uuid.uuid4(),
+                },
+            )
+        with pytest.raises(ValueError, match=f"{field} references a schema version"):
+            await plan_agent_version_import(
+                session,
+                ORG_ID,
+                "Missing Schema Version",
+                _minimal_ad(),
+                created_by=ACCOUNT_ID,
+                resolved_agent_fields={
+                    "kind": "inline_llm",
+                    field: schema.id,
+                    f"{'input' if field.startswith('input') else 'output'}_schema_version": "9.9",
+                },
+            )
+
+
+async def test_preflight_versioned_agent_with_unresolved_schema_refs_is_not_blocked(session: AsyncSession) -> None:
+    from farna.core.library_service import preflight
+
+    ad = _ad(
+        agent_version_status="draft",
+        snippets=[],
+        snippet_refs=[],
+        files=[],
+        mcp_servers=[],
+        secret_refs=[],
+        input_schema_id=str(uuid.uuid4()),
+        input_schema_version="2.0",
+        output_schema_id=str(uuid.uuid4()),
+        output_schema_version="3.0",
+    )
+    issues = await preflight._agent_definition_issues(session, ORG_ID, {"agents": [ad]})
+    assert not issues
 
 
 async def test_plan_duplicate_snippet_definitions_reuse_and_conflict(session: AsyncSession) -> None:
@@ -1094,6 +1219,10 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
                     "harness": "opencodev1",
                     "model_class": "builder",
                     "agent_commands": ["opencode run --model {{ model }}"],
+                    "input_schema_id": str(uuid.uuid4()),
+                    "input_schema_version": "2.0",
+                    "output_schema_id": str(uuid.uuid4()),
+                    "output_schema_version": "3.0",
                     "schema_profile": "verbatim",
                     "required_environment_capabilities": ["harness:opencodev1"],
                     "permissions_json": {"read": "allow"},
@@ -1158,6 +1287,18 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
             assert version.harness == "opencodev1"
             assert version.source == "library"
             assert version.resolved_json is not None
+            assert version.input_schema_id is None
+            assert version.input_schema_version is None
+            assert version.output_schema_id is None
+            assert version.output_schema_version is None
+            from farna.db.models.agent import Agent
+
+            agent_row = (await session.execute(select(Agent).where(Agent.id == agent_id))).scalar_one()
+            assert agent_row.input_schema_id is None
+            assert agent_row.output_schema_id is None
+            warnings = result.get("warnings") or []
+            assert any("unresolved input schema" in warning for warning in warnings)
+            assert any("unresolved output schema" in warning for warning in warnings)
             snippet = (await session.execute(select(Snippet).where(Snippet.slug == "import-role"))).scalar_one()
             assert snippet.organisation_id == TEST_ORG_ID
             from farna.db.models.agent_version import (

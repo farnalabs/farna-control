@@ -53,6 +53,7 @@ from farna.db.models.agent_version import (
     AgentVersionSnippet,
 )
 from farna.db.models.mcp_server import McpServer
+from farna.db.models.schema import SchemaVersion
 from farna.db.models.secret import Secret
 from farna.db.models.snippet import Snippet, SnippetVersion
 
@@ -559,10 +560,22 @@ def _validated_version_fields(
         if not isinstance(raw_commands, list) or any(not isinstance(item, str) or not item for item in raw_commands):
             raise ValueError(f"Agent '{agent_name}' agent_commands must be a list of non-empty strings")
         agent_commands = list(raw_commands)
-    input_schema_id = fallback.get("input_schema_id") if fallback.get("input_schema_id") is not None else (ad.get("input_schema_id") or None)
-    output_schema_id = fallback.get("output_schema_id") if fallback.get("output_schema_id") is not None else (ad.get("output_schema_id") or None)
-    input_schema_version = (fallback.get("input_schema_version") or ad.get("input_schema_version") or "latest") if input_schema_id is not None else None
-    output_schema_version = (fallback.get("output_schema_version") or ad.get("output_schema_version") or "latest") if output_schema_id is not None else None
+    if resolved_agent_fields is not None:
+        # Import passes the RESOLVED agent fields and preflight passes an empty
+        # mapping to model install's unresolved-ref omission: an unresolved
+        # schema reference is intentionally omitted (the Agent row carries no
+        # schema id), so the version must not resurrect the bundle's source /
+        # export schema UUID. Use the resolved value verbatim; omission means
+        # omitted/null on the version too.
+        input_schema_id = fallback.get("input_schema_id") or None
+        output_schema_id = fallback.get("output_schema_id") or None
+        input_schema_version = (fallback.get("input_schema_version") or "latest") if input_schema_id is not None else None
+        output_schema_version = (fallback.get("output_schema_version") or "latest") if output_schema_id is not None else None
+    else:
+        input_schema_id = ad.get("input_schema_id") or None
+        output_schema_id = ad.get("output_schema_id") or None
+        input_schema_version = (ad.get("input_schema_version") or "latest") if input_schema_id is not None else None
+        output_schema_version = (ad.get("output_schema_version") or "latest") if output_schema_id is not None else None
     return {
         "harness": harness,
         "model_class": model_class,
@@ -760,6 +773,31 @@ async def _validate_composition_contract(
         raise ValueError(f"Agent '{agent_name}' composition is invalid: {exc.code}: {exc.detail}") from None
 
 
+async def _validate_schema_reference(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    schema_id: Any,
+    version: str | None,
+    field: str,
+) -> None:
+    """Mirror agent_version_service's schema-pair existence check for imports."""
+    if schema_id is None:
+        return
+    resolved_version = version or "latest"
+    existing = (
+        await session.execute(
+            select(SchemaVersion.id).where(
+                SchemaVersion.schema_id == schema_id,
+                SchemaVersion.version == resolved_version,
+                SchemaVersion.organisation_id == org_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is None:
+        raise ValueError(f"Agent '{agent_name}' {field} references a schema version that does not exist in this organisation")
+
+
 async def plan_agent_version_import(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -824,6 +862,22 @@ async def plan_agent_version_import(
         if parsed is None:
             raise ValueError(f"Agent '{agent_name}' output_schema_id must be a schema UUID")
         fields["output_schema_id"] = parsed
+    await _validate_schema_reference(
+        session,
+        org_id,
+        agent_name,
+        fields["input_schema_id"],
+        fields["input_schema_version"],
+        "input_schema_id",
+    )
+    await _validate_schema_reference(
+        session,
+        org_id,
+        agent_name,
+        fields["output_schema_id"],
+        fields["output_schema_version"],
+        "output_schema_id",
+    )
     _validate_content_pins(agent_name, fields.get("prompt_template"), ad.get("agent_commands", fields.get("agent_commands")))
 
     snippet_state = await _plan_snippets(session, org_id, created_by, agent_name, ad.get("snippets"))
