@@ -438,10 +438,20 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     assert pr["source_branch"] == "feature"
 
     respx.get(f"{_BB}/repositories/team/repo/refs/branches/main").mock(return_value=httpx.Response(200, json={"target": {"hash": "base-hash"}}))
-    create_route = respx.post(f"{_BB}/repositories/team/repo/refs/branches").mock(return_value=httpx.Response(201, json={"name": "feature"}))
+
+    def _create_branch_response(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        return httpx.Response(201, json={"name": payload["name"]})
+
+    create_route = respx.post(f"{_BB}/repositories/team/repo/refs/branches").mock(side_effect=_create_branch_response)
     branch = await adapter.create_branch("feature", from_ref="main")
     assert branch["name"] == "feature"
     assert json.loads(create_route.calls[0].request.content)["target"]["hash"] == "base-hash"
+
+    respx.get(f"{_BB}/repositories/team/repo/refs/branches/feature%2Ftopic").mock(return_value=httpx.Response(200, json={"target": {"hash": "topic-hash"}}))
+    topic_branch = await adapter.create_branch("feature/topic-child", from_ref="feature/topic")
+    assert topic_branch["name"] == "feature/topic-child"
+    assert json.loads(create_route.calls[1].request.content)["target"]["hash"] == "topic-hash"
 
     respx.post(f"{_BB}/repositories/team/repo/src").mock(return_value=httpx.Response(201, json={"hash": "new-commit"}))
     pushed = await adapter.push_branch("feature", "src/new.py", "print('hi')")

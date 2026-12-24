@@ -282,7 +282,7 @@ class BitbucketConnector(ConnectorBase):
                     workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
                     repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
                     source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
-                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(source_ref, safe='/')}")
+                    source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(source_ref, safe='')}")
                     source_r.raise_for_status()
                     source_body = source_r.json()
                     target_hash = source_body.get("target", {}).get("hash", "")
