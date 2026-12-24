@@ -1040,7 +1040,6 @@ describe('AdminUsersView — system admin management (FAR-3577)', () => {
     await flushPromises()
     await nextTick()
 
-    // No action selected yet: confirming must be a no-op (stale dialog event).
     await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
     await nextTick()
     expect(mockPut).not.toHaveBeenCalled()

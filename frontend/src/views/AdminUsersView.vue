@@ -396,7 +396,6 @@
       @confirm="revokeInvitation"
     />
 
-    <!-- System admin grant/revoke confirmation -->
     <FormDialog
       v-model:open="showSystemAdminDialog"
       :title="systemAdminDialogTitle"
@@ -652,8 +651,6 @@ async function updateRole(u: UserItem, newRole: unknown) {
     actionLoading.value[u.id] = false
   }
 }
-
-// ── System admin grant/revoke ────────────────────────────────
 
 const showSystemAdminDialog = ref(false)
 const systemAdminTarget = ref<UserItem | null>(null)

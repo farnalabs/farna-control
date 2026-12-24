@@ -142,19 +142,10 @@ async def assert_not_last_system_admin(
 ) -> None:
     """Reject a system-admin revoke that would leave zero active, non-break-glass human system admins.
 
-    Mirrors :func:`assert_not_last_admin` for the instance-wide
-    ``accounts.is_system_admin`` flag. It refuses a revoke that
-    would leave zero ACTIVE, non-break-glass, HUMAN system admins — including
-    a self-revoke (the caller is not exempted).
-
-    Serialization is the row lock on the counted set: ``SELECT id ... FOR
-    UPDATE`` ordered by ``id`` so two concurrent revokes take locks in the same
-    order and cannot deadlock. On PostgreSQL a locking SELECT re-evaluates the
-    predicate after waiting (READ COMMITTED), so a concurrent revoke that
-    committed first removes its row from this transaction's count — two
-    concurrent revokes cannot both observe the same surviving admin. The lock
-    is held until the surrounding transaction ends, which is the transaction
-    that performs the revoke. SQLite (test-only) ignores ``FOR UPDATE``.
+    Refuses the revoke when no counted admin would remain, including a
+    self-revoke. Locks the counted rows with ``SELECT ... FOR UPDATE`` in id
+    order (held until the surrounding transaction ends) so two concurrent
+    revokes serialize and cannot both observe the same surviving admin.
     """
     result = await session.execute(
         select(Account.id)

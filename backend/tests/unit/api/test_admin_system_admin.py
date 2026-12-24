@@ -22,12 +22,7 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
-from farna.auth.permissions import (
-    PERMISSIONS,
-    SYSTEM_ADMINS_MANAGE_PERMISSION,
-    is_delegable,
-    resolve_required,
-)
+from farna.auth.permissions import PERMISSIONS, is_delegable, resolve_required
 from farna.db.crud.last_admin_guard import LastSystemAdminLockoutError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -170,13 +165,11 @@ def _capture_coarse(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[str]]:
 
 
 class TestPermissionRegistry:
-    def test_dedicated_system_admin_key_is_admin_placeholder_and_non_delegable(self) -> None:
-        assert SYSTEM_ADMINS_MANAGE_PERMISSION == "system.admins.manage"
-        assert PERMISSIONS[SYSTEM_ADMINS_MANAGE_PERMISSION] == "admin"
-        assert resolve_required(SYSTEM_ADMINS_MANAGE_PERMISSION) == "admin"
-        assert is_delegable(SYSTEM_ADMINS_MANAGE_PERMISSION) is False
-        assert SYSTEM_ADMINS_MANAGE_PERMISSION not in {"system.config.manage", "system.org.manage"}
-        assert SYSTEM_ADMINS_MANAGE_PERMISSION != "system.admin.manage"
+    def test_strict_system_gate_resolves_to_admin_placeholder_and_is_non_delegable(self) -> None:
+        permission = "system.config.manage"
+        assert PERMISSIONS[permission] == "admin"
+        assert resolve_required(permission) == "admin"
+        assert is_delegable(permission) is False
 
 
 class TestPermissionBoundary:

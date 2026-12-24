@@ -28,6 +28,7 @@ from farna.api.constants import (
     MSG_TEAM_NOT_FOUND,
     MSG_THIS_FEATURE_NOT_AVAILABLE,
     MSG_UNEXPECTED_ERROR,
+    PERM_SYSTEM_CONFIG_MANAGE,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_conflict_if, raise_session_contract_error
 from farna.api.dependencies import (
@@ -48,7 +49,7 @@ from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
-from farna.auth.permissions import SYSTEM_ADMINS_MANAGE_PERMISSION, PermissionDenied, assert_org_role
+from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.check_engine.okr import track_okr_progress
@@ -209,6 +210,7 @@ _DB_BACKSTOP_DECISION: dict[str, str] = {
     "admin_regenerate_api_key": "backstop",
     "admin_list_users": "backstop",
     "admin_update_user": "backstop",
+    "admin_update_system_admin": "backstop",
     "admin_deactivate_user": "backstop",
     "admin_reactivate_user": "backstop",
     # Key is an admin ROUTE NAME, value a backstop decision category - not a
@@ -1586,7 +1588,6 @@ async def admin_update_user(
 class SystemAdminUpdateRequest(BaseModel):
     """Body for the in-product system-admin grant/revoke."""
 
-    # StrictBool rejects pydantic's truthiness coercion (1 / "true" -> True).
     is_system_admin: StrictBool
 
 
@@ -1609,7 +1610,7 @@ async def admin_update_system_admin(
     user_id: uuid.UUID,
     req: SystemAdminUpdateRequest,
     request: Request,
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(SYSTEM_ADMINS_MANAGE_PERMISSION)],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
     audit_principal: Annotated[TenantPrincipal, Depends(resolve_audit_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> UserListItem:
@@ -1672,8 +1673,6 @@ async def admin_update_system_admin(
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason) from None
 
     if not changed:
-        # Idempotent replay: no state changed, so the coarse audited() success
-        # event is suppressed (the inline distinct event is skipped above too).
         request.state.audit_no_change = True
     return _to_user_list_item(account, org_role, org_membership=membership)
 
