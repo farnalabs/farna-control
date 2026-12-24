@@ -54,6 +54,7 @@ describe('useNodeAgentVersions', () => {
     expect(getMock).toHaveBeenCalledTimes(1)
     expect(getMock.mock.calls[0][0]).toBe('/api/v1/agents/{agent_id}/versions')
     expect(getMock.mock.calls[0][1].params.path.agent_id).toBe('agent-1')
+    expect(getMock.mock.calls[0][1].params.query).toEqual({ limit: 100, status: 'published' })
     expect(state.versions.value).toEqual([VERSION])
     expect(state.loading.value).toBe(false)
 

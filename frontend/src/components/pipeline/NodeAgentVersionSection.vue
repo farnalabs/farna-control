@@ -43,6 +43,7 @@
         :options="versionSelectOptions"
         option-label="label"
         option-value="value"
+        option-disabled="disabled"
         :label="$t('views.PipelineEditorView.node_agent_version_label')"
         :aria-label="$t('views.PipelineEditorView.node_agent_version_label')"
         :pt="{ label: { 'aria-describedby': 'pipeline-node-agent-version-help' } }"
@@ -63,7 +64,7 @@
         data-testid="pipeline-editor-node-agent-versions-loading"
       >{{ $t('views.PipelineEditorView.node_agent_versions_loading') }}</output>
       <p
-        v-else-if="hasAgent && !versionsError && !versionsLoading && versions.length === 0"
+        v-else-if="hasAgent && !versionsError && !versionsLoading && publishedVersions.length === 0"
         class="text-[11px] text-muted-foreground"
         data-testid="pipeline-editor-node-agent-versions-empty"
       >{{ $t('views.PipelineEditorView.node_agent_versions_empty') }}</p>
@@ -188,19 +189,41 @@ function versionOptionLabel(version: AgentVersionRecord): string {
   })
 }
 
+const publishedVersions = computed(() =>
+  props.versions.filter((version) => version.status === 'published'),
+)
+const publishedVersionIds = computed(() => new Set(publishedVersions.value.map((version) => version.id)))
+
 const versionSelectOptions = computed(() => {
-  const rows = props.versions.map((version) => ({ value: version.id, label: versionOptionLabel(version) }))
+  const rows = publishedVersions.value.map((version) => ({
+    value: version.id,
+    label: versionOptionLabel(version),
+    disabled: false,
+  }))
   const bound = currentVersionId.value
-  if (bound && !rows.some((row) => row.value === bound)) {
-    rows.unshift({
-      value: bound,
-      label: t('views.PipelineEditorView.node_agent_version_unavailable', { version: shortId(bound) }),
-    })
+  if (bound) {
+    const boundVersion = props.versions.find((version) => version.id === bound)
+    if (!boundVersion) {
+      rows.unshift({
+        value: bound,
+        label: t('views.PipelineEditorView.node_agent_version_unavailable', { version: shortId(bound) }),
+        disabled: true,
+      })
+    } else if (boundVersion.status !== 'published') {
+      rows.unshift({
+        value: bound,
+        label: t('views.PipelineEditorView.node_agent_version_unavailable_bound', {
+          version: boundVersion.version_no,
+          status: versionStatusLabel(boundVersion.status),
+        }),
+        disabled: true,
+      })
+    }
   }
   const noneLabel = hasAgent.value
     ? t('views.PipelineEditorView.node_agent_version_none')
     : t('views.PipelineEditorView.node_agent_version_select_agent')
-  return [{ value: '', label: noneLabel }, ...rows]
+  return [{ value: '', label: noneLabel, disabled: false }, ...rows]
 })
 
 const versionSelectDisabled = computed(
@@ -234,6 +257,7 @@ function onAgentSelect(value: unknown): void {
 function onVersionSelect(value: unknown): void {
   if (props.readOnly) return
   const next = normalizeId(value)
+  if (next !== null && !publishedVersionIds.value.has(next)) return
   emit('update:selection', {
     agentId: currentAgentId.value,
     agentVersionId: next,

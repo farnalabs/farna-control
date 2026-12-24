@@ -203,9 +203,8 @@ describe('PipelineEditorView agent version picker', () => {
     expect(versionSelect(wrapper)!.props('disabled')).toBe(false)
     expect(versionSelect(wrapper)!.props('modelValue')).toBe('')
     const versionOptions = versionSelect(wrapper)!.props('options') as Array<{ value: string; label: string }>
-    expect(versionOptions.map((option) => option.value)).toEqual(['', 'version-3', 'version-draft'])
+    expect(versionOptions.map((option) => option.value)).toEqual(['', 'version-3'])
     expect(versionOptions[1].label).toBe('v3 — Published')
-    expect(versionOptions[2].label).toBe('v4 — Draft')
 
     versionSelect(wrapper)!.vm.$emit('update:modelValue', 'version-3')
     await flushPromises()
@@ -552,6 +551,59 @@ describe('PipelineEditorView agent version picker', () => {
     vm.runError = null
     vm.setSelectedNodeAgentSelection({ agentId: null, agentVersionId: null, pendingVersion: true })
     await vm.saveGraph()
+    await flushPromises()
+    expect(api.PUT).toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('blocks an edge save while a node has a newly chosen agent without a pinned version', async () => {
+    state.graph.nodes = [sandboxNode()]
+    const wrapper = await mountEditor()
+    await flushPromises()
+    selectNode(wrapper, 'sandbox-1')
+    await flushPromises()
+    await nextTick()
+
+    agentSelect(wrapper)!.vm.$emit('update:modelValue', 'agent-2')
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as EditorVm & {
+      rawEdges: Array<Record<string, unknown>>
+      selectedEdgeData: Record<string, unknown> | null
+      populateEdgeForm: (edge: Record<string, unknown>) => void
+      edgeSaveError: string | null
+      edgeForm: { hitl_enabled: boolean; description: string }
+      saveEdgeConfig: () => Promise<void>
+    }
+    vm.rawEdges = [
+      {
+        id: 'edge-1',
+        source_node_id: 'sandbox-1',
+        target_node_id: 'target-1',
+        edge_type: 'normal',
+        hitl_review_config: null,
+      },
+    ]
+    vm.selectedEdgeData = vm.rawEdges[0]
+    vm.populateEdgeForm(vm.rawEdges[0])
+    vm.edgeForm.hitl_enabled = false
+    vi.mocked(api.PUT).mockClear()
+
+    const expected = MESSAGES.views.PipelineEditorView.node_agent_version_required_save.replace(
+      '{nodes}',
+      'Sandbox Node',
+    )
+    await vm.saveEdgeConfig()
+    await flushPromises()
+    expect(api.PUT).not.toHaveBeenCalled()
+    expect(vm.edgeSaveError).toBe(expected)
+    expect(vm.saveGraphError).toBeNull()
+
+    vm.setSelectedNodeAgentSelection({ agentId: 'agent-2', agentVersionId: 'version-3', pendingVersion: false })
+    await nextTick()
+    expect(vm.edgeSaveError).toBeNull()
+    await vm.saveEdgeConfig()
     await flushPromises()
     expect(api.PUT).toHaveBeenCalled()
     wrapper.unmount()

@@ -4632,6 +4632,12 @@ function buildHitlReviewConfig(): HitlReviewConfigWire | null {
 async function saveEdgeConfig() {
   if (graphReadOnly.value) return
   if (!selectedEdgeData.value) return
+  const pendingMessage = pendingAgentVersionSaveMessage()
+  if (pendingMessage) {
+    edgeSaveError.value = pendingMessage
+    return
+  }
+  pendingAgentVersionSaveError.value = null
   // FAR-613: a HITL gate must explain WHY it exists — the backend rejects
   // saves whose gate config carries no usable description (min 20 trimmed
   // chars, counted as code points to match Python's len()), so block
@@ -5787,6 +5793,15 @@ function pendingAgentVersionLabels(): string[] {
     })
     .map((node) => node.label || shortId(node.id))
 }
+function pendingAgentVersionSaveMessage(): string | null {
+  const labels = pendingAgentVersionLabels()
+  if (labels.length === 0) return null
+  const message = t('views.PipelineEditorView.node_agent_version_required_save', {
+    nodes: labels.join(', '),
+  })
+  pendingAgentVersionSaveError.value = message
+  return message
+}
 const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
@@ -5830,8 +5845,10 @@ function setSelectedNodeAgentSelection(update: AgentSelectionUpdate) {
   node.agent_id = agentId
   node.agent_version_id = versionId
   markAgentVersionPending(node.id, update.pendingVersion)
-  if (saveGraphError.value && pendingAgentVersionSaveError.value && saveGraphError.value === pendingAgentVersionSaveError.value) {
-    saveGraphError.value = null
+  if (pendingAgentVersionSaveError.value) {
+    const previousPendingError = pendingAgentVersionSaveError.value
+    if (saveGraphError.value === previousPendingError) saveGraphError.value = null
+    if (edgeSaveError.value === previousPendingError) edgeSaveError.value = null
     pendingAgentVersionSaveError.value = null
   }
   if (!node.id) return
@@ -5901,13 +5918,9 @@ onBeforeUnmount(() => {
 
 async function saveGraph() {
   if (graphReadOnly.value) return
-  const pendingAgentVersionLabelList = pendingAgentVersionLabels()
-  if (pendingAgentVersionLabelList.length > 0) {
-    const message = t('views.PipelineEditorView.node_agent_version_required_save', {
-      nodes: pendingAgentVersionLabelList.join(', '),
-    })
-    pendingAgentVersionSaveError.value = message
-    saveGraphError.value = message
+  const pendingMessage = pendingAgentVersionSaveMessage()
+  if (pendingMessage) {
+    saveGraphError.value = pendingMessage
     return
   }
   pendingAgentVersionSaveError.value = null

@@ -77,7 +77,7 @@ routes.
       (FAR-3526)
       <!-- behaviour: agents-06 | tests: none -->
 - [x] The pipeline editor's sandbox_agent inspector selects an agent and pins
-      one exact version UUID for save, shows the agent-on-runner summary beside
+      one exact published version UUID for save (bound non-published legacy pins remain visible as disabled unavailable options), shows the agent-on-runner summary beside
       the existing runner selector/effective runner/source, keeps legacy inline
       prompt/commands when no version is pinned, blocks saving a newly chosen
       agent until an exact version is pinned (or the explicit legacy

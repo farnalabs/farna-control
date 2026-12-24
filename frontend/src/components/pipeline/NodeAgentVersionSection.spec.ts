@@ -72,6 +72,12 @@ function optionLabels(select: ReturnType<typeof agentSelect>): string[] {
   return (select!.props('options') as Array<{ label: string }>).map((option) => option.label)
 }
 
+function versionOptions(
+  wrapper: ReturnType<typeof mountSection>,
+): Array<{ value: string; label: string; disabled?: boolean }> {
+  return versionSelect(wrapper)!.props('options') as Array<{ value: string; label: string; disabled?: boolean }>
+}
+
 describe('NodeAgentVersionSection', () => {
   it('renders labelled agent and version selects with i18n help and empty-agent state', () => {
     const wrapper = mountSection({ agents: [] })
@@ -114,29 +120,57 @@ describe('NodeAgentVersionSection', () => {
       MESSAGES.views.PipelineEditorView.node_agent_version_none,
       expect.stringContaining('Unavailable version'),
       'v3 — Published',
-      'v2 — Draft',
-      'v1 — Archived',
-      'v0 — mystery',
     ])
+    expect(versionOptions(wrapper)[1]).toMatchObject({ value: 'version-missing', disabled: true })
+    expect(versionOptions(wrapper)[2]).toMatchObject({ value: 'v3', disabled: false })
     expect(versionSelect(wrapper)!.props('modelValue')).toBe('version-missing')
+    const inner = versionSelect(wrapper)!.findComponent({ name: 'Select' })
+    expect(inner.exists()).toBe(true)
+    expect(inner.props('optionDisabled')).toBe('disabled')
     wrapper.unmount()
   })
 
-  it('shows version status labels including empty and unknown statuses', () => {
+  it('offers only published versions and keeps a bound non-published version visible but disabled', async () => {
     const wrapper = mountSection({
       agentId: 'agent-1',
       versions: [
         version('v3', 3, 'published'),
-        version('v4', 4, ''),
-        version('v5', 5, 'mystery'),
+        version('v2', 2, 'draft'),
+        version('v1', 1, 'archived'),
+        version('v0', 0, 'mystery'),
+        version('v-empty', 5, ''),
       ],
     })
 
     expect(optionLabels(versionSelect(wrapper))).toEqual([
       MESSAGES.views.PipelineEditorView.node_agent_version_none,
       'v3 — Published',
-      `v4 — ${MESSAGES.views.PipelineEditorView.node_agent_version_status_unknown}`,
-      'v5 — mystery',
+    ])
+
+    await wrapper.setProps({ agentVersionId: 'v2' })
+    expect(optionLabels(versionSelect(wrapper))).toEqual([
+      MESSAGES.views.PipelineEditorView.node_agent_version_none,
+      'Unavailable version (v2 — Draft)',
+      'v3 — Published',
+    ])
+    expect(versionOptions(wrapper)[1]).toMatchObject({ value: 'v2', disabled: true })
+
+    await wrapper.setProps({ agentVersionId: 'v1' })
+    expect(optionLabels(versionSelect(wrapper))[1]).toBe('Unavailable version (v1 — Archived)')
+    expect(versionOptions(wrapper)[1]).toMatchObject({ value: 'v1', disabled: true })
+
+    await wrapper.setProps({ agentVersionId: 'v0' })
+    expect(optionLabels(versionSelect(wrapper))[1]).toBe('Unavailable version (v0 — mystery)')
+
+    await wrapper.setProps({ agentVersionId: 'v-empty' })
+    expect(optionLabels(versionSelect(wrapper))[1]).toBe(
+      `Unavailable version (v5 — ${MESSAGES.views.PipelineEditorView.node_agent_version_status_unknown})`,
+    )
+
+    await wrapper.setProps({ agentVersionId: 'v3' })
+    expect(optionLabels(versionSelect(wrapper))).toEqual([
+      MESSAGES.views.PipelineEditorView.node_agent_version_none,
+      'v3 — Published',
     ])
     wrapper.unmount()
   })
@@ -177,8 +211,12 @@ describe('NodeAgentVersionSection', () => {
     wrapper.unmount()
   })
 
-  it('emits the exact version id and clears it explicitly', async () => {
+  it('emits the exact version id and clears it explicitly, ignoring non-published ids', async () => {
     const wrapper = mountSection({ agentId: 'agent-1', versions: VERSIONS })
+    versionSelect(wrapper)!.vm.$emit('update:modelValue', 'v2')
+    await nextTick()
+    expect(wrapper.emitted('update:selection')).toBeUndefined()
+
     versionSelect(wrapper)!.vm.$emit('update:modelValue', 'v3')
     await nextTick()
     versionSelect(wrapper)!.vm.$emit('update:modelValue', '')
@@ -213,6 +251,15 @@ describe('NodeAgentVersionSection', () => {
       MESSAGES.views.PipelineEditorView.node_agent_versions_empty,
     )
     empty.unmount()
+
+    const draftOnly = mountSection({ agentId: 'agent-1', versions: [version('v2', 2, 'draft')] })
+    expect(draftOnly.find('[data-testid="pipeline-editor-node-agent-versions-empty"]').text()).toBe(
+      MESSAGES.views.PipelineEditorView.node_agent_versions_empty,
+    )
+    expect(optionLabels(versionSelect(draftOnly))).toEqual([
+      MESSAGES.views.PipelineEditorView.node_agent_version_none,
+    ])
+    draftOnly.unmount()
 
     const failed = mountSection({ agentId: 'agent-1', versionsError: 'network down' })
     const error = failed.find('[data-testid="pipeline-editor-node-agent-error"]')

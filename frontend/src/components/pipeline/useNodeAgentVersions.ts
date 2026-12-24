@@ -26,7 +26,7 @@ export function useNodeAgentVersions(agentId: Ref<string | null | undefined>) {
         api.GET('/api/v1/agents/{agent_id}/versions', {
           params: {
             path: { agent_id: targetAgentId },
-            query: { limit: VERSION_PAGE_LIMIT },
+            query: { limit: VERSION_PAGE_LIMIT, status: 'published' },
           },
           signal,
         }),
