@@ -184,6 +184,11 @@ def test_base_cell_run_populates_every_slot_field() -> None:
         assert snapshot.manifest_digest.startswith("sha256:")
         if snapshot.slot in {"model_endpoint", "execution_environment"}:
             assert snapshot.resolved_capabilities
+        elif snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.resolved_capabilities
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            assert len(snapshot.binding_config["policy_bundle"]["digest"]) == 64
         else:
             assert not snapshot.resolved_capabilities
             assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
@@ -650,6 +655,10 @@ def test_default_run_pins_default_execution_adapter_and_records_honest_unbound_s
     assert execution.adapter_identifier == "e2b"
     assert set(execution.resolved_capabilities) >= EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
     for snapshot in snapshots:
+        if snapshot.slot in {"policy_decision", "policy_enforcement"}:
+            assert snapshot.adapter_identifier == "farna-control-floor"
+            assert snapshot.binding_config["policy_bundle"]["read_only"] is True
+            continue
         if snapshot.slot == "execution_environment":
             continue
         assert snapshot.adapter_identifier == f"unbound:{snapshot.slot}"
@@ -803,3 +812,18 @@ def test_execution_environment_capabilities_parity_across_provider_types(provide
     assert manifest.supported_capabilities == expected
     assert manifest.supported_capabilities == frozenset(execution_environment_capabilities_for_provider_type(provider_type))
     assert set(manifest.required_capabilities) <= set(manifest.supported_capabilities)
+
+
+def test_policy_slots_pin_the_bundle_identity_and_digest() -> None:
+    from farna.policy_bundle_pin import PolicyBundlePin
+
+    pin = PolicyBundlePin(bundle_id="pinned-floor", version="2026.12.7", digest="a" * 64)
+    snapshots = build_slot_snapshots(policy_bundle_pin=pin)
+    for slot in ("policy_decision", "policy_enforcement"):
+        snapshot = next(item for item in snapshots if item.slot == slot)
+        assert snapshot.adapter_identifier == pin.bundle_id
+        assert snapshot.adapter_version == pin.version
+        assert snapshot.adapter_digest == f"sha256:{pin.digest}"
+        assert snapshot.binding_config["policy_bundle"] == pin.to_dict()
+        assert snapshot.binding_config["read_only"] is True
+        assert not snapshot.capability_deltas
