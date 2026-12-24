@@ -1032,4 +1032,28 @@ describe('AdminUsersView — system admin management (FAR-3577)', () => {
 
     expect(wrapper.text()).toContain('Cannot revoke the last system admin.')
   })
+
+  it('ignores a confirm with no target and falls back to a generic error for a non-Error rejection', async () => {
+    mockGetAccessToken.mockReturnValue(tokenFor({ sub: 'admin@example.com', is_system_admin: true }))
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    // No action selected yet: confirming must be a no-op (stale dialog event).
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await nextTick()
+    expect(mockPut).not.toHaveBeenCalled()
+
+    mockPut.mockRejectedValue('refused')
+    await wrapper.findAll('table tbody tr')[0]
+      .find('[data-testid="table-action-toggle-system-admin"]')
+      .trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('Failed to update system admin')
+  })
 })
