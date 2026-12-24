@@ -77,8 +77,11 @@ _HOST_PATH = re.compile(
         |%[A-Za-z_][A-Za-z0-9_]*%[\\/]
         |(?<![A-Za-z0-9_-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications|app|workspace|code|repo)(?=/|\b)
         |(?<![A-Za-z0-9])[A-Za-z]:[\\/]
+        |(?<![A-Za-z0-9])[A-Za-z]:(?:Users|Windows|Program[ ]Files|ProgramData)\\
+        |(?<![A-Za-z0-9_-])/cygdrive/[A-Za-z]/(?:Users|home|root|Windows|Program[ ]Files|workspace|app|tmp|etc|usr|var|opt|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications|code|repo)(?=/|\b)
+        |(?<![A-Za-z0-9_-])/[A-Za-z]/(?:Users|home|root|Windows|Program[ ]Files|workspace|app)(?=/|\b)
         |(?<![A-Za-z0-9\\])\\(?:Users|Windows|Program[ ]Files|ProgramData)(?=\\|$|\b)
-        |(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+
+        |(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._$-]+\\[A-Za-z0-9._$-]+
     ){_PATH_TAIL}""",
     re.VERBOSE,
 )

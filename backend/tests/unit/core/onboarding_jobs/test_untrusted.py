@@ -129,9 +129,10 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "next: yes" in crlf_block
     assert redact_secrets("password: correct horse battery staple") == "password: [REDACTED]"
     assert redact_secrets("password: hunter 2") == "password: [REDACTED]"
-    for separator in ("\r", "\v", "\u00a0", "\u2028"):
-        assert "secret" not in redact_secrets(f"password: {separator}secret")
+    for separator in ("\r", "\v", "\f", "\u00a0", "\u2028"):
+        assert redact_secrets(f"password: {separator}secret") == f"password: {separator}[REDACTED]"
     assert redact_secrets("password: 'correct''horse'") == "password: '[REDACTED]'"
+    assert redact_secrets("A" * 5000) == "A" * 5000
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:

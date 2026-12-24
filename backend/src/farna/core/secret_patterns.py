@@ -176,13 +176,14 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 
 def _mask_basic_auth(match: re.Match[str]) -> str:
     token = match.group(2)
-    if len(token) % 4 != 0:
+    padded = token + "=" * (-len(token) % 4)
+    if len(padded) % 4 != 0:
         return match.group(0)
     try:
-        decoded = base64.b64decode(token, validate=True)
-    except (binascii.Error, ValueError):
+        decoded = base64.b64decode(padded, validate=True).decode("utf-8")
+    except (binascii.Error, UnicodeDecodeError, ValueError):
         return match.group(0)
-    if b":" not in decoded or any(byte < 32 or byte > 126 for byte in decoded):
+    if ":" not in decoded or not decoded.isprintable():
         return match.group(0)
     return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
 

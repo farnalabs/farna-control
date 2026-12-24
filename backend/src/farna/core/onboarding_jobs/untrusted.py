@@ -12,14 +12,9 @@ from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, m
 
 DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
-_KEY_VALUE_PREFIX = re.compile(
-    r"""(?P<prefix>(?:
-        "(?P<double_key>[^"\n]+)"
-        |'(?P<single_key>[^'\n]+)'
-        |(?P<bare_key>[A-Za-z0-9_][A-Za-z0-9_.-]*)
-    )[ \t]*[:=][ \t]*)""",
-    re.VERBOSE,
-)
+_BARE_KEY_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+_KEY_START_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+_MAX_KEY_LEN = 128
 
 
 def _scan_quoted(text: str, start: int, quote: str) -> int:
@@ -103,50 +98,82 @@ def _scan_indented_block(text: str, newline_index: int, key_indent: int) -> tupl
     return end, first_indent
 
 
+def _find_key_before(text: str, separator_index: int) -> tuple[int | None, str | None]:
+    pos = separator_index - 1
+    while pos >= 0 and text[pos] in " \t":
+        pos -= 1
+    if pos < 0:
+        return None, None
+    quote = text[pos]
+    if quote in "\"'":
+        start = pos - 1
+        while start >= 0 and text[start] != quote and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
+            start -= 1
+        if start < 0 or text[start] != quote or pos - start <= 1:
+            return None, None
+        return start, text[start + 1 : pos]
+    end = pos + 1
+    while pos >= 0 and text[pos] in _BARE_KEY_CHARS and end - pos <= _MAX_KEY_LEN:
+        pos -= 1
+    key = text[pos + 1 : end]
+    if not key or key[0] not in _KEY_START_CHARS:
+        return None, None
+    return pos + 1, key
+
+
 def _redact_keyed_values(text: str) -> str:
     pieces: list[str] = []
     last = 0
-    for match in _KEY_VALUE_PREFIX.finditer(text):
-        key = match.group("double_key") or match.group("single_key") or match.group("bare_key")
-        if match.start() < last or not key or not is_sensitive_key(key):
-            continue
-        start = match.end()
-        if start >= len(text):
-            continue
-        char = text[start]
-        newline_index = -1
-        newline_text = ""
-        if char == "\n":
-            newline_index, newline_text = start, "\n"
-        elif char == "\r" and start + 1 < len(text) and text[start + 1] == "\n":
-            newline_index, newline_text = start + 1, "\r\n"
-        if newline_index != -1:
-            line_start = text.rfind("\n", 0, match.start()) + 1
-            key_line = text[line_start : match.start()]
-            key_indent = len(key_line) - len(key_line.lstrip(" "))
-            end, block_indent = _scan_indented_block(text, newline_index, key_indent)
-            if end == newline_index:
+    index = 0
+    length = len(text)
+    while index < length:
+        if text[index] in ":=":
+            key_start, key = _find_key_before(text, index)
+            if key_start is not None and key is not None and key_start >= last and is_sensitive_key(key):
+                value_start = index + 1
+                while value_start < length:
+                    char = text[value_start]
+                    if char in " \t" or (char.isspace() and char != "\n" and not (char == "\r" and value_start + 1 < length and text[value_start + 1] == "\n")):
+                        value_start += 1
+                    else:
+                        break
+                if value_start >= length:
+                    index += 1
+                    continue
+                char = text[value_start]
+                newline_index = -1
+                newline_text = ""
+                if char == "\n":
+                    newline_index, newline_text = value_start, "\n"
+                elif char == "\r" and value_start + 1 < length and text[value_start + 1] == "\n":
+                    newline_index, newline_text = value_start + 1, "\r\n"
+                if newline_index != -1:
+                    line_start = text.rfind("\n", 0, key_start) + 1
+                    key_line = text[line_start:key_start]
+                    key_indent = len(key_line) - len(key_line.lstrip(" "))
+                    end, block_indent = _scan_indented_block(text, newline_index, key_indent)
+                    if end == newline_index:
+                        index += 1
+                        continue
+                    replacement = newline_text + (" " * block_indent) + "[REDACTED]"
+                elif char in "\"'":
+                    end = _scan_quoted(text, value_start, char)
+                    replacement = f"{char}[REDACTED]{char}"
+                elif char in "[{":
+                    end = _scan_container(text, value_start)
+                    replacement = '"[REDACTED]"'
+                elif char in "|>":
+                    end = _scan_block_scalar(text, value_start)
+                    replacement = "[REDACTED]"
+                else:
+                    end = _scan_unquoted(text, value_start)
+                    replacement = "[REDACTED]"
+                pieces.append(text[last:value_start])
+                pieces.append(replacement)
+                last = end
+                index = end
                 continue
-            replacement = newline_text + (" " * block_indent) + "[REDACTED]"
-        elif char in "\"'":
-            end = _scan_quoted(text, start, char)
-            replacement = f"{char}[REDACTED]{char}"
-        elif char in "[{":
-            end = _scan_container(text, start)
-            replacement = '"[REDACTED]"'
-        elif char in "|>":
-            end = _scan_block_scalar(text, start)
-            replacement = "[REDACTED]"
-        else:
-            value_start = start
-            if char.isspace():
-                while start < len(text) and text[start].isspace() and text[start] != "\n" and not (text[start] == "\r" and start + 1 < len(text) and text[start + 1] == "\n"):
-                    start += 1
-            end = _scan_unquoted(text, start)
-            replacement = text[value_start:start] + "[REDACTED]"
-        pieces.append(text[last:start])
-        pieces.append(replacement)
-        last = end
+        index += 1
     if last == 0:
         return text
     pieces.append(text[last:])

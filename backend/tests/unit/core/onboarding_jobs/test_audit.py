@@ -196,6 +196,10 @@ def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
                 "$env:USERPROFILE\\secret.txt",
                 "/app/main.py",
                 "/workspace/repo/x",
+                "/c/Users/dev/secret.txt",
+                "C:Users\\dev\\secret.txt",
+                "/cygdrive/c/Users/dev/x",
+                "\\\\wsl$\\Ubuntu\\home\\dev\\secret.txt",
             ),
         },
         occurred_at=_AWARE,
@@ -204,6 +208,10 @@ def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
     assert details["target"] == "See <host-path> for details"
     assert details["credential_scopes"] == (
         "..<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
         "<host-path>",
         "<host-path>",
         "<host-path>",
