@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
-  "batch_head_sha": "44306120cacc874dd67d0c1f56132476b358a5c0",
+  "batch_head_sha": "89da9e38933e8c2da3a8172a8c21428f51c8afdd",
   "batch_id": "1798147828-0c1dc54f",
   "branch": "batch/1798147828-0c1dc54f",
-  "checkpointed_at": "2026-12-24T21:30:52Z",
+  "checkpointed_at": "2026-12-24T21:30:57Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 2,
       "pr_number": 4719
+    },
+    {
+      "checkpointed_at": "2026-12-24T21:30:57Z",
+      "head_sha": "89da9e38933e8c2da3a8172a8c21428f51c8afdd",
+      "included_count": 2,
+      "pending_count": 1,
+      "pr_number": 4730
     }
   ],
   "created_at": "2026-12-24T21:30:29Z",
@@ -153,13 +160,7 @@
       ],
       "number": 4719,
       "title": "feat(FAR-3565): common code-source contract and forge validation matrix"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3577-sysadmin-grant",
       "head_sha": "29f15eb2b45911286f6ca416b2bee9adff69be53",
@@ -172,7 +173,13 @@
       ],
       "number": 4730,
       "title": "feat(FAR-3577): system admins can grant and revoke system admin from the Users screen"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1465-audit-chain-continuity",
       "head_sha": "cb61e1039ed8875d89f9d46a60d50cb99cd0962c",
@@ -190,6 +197,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T21:30:52Z",
+  "updated_at": "2026-12-24T21:30:57Z",
   "version": 1
 }
