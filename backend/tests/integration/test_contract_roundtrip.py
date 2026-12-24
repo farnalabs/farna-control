@@ -1483,7 +1483,8 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI and generated-frontend-type checks validate the full wire shape.
 _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "running_version": "1.0.0",
-    "enabled": False,
+    "egress_allowed": False,
+    "auto_check_enabled": False,
     "feed_url": "",
     "interval_seconds": 86400,
     "last_check_at": None,
@@ -1492,7 +1493,7 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "latest_version": None,
     "update_available": None,
     "state": "disabled",
-    "message": "Update check disabled, latest unknown",
+    "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
 }
 

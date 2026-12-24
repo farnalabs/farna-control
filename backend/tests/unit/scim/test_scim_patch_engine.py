@@ -1416,7 +1416,11 @@ def test_http_extension_root_patch_add_replace_remove_renders_consistently(clien
     assert added.status_code == 200, added.text
     assert added.json()[ENTERPRISE_USER_SCHEMA_URN] == {
         "department": "Platform",
-        "manager": {"value": str(USER_ID), "displayName": "Manager"},
+        "manager": {
+            "value": str(USER_ID),
+            "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}",
+            "displayName": "Manager",
+        },
     }
     assert ENTERPRISE_USER_SCHEMA_URN in added.json()["schemas"]
     assert replaced.status_code == 200, replaced.text

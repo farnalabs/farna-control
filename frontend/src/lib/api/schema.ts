@@ -25792,8 +25792,8 @@ export interface components {
         };
         /** UpdateCheckConfigPayload */
         UpdateCheckConfigPayload: {
-            /** Enabled */
-            enabled: boolean;
+            /** Auto Check Enabled */
+            auto_check_enabled: boolean;
             /**
              * Feed Url
              * @default
@@ -25835,8 +25835,10 @@ export interface components {
         UpdateCheckStatusPayload: {
             /** Running Version */
             running_version: string;
-            /** Enabled */
-            enabled: boolean;
+            /** Egress Allowed */
+            egress_allowed: boolean;
+            /** Auto Check Enabled */
+            auto_check_enabled: boolean;
             /** Feed Url */
             feed_url: string;
             /** Interval Seconds */
@@ -48027,6 +48029,13 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["UpdateCheckStatusPayload"];
                 };
+            };
+            /** @description Update check egress is disabled by FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
