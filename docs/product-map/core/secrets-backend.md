@@ -5,12 +5,14 @@ adr: []
 code:
   - backend/src/farna/core/secrets_backend/__init__.py
   - backend/src/farna/core/secrets_backend/fernet.py
+  - backend/src/farna/core/secrets_backend/openbao.py
   - backend/src/farna/core/secrets_backend/vault.py
   - backend/src/farna/core/secrets_backend/aws.py
   - backend/src/farna/core/fernet_rotation.py
 unit-tests:
   - backend/tests/unit/secrets_backend/test_factory.py
   - backend/tests/unit/secrets_backend/test_fernet_backend.py
+  - backend/tests/unit/secrets_backend/test_openbao_backend.py
   - backend/tests/unit/secrets_backend/test_vault_backend.py
   - backend/tests/unit/secrets_backend/test_aws_backend.py
   - backend/tests/unit/secrets_backend/test_run_sync.py
@@ -33,11 +35,14 @@ re-wrapped by ``fernet_rotation.py`` - they are not routed through the
 pluggable store. The ``SecretsBackend`` ABC exposes async ``get_secret`` /
 ``set_secret``
 / ``delete_secret``; the factory selects ``fernet`` (default, Fernet-encrypted
-rows in the ``secrets`` table), ``vault`` (HashiCorp Vault) or ``aws`` (Secrets
-Manager). External backends are available on every tier - there is no
+rows in the ``secrets`` table), ``openbao`` (OpenBao, Vault-API compatible KV v2
+with per-organisation path scoping), ``vault`` (HashiCorp Vault) or ``aws``
+(Secrets Manager). External backends are available on every tier - there is no
 entitlement gate on them (FAR-2100 retired the `external_secrets` flag that
 could never fire), and no license state changes which backend the factory
-builds (FAR-2059 / FAR-2060).
+builds (FAR-2059 / FAR-2060). Farna Control never bundles or embeds a Vault or
+OpenBao server; the licensing rationale (OpenBao MPL-2.0 vs Vault BUSL-1.1) is
+recorded in `docs/security/secret-management.md`.
 ``fernet_rotation.py``
 re-encrypts every encrypted store to a new key with an ``old_key`` fallback for
 no-downtime rotation. Infra-only surface - no UI route, so it is tracked here
@@ -95,12 +100,14 @@ rather than in the manifest registry.
       <!-- behaviour: secrets-backend-12 | tests: backend/tests/unit/core/test_fernet_rotation.py::test_falls_back_to_old_fernet_on_invalid_token, backend/tests/unit/core/test_fernet_rotation.py::test_re_encrypts_old_encrypted_data_with_new_key, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates -->
 
 ## Known Gaps
+## Known Gaps
 
 - **External backends are exercised against stubbed SDKs, not a live service.**
-  ``vault`` / ``aws`` construction and calls are unit-tested with the vendor
-  SDK patched out; there is no live-service integration test. Both backends are
-  available on every tier - the ``external_secrets`` entitlement was retired by
-  FAR-2100, so no license state gates or downgrades the selected backend.
+  ``openbao`` / ``vault`` / ``aws`` construction and calls are unit-tested with
+  the vendor SDK patched out; there is no live-service integration test. All
+  three backends are available on every tier - the ``external_secrets``
+  entitlement was retired by FAR-2100, so no license state gates or downgrades
+  the selected backend.
   ``secrets_backend.feature`` (added 2026-09-19) locks the Fernet store and the
   factory, including the no-downgrade invariant, end to end instead.
 

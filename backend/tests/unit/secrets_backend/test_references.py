@@ -169,6 +169,11 @@ class TestBackendOrgScopeFlags:
 
         assert FernetSecretsBackend.organisation_scoped is True
 
+    def test_openbao_backend_is_org_scoped(self) -> None:
+        from farna.core.secrets_backend.openbao import OpenBaoSecretsBackend
+
+        assert OpenBaoSecretsBackend.organisation_scoped is True
+
 
 class TestMultiOrgExternalBackendGuard:
     """FAR-1640: an external (non-org-scoped) backend is refused in multi-org.

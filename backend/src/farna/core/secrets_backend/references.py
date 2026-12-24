@@ -30,13 +30,15 @@ Cross-org guard (FAR-1640)
 --------------------------
 The default Fernet backend partitions secrets by organisation
 (``secrets.organisation_id``), so a reference can only ever resolve within the
-caller's org. The externally-hosted backends (Vault, AWS Secrets Manager)
+caller's org. The externally-hosted Vault and AWS Secrets Manager backends
 resolve a GLOBAL key namespace, so on a licensed multi-org deployment the same
 key name could source another organisation's secret. Per-org namespacing cannot
 be retrofitted to those backends without re-keying already-stored secrets (which
 would silently break existing reads), so in a multi-org deployment the
 reference path REFUSES such a backend fail-closed — a typed error, never a
-cross-org read. Self-hosted single-org deployments are unaffected.
+cross-org read. The OpenBao backend namespaces every path by the active
+organisation id and is therefore allowed. Self-hosted single-org deployments
+are unaffected.
 """
 
 from __future__ import annotations

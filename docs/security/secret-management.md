@@ -2,13 +2,24 @@
 
 ## How Secrets Are Stored
 
-Farna Control supports three backends for secret storage, configured via the `FARNA_CONTROL_SECRETS_BACKEND` environment variable:
+Farna Control supports four backends for secret storage, configured via the `FARNA_CONTROL_SECRETS_BACKEND` environment variable:
 
 | Backend | Env Value | Description |
 |---------|-----------|-------------|
 | Fernet (default) | `fernet` | Encrypted at rest in the database using `FERNET_KEY`. Fernet symmetric encryption (AES-128-CBC + HMAC-SHA256). The key must be base64 that decodes to exactly 32 bytes; a standard-alphabet value (`openssl rand -base64 32`, containing `+` or `/`) is canonicalised to urlsafe base64 at every Fernet-construction seam, so it is accepted alongside a `Fernet.generate_key()` value. |
-| HashiCorp Vault | `vault` | KV v2 secrets engine via `hvac`. Configured via `VAULT_ADDR`, `VAULT_TOKEN` or `VAULT_ROLE_ID`+`VAULT_SECRET_ID`. |
+| OpenBao | `openbao` | Vault-API compatible KV v2 secrets engine via `hvac`, scoped per organisation. Configured via `OPENBAO_ADDR`, `OPENBAO_TOKEN` or `OPENBAO_ROLE_ID`+`OPENBAO_SECRET_ID`; optional `OPENBAO_MOUNT_POINT` (default `secret`), `OPENBAO_PATH_PREFIX` (default `modulo/secrets`) and `OPENBAO_NAMESPACE` (base `X-Vault-Namespace`). |
+| HashiCorp Vault | `vault` | KV v2 secrets engine via `hvac`. Configured via `VAULT_ADDR`, `VAULT_TOKEN` or `VAULT_ROLE_ID`+`VAULT_SECRET_ID`. Supported for existing Vault deployments; see the licensing note below. |
 | AWS Secrets Manager | `aws` | Managed via `boto3`. IAM role or access key determines access. |
+
+### OpenBao organisation scoping
+
+The `openbao` backend derives the organisation id from the active session context (`app.organisation_id`, or `session.info` on the SQLite test backend) on every operation and stores each secret under `<OPENBAO_PATH_PREFIX>/<organisation_id>/<key>`. One organisation cannot read another organisation's secret even when both share the same mount and token, and an absent organisation context fails closed before any OpenBao request. `OPENBAO_NAMESPACE`, when set, is passed to `hvac.Client(namespace=...)` and becomes the `X-Vault-Namespace` header for a shared base namespace.
+
+### OpenBao and Vault licensing
+
+HashiCorp Vault is licensed under the Business Source License 1.1 (BUSL-1.1), which restricts embedding or bundling it in a product offered to third parties. Farna Control never bundles or embeds a Vault (or OpenBao) server binary: the `vault` backend only speaks to a customer-operated Vault server over HTTP, so existing Vault deployments remain supported without distributing Vault.
+
+OpenBao is the MPL-2.0-licensed, Linux Foundation / OpenSSF-governed fork of Vault 1.14 and exposes the same Vault HTTP API. It is the preferred external secrets backend for new Vault-compatible deployments, and adds organisation path scoping in this implementation (the path prefix segment) plus optional namespace support. Neither server is shipped with Farna Control; operators run their own instance.
 
 At startup, Farna Control reads `SECRET_KEY` (for JWT signing, minimum 32 bytes) and `FERNET_KEY` (for Fernet encryption, at least 32 bytes). The application refuses to start if either is absent or insufficient. The startup check enforces a minimum length; a `FERNET_KEY` that base64-decodes to exactly 32 bytes is canonicalised to urlsafe base64 before it reaches `Fernet`, so either `Fernet.generate_key()` or `openssl rand -base64 32` works. A value that does not decode to 32 bytes (for example a hex key) is left untouched and fails later at `Fernet()`.
 
@@ -73,10 +84,10 @@ accepts the new key and an optional previous key; provide the previous key when
 it differs from the current key so the service can decrypt and re-encrypt
 stored values.
 
-### Vault Secrets
+### OpenBao and Vault Secrets
 
-1. Log into Vault UI or CLI.
-2. Navigate to the secret path configured for Farna Control.
+1. Log into the OpenBao or Vault UI or CLI.
+2. Navigate to the secret path configured for Farna Control. On OpenBao this is under `<OPENBAO_PATH_PREFIX>/<organisation_id>/<key>`; on Vault it is `<VAULT_PATH_PREFIX>/<key>`.
 3. Update the secret values.
 4. Farna Control picks up the changes on the next decrypt cycle (per-run).
 
