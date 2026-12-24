@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "batch_head_sha": "8bc74e525c6d46da7b23cff5085fa28b3e39cbe2",
+  "batch_head_sha": "a59a7124d3ea807f1076577092e4da5030352feb",
   "batch_id": "1798091185-31ae2f20",
   "branch": "batch/1798091185-31ae2f20",
   "checkpointed_at": "2026-12-24T05:46:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798091185-31ae2f20::4680": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798091185-31ae2f20",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 900s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-24T06:18:55Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4680,
-      "timed_out": true,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "1a72f855-119b-457f-932e-15439584d693",
   "created_at": "2026-12-24T05:46:26Z",
   "dispatched_at": null,
@@ -208,13 +191,7 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3455-restore-resume",
       "head_sha": "9f57a3fbb8afd4fccaca8ae967c8ec06aa44ab77",
@@ -227,7 +204,13 @@
       ],
       "number": 4680,
       "title": "fix(FAR-3455): make restore a resumable protocol completed by the next start"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-543-browser-monitoring",
       "head_sha": "3344a285a1bee7135a72cc832b240210a241243a",
@@ -291,6 +274,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T06:19:19Z",
+  "updated_at": "2026-12-24T06:23:15Z",
   "version": 1
 }
