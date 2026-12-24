@@ -35,6 +35,7 @@ from helm_runner_replicas_driver import (
     validate_peer_orphan_evidence,
 )
 from verify_helm_runner_replicas import (
+    _ROLLOUT_TIMEOUT_240S,
     APP_NAMESPACE,
     BASH_IMAGE,
     DIND_LOCAL_REF,
@@ -297,14 +298,7 @@ def _is_loopback_literal(host: str) -> bool:
     return bool(_NUMERIC_HOST_RE.fullmatch(normalized))
 
 
-def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    normalized = _strip_brackets(value)
-    if not normalized:
-        return None
-    try:
-        return ipaddress.ip_address(normalized)
-    except ValueError:
-        pass
+def _legacy_ipv4_numbers(normalized: str) -> list[int] | None:
     parts = normalized.split(".")
     if not 1 <= len(parts) <= 4:
         return None
@@ -314,15 +308,25 @@ def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addre
         return None
     numbers = [int(part) for part in parts]
     last_index = len(numbers) - 1
-    for index, number in enumerate(numbers):
-        if index < last_index:
-            if number > 0xFF:
-                return None
-        else:
-            max_remaining = (1 << (8 * (4 - index))) - 1
-            if number > max_remaining:
-                return None
+    limits = [0xFF if index < last_index else (1 << (8 * (4 - index))) - 1 for index in range(last_index + 1)]
+    if any(number > limit for number, limit in zip(numbers, limits, strict=True)):
+        return None
+    return numbers
+
+
+def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    normalized = _strip_brackets(value)
+    if not normalized:
+        return None
+    try:
+        return ipaddress.ip_address(normalized)
+    except ValueError:
+        pass
+    numbers = _legacy_ipv4_numbers(normalized)
+    if numbers is None:
+        return None
     total = 0
+    last_index = len(numbers) - 1
     for index, number in enumerate(numbers):
         shift = 8 * (4 - index) if index == last_index else 8
         total = (total << shift) | number
@@ -701,8 +705,8 @@ def apply_dependencies(host: RemoteHost, db_password: str) -> None:
     manifest = render_dependencies_manifest(APP_NAMESPACE, db_password=db_password, node_ports={"postgres": POSTGRES_NODE_PORT, "redis": REDIS_NODE_PORT})
     path = host.write_temp_file("dependencies.yaml", manifest)
     host.kube("apply-deps", "apply", "-f", path, timeout=120)
-    host.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", "--timeout=240s", timeout=300)
-    host.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", "--timeout=240s", timeout=300)
+    host.kube("wait-postgres", "-n", APP_NAMESPACE, "rollout", "status", "deployment/postgres", _ROLLOUT_TIMEOUT_240S, timeout=300)
+    host.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", _ROLLOUT_TIMEOUT_240S, timeout=300)
 
 
 def _dind_pod(host: RemoteHost, dind_namespace: str, suffix: str) -> str:
@@ -739,7 +743,7 @@ def apply_dind_engine(host: RemoteHost, dind_namespace: str, app_namespace: str,
     manifest = render_dind_manifest(dind_namespace, app_namespace=app_namespace, node_port=node_port)
     path = host.write_temp_file(f"dind-{suffix}.yaml", manifest)
     host.kube(f"apply-dind-{suffix}", "apply", "-f", path, timeout=120)
-    host.kube(f"wait-dind-{suffix}", "-n", dind_namespace, "rollout", "status", "deployment/docker-engine", "--timeout=240s", timeout=300)
+    host.kube(f"wait-dind-{suffix}", "-n", dind_namespace, "rollout", "status", "deployment/docker-engine", _ROLLOUT_TIMEOUT_240S, timeout=300)
     pod = _dind_pod(host, dind_namespace, suffix)
     _load_workspace_image(host, host.context, dind_namespace, pod)
     host.kube(f"dind-create-workspace-network-{suffix}", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
@@ -887,7 +891,7 @@ def _worker_nodes(nodes: list[str], label: str) -> list[str]:
     return workers
 
 
-def collect_placement(host_a: RemoteHost, host_b: RemoteHost, *, worker_a: str, worker_b: str) -> dict[str, Any]:
+def _runner_pods(host_a: RemoteHost, host_b: RemoteHost) -> tuple[dict[str, Any], dict[str, Any]]:
     primary_items = _pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
     secondary_items = _pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
     if len(primary_items) != 1 or len(secondary_items) != 1:
@@ -896,15 +900,24 @@ def collect_placement(host_a: RemoteHost, host_b: RemoteHost, *, worker_a: str, 
     secondary_runner = _pod_summary(secondary_items[0], "saq-runner", SECONDARY_NAMESPACE)
     if primary_runner["release"] != PRIMARY_RELEASE or secondary_runner["release"] != SECONDARY_RELEASE:
         raise HarnessError(f"runner pods did not map to their releases: {primary_runner['release']!r}, {secondary_runner['release']!r}")
-    for runner in (primary_runner, secondary_runner):
-        if runner["docker_host"] != DOCKER_HOST_PROXY:
-            raise HarnessError(f"runner {runner['release']} Docker host was {runner['docker_host']!r}, expected {DOCKER_HOST_PROXY!r}")
-        if runner["machine_id"] != MACHINE_ID:
-            raise HarnessError(f"runner {runner['release']} machine id was {runner['machine_id']!r}, expected {MACHINE_ID!r}")
+    return primary_runner, secondary_runner
+
+
+def _validate_runner_hosts(runner: dict[str, Any]) -> None:
+    if runner["docker_host"] != DOCKER_HOST_PROXY:
+        raise HarnessError(f"runner {runner['release']} Docker host was {runner['docker_host']!r}, expected {DOCKER_HOST_PROXY!r}")
+    if runner["machine_id"] != MACHINE_ID:
+        raise HarnessError(f"runner {runner['release']} machine id was {runner['machine_id']!r}, expected {MACHINE_ID!r}")
+
+
+def _validate_runner_nodes(primary_runner: dict[str, Any], secondary_runner: dict[str, Any], *, worker_a: str, worker_b: str) -> None:
     if primary_runner["node"] != worker_a:
         raise HarnessError(f"primary runner node {primary_runner['node']!r} did not match host A worker {worker_a!r}")
     if secondary_runner["node"] != worker_b:
         raise HarnessError(f"secondary runner node {secondary_runner['node']!r} did not match host B worker {worker_b!r}")
+
+
+def _collect_release_extras(host_a: RemoteHost, host_b: RemoteHost) -> dict[str, Any]:
     system_items = _pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
     if len(system_items) != 1:
         raise HarnessError(f"expected exactly one primary saq-system pod, found {len(system_items)}")
@@ -923,16 +936,27 @@ def collect_placement(host_a: RemoteHost, host_b: RemoteHost, *, worker_a: str, 
     if primary_components != PRIMARY_DEPLOYMENT_COMPONENTS:
         raise HarnessError(f"primary release deployments were {primary_components}, expected {PRIMARY_DEPLOYMENT_COMPONENTS}")
     return {
+        "system_pods": systems,
+        "secondary_release_pods": secondary_components,
+        "secondary_release_deployments": secondary_deployments,
+        "primary_release_components": primary_components,
+    }
+
+
+def collect_placement(host_a: RemoteHost, host_b: RemoteHost, *, worker_a: str, worker_b: str) -> dict[str, Any]:
+    primary_runner, secondary_runner = _runner_pods(host_a, host_b)
+    for runner in (primary_runner, secondary_runner):
+        _validate_runner_hosts(runner)
+    _validate_runner_nodes(primary_runner, secondary_runner, worker_a=worker_a, worker_b=worker_b)
+    extras = _collect_release_extras(host_a, host_b)
+    return {
         "runner_pods": {PRIMARY_RELEASE: primary_runner["name"], SECONDARY_RELEASE: secondary_runner["name"]},
         "runner_pod_nodes": {"a": primary_runner["node"], "b": secondary_runner["node"]},
         "runner_namespaces": {PRIMARY_RELEASE: APP_NAMESPACE, SECONDARY_RELEASE: SECONDARY_NAMESPACE},
         "runner_docker_hosts": {PRIMARY_RELEASE: DOCKER_HOST_PROXY, SECONDARY_RELEASE: DOCKER_HOST_PROXY},
         "runner_machine_ids": {PRIMARY_RELEASE: MACHINE_ID, SECONDARY_RELEASE: MACHINE_ID},
         "runner_hosts_by_release": {PRIMARY_RELEASE: "a", SECONDARY_RELEASE: "b"},
-        "system_pods": systems,
-        "secondary_release_pods": secondary_components,
-        "secondary_release_deployments": secondary_deployments,
-        "primary_release_components": primary_components,
+        **extras,
     }
 
 
@@ -1056,33 +1080,30 @@ def _host_evidence(plan: SeparateHostsPlan, identity: HostIdentity, label: str) 
     }
 
 
-def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
-    hosts = matrix.get("hosts")
-    if not isinstance(hosts, dict) or set(hosts) != {"a", "b"}:
-        raise EvidenceError(f"hosts evidence is missing a/b: {hosts!r}")
-    clusters = {"a": matrix.get("cluster_a"), "b": matrix.get("cluster_b")}
-    if not clusters["a"] or not clusters["b"]:
-        raise EvidenceError("cluster_a and cluster_b must be named")
-    if clusters["a"] == clusters["b"]:
-        raise EvidenceError("cluster_a and cluster_b must be distinct")
-    for label in ("a", "b"):
-        entry = hosts[label]
-        if not isinstance(entry, dict):
-            raise EvidenceError(f"host {label} evidence is not an object")
-        if entry.get("label") != label:
-            raise EvidenceError(f"host {label} evidence label was {entry.get('label')!r}")
-        for key in ("endpoint", "address", "hostname", "machine_id", "docker_daemon_id", "cluster", "repo_root"):
-            if not entry.get(key):
-                raise EvidenceError(f"host {label} evidence is missing {key}")
-        if entry["cluster"] != clusters[label]:
-            raise EvidenceError(f"host {label} cluster was {entry['cluster']!r}, expected {clusters[label]!r}")
-        parsed_address = _parse_ip_literal(str(entry["address"]))
-        if parsed_address is None:
-            raise EvidenceError(f"host {label} advertised address is not an IP literal: {entry['address']!r}")
-        if str(parsed_address) != str(entry["address"]):
-            raise EvidenceError(f"host {label} advertised address is not canonical: {entry['address']!r}")
-        if _address_is_loopback_or_unspecified(parsed_address):
-            raise EvidenceError("a host advertised address is loopback")
+def _validate_host_address(label: str, address: Any) -> None:
+    parsed_address = _parse_ip_literal(str(address))
+    if parsed_address is None:
+        raise EvidenceError(f"host {label} advertised address is not an IP literal: {address!r}")
+    if str(parsed_address) != str(address):
+        raise EvidenceError(f"host {label} advertised address is not canonical: {address!r}")
+    if _address_is_loopback_or_unspecified(parsed_address):
+        raise EvidenceError("a host advertised address is loopback")
+
+
+def _validate_host_entry(label: str, entry: Any, cluster: Any) -> None:
+    if not isinstance(entry, dict):
+        raise EvidenceError(f"host {label} evidence is not an object")
+    if entry.get("label") != label:
+        raise EvidenceError(f"host {label} evidence label was {entry.get('label')!r}")
+    for key in ("endpoint", "address", "hostname", "machine_id", "docker_daemon_id", "cluster", "repo_root"):
+        if not entry.get(key):
+            raise EvidenceError(f"host {label} evidence is missing {key}")
+    if entry["cluster"] != cluster:
+        raise EvidenceError(f"host {label} cluster was {entry['cluster']!r}, expected {cluster!r}")
+    _validate_host_address(label, entry["address"])
+
+
+def _validate_distinct_host_entries(matrix: dict[str, Any], hosts: dict[str, Any]) -> None:
     if hosts["a"]["endpoint"] == hosts["b"]["endpoint"]:
         raise EvidenceError("both host endpoints are identical")
     if hosts["a"]["address"] == hosts["b"]["address"]:
@@ -1093,6 +1114,20 @@ def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
         raise EvidenceError("both hosts report the same Docker daemon id")
     if matrix.get("host_identities_distinct") is not True:
         raise EvidenceError("host_identities_distinct is not true")
+
+
+def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
+    hosts = matrix.get("hosts")
+    if not isinstance(hosts, dict) or set(hosts) != {"a", "b"}:
+        raise EvidenceError(f"hosts evidence is missing a/b: {hosts!r}")
+    clusters = {"a": matrix.get("cluster_a"), "b": matrix.get("cluster_b")}
+    if not clusters["a"] or not clusters["b"]:
+        raise EvidenceError("cluster_a and cluster_b must be named")
+    if clusters["a"] == clusters["b"]:
+        raise EvidenceError("cluster_a and cluster_b must be distinct")
+    for label in ("a", "b"):
+        _validate_host_entry(label, hosts[label], clusters[label])
+    _validate_distinct_host_entries(matrix, hosts)
     return hosts
 
 
@@ -1107,13 +1142,13 @@ def _validate_sha_map(matrix: dict[str, Any], key: str, description: str) -> dic
     return values
 
 
-def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
-    revisions = _validate_sha_map(matrix, "git_revisions", "commit")
-    if revisions["a"] != revisions["b"]:
-        raise EvidenceError(f"host checkout revisions differ: a={revisions['a']!r} b={revisions['b']!r}")
-    trees = _validate_sha_map(matrix, "git_trees", "tree")
-    if trees["a"] != trees["b"]:
-        raise EvidenceError(f"host checkout trees differ: a={trees['a']!r} b={trees['b']!r}")
+def _validate_matching_host_map(matrix: dict[str, Any], key: str, description: str, difference_label: str) -> None:
+    values = _validate_sha_map(matrix, key, description)
+    if values["a"] != values["b"]:
+        raise EvidenceError(f"host checkout {difference_label} differ: a={values['a']!r} b={values['b']!r}")
+
+
+def _validate_git_dirty(matrix: dict[str, Any]) -> None:
     dirty = matrix.get("git_dirty")
     if not isinstance(dirty, dict) or set(dirty) != {"a", "b"}:
         raise EvidenceError(f"git_dirty is invalid: {dirty!r}")
@@ -1123,6 +1158,9 @@ def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
             if value is True:
                 raise EvidenceError(f"host {label} checkout was dirty")
             raise EvidenceError(f"git_dirty.{label} is not a boolean: {value!r}")
+
+
+def _validate_image_ids(matrix: dict[str, Any]) -> None:
     image_ids = matrix.get("image_ids")
     if not isinstance(image_ids, dict) or set(image_ids) != {"a", "b"}:
         raise EvidenceError(f"image_ids is invalid: {image_ids!r}")
@@ -1136,7 +1174,14 @@ def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
                 raise EvidenceError(f"image_ids.{label}.{component} is not a sha256 image id: {value!r}")
 
 
-def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
+def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
+    _validate_matching_host_map(matrix, "git_revisions", "commit", "revisions")
+    _validate_matching_host_map(matrix, "git_trees", "tree", "trees")
+    _validate_git_dirty(matrix)
+    _validate_image_ids(matrix)
+
+
+def _validate_engine_ids(matrix: dict[str, Any]) -> dict[str, str]:
     engine_ids = matrix.get("engine_ids")
     if not isinstance(engine_ids, dict) or set(engine_ids) != {"a", "b"}:
         raise EvidenceError(f"engine_ids is invalid: {engine_ids!r}")
@@ -1144,22 +1189,32 @@ def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
         raise EvidenceError("engine_ids must be non-empty")
     if engine_ids["a"] == engine_ids["b"]:
         raise EvidenceError("both engines report the same engine id")
+    return engine_ids
+
+
+def _validate_engine_placement_entry(label: str, entry: Any, cluster: Any, engine_id: str) -> None:
+    if not isinstance(entry, dict):
+        raise EvidenceError(f"engine_placement.{label} is not an object")
+    if entry.get("host") != label:
+        raise EvidenceError(f"engine_placement.{label} host was {entry.get('host')!r}")
+    if entry.get("cluster") != cluster:
+        raise EvidenceError(f"engine_placement.{label} cluster was {entry.get('cluster')!r}")
+    if entry.get("engine_id") != engine_id:
+        raise EvidenceError(f"engine_placement.{label} engine id does not match the observed engine id")
+    if entry.get("proxy_endpoint") != DOCKER_HOST_PROXY:
+        raise EvidenceError(f"engine_placement.{label} proxy endpoint was {entry.get('proxy_endpoint')!r}")
+
+
+def _validate_engine_placement_entries(matrix: dict[str, Any], engine_ids: dict[str, str]) -> None:
     placement_engine = matrix.get("engine_placement")
     if not isinstance(placement_engine, dict) or set(placement_engine) != {"a", "b"}:
         raise EvidenceError(f"engine_placement is invalid: {placement_engine!r}")
     expected_clusters = {"a": matrix["cluster_a"], "b": matrix["cluster_b"]}
     for label in ("a", "b"):
-        entry = placement_engine[label]
-        if not isinstance(entry, dict):
-            raise EvidenceError(f"engine_placement.{label} is not an object")
-        if entry.get("host") != label:
-            raise EvidenceError(f"engine_placement.{label} host was {entry.get('host')!r}")
-        if entry.get("cluster") != expected_clusters[label]:
-            raise EvidenceError(f"engine_placement.{label} cluster was {entry.get('cluster')!r}")
-        if entry.get("engine_id") != engine_ids[label]:
-            raise EvidenceError(f"engine_placement.{label} engine id does not match the observed engine id")
-        if entry.get("proxy_endpoint") != DOCKER_HOST_PROXY:
-            raise EvidenceError(f"engine_placement.{label} proxy endpoint was {entry.get('proxy_endpoint')!r}")
+        _validate_engine_placement_entry(label, placement_engine[label], expected_clusters[label], engine_ids[label])
+
+
+def _validate_runner_engine_probes(matrix: dict[str, Any], engine_ids: dict[str, str]) -> None:
     probes = matrix.get("runner_engine_probes")
     if not isinstance(probes, dict) or set(probes) != {"a", "b"}:
         raise EvidenceError(f"runner_engine_probes is invalid: {probes!r}")
@@ -1169,6 +1224,12 @@ def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
             raise EvidenceError(f"runner probe {label} docker_host was {probe.get('docker_host')!r}")
         if probe.get("engine_id") != engine_ids[label]:
             raise EvidenceError(f"runner probe {label} engine id does not match host {label}'s engine")
+
+
+def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
+    engine_ids = _validate_engine_ids(matrix)
+    _validate_engine_placement_entries(matrix, engine_ids)
+    _validate_runner_engine_probes(matrix, engine_ids)
     return engine_ids
 
 

@@ -79,7 +79,7 @@ def _validate_known_hosts_entry(line: str) -> tuple[set[str], bool]:
         raise HarnessError(f"unsupported known_hosts key type: {key_type!r}")
     try:
         decoded = base64.b64decode(key_data.encode("ascii"), validate=True)
-    except (ValueError, UnicodeEncodeError) as exc:
+    except ValueError as exc:
         raise HarnessError(f"known_hosts entry has a non-base64 key for {hosts_field!r}") from exc
     if not decoded:
         raise HarnessError(f"known_hosts entry has an empty key for {hosts_field!r}")

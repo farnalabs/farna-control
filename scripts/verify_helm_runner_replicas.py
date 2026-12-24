@@ -78,6 +78,7 @@ _VALUES_PULL_POLICY_NEVER = "    pullPolicy: Never"
 _VALUES_ENV = "  env:"
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 _LOG_TAIL_100 = "--tail=100"
+_NODEPORT_SERVICE_TYPE = "  type: NodePort\n"
 
 
 class HarnessError(RuntimeError):
@@ -141,7 +142,7 @@ def render_dind_manifest(
 ) -> str:
     if node_port is not None and not 30000 <= node_port <= 32767:
         raise HarnessError(f"dind proxy node port out of range: {node_port!r}")
-    proxy_type = "  type: NodePort\n" if node_port is not None else ""
+    proxy_type = _NODEPORT_SERVICE_TYPE if node_port is not None else ""
     proxy_node_port = f"      nodePort: {node_port}\n" if node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
@@ -551,9 +552,9 @@ def render_dependencies_manifest(namespace: str, *, db_password: str, node_ports
     for service_name, value in (("postgres", postgres_node_port), ("redis", redis_node_port)):
         if value is not None and not 30000 <= value <= 32767:
             raise HarnessError(f"{service_name} node port out of range: {value!r}")
-    postgres_type = "  type: NodePort\n" if postgres_node_port is not None else ""
+    postgres_type = _NODEPORT_SERVICE_TYPE if postgres_node_port is not None else ""
     postgres_node = f"      nodePort: {postgres_node_port}\n" if postgres_node_port is not None else ""
-    redis_type = "  type: NodePort\n" if redis_node_port is not None else ""
+    redis_type = _NODEPORT_SERVICE_TYPE if redis_node_port is not None else ""
     redis_node = f"      nodePort: {redis_node_port}\n" if redis_node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
