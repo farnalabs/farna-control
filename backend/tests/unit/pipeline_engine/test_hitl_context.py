@@ -633,6 +633,27 @@ class TestStructuredCredentialRedaction:
             assert body not in durable_rendered, label
             assert f"-----END {label}-----" not in durable_rendered, label
 
+    async def test_briefing_truncated_private_key_body_absent_after_durable_scrub(self):
+        """FAR-3421: a truncated private-key block (no END marker) must not
+        leak its body through the briefing or the durable write boundary."""
+        body = "MIIBWVB" * 16
+        config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            truncated = f"-----BEGIN {label}-----\n{body}"
+            context = await _build(
+                _edge_graph(config),
+                completed_node_outputs={_UUID_OTHER: {"pem": truncated}},
+                subject=truncated,
+                subject_parent={"pem": truncated},
+                subject_leaf_key="pem",
+            )
+            assert context is not None, label
+            assert body not in json.dumps(context), label
+
+            durable = hitl_manager.HITLManager._scrub_durable_json({"modified_output": {"pem": truncated}, "reason": truncated})
+            durable_rendered = json.dumps(durable)
+            assert body not in durable_rendered, label
+
 
 class TestRedactionAndTextBounds:
     """FAR-188 redaction + capture-side text bounds (review findings)."""

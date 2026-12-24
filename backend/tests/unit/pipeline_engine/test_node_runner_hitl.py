@@ -2070,3 +2070,17 @@ def test_resolve_hitl_subject_scrubs_full_private_key_block() -> None:
         assert parent is not None, label
         assert body not in str(parent), label
         assert leaf_key == "output", label
+
+
+def test_resolve_hitl_subject_scrubs_truncated_private_key_block() -> None:
+    """FAR-3421: a truncated private-key block (no END marker) must not leak
+    its body into the checkpointed interrupt payload."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}"
+        state = {"node": {"output": {"pem": pem}}}
+        subject, parent, _leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
+        assert subject is not None, label
+        assert body not in subject, label
+        assert parent is not None, label
+        assert body not in str(parent), label

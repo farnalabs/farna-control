@@ -29,6 +29,8 @@ PRIVATE_KEY_PATTERN = re.compile(
     rf"(?:-[^-]*)*-----END {_PRIVATE_KEY_LABEL}-----",
     re.DOTALL,
 )
+_PRIVATE_KEY_HEADER_PATTERN = re.compile(rf"-----BEGIN {_PRIVATE_KEY_LABEL}-----")
+_PRIVATE_KEY_END_PATTERN = re.compile(rf"-----END {_PRIVATE_KEY_LABEL}(?:-----)?")
 
 _BOUNDED_REDACT_PATTERNS: frozenset[re.Pattern[str]] = frozenset({CONNECTION_STRING_PATTERN, PRIVATE_KEY_PATTERN})
 _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
@@ -214,12 +216,13 @@ _DURABLE_CREDENTIAL_KEY_SUFFIXES: tuple[str, ...] = (
 def _close_marker_end(text: str, pattern: re.Pattern[str], close_off: int, close: str) -> int:
     if pattern is CONNECTION_STRING_PATTERN:
         return close_off + len(close)
-    # The END marker runs from the ``-----END `` anchor through the trailing
-    # ``-----`` (covering flavours and the optional ``BLOCK`` suffix). Find the
-    # first closing dashes after the anchor label.
-    tail = text.find("-----", close_off + len(close))
-    if tail != -1:
-        return tail + len("-----")
+    # The END marker runs from the ``-----END `` anchor through the label (and
+    # trailing dashes when present). Match the label shape rather than scanning
+    # to any later ``-----``, which could swallow unrelated text after a
+    # malformed END marker.
+    match = _PRIVATE_KEY_END_PATTERN.match(text, close_off)
+    if match is not None:
+        return match.end()
     return close_off + len(close)
 
 
@@ -262,7 +265,27 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     return _resolve_overlaps(text, matches)
 
 
-_PRIVATE_KEY_HEADER_PATTERN = re.compile(rf"-----BEGIN {_PRIVATE_KEY_LABEL}-----")
+def _mask_private_key_fragments(text: str, replacement: str) -> str:
+    """Mask leftover private-key fragments the full-block pattern did not cover.
+
+    A complete block is already masked by :data:`PRIVATE_KEY_PATTERN`. Any
+    remaining BEGIN header is a truncated/malformed block whose key material
+    must not persist: mask from the header through the next END label when one
+    exists (preserving text after it), else through end of text (fail closed).
+    """
+    parts: list[str] = []
+    pos = 0
+    while True:
+        header = _PRIVATE_KEY_HEADER_PATTERN.search(text, pos)
+        if header is None:
+            parts.append(text[pos:])
+            return "".join(parts)
+        parts.append(text[pos : header.start()])
+        end = _PRIVATE_KEY_END_PATTERN.search(text, header.end())
+        parts.append(replacement)
+        if end is None:
+            return "".join(parts)
+        pos = end.end()
 
 
 def mask_secret_values_in_text(text: str) -> str:
@@ -285,7 +308,7 @@ def mask_secret_values_in_text(text: str) -> str:
     # A bare BEGIN header (a truncated/one-line key fragment) is still a secret
     # marker and must not persist -- run AFTER the full-block pattern so a
     # complete private key block is masked in full, not only its header.
-    return _PRIVATE_KEY_HEADER_PATTERN.sub(SENSITIVE_VALUE_MASK, masked)
+    return _mask_private_key_fragments(masked, SENSITIVE_VALUE_MASK)
 
 
 def scrub_text_credentials(text: str | None) -> str | None:

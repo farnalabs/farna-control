@@ -154,6 +154,33 @@ class TestPrivateKeys:
             assert f"-----END {label}-----" not in masked, label
             assert masked.endswith("suffix"), label
 
+    def test_masks_truncated_private_key_fragments(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD"
+        for label in (
+            "PRIVATE KEY",
+            "RSA PRIVATE KEY",
+            "EC PRIVATE KEY",
+            "OPENSSH PRIVATE KEY",
+            "DSA PRIVATE KEY",
+            "ENCRYPTED PRIVATE KEY",
+            "PGP PRIVATE KEY BLOCK",
+        ):
+            truncated = f"-----BEGIN {label}-----\n{body}"
+            masked = mask_secret_values_in_text(truncated)
+            assert body not in masked, label
+            assert "-----BEGIN" not in masked, label
+            long_truncated = f"-----BEGIN {label}-----\n" + (body * 300)
+            assert body not in mask_secret_values_in_text(long_truncated), label
+
+    def test_masks_malformed_private_key_end_without_swallowing_trailing_prose(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD" * 300
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            text = f"-----BEGIN {label}-----\n{body}\n-----END {label}\n" + "legitimate audit note line. " * 220 + "\n-----\n" + "final line " * 30
+            masked = mask_secret_values_in_text(text)
+            assert "MIIBOgIBAAJBAKj34GkxFhD" not in masked, label
+            assert "legitimate audit note line." in masked, label
+            assert "final line" in masked, label
+
     def test_does_not_mask_plain_text_mentioning_key(self) -> None:
         text = "the private key is stored in a vault, not inline"
         assert mask_secret_values_in_text(text) == text
@@ -308,6 +335,14 @@ class TestWindowHelpers:
         text = "z" + tail
         off = text.find("-----END ", 1)
         assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == len(text)
+
+    def test_close_marker_end_malformed_private_key_stops_at_label(self) -> None:
+        # Missing trailing dashes: stop after the label rather than scanning to
+        # an unrelated later ``-----`` (e.g. a markdown rule).
+        tail = "-----END RSA PRIVATE KEY"
+        text = "z" + tail + "\nprose ----- more prose"
+        off = text.find("-----END ", 1)
+        assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == 1 + len(tail)
 
     def test_close_marker_end_private_key_without_tail_uses_anchor(self) -> None:
         text = "z-----END "
