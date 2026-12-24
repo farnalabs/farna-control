@@ -544,3 +544,189 @@ describe('AdminHousekeepingView — checkpoint retention', () => {
     expect(wrapper.find('[data-testid="hk-ckpt-result"]').text()).toContain('5 MB')
   })
 })
+
+describe('AdminHousekeepingView — scan banner (FAR-3580)', () => {
+  it('shows the analysing banner while the scan is in flight', async () => {
+    mockGet.mockReturnValue(new Promise(() => {}))
+    const wrapper = mountView()
+    await vueNextTick()
+
+    const banner = wrapper.find('[data-testid="hk-scan-banner"]')
+    expect(banner.exists()).toBe(true)
+    expect(banner.attributes('aria-live')).toBe('polite')
+    expect(banner.attributes('role')).toBeUndefined()
+    expect(banner.text()).toContain('Analysing housekeeping opportunities')
+    expect(banner.find('.animate-spin').exists()).toBe(true)
+    // The existing skeleton stays alongside the banner.
+    expect(wrapper.find('[data-testid="hk-loading"]').exists()).toBe(true)
+  })
+
+  it('removes the banner after a successful scan', async () => {
+    mockGet.mockResolvedValue(scanPayload([]))
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-scan-banner"]').exists()).toBe(false)
+  })
+
+  it('removes the banner after a failed scan', async () => {
+    mockGet.mockRejectedValue(new Error('scan blew up'))
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-scan-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hk-error"]').exists()).toBe(true)
+  })
+})
+
+describe('AdminHousekeepingView — category paging (FAR-3580)', () => {
+  const manyCandidates = (count: number) =>
+    Array.from({ length: count }, (_, i) => candidate(`p-${i + 1}`, `Pipeline ${i + 1}`))
+
+  it('slices a large category list to 25 per page and pages forward and back', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(60))]))
+    const wrapper = mountView()
+    await nextTick()
+
+    const card = () => wrapper.find('[data-testid="hk-category"]')
+    expect(card().findAll('[data-testid="hk-candidate"]')).toHaveLength(25)
+    expect(card().text()).toContain('Pipeline 1')
+    expect(card().text()).not.toContain('Pipeline 26')
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 1 of 3')
+    expect(wrapper.find('[data-testid="hk-prev-page"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[data-testid="hk-next-page"]').attributes('disabled')).toBeUndefined()
+
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="hk-candidate"]')).toHaveLength(25)
+    expect(wrapper.text()).toContain('Pipeline 26')
+    expect(wrapper.text()).not.toContain('Pipeline 1 ')
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 2 of 3')
+
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="hk-candidate"]')).toHaveLength(10)
+    expect(wrapper.text()).toContain('Pipeline 60')
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 3 of 3')
+    expect(wrapper.find('[data-testid="hk-next-page"]').attributes('disabled')).toBeDefined()
+
+    await wrapper.find('[data-testid="hk-prev-page"]').trigger('click')
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="hk-candidate"]')).toHaveLength(25)
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 2 of 3')
+  })
+
+  it('does not render the paging footer for a category that fits on one page', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(3))]))
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.findAll('[data-testid="hk-candidate"]')).toHaveLength(3)
+    expect(wrapper.find('[data-testid="hk-next-page"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="hk-select-page"]').exists()).toBe(false)
+  })
+
+  it('labels select-all controls with their explicit scope', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(60))]))
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-select-all"]').element.closest('label')?.textContent).toContain(
+      'Select all 60 candidates',
+    )
+    expect(wrapper.find('[data-testid="hk-category-checkbox"]').attributes('aria-label')).toBe(
+      'Select all 60 in stale_pipelines label',
+    )
+  })
+
+  it('keeps selection across pages and resets to page 1 on a rescan', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(60))]))
+    const wrapper = mountView()
+    await nextTick()
+
+    await wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0].setValue(true)
+    await nextTick()
+    expect(wrapper.text()).toContain('1 of 60 selected')
+
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    await wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0].setValue(true)
+    await nextTick()
+    expect(wrapper.text()).toContain('2 of 60 selected')
+
+    await wrapper.find('[data-testid="hk-prev-page"]').trigger('click')
+    await nextTick()
+    const firstBox = wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0]
+    expect((firstBox.element as HTMLInputElement).checked).toBe(true)
+
+    // Rescan returns to page 1.
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 2 of 3')
+    await wrapper.find('[data-testid="hk-refresh"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-page-label"]').text()).toBe('Page 1 of 3')
+  })
+
+  it('per-page select toggles only the current page of the category', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(60))]))
+    const wrapper = mountView()
+    await nextTick()
+
+    await wrapper.find('[data-testid="hk-select-page"]').trigger('change')
+    await nextTick()
+    expect(wrapper.text()).toContain('25 of 60 selected')
+
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    // Page 2 is untouched.
+    expect(wrapper.text()).toContain('25 of 60 selected')
+    expect(wrapper.find('[data-testid="hk-select-page"]').element).toHaveProperty('checked', false)
+
+    // Page 2 partially selected shows indeterminate on the page checkbox.
+    await wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0].setValue(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-select-page"]').element).toHaveProperty('indeterminate', true)
+
+    // Clicking the indeterminate page checkbox selects the whole page.
+    await wrapper.find('[data-testid="hk-select-page"]').trigger('change')
+    await nextTick()
+    expect(wrapper.text()).toContain('50 of 60 selected')
+
+    // Toggling the fully selected page off clears only page 2, page 1 kept.
+    await wrapper.find('[data-testid="hk-select-page"]').trigger('change')
+    await nextTick()
+    expect(wrapper.text()).toContain('25 of 60 selected')
+
+    // Back on page 1 the page checkbox is fully checked and toggles off.
+    await wrapper.find('[data-testid="hk-prev-page"]').trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="hk-select-page"]').element).toHaveProperty('checked', true)
+    await wrapper.find('[data-testid="hk-select-page"]').trigger('change')
+    await nextTick()
+    expect(wrapper.text()).toContain('0 of 60 selected')
+  })
+
+  it('submits exactly the selected set across pages in the cleanup payload', async () => {
+    mockGet.mockResolvedValue(scanPayload([category('stale_pipelines', manyCandidates(60))]))
+    const wrapper = mountView()
+    await nextTick()
+
+    await wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0].setValue(true)
+    await nextTick()
+    await wrapper.find('[data-testid="hk-next-page"]').trigger('click')
+    await nextTick()
+    await wrapper.findAll('[data-testid="hk-candidate-checkbox"]')[0].setValue(true)
+    await nextTick()
+
+    expect(wrapper.text()).toContain('2 of 60 selected')
+    await wrapper.find('[data-testid="hk-delete-selected"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="hk-confirm-cleanup"]').trigger('click')
+    await nextTick()
+
+    expect(mockPost).toHaveBeenCalledTimes(1)
+    const [path, body] = mockPost.mock.calls[0]
+    expect(path).toBe('/api/v1/admin/housekeeping/cleanup')
+    expect(body.items).toEqual([
+      { id: 'p-1', entity_type: 'pipeline' },
+      { id: 'p-26', entity_type: 'pipeline' },
+    ])
+  })
+})

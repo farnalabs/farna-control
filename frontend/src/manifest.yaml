@@ -2783,6 +2783,9 @@ elements:
       - testid: hk-refresh
         type: button
         dynamic_testid: false
+      - testid: hk-scan-banner
+        type: element
+        dynamic_testid: false
       - testid: hk-loading
         type: element
         dynamic_testid: false
@@ -2809,6 +2812,18 @@ elements:
         dynamic_testid: false
       - testid: hk-candidate-checkbox
         type: input
+        dynamic_testid: false
+      - testid: hk-select-page
+        type: input
+        dynamic_testid: false
+      - testid: hk-prev-page
+        type: button
+        dynamic_testid: false
+      - testid: hk-next-page
+        type: button
+        dynamic_testid: false
+      - testid: hk-page-label
+        type: element
         dynamic_testid: false
       - testid: hk-confirm-dialog
         type: element
