@@ -1,82 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "69560697c162be6066a3179ff841fb38df8b3f8c",
+  "batch_head_sha": "c5f37359d9bfcc3c1b350a54ac56560c7a3c417e",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798076909-e04a0844::4680": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "batch_id": "1798076909-e04a0844",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "DV2zhzEOsxO\",\"sessionID\":\"ses_d5a2f5912ffe73pgnKStF0iKmH\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798078353842,\"sessionID\":\"ses_d5a2f5912ffe73pgnKStF0iKmH\",\"part\":{\"id\":\"prt_2a5d24edc001i0IbXOjGNKtkXs\",\"messageID\":\"msg_2a5d2451e001dqlDV2zhzEOsxO\",\"sessionID\":\"ses_d5a2f5912ffe73pgnKStF0iKmH\",\"type\":\"text\",\"text\":\"Resolved all three conflicts:\\n- `__init__.py`: kept the shared `WORKSPACE_DIR_PREFIX` definition with its comment.\\n- `docker.py`: kept the `workspace_naming` import used by the current branch.\\n- `unbound-behaviours.md`: regenerated via the report script, giving merged counts `872 of 1076` (`493` node).\\n\\nVerified `git diff --check`, `py_compile`, and Ruff check/format pass on the changed Python files; no conflict markers remain.\",\"time\":{\"start\":1798078353116,\"end\":1798078353777}}}\n{\"type\":\"step_finish\",\"timestamp\":1798078353842,\"sessionID\":\"ses_d5a2f5912ffe73pgnKStF0iKmH\",\"part\":{\"id\":\"prt_2a5d25176001hoU2Rrs7ZIzLWB\",\"reason\":\"stop\",\"messageID\":\"msg_2a5d2451e001dqlDV2zhzEOsxO\",\"sessionID\":\"ses_d5a2f5912ffe73pgnKStF0iKmH\",\"type\":\"step-finish\",\"tokens\":{\"total\":57711,\"input\":205,\"output\":111,\"reasoning\":51,\"cache\":{\"write\":0,\"read\":57344}},\"cost\":0.000299982}}\n"
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-24T02:12:34Z",
-      "last_reason": "conflict_failed_quick_gate",
-      "pr_number": 4680,
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/cli/backup.py",
-          "backend/src/farna/cli/main.py",
-          "backend/src/farna/launcher/entry.py",
-          "backend/src/farna/launcher/restore.py",
-          "backend/src/farna/launcher/supervisor.py",
-          "backend/src/farna/launcher/win_lock.py",
-          "backend/tests/architecture/install_recovery_model.py",
-          "backend/tests/integration/test_contract_roundtrip.py",
-          "backend/tests/integration/test_restore_resume_protocol.py",
-          "backend/tests/unit/cli/test_backup.py",
-          "backend/tests/unit/cli/test_backup_datadir_url_far3088.py",
-          "backend/tests/unit/cli/test_backup_paths.py",
-          "backend/tests/unit/cli/test_backup_restore_semantics.py",
-          "backend/tests/unit/cli/test_restore_protocol_cli.py",
-          "backend/tests/unit/launcher/test_recovery_boot_wiring.py",
-          "backend/tests/unit/launcher/test_restore_protocol.py",
-          "docs/architecture/install-upgrade-recovery-model.md",
-          "docs/operations/backup.md",
-          "docs/product-map/infra/backup-restore.md",
-          "docs/product-map/unbound-behaviours.md"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/tests/architecture/install_recovery_model.py\", line 639\n    def _explore[StateT](\n                ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/tests/architecture/install_recovery_model.py\", line 639\n    def _explore[StateT](\n                ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "4b8e3fdf-4896-459b-97be-5dced3a0fa22",
   "created_at": "2026-12-24T01:48:29Z",
   "dispatched_at": null,
@@ -218,13 +148,7 @@
       ],
       "number": 4658,
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3455-restore-resume",
       "head_sha": "b19e8cd90a5810ef86fac2678d712a9db00ec849",
@@ -236,7 +160,13 @@
       ],
       "number": 4680,
       "title": "fix(FAR-3455): make restore a resumable protocol completed by the next start"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-543-browser-monitoring",
       "head_sha": "ecd9793485e04250145fab9882e48c0806a51686",
@@ -283,6 +213,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T02:13:20Z",
+  "updated_at": "2026-12-24T02:22:16Z",
   "version": 1
 }
