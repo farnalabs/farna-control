@@ -325,3 +325,12 @@ def test_scrubs_tuple_under_sensitive_key_and_nested_tuple() -> None:
     assert scrubbed["nested"][0] == "plain"
     assert scrubbed["nested"][1] != f"use {_SEEDED_CREDENTIAL}"
     assert _SEEDED_CREDENTIAL not in str(scrubbed)
+
+
+def test_non_string_mapping_key_is_preserved() -> None:
+    payload: dict[Any, Any] = {1: "plain", "safe": "ok"}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is False
+    assert scrubbed is payload

@@ -1359,8 +1359,7 @@ class HITLManager:
         # persisted shape/size. The caller's dict is untouched — it still feeds
         # the direct executor.resume injection in the same request.
         decision_payload = self._scrub_durable_json(decision_payload)
-        if decision_payload is not None:
-            self._validate_decision_payload(decision_payload, review_id=review_id)
+        self._validate_decision_payload(decision_payload, review_id=review_id)
 
         self._validate_claim_jwt(claim_token, run_id=run_id, review_id=review_id)
 
