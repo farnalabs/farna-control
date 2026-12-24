@@ -112,6 +112,10 @@ async def test_github_operations_and_bounded_listing() -> None:
     assert pr["title"] == "Fix"
 
     respx.get(f"{_GH}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "base-sha"}))
+    respx.get(f"{_GH}/repos/owner/repo/git/commits/base-sha").mock(
+        return_value=httpx.Response(200, json={"sha": "base-sha", "tree": {"sha": "tree-sha"}}),
+    )
+    respx.post(f"{_GH}/repos/owner/repo/git/commits").mock(return_value=httpx.Response(201, json={"sha": "commit-sha"}))
     respx.post(f"{_GH}/repos/owner/repo/git/refs").mock(return_value=httpx.Response(201, json={"ref": "refs/heads/feature"}))
     branch = await adapter.create_branch("feature", from_ref="main")
     assert branch["ref"] == "refs/heads/feature"
@@ -119,7 +123,6 @@ async def test_github_operations_and_bounded_listing() -> None:
     respx.get(f"{_GH}/repos/owner/repo/commits/feature").mock(return_value=httpx.Response(200, json={"sha": "base-sha"}))
     respx.post(f"{_GH}/repos/owner/repo/git/blobs").mock(return_value=httpx.Response(201, json={"sha": "blob-sha"}))
     respx.post(f"{_GH}/repos/owner/repo/git/trees").mock(return_value=httpx.Response(201, json={"sha": "tree-sha"}))
-    respx.post(f"{_GH}/repos/owner/repo/git/commits").mock(return_value=httpx.Response(201, json={"sha": "commit-sha"}))
     patch_route = respx.patch(f"{_GH}/repos/owner/repo/git/refs/refs/heads/feature").mock(return_value=httpx.Response(200, json={"ref": "refs/heads/feature"}))
     pushed = await adapter.push_branch("feature", "src/new.py", "print('hi')", message="Add file")
     assert pushed["ref"] == "refs/heads/feature"

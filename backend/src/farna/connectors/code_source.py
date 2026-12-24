@@ -180,6 +180,30 @@ class CodeSourceValidationError(CodeSourceError):
     error_code = "validation_failed"
 
 
+def _validate_local_location(source: "CodeSource") -> None:
+    if not source.workspace:
+        raise ValueError("local code sources require a workspace path or reference")
+    if source.owner or source.repository:
+        raise ValueError("local code sources cannot use owner/repository")
+
+
+def _validate_remote_location(source: "CodeSource") -> None:
+    if not source.repository:
+        raise ValueError(f"{source.provider.value} code sources require a repository")
+    if source.provider is not CodeSourceProvider.GITLAB and not source.owner:
+        role = "workspace" if source.provider is CodeSourceProvider.BITBUCKET else "project" if source.provider is CodeSourceProvider.AZURE_REPOS else "owner"
+        raise ValueError(f"{source.provider.value} code sources require owner ({role})")
+
+
+def _apply_declared_capabilities(source: "CodeSource") -> None:
+    declared = frozenset(source.capabilities)
+    unsupported = declared - CODE_SOURCE_CAPABILITIES[source.provider]
+    if unsupported:
+        capability = min(unsupported, key=lambda item: item.value)
+        raise UnsupportedCodeSourceCapabilityError(source.provider, capability)
+    object.__setattr__(source, "capabilities", declared)
+
+
 @dataclass(frozen=True)
 class CodeSource:
     """A provider-neutral source location supplied during onboarding."""
@@ -195,24 +219,12 @@ class CodeSource:
 
     def __post_init__(self) -> None:
         if self.provider is CodeSourceProvider.LOCAL:
-            if not self.workspace:
-                raise ValueError("local code sources require a workspace path or reference")
-            if self.owner or self.repository:
-                raise ValueError("local code sources cannot use owner/repository")
+            _validate_local_location(self)
         else:
-            if not self.repository:
-                raise ValueError(f"{self.provider.value} code sources require a repository")
-            if self.provider is not CodeSourceProvider.GITLAB and not self.owner:
-                role = "workspace" if self.provider is CodeSourceProvider.BITBUCKET else "project" if self.provider is CodeSourceProvider.AZURE_REPOS else "owner"
-                raise ValueError(f"{self.provider.value} code sources require owner ({role})")
+            _validate_remote_location(self)
         if not self.ref.strip():
             raise ValueError("code-source ref must be non-empty")
-        declared = frozenset(self.capabilities)
-        unsupported = declared - CODE_SOURCE_CAPABILITIES[self.provider]
-        if unsupported:
-            capability = min(unsupported, key=lambda item: item.value)
-            raise UnsupportedCodeSourceCapabilityError(self.provider, capability)
-        object.__setattr__(self, "capabilities", declared)
+        _apply_declared_capabilities(self)
 
     @property
     def location(self) -> str:
@@ -269,13 +281,20 @@ def list_query_resource(provider: CodeSourceProvider, kind: str) -> str:
     return _LIST_RESOURCES[kind][provider]
 
 
+_BASE_TERMINOLOGY: dict[str, str] = {
+    "repository": "repository",
+    "pull_request": "pull request",
+    "review": "review",
+}
+
+
 def native_terminology(provider: CodeSourceProvider) -> dict[str, str]:
     """UI nouns that preserve each provider's native terminology."""
     if provider is CodeSourceProvider.GITLAB:
-        return {"repository": "project", "pull_request": "merge request", "review": "approval"}
+        return {**_BASE_TERMINOLOGY, "repository": "project", "pull_request": "merge request", "review": "approval"}
     if provider is CodeSourceProvider.AZURE_REPOS:
-        return {"repository": "repository", "pull_request": "pull request", "review": "approval"}
-    return {"repository": "repository", "pull_request": "pull request", "review": "review"}
+        return {**_BASE_TERMINOLOGY, "review": "approval"}
+    return dict(_BASE_TERMINOLOGY)
 
 
 def capability_for_operation(operation: str) -> CodeSourceCapability | None:
@@ -283,25 +302,26 @@ def capability_for_operation(operation: str) -> CodeSourceCapability | None:
     return _OPERATION_CAPABILITIES.get(operation)
 
 
-def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSourceError:
-    """Translate provider/transport failures into typed, safe errors."""
-    if isinstance(exc, CodeSourceError):
-        return exc
-    error_code = getattr(exc, "error_code", None)
-    if error_code == "not_found":
-        return CodeSourceNotFoundError(f"{provider.value} resource not found")
-    if error_code == "rate_limited":
-        return CodeSourceRateLimitError(f"{provider.value} rate limit exceeded")
-    if error_code == "insufficient_scope":
-        return CodeSourceMissingScopeError(f"{provider.value} token is missing required scope")
-    if error_code in {"token_expired", "authentication_failed"}:
-        return CodeSourceAccessDeniedError(f"{provider.value} authentication failed")
+_PROVIDER_ERROR_CODES: dict[str, tuple[type[CodeSourceError], str]] = {
+    "not_found": (CodeSourceNotFoundError, "resource not found"),
+    "rate_limited": (CodeSourceRateLimitError, "rate limit exceeded"),
+    "insufficient_scope": (CodeSourceMissingScopeError, "token is missing required scope"),
+    "token_expired": (CodeSourceAccessDeniedError, "authentication failed"),
+    "authentication_failed": (CodeSourceAccessDeniedError, "authentication failed"),
+}
+
+
+def _error_for_provider_code(provider: CodeSourceProvider, error_code: Any) -> CodeSourceError | None:
+    mapped = _PROVIDER_ERROR_CODES.get(error_code) if isinstance(error_code, str) else None
+    if mapped is not None:
+        error_class, message = mapped
+        return error_class(f"{provider.value} {message}")
     if error_code in {"circuit_open", "network_error", "api_error", "not_modified"}:
         return CodeSourceProviderError(f"{provider.value} request failed ({error_code})")
-    status = _status_code(exc)
-    response = getattr(exc, "response", None)
-    response_text = getattr(response, "text", "") if response is not None else ""
-    text = f"{exc} {response_text}".lower()
+    return None
+
+
+def _error_for_status(provider: CodeSourceProvider, status: int | None, text: str) -> CodeSourceError | None:
     if status == 404:
         return CodeSourceNotFoundError(f"{provider.value} resource not found")
     if status == 401:
@@ -312,6 +332,10 @@ def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSour
         return CodeSourceAccessDeniedError(f"{provider.value} access denied")
     if status == 429:
         return CodeSourceRateLimitError(f"{provider.value} rate limit exceeded")
+    return None
+
+
+def _error_for_text(provider: CodeSourceProvider, exc: Exception, text: str) -> CodeSourceError | None:
     if type(exc).__name__ == "PathTraversalError":
         return CodeSourceAccessDeniedError(f"{provider.value} path escapes the configured workspace")
     if "requires scope" in text or "missing required" in text:
@@ -324,6 +348,25 @@ def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSour
         return CodeSourceAccessDeniedError(f"{provider.value} access denied")
     if isinstance(exc, ValueError) and not any(marker in text for marker in ("api", "http", "timeout", "connection", "network", "failed", "upstream")):
         return CodeSourceValidationError(str(exc)[:200])
+    return None
+
+
+def map_provider_error(provider: CodeSourceProvider, exc: Exception) -> CodeSourceError:
+    """Translate provider/transport failures into typed, safe errors."""
+    if isinstance(exc, CodeSourceError):
+        return exc
+    by_code = _error_for_provider_code(provider, getattr(exc, "error_code", None))
+    if by_code is not None:
+        return by_code
+    response = getattr(exc, "response", None)
+    response_text = getattr(response, "text", "") if response is not None else ""
+    text = f"{exc} {response_text}".lower()
+    by_status = _error_for_status(provider, _status_code(exc), text)
+    if by_status is not None:
+        return by_status
+    by_text = _error_for_text(provider, exc, text)
+    if by_text is not None:
+        return by_text
     return CodeSourceProviderError(f"{provider.value} request failed ({type(exc).__name__})")
 
 
@@ -615,48 +658,61 @@ def _single_record(provider: CodeSourceProvider, records: list[dict[str, Any]], 
     return records[0]
 
 
+_REFS_HEADS_PREFIX = "refs/heads/"
+
+
+def _strip_refs_heads(value: Any) -> Any:
+    if isinstance(value, str) and value.startswith(_REFS_HEADS_PREFIX):
+        return value.removeprefix(_REFS_HEADS_PREFIX)
+    return value
+
+
+def _normalise_repository(record: Mapping[str, Any]) -> dict[str, Any]:
+    name = _first(record, "full_name", "path_with_namespace", "name_with_namespace", "name", "slug")
+    default_branch = _strip_refs_heads(_first(record, "default_branch", "defaultBranch") or _deep_get(record, "mainbranch", "name"))
+    return {
+        "id": _scalar(_first(record, "id", "uuid", "numId", "repo_id", "name")),
+        "name": _scalar(name),
+        "url": _scalar(_first(record, "html_url", "web_url", "clone_url", "webUrl", "remoteUrl", "link") or _nested(record.get("links"), "html", "href")),
+        "default_branch": _scalar(default_branch),
+    }
+
+
+def _normalise_branch(record: Mapping[str, Any]) -> dict[str, Any]:
+    commit = record.get("commit")
+    target = record.get("target")
+    name = _strip_refs_heads(_first(record, "name", "branch", "ref"))
+    return {
+        "name": _scalar(name),
+        "commit_sha": _scalar(_first(record, "sha", "objectId", "commit_sha") or _nested(commit, "sha") or _nested(commit, "id") or _nested(target, "hash")),
+        "protected": bool(record.get("protected", record.get("is_protected", False))),
+    }
+
+
+def _normalise_pull_request(record: Mapping[str, Any]) -> dict[str, Any]:
+    source = record.get("source") if isinstance(record.get("source"), Mapping) else {}
+    destination = record.get("destination") if isinstance(record.get("destination"), Mapping) else {}
+    source_branch = _strip_refs_heads(record.get("sourceRefName") or _deep_get(source, "branch", "name") or _deep_get(record, "head", "ref") or record.get("headRefName") or record.get("source_branch"))
+    target_branch = _strip_refs_heads(record.get("targetRefName") or _deep_get(destination, "branch", "name") or _deep_get(record, "base", "ref") or record.get("baseRefName") or record.get("target_branch"))
+    number = _first(record, "number", "iid", "pullRequestId", "id")
+    return {
+        "id": _scalar(_first(record, "id", "pullRequestId", "number", "iid")),
+        "number": _scalar(number),
+        "title": _scalar(record.get("title")),
+        "state": _scalar(record.get("state", record.get("status"))),
+        "source_branch": _scalar(source_branch),
+        "target_branch": _scalar(target_branch),
+        "url": _scalar(_nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
+    }
+
+
 def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str, Any]) -> dict[str, Any]:
     if kind == "repositories":
-        name = _first(record, "full_name", "path_with_namespace", "name_with_namespace", "name", "slug")
-        default_branch = _first(record, "default_branch", "defaultBranch") or _deep_get(record, "mainbranch", "name")
-        if isinstance(default_branch, str) and default_branch.startswith("refs/heads/"):
-            default_branch = default_branch.removeprefix("refs/heads/")
-        return {
-            "id": _scalar(_first(record, "id", "uuid", "numId", "repo_id", "name")),
-            "name": _scalar(name),
-            "url": _scalar(_first(record, "html_url", "web_url", "clone_url", "webUrl", "remoteUrl", "link") or _nested(record.get("links"), "html", "href")),
-            "default_branch": _scalar(default_branch),
-        }
+        return _normalise_repository(record)
     if kind == "branches":
-        commit = record.get("commit")
-        target = record.get("target")
-        name = _first(record, "name", "branch", "ref")
-        if isinstance(name, str) and name.startswith("refs/heads/"):
-            name = name.removeprefix("refs/heads/")
-        return {
-            "name": _scalar(name),
-            "commit_sha": _scalar(_first(record, "sha", "objectId", "commit_sha") or _nested(commit, "sha") or _nested(commit, "id") or _nested(target, "hash")),
-            "protected": bool(record.get("protected", record.get("is_protected", False))),
-        }
+        return _normalise_branch(record)
     if kind == "pull_requests":
-        source = record.get("source") if isinstance(record.get("source"), Mapping) else {}
-        destination = record.get("destination") if isinstance(record.get("destination"), Mapping) else {}
-        source_branch = record.get("sourceRefName") or _deep_get(source, "branch", "name") or _deep_get(record, "head", "ref") or record.get("headRefName") or record.get("source_branch")
-        target_branch = record.get("targetRefName") or _deep_get(destination, "branch", "name") or _deep_get(record, "base", "ref") or record.get("baseRefName") or record.get("target_branch")
-        if isinstance(source_branch, str) and source_branch.startswith("refs/heads/"):
-            source_branch = source_branch.removeprefix("refs/heads/")
-        if isinstance(target_branch, str) and target_branch.startswith("refs/heads/"):
-            target_branch = target_branch.removeprefix("refs/heads/")
-        number = _first(record, "number", "iid", "pullRequestId", "id")
-        return {
-            "id": _scalar(_first(record, "id", "pullRequestId", "number", "iid")),
-            "number": _scalar(number),
-            "title": _scalar(record.get("title")),
-            "state": _scalar(record.get("state", record.get("status"))),
-            "source_branch": _scalar(source_branch),
-            "target_branch": _scalar(target_branch),
-            "url": _scalar(_nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
-        }
+        return _normalise_pull_request(record)
     return dict(record)
 
 

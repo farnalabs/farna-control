@@ -151,171 +151,185 @@ class GiteaConnector(ConnectorBase):
         async with self._client() as client:
             match q.resource:
                 case "repos":
-                    page = _page_from_cursor(q.cursor)
-                    page_params: dict[str, Any] = {"limit": q.limit}
-                    if page > 1:
-                        page_params["page"] = page
-                    r = await client.get("/user/repos", params=page_params)
-                    r.raise_for_status()
-                    data = _safe_records_list(r.json())
-                    return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
+                    return await self._query_repos(client, q)
                 case "repo":
-                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
-                    r = await client.get(f"/repos/{owner_repo}")
-                    r.raise_for_status()
-                    return ConnectorResult(records=[r.json()])
+                    return await self._query_repo(client, q)
                 case "ref" | "branch":
-                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
-                    ref = validate_code_source_ref(q.filters.get("ref") or q.filters.get("name") or "")
-                    r = await client.get(f"/repos/{owner_repo}/branches/{quote(ref, safe='')}")
-                    r.raise_for_status()
-                    return ConnectorResult(records=[r.json()])
+                    return await self._query_ref(client, q)
                 case "branches":
-                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
-                    page = _page_from_cursor(q.cursor)
-                    params: dict[str, Any] = {"limit": q.limit}
-                    if page > 1:
-                        params["page"] = page
-                    r = await client.get(f"/repos/{owner_repo}/branches", params=params)
-                    r.raise_for_status()
-                    data = _safe_records_list(r.json())
-                    return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
+                    return await self._query_branches(client, q)
                 case "tree":
-                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
-                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
-                    params = {"ref": ref}
-                    if q.filters.get("recursive"):
-                        params["recursive"] = "true"
-                    r = await client.get(f"/repos/{owner_repo}/git/trees/{quote(ref, safe='')}", params=params)
-                    r.raise_for_status()
-                    body = r.json()
-                    entries = _safe_records_list(body.get("tree", []) if isinstance(body, dict) else [])
-                    path = q.filters.get("path")
-                    if path:
-                        prefix = str(path).rstrip("/") + "/"
-                        entries = [entry for entry in entries if (entry.get("path") or "").startswith(prefix)]
-                    return ConnectorResult(records=entries, total=len(entries))
+                    return await self._query_tree(client, q)
                 case "pull":
-                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
-                    number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
-                    r = await client.get(f"/repos/{owner_repo}/pulls/{number}")
-                    r.raise_for_status()
-                    return ConnectorResult(records=[r.json()])
+                    return await self._query_pull(client, q)
                 case "file":
-                    owner_repo = q.filters["repo"]
-                    path = q.filters["path"]
-                    ref = q.filters.get("ref", "main")
-                    r = await client.get(
-                        f"/repos/{owner_repo}/contents/{path}",
-                        params={"ref": ref},
-                    )
-                    r.raise_for_status()
-                    info: dict[str, Any] = r.json()
-                    # Gitea returns content as base64-encoded string
-                    if "content" in info and info.get("encoding") == "base64":
-                        info["content"] = base64.b64decode(info["content"]).decode("utf-8")
-                    return ConnectorResult(records=[info])
+                    return await self._query_file(client, q)
                 case "pulls":
-                    owner_repo = q.filters["repo"]
-                    state = q.filters.get("state", "open")
-                    page = _page_from_cursor(q.cursor)
-                    pull_params: dict[str, Any] = {"state": state, "limit": q.limit}
-                    if page > 1:
-                        pull_params["page"] = page
-                    r = await client.get(f"/repos/{owner_repo}/pulls", params=pull_params)
-                    r.raise_for_status()
-                    prs = _safe_records_list(r.json())
-                    return ConnectorResult(records=prs, total=len(prs), next_cursor=_next_page_cursor(page, len(prs), q.limit))
+                    return await self._query_pulls(client, q)
                 case "issues":
-                    owner_repo = q.filters["repo"]
-                    state = q.filters.get("state", "open")
-                    page = _page_from_cursor(q.cursor)
-                    issue_params: dict[str, Any] = {"state": state, "limit": q.limit}
-                    if page > 1:
-                        issue_params["page"] = page
-                    r = await client.get(f"/repos/{owner_repo}/issues", params=issue_params)
-                    r.raise_for_status()
-                    issues = _safe_records_list(r.json())
-                    return ConnectorResult(records=issues, total=len(issues), next_cursor=_next_page_cursor(page, len(issues), q.limit))
+                    return await self._query_issues(client, q)
                 case _:
                     raise ValueError(f"Unsupported Gitea resource: {q.resource!r}")
+
+    @staticmethod
+    def _encoded_repo(filters: dict[str, Any]) -> str:
+        return quote(validate_code_source_segment(filters["repo"], "repo", allow_slash=True), safe="/")
+
+    @staticmethod
+    async def _paged_result(
+        client: httpx.AsyncClient,
+        path: str,
+        q: ConnectorQuery,
+        page: int,
+        extra_params: dict[str, Any] | None = None,
+    ) -> ConnectorResult:
+        params: dict[str, Any] = {"limit": q.limit, **(extra_params or {})}
+        if page > 1:
+            params["page"] = page
+        r = await client.get(path, params=params)
+        r.raise_for_status()
+        data = _safe_records_list(r.json())
+        return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
+
+    async def _query_repos(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        return await self._paged_result(client, "/user/repos", q, _page_from_cursor(q.cursor))
+
+    async def _query_repo(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}")
+        r.raise_for_status()
+        return ConnectorResult(records=[r.json()])
+
+    async def _query_ref(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        ref = validate_code_source_ref(q.filters.get("ref") or q.filters.get("name") or "")
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}/branches/{quote(ref, safe='')}")
+        r.raise_for_status()
+        return ConnectorResult(records=[r.json()])
+
+    async def _query_branches(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        path = f"/repos/{self._encoded_repo(q.filters)}/branches"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor))
+
+    async def _query_tree(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        ref = validate_code_source_ref(q.filters.get("ref", "main"))
+        params = {"ref": ref}
+        if q.filters.get("recursive"):
+            params["recursive"] = "true"
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}/git/trees/{quote(ref, safe='')}", params=params)
+        r.raise_for_status()
+        body = r.json()
+        entries = _safe_records_list(body.get("tree", []) if isinstance(body, dict) else [])
+        path = q.filters.get("path")
+        if path:
+            prefix = str(path).rstrip("/") + "/"
+            entries = [entry for entry in entries if (entry.get("path") or "").startswith(prefix)]
+        return ConnectorResult(records=entries, total=len(entries))
+
+    async def _query_pull(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
+        r = await client.get(f"/repos/{self._encoded_repo(q.filters)}/pulls/{number}")
+        r.raise_for_status()
+        return ConnectorResult(records=[r.json()])
+
+    async def _query_file(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        r = await client.get(
+            f"/repos/{q.filters['repo']}/contents/{q.filters['path']}",
+            params={"ref": q.filters.get("ref", "main")},
+        )
+        r.raise_for_status()
+        info: dict[str, Any] = r.json()
+        # Gitea returns content as base64-encoded string
+        if "content" in info and info.get("encoding") == "base64":
+            info["content"] = base64.b64decode(info["content"]).decode("utf-8")
+        return ConnectorResult(records=[info])
+
+    async def _query_pulls(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        path = f"/repos/{q.filters['repo']}/pulls"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor), {"state": q.filters.get("state", "open")})
+
+    async def _query_issues(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
+        path = f"/repos/{q.filters['repo']}/issues"
+        return await self._paged_result(client, path, q, _page_from_cursor(q.cursor), {"state": q.filters.get("state", "open")})
 
     async def write(self, payload: ConnectorPayload) -> dict[str, Any]:
         async with self._client() as client:
             match payload.resource:
                 case "file":
-                    owner_repo = payload.data["repo"]
-                    path = payload.data["path"]
-                    body: dict[str, Any] = {
-                        "content": payload.data["content"],
-                        "message": payload.data.get("message", "Update via Farna Control"),
-                    }
-                    if payload.data.get("branch"):
-                        body["branch"] = payload.data["branch"]
-                    if payload.data.get("sha"):
-                        body["sha"] = payload.data["sha"]
-                    # Gitea uses PUT for create/update of file contents
-                    r = await client.put(
-                        f"/repos/{owner_repo}/contents/{path}",
-                        json=body,
-                    )
-                    r.raise_for_status()
-                    result: dict[str, Any] = r.json()
-                    return result
+                    return await self._write_file(client, payload)
                 case "pull":
-                    owner_repo = payload.data["repo"]
-                    body = {
-                        "title": payload.data["title"],
-                        "head": payload.data["head"],
-                        "base": payload.data.get("base", "main"),
-                    }
-                    if "body" in payload.data:
-                        body["body"] = payload.data["body"]
-                    r = await client.post(
-                        f"/repos/{owner_repo}/pulls",
-                        json=body,
-                    )
-                    r.raise_for_status()
-                    pr: dict[str, Any] = r.json()
-                    return pr
+                    return await self._write_pull(client, payload)
                 case "issue":
-                    owner_repo = payload.data["repo"]
-                    body = {
-                        "title": payload.data["title"],
-                    }
-                    if "body" in payload.data:
-                        body["body"] = payload.data["body"]
-                    if "assignees" in payload.data:
-                        body["assignees"] = payload.data["assignees"]
-                    if "labels" in payload.data:
-                        body["labels"] = payload.data["labels"]
-                    r = await client.post(
-                        f"/repos/{owner_repo}/issues",
-                        json=body,
-                    )
-                    r.raise_for_status()
-                    issue: dict[str, Any] = r.json()
-                    return issue
+                    return await self._write_issue(client, payload)
                 case "branch":
-                    owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
-                    body = {
-                        "new_branch_name": validate_code_source_ref(payload.data["branch"]),
-                        "old_branch_name": validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main"))),
-                    }
-                    r = await client.post(f"/repos/{owner_repo}/branches", json=body)
-                    r.raise_for_status()
-                    result = r.json()
-                    return result if isinstance(result, dict) else {"result": result}
+                    return await self._write_branch(client, payload)
                 case "review":
-                    owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
-                    number = validate_code_source_number(payload.data.get("pull_number") or payload.data.get("index"))
-                    body = {
-                        "event": payload.data["event"],
-                        "body": payload.data.get("body", ""),
-                    }
-                    r = await client.post(f"/repos/{owner_repo}/pulls/{number}/reviews", json=body)
-                    r.raise_for_status()
-                    review = r.json()
-                    return review if isinstance(review, dict) else {"result": review}
+                    return await self._write_review(client, payload)
                 case _:
                     raise ValueError(f"Unsupported Gitea write resource: {payload.resource!r}")
+
+    async def _write_file(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = payload.data["repo"]
+        path = payload.data["path"]
+        body: dict[str, Any] = {
+            "content": payload.data["content"],
+            "message": payload.data.get("message", "Update via Farna Control"),
+        }
+        if payload.data.get("branch"):
+            body["branch"] = payload.data["branch"]
+        if payload.data.get("sha"):
+            body["sha"] = payload.data["sha"]
+        # Gitea uses PUT for create/update of file contents
+        r = await client.put(f"/repos/{owner_repo}/contents/{path}", json=body)
+        r.raise_for_status()
+        result: dict[str, Any] = r.json()
+        return result
+
+    async def _write_pull(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = payload.data["repo"]
+        body = {
+            "title": payload.data["title"],
+            "head": payload.data["head"],
+            "base": payload.data.get("base", "main"),
+        }
+        if "body" in payload.data:
+            body["body"] = payload.data["body"]
+        r = await client.post(f"/repos/{owner_repo}/pulls", json=body)
+        r.raise_for_status()
+        pr: dict[str, Any] = r.json()
+        return pr
+
+    async def _write_issue(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = payload.data["repo"]
+        body: dict[str, Any] = {"title": payload.data["title"]}
+        if "body" in payload.data:
+            body["body"] = payload.data["body"]
+        if "assignees" in payload.data:
+            body["assignees"] = payload.data["assignees"]
+        if "labels" in payload.data:
+            body["labels"] = payload.data["labels"]
+        r = await client.post(f"/repos/{owner_repo}/issues", json=body)
+        r.raise_for_status()
+        issue: dict[str, Any] = r.json()
+        return issue
+
+    async def _write_branch(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
+        body = {
+            "new_branch_name": validate_code_source_ref(payload.data["branch"]),
+            "old_branch_name": validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main"))),
+        }
+        r = await client.post(f"/repos/{owner_repo}/branches", json=body)
+        r.raise_for_status()
+        result = r.json()
+        return result if isinstance(result, dict) else {"result": result}
+
+    async def _write_review(self, client: httpx.AsyncClient, payload: ConnectorPayload) -> dict[str, Any]:
+        owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
+        number = validate_code_source_number(payload.data.get("pull_number") or payload.data.get("index"))
+        body = {
+            "event": payload.data["event"],
+            "body": payload.data.get("body", ""),
+        }
+        r = await client.post(f"/repos/{owner_repo}/pulls/{number}/reviews", json=body)
+        r.raise_for_status()
+        review = r.json()
+        return review if isinstance(review, dict) else {"result": review}

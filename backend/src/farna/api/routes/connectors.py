@@ -986,6 +986,67 @@ async def connector_health_endpoint(
     return ConnectorHealthResponse(ok=result.ok, detail=result.detail)
 
 
+def _code_source_error_http_status(exc: CodeSourceError) -> int:
+    if isinstance(exc, UnsupportedCodeSourceCapabilityError):
+        return status.HTTP_422_UNPROCESSABLE_CONTENT
+    if isinstance(exc, CodeSourceNotFoundError):
+        return status.HTTP_404_NOT_FOUND
+    if isinstance(exc, (CodeSourceAccessDeniedError, CodeSourceMissingScopeError)):
+        return status.HTTP_403_FORBIDDEN
+    if isinstance(exc, CodeSourceRateLimitError):
+        return status.HTTP_429_TOO_MANY_REQUESTS
+    if isinstance(exc, CodeSourceProviderError):
+        return status.HTTP_502_BAD_GATEWAY
+    return status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+def _map_code_source_operation_error(exc: Exception, connector_id: uuid.UUID) -> HTTPException:
+    if isinstance(exc, ConnectorDecryptError):
+        logger.error("connectors.code_source.decrypt_failed connector_id=%s", connector_id, exc_info=exc)
+        return HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Failed to decrypt connector credentials.",
+        )
+    if isinstance(exc, ConnectorPermissionError):
+        logger.error("connectors.code_source.denied connector_id=%s", connector_id, exc_info=exc)
+        return HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Operation not permitted: {exc}",
+        )
+    if isinstance(exc, CodeSourceError):
+        return HTTPException(status_code=_code_source_error_http_status(exc), detail=f"{exc.error_code}: {exc}")
+    if isinstance(exc, ValueError):
+        return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc))
+    logger.error("Unexpected error in code-source operation connector_id=%s", connector_id, exc_info=exc)
+    return HTTPException(
+        status_code=status.HTTP_502_BAD_GATEWAY,
+        detail="Failed to run code-source operation.",
+    )
+
+
+async def _execute_code_source_operation(
+    *,
+    connector_id: uuid.UUID,
+    connector: ConnectorInstance,
+    session: AsyncSession,
+    settings: Settings,
+    operation: Callable[[ConnectorHub], Any],
+) -> Any:
+    secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
+    async with ConnectorHub(secrets_backend=secrets_backend) as hub:
+        await hub.initialise([connector])
+        skipped = getattr(hub, "skipped", {})
+        if connector_id in skipped:
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Connector could not be initialised: {skipped[connector_id]}",
+            )
+        result = operation(hub)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+
 async def _run_code_source_operation(
     *,
     connector_id: uuid.UUID,
@@ -1001,62 +1062,17 @@ async def _run_code_source_operation(
         if ci is None or ci.organisation_id != principal.organisation_id:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_CONNECTOR_NOT_FOUND)
         try:
-            secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
-            async with ConnectorHub(secrets_backend=secrets_backend) as hub:
-                await hub.initialise([ci])
-                skipped = getattr(hub, "skipped", {})
-                if connector_id in skipped:
-                    raise HTTPException(
-                        status_code=status.HTTP_502_BAD_GATEWAY,
-                        detail=f"Connector could not be initialised: {skipped[connector_id]}",
-                    )
-                result = operation(hub)
-                if inspect.isawaitable(result):
-                    return await result
-                return result
-        except ConnectorDecryptError:
-            logger.exception("connectors.code_source.decrypt_failed connector_id=%s", connector_id)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to decrypt connector credentials.",
-            ) from None
-        except ConnectorPermissionError as exc:
-            logger.exception("connectors.code_source.denied connector_id=%s", connector_id)
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Operation not permitted: {exc}",
-            ) from None
-        except UnsupportedCodeSourceCapabilityError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"{exc.error_code}: {exc}",
-            ) from None
-        except CodeSourceNotFoundError as exc:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{exc.error_code}: {exc}") from None
-        except (CodeSourceAccessDeniedError, CodeSourceMissingScopeError) as exc:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"{exc.error_code}: {exc}") from None
-        except CodeSourceRateLimitError as exc:
-            raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail=f"{exc.error_code}: {exc}") from None
-        except HTTPException:
+            return await _execute_code_source_operation(
+                connector_id=connector_id,
+                connector=ci,
+                session=session,
+                settings=settings,
+                operation=operation,
+            )
+        except (HTTPException, IntegrityError, ProgrammingError, SQLAlchemyError):
             raise
-        except IntegrityError:
-            raise
-        except ProgrammingError:
-            raise
-        except SQLAlchemyError:
-            raise
-        except CodeSourceProviderError as exc:
-            raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=f"{exc.error_code}: {exc}") from None
-        except CodeSourceError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=f"{exc.error_code}: {exc}") from None
-        except ValueError as exc:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
-        except Exception:
-            logger.exception("Unexpected error in code-source operation connector_id=%s", connector_id)
-            raise HTTPException(
-                status_code=status.HTTP_502_BAD_GATEWAY,
-                detail="Failed to run code-source operation.",
-            ) from None
+        except Exception as exc:
+            raise _map_code_source_operation_error(exc, connector_id) from None
 
 
 def _code_source_list_response(result: Any) -> CodeSourceListResponse:

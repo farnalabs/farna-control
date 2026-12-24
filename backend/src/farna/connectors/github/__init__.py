@@ -1031,7 +1031,7 @@ class GitHubConnector(ConnectorBase):
             ) from exc
 
     def _parse_json_object(self, response: httpx.Response) -> dict[str, Any]:
-        return cast("dict[str, Any]", self._parse_json(response))
+        return cast(dict[str, Any], self._parse_json(response))
 
     @staticmethod
     def _parse_scopes_from_headers(response: httpx.Response) -> set[str]:
@@ -1539,7 +1539,7 @@ class GitHubConnector(ConnectorBase):
     async def _query_rate_limit(self, _q: ConnectorQuery) -> ConnectorResult:
         r = await self._call_api("GET", "/rate_limit")
         body = self._parse_json_object(r)
-        resources = cast("dict[str, Any]", body.get("resources", {}))
+        resources = cast(dict[str, Any], body.get("resources", {}))
         return self._result([resources], r, total=1)
 
     async def _query_branch_protection(self, q: ConnectorQuery) -> ConnectorResult:
@@ -1824,7 +1824,7 @@ class GitHubConnector(ConnectorBase):
         if not isinstance(branch, str) or not branch.strip():
             raise ValueError("GitHub branch creation requires a non-empty 'branch' name")
         from_ref = payload.data.get("from_ref", payload.data.get("ref", "main"))
-        return cast("dict[str, Any]", await self.create_branch(owner_repo, branch, from_ref=from_ref))
+        return cast(dict[str, Any], await self.create_branch(owner_repo, branch, from_ref=from_ref))
 
     async def _write_file(self, payload: ConnectorPayload) -> dict[str, Any]:
         owner_repo = self._require_write_filter(payload.data, "repo", "file")
