@@ -490,25 +490,6 @@ def test_the_release_tag_is_the_verifier_version_and_a_mismatch_fails() -> None:
     assert module.RELEASE_TAG_PREFIX == "verifier-v"
 
 
-def test_check_release_version_can_target_a_verified_release_checkout_source(tmp_path: Path) -> None:
-    """--verifier-source points the assertion at the release checkout, not the workflow helper's tree."""
-    module = _load_build_module()
-    workflow_tree_version = module.read_tool_version()
-    release_version = "0.0.0" if workflow_tree_version != "0.0.0" else "9.9.9"
-    release_source = tmp_path / "verify_evidence_pack.py"
-    release_source.write_text(f'TOOL_VERSION = "{release_version}"\n', encoding="utf-8", newline="\n")
-
-    matched = _run_build_script("--check-release-version", f"{module.RELEASE_TAG_PREFIX}{release_version}", "--verifier-source", str(release_source))
-    assert matched.returncode == 0, matched.stderr
-    assert matched.stdout.strip() == release_version
-
-    mismatch = _run_build_script("--check-release-version", workflow_tree_version, "--verifier-source", str(release_source))
-    assert mismatch.returncode != 0
-    assert "does not match TOOL_VERSION" in mismatch.stderr
-    assert workflow_tree_version in mismatch.stderr
-    assert release_version in mismatch.stderr
-
-
 def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_signing_secrets() -> None:
     """No pull_request trigger; ref and require_signing are required, no environment, no caller-sha fallback."""
     workflow = _workflow()

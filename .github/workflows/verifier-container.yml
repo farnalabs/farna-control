@@ -23,11 +23,15 @@
 # own `scripts/verify_evidence_pack.py` TOOL_VERSION matches the requested
 # version; it does not supply image content.
 #
-# Triggers: the `release: [published]` event (a repository workflow triggered by
-# an event other than push/pull_request runs the default branch's reviewed
-# definition) and a manual `workflow_dispatch` with a required `version` input.
-# A release event for any tag that is not `verifier-v*` is skipped by the job
-# `if:` gate, so a product or bundle release never runs this workflow.
+# Triggers: `workflow_dispatch` ONLY, with a required `version` input. The
+# publish job of `verifier-release.yml` dispatches this workflow AFTER its
+# `publish-pypi` job has verified the immutable `farna-verifier==<version>`
+# wheel is on PyPI, because the Dockerfile pip-installs that wheel. There is
+# deliberately no `release: [published]` trigger: `verifier-release.yml` creates
+# the release with `github.token`, and GitHub suppresses release events
+# originating from `GITHUB_TOKEN` (only `workflow_dispatch` and
+# `repository_dispatch` are exempt), so a release trigger would never fire -
+# and if a release event did fire it would run before the wheel exists.
 #
 # Trusted source (mirrors verifier-release.yml):
 #   * The first checkout is the default branch `refs/heads/main` - the trusted,
@@ -42,10 +46,13 @@
 #   * `git merge-base --is-ancestor <sha> refs/remotes/origin/main` proves the
 #     tag commit is reachable from origin/main.
 #   * Only then does the publish job check out <sha> by its explicit commit SHA
-#     (never the mutable tag), asserts that checkout's own
-#     scripts/verify_evidence_pack.py TOOL_VERSION matches the requested version
-#     (parsed as text by the trusted workflow-tree helper, never executed), and
-#     builds the image from the workflow-tree Dockerfile.
+#     (never the mutable tag), reads that verified commit's OWN
+#     `scripts/verify_evidence_pack.py` blob with `git -C source show
+#     HEAD:scripts/verify_evidence_pack.py` and asserts its TOOL_VERSION equals
+#     the requested version (parsed as text by the trusted workflow-tree helper,
+#     never executed - the workflow tree's own copy is main's and may have
+#     advanced past the release being re-published), and builds the image from
+#     the workflow-tree Dockerfile.
 #
 # No `permissions:` block at workflow level: each job declares exactly what it
 # needs (verify-version: contents read; publish: contents read, packages write,
@@ -53,8 +60,6 @@
 name: "Verifier container image"
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       version:
@@ -65,9 +70,6 @@ on:
 jobs:
   verify-version:
     name: Resolve and verify the verifier release tag
-    # A release event for any non-verifier tag (a product v* or bundle-v*
-    # release) is skipped outright; a manual dispatch always enters the gate.
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'verifier-v')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -82,42 +84,22 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           REQUESTED_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          # Accept exactly two entry points: a published `verifier-v*` release,
-          # or a workflow_dispatch FROM the default branch (so the workflow
-          # definition that runs is main's reviewed copy). Anything else fails
-          # closed before a git ref is touched.
-          raw=""
-          case "${EVENT_NAME:?an event name is required}" in
-            release)
-              tag_name="${RELEASE_TAG:?a release event must carry a tag name}"
-              if [ "${REF:-}" != "refs/tags/${tag_name}" ]; then
-                echo "::error::a release event must run on its tag ref refs/tags/${tag_name}, not '${REF:-}'; refusing."
-                exit 1
-              fi
-              case "$tag_name" in
-                verifier-v*) raw="${tag_name#verifier-v}" ;;
-                *)
-                  echo "::error::the release tag '${tag_name}' is not a verifier-v* tag; this workflow publishes only verifier-v<version> releases."
-                  exit 1
-                  ;;
-              esac
-              ;;
-            workflow_dispatch)
-              if [ "${REF:?a dispatch ref is required}" != "refs/heads/main" ]; then
-                echo "::error::the verifier container publish must be dispatched from the default branch refs/heads/main, not '${REF}'; select the main branch in the 'Use workflow from' picker."
-                exit 1
-              fi
-              raw="${REQUESTED_VERSION:-}"
-              ;;
-            *)
-              echo "::error::the verifier container publish runs only on a published verifier-v* release or a workflow_dispatch from refs/heads/main; refusing event '${EVENT_NAME}'."
-              exit 1
-              ;;
-          esac
+          # The workflow definition that runs must be main's reviewed copy, so
+          # only a workflow_dispatch FROM refs/heads/main is accepted. Any
+          # other event (a release event, a push) or ref fails closed before a
+          # git ref is touched.
+          if [ "${EVENT_NAME:?an event name is required}" != "workflow_dispatch" ]; then
+            echo "::error::the verifier container publish runs only on a workflow_dispatch from the default branch refs/heads/main; refusing event '${EVENT_NAME}'."
+            exit 1
+          fi
+          if [ "${REF:?a dispatch ref is required}" != "refs/heads/main" ]; then
+            echo "::error::the verifier container publish must be dispatched from the default branch refs/heads/main, not '${REF}'; select the main branch in the 'Use workflow from' picker."
+            exit 1
+          fi
+          raw="${REQUESTED_VERSION:-}"
           # Accept a bare semver or a verifier-v<semver> tag name and normalise
           # it; an empty or malformed value is refused before it can reach a git
           # ref or an image tag.
@@ -259,8 +241,24 @@ jobs:
             echo "::error::checked out ${head_sha}, not the verified release commit ${RELEASE_SHA}; refusing to build the verifier container image."
             exit 1
           fi
-          matched="$(python3 workflow-tree/scripts/build_verifier_binary.py --check-release-version "${VERSION}" --verifier-source source/scripts/verify_evidence_pack.py)"
-          echo "Building the verifier container image for ${matched} from the published farna-verifier==${matched} distribution (verified release commit ${RELEASE_SHA})"
+          # Read TOOL_VERSION from the verified release commit's OWN committed
+          # blob (`git show`), parsed as text by the trusted workflow-tree
+          # helper. The workflow tree's own scripts/verify_evidence_pack.py is
+          # main's copy and can have advanced past the release being
+          # re-published, so it must not be the source of this assertion.
+          if ! release_script="$(git -C source show HEAD:scripts/verify_evidence_pack.py)"; then
+            echo "::error::the verified release commit ${RELEASE_SHA} carries no readable scripts/verify_evidence_pack.py; refusing to build the verifier container image."
+            exit 1
+          fi
+          if ! release_version="$(printf '%s\n' "${release_script}" | python3 workflow-tree/scripts/build_verifier_binary.py --print-version-from-stdin)"; then
+            echo "::error::could not read TOOL_VERSION from ${RELEASE_SHA}:scripts/verify_evidence_pack.py; refusing to build the verifier container image."
+            exit 1
+          fi
+          if [ "$release_version" != "${VERSION}" ]; then
+            echo "::error::the verified release commit ${RELEASE_SHA} ships TOOL_VERSION ${release_version}, not the requested ${VERSION}; refusing to build a verifier container image whose tag disagrees with the verifier it ships."
+            exit 1
+          fi
+          echo "Building the verifier container image for ${release_version} from the published farna-verifier==${release_version} distribution (verified release commit ${RELEASE_SHA})"
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:

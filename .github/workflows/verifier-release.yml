@@ -79,6 +79,14 @@
 # repository secret PYPI_TOKEN (attestations off while the token is the
 # publisher, per FAR-3011), then verified against the published file set and
 # SHA-256 digests on EVERY path, including when the upload is skipped.
+#
+# Finally, the `dispatch-container` job dispatches verifier-container.yml on
+# refs/heads/main AFTER `publish-pypi` has verified the wheel is on PyPI
+# (FAR-3266): the container image pip-installs that immutable wheel. It is an
+# explicit dispatch, never a `release: published` trigger, because this
+# workflow creates the release with github.token and GitHub suppresses release
+# events originating from GITHUB_TOKEN (only workflow_dispatch and
+# repository_dispatch are exempt).
 name: "Verifier release"
 
 on:
@@ -993,3 +1001,52 @@ jobs:
             exit 1
           fi
           echo "::notice::Verified farna-verifier ${VERSION} on PyPI: the published file set and SHA-256 digests match this build."
+
+  # ---------------------------------------------------------------------------
+  # Container image dispatch (FAR-3266). Runs ONLY after publish-pypi has
+  # succeeded - i.e. after the immutable `farna-verifier==VERSION` wheel is on
+  # PyPI and its published file set and digests were verified - because
+  # verifier-container.yml's Dockerfile pip-installs that wheel. The dispatch
+  # is explicit: verifier-release.yml creates the GitHub release with
+  # github.token, and GitHub suppresses `release` events originating from
+  # GITHUB_TOKEN (only workflow_dispatch and repository_dispatch are exempt),
+  # so a `release: [published]` trigger in verifier-container.yml would never
+  # fire. `gh workflow run` on refs/heads/main runs main's reviewed copy of
+  # verifier-container.yml.
+  # ---------------------------------------------------------------------------
+  dispatch-container:
+    name: Dispatch the verifier container image publish
+    needs:
+      - verify-version
+      - publish-pypi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Create a workflow dispatch event for verifier-container.yml.
+      actions: write
+      contents: read
+    steps:
+      - name: Dispatch verifier-container.yml for the published verifier version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Fail closed: the container image has no scheduled backstop, so a
+          # failed dispatch leaves verifier-v${VERSION} without its image until
+          # a human notices. Retry briefly, then fail the job with the manual
+          # repair command.
+          for attempt in 1 2 3; do
+            if gh workflow run verifier-container.yml --repo "$REPO" --ref main -f "version=${VERSION}"; then
+              echo "Dispatched verifier-container.yml for farna-verifier ${VERSION} on refs/heads/main (attempt ${attempt})."
+              exit 0
+            fi
+            echo "Dispatch attempt ${attempt} failed."
+            if [ "$attempt" -lt 3 ]; then
+              sleep 10
+            fi
+          done
+          echo "::error::Could not dispatch verifier-container.yml for farna-verifier ${VERSION} after 3 attempts; publish the container image by hand with: gh workflow run verifier-container.yml --repo ${REPO} --ref main -f version=${VERSION}"
+          exit 1

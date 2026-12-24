@@ -30,6 +30,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-container.yml"
+VERIFIER_RELEASE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "verifier-release.yml"
 DOCKERFILE = REPO_ROOT / "packaging" / "farna-verifier" / "Dockerfile"
 VERIFIER_SOURCE = REPO_ROOT / "scripts" / "verify_evidence_pack.py"
 BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_verifier_binary.py"
@@ -96,13 +97,14 @@ def _workflow_strings(node: Any) -> list[str]:
     return strings
 
 
-def test_workflow_triggers_on_published_release_and_manual_dispatch_with_required_version() -> None:
+def test_workflow_is_dispatch_only_with_required_version_and_no_dead_release_trigger() -> None:
     triggers = _triggers()
-    assert set(triggers) == {"release", "workflow_dispatch"}
-
-    release = triggers["release"]
-    assert isinstance(release, dict)
-    assert release["types"] == ["published"]
+    assert set(triggers) == {"workflow_dispatch"}
+    # A `release: published` trigger is dead for verifier releases: the release
+    # is created with github.token, and GitHub suppresses release events from
+    # GITHUB_TOKEN. It would also race publish-pypi (the wheel the Dockerfile
+    # pip-installs). The dispatch job in verifier-release.yml replaces it.
+    assert "release" not in triggers
 
     dispatch = triggers["workflow_dispatch"]
     assert isinstance(dispatch, dict)
@@ -113,27 +115,99 @@ def test_workflow_triggers_on_published_release_and_manual_dispatch_with_require
     assert str(version["description"]).strip()
 
 
-def test_release_events_for_non_verifier_tags_are_gated_out() -> None:
-    condition = str(_job("verify-version").get("if", ""))
-    assert "github.event_name != 'release'" in condition
-    assert "startsWith(github.event.release.tag_name, 'verifier-v')" in condition
+def test_verifier_release_dispatches_the_container_workflow_after_publish_pypi() -> None:
+    """FAR-3266: the release workflow explicitly dispatches the container workflow.
+
+    The container workflow's Dockerfile pip-installs the published wheel, so the
+    dispatch must run only after publish-pypi has succeeded (and verified the
+    published file set and digests). A dispatch via `gh workflow run` on
+    refs/heads/main is exempt from GitHub's GITHUB_TOKEN trigger suppression and
+    runs main's reviewed workflow definition.
+    """
+    release_workflow = yaml.safe_load(VERIFIER_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+    job = release_workflow["jobs"]["dispatch-container"]
+    needs = job["needs"]
+    needs_list = [needs] if isinstance(needs, str) else list(needs)
+    assert "publish-pypi" in needs_list, "dispatch-container must wait for publish-pypi so the wheel exists on PyPI"
+    assert "verify-version" in needs_list
+    assert job["permissions"] == {"actions": "write", "contents": "read"}
+    assert "environment" not in job, "the container dispatch must not pause on the pypi approval-gated environment"
+    assert "continue-on-error" not in job
+    assert all("continue-on-error" not in step for step in job["steps"])
+
+    steps = [step for step in job["steps"] if "gh workflow run verifier-container.yml" in str(step.get("run", ""))]
+    assert len(steps) == 1, "expected exactly one verifier-container dispatch step"
+    dispatch_step = steps[0]
+    assert dispatch_step["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert dispatch_step["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
+    script = dispatch_step["run"]
+    assert 'gh workflow run verifier-container.yml --repo "$REPO" --ref main -f "version=${VERSION}"' in script
+    assert "exit 1" in script
+    assert "::error::" in script
+
+    # Ordering: publish-pypi's verification step is what proves the wheel exists;
+    # dispatch-container needs publish-pypi, so it cannot run before that step.
+    pypi_steps = [step.get("name") for step in release_workflow["jobs"]["publish-pypi"]["steps"]]
+    assert "Verify the PyPI publication against this build" in pypi_steps
 
 
-def test_the_request_step_normalises_the_tag_version_and_requires_main_for_dispatch() -> None:
+def test_the_request_step_requires_workflow_dispatch_from_main_and_normalises_the_version() -> None:
     step = _step("verify-version", "Validate the event, the ref and the requested version")
     assert step["id"] == "request"
     assert step["env"]["EVENT_NAME"] == "${{ github.event_name }}"
     assert step["env"]["REF"] == "${{ github.ref }}"
-    assert step["env"]["RELEASE_TAG"] == "${{ github.event.release.tag_name }}"
     assert step["env"]["REQUESTED_VERSION"] == "${{ inputs.version }}"
+    assert "RELEASE_TAG" not in step["env"], "the dead release-event path must not be wired into the request step"
     script = step["run"]
-    assert "verifier-v*)" in script
-    assert 'raw="${tag_name#verifier-v}"' in script
+    assert 'if [ "${EVENT_NAME:?an event name is required}" != "workflow_dispatch" ]; then' in script
     assert 'if [ "${REF:?a dispatch ref is required}" != "refs/heads/main" ]; then' in script
-    assert "is not a verifier-v* tag" in script
+    assert "refusing event" in script
+    assert 'raw="${REQUESTED_VERSION:-}"' in script
+    assert 'version="${requested#verifier-v}"' in script
     assert 'echo "version=${version}"' in script
     assert 'echo "tag=verifier-v${version}"' in script
     assert '} >> "$GITHUB_OUTPUT"' in script
+
+
+def _run_request_step(tmp_path: Path, *, event_name: str, ref: str, requested_version: str) -> subprocess.CompletedProcess[str]:
+    bash = _working_bash()
+    if bash is None:
+        pytest.skip("no working bash interpreter available to execute the request step")
+    script_path = tmp_path / "request.sh"
+    script_path.write_text(_run_script("verify-version", "Validate the event, the ref and the requested version"), encoding="utf-8", newline="\n")
+    outputs = tmp_path / "github-output.txt"
+    outputs.write_text("", encoding="utf-8")
+    env = {
+        **os.environ,
+        "GITHUB_OUTPUT": str(outputs),
+        "EVENT_NAME": event_name,
+        "REF": ref,
+        "REQUESTED_VERSION": requested_version,
+    }
+    return subprocess.run(  # noqa: S603 - fixed interpreter running workflow-owned shell
+        [bash, script_path.as_posix()],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+
+
+def test_the_request_step_refuses_a_release_event_and_a_non_main_ref(tmp_path: Path) -> None:
+    release = _run_request_step(tmp_path, event_name="release", ref="refs/tags/verifier-v1.2.0", requested_version="")
+    assert release.returncode != 0
+    assert "runs only on a workflow_dispatch" in release.stdout + release.stderr
+
+    wrong_ref = _run_request_step(tmp_path, event_name="workflow_dispatch", ref="refs/heads/deliver/far-3266-container", requested_version="1.2.0")
+    assert wrong_ref.returncode != 0
+    assert "refs/heads/main" in wrong_ref.stdout + wrong_ref.stderr
+
+    accepted = _run_request_step(tmp_path, event_name="workflow_dispatch", ref="refs/heads/main", requested_version="verifier-v1.2.0")
+    assert accepted.returncode == 0, accepted.stdout + accepted.stderr
+    outputs = (tmp_path / "github-output.txt").read_text(encoding="utf-8")
+    assert "version=1.2.0" in outputs
+    assert "tag=verifier-v1.2.0" in outputs
 
 
 def test_the_embedded_semver_filter_accepts_the_verifier_version_and_rejects_malformed_values() -> None:
@@ -262,9 +336,14 @@ def test_build_pushes_to_ghcr_with_both_version_tags_from_the_verified_commit() 
     assert_script = _run_script("publish", ASSERT_STEP)
     assert "git -C source rev-parse HEAD" in assert_script
     assert 'if [ "$head_sha" != "${RELEASE_SHA}" ]; then' in assert_script
-    assert "workflow-tree/scripts/build_verifier_binary.py --check-release-version" in assert_script
-    assert "--verifier-source source/scripts/verify_evidence_pack.py" in assert_script
-    assert "from the published farna-verifier==${matched} distribution" in assert_script
+    # TOOL_VERSION is read from the verified release commit's OWN committed
+    # blob with git show (main's workflow-tree copy may have moved on) and
+    # parsed as text by the trusted workflow-tree helper.
+    assert "git -C source show HEAD:scripts/verify_evidence_pack.py" in assert_script
+    assert "workflow-tree/scripts/build_verifier_binary.py --print-version-from-stdin" in assert_script
+    assert 'if [ "$release_version" != "${VERSION}" ]; then' in assert_script
+    assert "--check-release-version" not in assert_script
+    assert "from the published farna-verifier==${release_version} distribution" in assert_script
 
 
 def test_digest_is_validated_and_used_by_the_attestation_and_the_smoke() -> None:
@@ -463,9 +542,7 @@ def test_the_publish_assertion_rejects_a_mismatch_in_the_release_checkout_even_w
     result = _run_assert_step(tmp_path, workspace=workspace, release_sha=release_sha, version="1.2.0")
     assert result.returncode != 0
     combined = result.stdout + result.stderr
-    assert "does not match TOOL_VERSION" in combined
-    assert "1.3.0" in combined
-    assert "1.2.0" in combined
+    assert "ships TOOL_VERSION 1.3.0, not the requested 1.2.0" in combined
 
 
 def test_the_publish_assertion_rejects_a_checkout_that_is_not_the_verified_commit(tmp_path: Path) -> None:
