@@ -663,10 +663,11 @@ request workflow that edits a workflow file cannot read an environment secret: a
 job receives one only when it declares that environment, and the environment's
 protection rules must pass first. The verifier signing jobs bind
 `verifier-release`, so their Azure OIDC subject is
-`repo:farnalabs/farna-control:environment:verifier-release`, which the
-`farna-signing-ci` app registration matches; its federated credentials cover the
-main branch (kept for reference and rollback) and the `environment:release`,
-`environment:verifier-release` and `environment:release-automation` subjects.
+`repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release`,
+which the `farna-signing-ci` app registration matches; its federated credentials
+cover the main branch (kept for reference and rollback) and the
+`environment:release`, `environment:release-automation` and
+`environment:verifier-release` subjects.
 The full environment table is in [release-process.md](release-process.md).
 
 `PYPI_TOKEN` publishes the wheel from the `pypi` environment: restricted to the
