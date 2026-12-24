@@ -9,6 +9,16 @@
       </template>
     </PageHeader>
 
+    <div class="mb-4 flex items-center">
+      <Checkbox
+        :model-value="showDeactivated"
+        :label="$t('views.AdminUsersView.show_deactivated')"
+        class="flex items-center gap-2 text-sm"
+        data-testid="admin-users-show-deactivated"
+        @update:model-value="onToggleShowDeactivated"
+      />
+    </div>
+
     <!-- STATE-3 (ux-conformance): the column layout is known before the first
          row arrives, so the loading placeholder is a determinate table
          skeleton (shared TableSkeleton) instead of an indeterminate spinner. -->
@@ -395,6 +405,7 @@ import Input from '../components/ui/Input.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import Button from '../components/ui/Button.vue'
+import Checkbox from '../components/ui/Checkbox.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
 import Dialog from 'primevue/dialog'
@@ -432,11 +443,18 @@ const { get, put: httpPut, post, delete: httpDelete } = useApi()
 
 const page = ref(1)
 const pageSize = ref(50)
+const showDeactivated = ref(false)
 
 const { data: usersResp, loading, error, load: loadUsers } = useDataFetch(
-  () => get<UserListResponse>(`/api/v1/admin/users?page=${page.value}&page_size=${pageSize.value}`).then(d => ({ data: d })),
+  () => get<UserListResponse>(`/api/v1/admin/users?page=${page.value}&page_size=${pageSize.value}&include_deactivated=${showDeactivated.value}`).then(d => ({ data: d })),
   { initialValue: { items: [] as UserItem[], total: 0, page: 1, page_size: 50 } as UserListResponse }
 )
+
+function onToggleShowDeactivated(checked: boolean) {
+  showDeactivated.value = checked
+  page.value = 1
+  void loadUsers()
+}
 
 const users = computed(() => usersResp.value?.items ?? [])
 const total = computed(() => usersResp.value?.total ?? 0)

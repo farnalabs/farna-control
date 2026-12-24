@@ -140,6 +140,20 @@ class TestFunctionsWiring:
         assert "connector_health_checks" in names
         assert "health_readiness_alert" in names
 
+    def test_every_system_cron_is_unique_for_multi_replica_safety(self) -> None:
+        """FAR-3338: two saq-system replicas share one system queue.
+
+        SAQ's ``unique=True`` cron key (``cron:<qualname>``) is the fleet-wide
+        single-writer guarantee every system cron relies on (enqueue Lua dedupes
+        on the key while the job is incomplete/queued/active). A non-unique
+        cron would run once per replica. Pin the invariant here so a new system
+        cron cannot silently break the two-replica HA shape.
+        """
+        with patch.object(sw, "get_settings", return_value=_settings()):
+            jobs = sw._system_cron_jobs()
+        non_unique = [c.function.__name__ for c in jobs if not getattr(c, "unique", False)]
+        assert not non_unique, f"system crons must be unique=True for two-replica HA: {non_unique}"
+
     def test_health_readiness_alert_delegates_to_core_check(self) -> None:
         """The cron wrapper is a thin delegate — all logic lives in
         ``farna.core.health_alerts.run_health_alert_check`` (FAR-1446)."""
@@ -793,7 +807,7 @@ class TestExecuteResumeWrappers:
             result = await sw.execute_run({}, run_id="7b2f2e7e-3a0a-4f5c-9a0e-1a2b3c4d5e6f", org_id="8c3f3f8f-4b0b-4f6d-9b1f-2b3c4d5e6f70")
         assert result == {"status": "setup_failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -889,7 +903,7 @@ class TestExecuteResumeWrappers:
 
         assert result == {"status": "setup_failed"}
         fail.assert_awaited_once()
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -2378,7 +2392,7 @@ class TestExecuteRunMissingRun:
         fail.assert_awaited_once()
         assert fail.await_args.args[1] == _UUID_1
         assert fail.await_args.args[2] == _UUID_ORG
-        assert fail.await_args.kwargs["error_code"] == "executor_setup_failed"
+        assert fail.await_args.kwargs["error_code"] == "harness.executor_failed"
         complete.assert_not_awaited()
         watchdog.assert_not_awaited()
 

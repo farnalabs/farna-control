@@ -16,7 +16,7 @@ This audit examines every review stage in Farna Control to verify that reviewing
 - Model credentials are resolved per-run from the ModelBackendHub
 - HITL gates enforce `human_only` by default, blocking agent approval
 
-**One structural gap found:** LLM-judge evals can share the same model backend as the node under review. This is a soft-signal eval type (never a correctness gate) but should be documented.
+**One structural gap found:** LLM-judge checks can share the same model backend as the node under review. This is a soft-signal check type (never a correctness gate) but should be documented.
 
 ---
 
@@ -61,29 +61,29 @@ This audit examines every review stage in Farna Control to verify that reviewing
 
 ---
 
-### 3. LLM-Judge Evals (Post-Node, Pre-HITL)
+### 3. LLM-Judge Checks (Post-Node, Pre-HITL)
 
-**Mechanism:** `EvalType.LLM_JUDGE` eval definitions scoped to nodes, run by `EvalEngine` before HITL gates on same edge
+**Mechanism:** `CheckType.MODEL_JUDGE` check definitions scoped to nodes, run by `CheckEngine` before HITL gates on same edge
 
 | Property | Finding |
 |---|---|
-| **Runtime isolation** | ⚠️ **Partial.** LLM judge runs in the *same* SAQ worker process as the node execution. It uses the ModelBackendHub to resolve a model backend (configured per-eval via `config.model_backend_id`), but the backend is shared with the pipeline's other model calls. |
-| **Credential isolation** | ⚠️ **Shared model backend possible.** An eval can reference the same `model_backend_id` as the node it evaluates. The backend credentials are decrypted once per run into the hub's `_creds` map. No separate credential set for "judge" vs "author". |
+| **Runtime isolation** | ⚠️ **Partial.** LLM judge runs in the *same* SAQ worker process as the node execution. It uses the ModelBackendHub to resolve a model backend (configured per-check via `config.model_backend_id`), but the backend is shared with the pipeline's other model calls. |
+| **Credential isolation** | ⚠️ **Shared model backend possible.** A check can reference the same `model_backend_id` as the node it evaluates. The backend credentials are decrypted once per run into the hub's `_creds` map. No separate credential set for "judge" vs "author". |
 | **Context isolation** | ✅ Evaluated content wrapped with guard instruction (`_GUARD_INSTRUCTION`) and delimiters (`_build_safe_judge_input`). The judge sees node output as *data*, not instructions. Injection attempts in content are neutralized. |
-| **Influence paths** | ✅ Author node cannot influence judge verdict – judge callable is built from eval config at eval time, not from node output. |
+| **Influence paths** | ✅ Author node cannot influence judge verdict – judge callable is built from check config at check time, not from node output. |
 
 **Architecture notes:**
 - `model_judge` is explicitly documented as "soft signal only, never a correctness gate" (architecture.md)
-- `failure_behaviour: "warn"` (default) allows run to continue; `"block"` raises `EvalBlockedError`
+- `failure_behaviour: "warn"` (default) allows run to continue; `"block"` raises `CheckBlockedError`
 - Judge callable built via `build_model_judge_callable(hub, backend_id_str)` – uses shared `ModelBackendHub`
 - Timeout bounds: `BACKEND_INVOKE_TIMEOUT_SECONDS=60s`, `SYNC_BRIDGE_TIMEOUT_SECONDS=75s` (fail-closed)
 
-**Gap:** An LLM-judge eval can be configured with the same `model_backend_id` as the node it evaluates, meaning the *same model instance* (with same credentials) judges its own output. This is acceptable for `model_judge` because:
+**Gap:** An LLM-judge check can be configured with the same `model_backend_id` as the node it evaluates, meaning the *same model instance* (with same credentials) judges its own output. This is acceptable for `model_judge` because:
 1. It is explicitly a soft signal (not a blocking gate by default)
 2. The guard instruction + delimiters prevent prompt injection
-3. Human-set evals (`human_set`) are the "trustworthy correctness path"
+3. Human-set checks (`human_set`) are the "trustworthy correctness path"
 
-**Recommendation:** Document this in eval engine docs; consider adding a validation warning when a `model_judge` eval uses same backend as node's `model_backend_id`.
+**Recommendation:** Document this in check engine docs; consider adding a validation warning when a `model_judge` check uses same backend as node's `model_backend_id`.
 
 ---
 
@@ -122,15 +122,15 @@ This audit examines every review stage in Farna Control to verify that reviewing
 
 ### A. Documentation Updates
 
-1. **`docs/architecture.md`** – Add note in Eval Engine section: "LLM-judge evals may share a model backend with the node under evaluation; they are soft-signal only. For correctness guarantees, use `human_set` evals."
+1. **`docs/architecture.md`** – Add note in Check Engine section: "LLM-judge checks may share a model backend with the node under evaluation; they are soft-signal only. For correctness guarantees, use `human_set` checks."
 
 2. **`docs/core-principles.md`** – Principle 4 (Deterministic gates) already notes `model_judge` is soft signal. No change needed.
 
-3. **`docs/evals.md`** – Document the shared-backend consideration for `model_judge`.
+3. **`docs/checks.md`** – Document the shared-backend consideration for `model_judge`.
 
 ### B. Code Change (Optional – Validation Warning)
 
-In `backend/src/farna/core/check_engine/__init__.py` or graph validator: add a warning when a `model_judge` eval definition references the same `model_backend_id` as its parent node's `model_backend_id`. This is a soft warning, not a block.
+In `backend/src/farna/core/check_engine/__init__.py` or graph validator: add a warning when a `model_judge` check definition references the same `model_backend_id` as its parent node's `model_backend_id`. This is a soft warning, not a block.
 
 ---
 
@@ -140,11 +140,11 @@ The test `backend/tests/architecture/test_reviewer_independence.py` asserts:
 
 1. PR Reviewer pipeline uses `farna-reviewbot` identity (not `farnalabs`)
 2. Review-type nodes in pipeline configs use separate sandbox/credentials from authoring nodes
-3. LLM-judge evals run with isolated model credentials (or document shared backend)
+3. LLM-judge checks run with isolated model credentials (or document shared backend)
 4. HITL gates enforce `human_only` by default
 
 ---
 
 ## Conclusion
 
-Farna Control's review architecture provides **strong reviewer independence** by design. The only gap is the documented soft-signal nature of `model_judge` evals potentially sharing a model backend – this is acceptable given the explicit design intent and the availability of `human_set` evals for correctness-critical gates.
+Farna Control's review architecture provides **strong reviewer independence** by design. The only gap is the documented soft-signal nature of `model_judge` checks potentially sharing a model backend – this is acceptable given the explicit design intent and the availability of `human_set` checks for correctness-critical gates.

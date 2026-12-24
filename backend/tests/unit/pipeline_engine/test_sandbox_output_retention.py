@@ -143,6 +143,13 @@ class _RetentionResult:
     def scalar_one_or_none(self) -> _FakeRunRow | None:
         return self._row
 
+    def scalars(self) -> SimpleNamespace:
+        # KEYS-04 token-mint gate: no run-linked API keys in this fixture.
+        return SimpleNamespace(all=list)
+
+    def one_or_none(self) -> None:
+        return None
+
     def all(self) -> list[Any]:
         # The batched run_node_outputs SELECT serves the fake's captured
         # marker rows (B2b: markers live ONLY on the new table now).
@@ -387,6 +394,12 @@ async def test_persist_failure_never_blocks_the_raise():
 
     class _BoomSession(_RetentionSession):
         async def execute(self, stmt: object, params: dict | None = None) -> _RetentionResult:
+            statement = str(stmt)
+            # Let the KEYS-04 token-mint gate read the (empty) key state so the
+            # node reaches the retention write; this test injects the failure
+            # into the RETENTION path, not into the gate.
+            if "org_api_keys" in statement or "runs.account_id" in statement:
+                return await super().execute(stmt, params)
             raise RuntimeError("db down")
 
     def _boom_factory() -> _BoomSession:

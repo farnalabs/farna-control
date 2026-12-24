@@ -443,12 +443,11 @@ async def test_recover_node_refuses_legacy_eval_blocked_run_read_both():
 
 
 @pytest.mark.asyncio
-async def test_recover_node_check_failed_non_blocked_still_rejected():
-    """An check_failed run with a NON-guardrail error_code is not recoverable
-    via the generic path either (check_failed is no longer a generic recoverable
-    status) — it gets the plain RecoveryNotAllowedError."""
+async def test_recover_node_check_failed_canonical_blocked_spelling_requires_override():
+    """The canonical dotted ``check.blocked`` is the same guardrail/check block
+    as the legacy ``check_blocked`` spelling — both require the override path."""
     run = _make_run(status="check_failed")
-    run.error_code = "check.blocked"  # output-side check block, not guardrail-blocked
+    run.error_code = "check.blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
@@ -456,7 +455,7 @@ async def test_recover_node_check_failed_non_blocked_still_rejected():
         pipeline_result.scalar_one.return_value = MagicMock()
         session.execute = AsyncMock(side_effect=[pipeline_result])
 
-        with pytest.raises(RecoveryNotAllowedError) as exc_info:
+        with pytest.raises(GuardrailOverrideRequiredError) as exc_info:
             await recover_node(
                 session,
                 org_id=_ORG_ID,
@@ -465,7 +464,7 @@ async def test_recover_node_check_failed_non_blocked_still_rejected():
                 input_data={"foo": "bar"},
             )
 
-    assert "check_failed" in str(exc_info.value)
+    assert "blocked by a guardrail" in str(exc_info.value)
 
 
 @pytest.mark.asyncio

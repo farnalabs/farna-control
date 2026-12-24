@@ -316,16 +316,19 @@ resolver land on its staged tree:
 | macOS | `FarnaControl.app/Contents/Resources/bundle/mxc/` | the compiled launcher sets `FARNA_CONTROL_INSTALL_ROOT` to the app's `Contents/Resources/bundle`; `scripts/macos/install.sh` verifies the app seal (`codesign --verify --deep --strict`), verifies `mxc/mxc-exec-mac` with `codesign --verify --strict`, and requires the executor + `mxc/LICENSE` |
 | Windows | `{app}\mxc\` | the compiled launcher appends `FARNA_CONTROL_INSTALL_ROOT=<bundle root>` to the child environment; the installer copies the verified tree to `{app}\mxc` |
 
-The Linux installer verifies both the bundle `SHA256SUMS` and the MXC tree's
+For a bundle that carries `mxc/` (or declares it in the bundle `SHA256SUMS`),
+the Linux installer verifies both the bundle `SHA256SUMS` and the MXC tree's
 own `mxc/SHA256SUMS`, requires the `lxc-exec` executor executable and
-`mxc/LICENSE`. Ordering on install/upgrade: the new tree is copied to a staging
-sibling and verified BEFORE any live path changes; it is then swapped into
-`<install_root>/mxc` immediately before the `current` symlink swap, and if the
-symlink swap fails the previous MXC tree is restored. The two renames are not a
-single atomic operation, so a process killed in between leaves `current` on the
-old version with the new `mxc/` tree in place; re-running the installer (or
-`farna-control upgrade`) re-publishes the matching tree and repairs the pair. A
-missing or tampered executor fails before `current` is touched. The same
+`mxc/LICENSE`. A pre-MXC bundle without `mxc/` still installs, leaving any
+existing `<install_root>/mxc/` untouched. Ordering on install/upgrade: the new
+tree is copied to a staging sibling and verified BEFORE any live path changes;
+it is then swapped into `<install_root>/mxc` immediately before the `current`
+symlink swap, and if the symlink swap fails the previous MXC tree is restored.
+The two renames are not a single atomic operation, so a process killed in
+between leaves `current` on the old version with the new `mxc/` tree in place;
+re-running the installer (or `farna-control upgrade`) re-publishes the matching
+tree and repairs the pair. A missing or tampered executor (in a bundle that
+carries or declares `mxc/`) fails before `current` is touched. The same
 ordering and rollback apply to the in-app upgrade (`farna-control upgrade`),
 whose manual-rollback guidance also restores the matching MXC tree from the
 previous version directory (or removes a newly installed one when the previous

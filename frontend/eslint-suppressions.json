@@ -49,11 +49,6 @@
       "count": 1
     }
   },
-  "src/__tests__/AssistantOnlyView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 14
-    }
-  },
   "src/__tests__/AssistantSkillDialog.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 36
@@ -62,11 +57,6 @@
   "src/__tests__/Breadcrumb.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/DashboardView-branches.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 3
     }
   },
   "src/__tests__/CheckEditorView.spec.ts": {
@@ -79,6 +69,11 @@
       "count": 16
     }
   },
+  "src/__tests__/DashboardView-branches.spec.ts": {
+    "@typescript-eslint/no-explicit-any": {
+      "count": 3
+    }
+  },
   "src/__tests__/FeedbackInboxView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 9
@@ -87,11 +82,6 @@
   "src/__tests__/FilterBar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
-    }
-  },
-  "src/__tests__/FirstRunFastPath.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 1
     }
   },
   "src/__tests__/HitlReviewCard.spec.ts": {
@@ -194,11 +184,6 @@
       "count": 1
     }
   },
-  "src/__tests__/RunDetailView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 45
-    }
-  },
   "src/__tests__/RunDetailViewBranch.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
@@ -212,16 +197,6 @@
   "src/__tests__/RunsListView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 19
-    }
-  },
-  "src/__tests__/SchemaEditorView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 51
-    }
-  },
-  "src/__tests__/SchemaInferenceView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 48
     }
   },
   "src/__tests__/SchemaListView.spec.ts": {
@@ -257,11 +232,6 @@
   "src/__tests__/SettingsTeamsView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 7
-    }
-  },
-  "src/__tests__/SettingsTriggersView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 83
     }
   },
   "src/__tests__/VariantCompareView.spec.ts": {
@@ -332,11 +302,6 @@
   "src/__tests__/useAssistantTabsStore.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/useOnboarding.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 11
     }
   }
 }

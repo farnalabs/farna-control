@@ -1,0 +1,349 @@
+{
+  "provenance": {
+    "kind": "synthetic_reference_wire_fixture",
+    "recorded_from_live_provider": false,
+    "live_parity_claimed": false,
+    "description": "Hand-authored reference request and response shapes derived from the connector implementation and the provider's published API contract. These are deterministic conformance fixtures, not recorded live captures.",
+    "source": "backend/src/farna/connectors/linear/__init__.py and the public Linear GraphQL API contract"
+  },
+  "fixtures": [
+    {
+      "name": "tracker:linear:ticket-read",
+      "operation": "read_ticket",
+      "arguments": {
+        "issue_ref": "FAR-3384"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            query ($id: ID!) {\n              issue(id: $id) {\n                id\n                identifier\n                title\n                description\n                state { name }\n                assignee { name }\n                url\n                updatedAt\n              }\n            }\n            ",
+              "variables": {
+                "id": "FAR-3384"
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": "c1a2b3c4-0000-0000-0000-000000000001",
+        "identifier": "FAR-3384",
+        "title": "Tracker and source-host bindings",
+        "status": "In Progress",
+        "assignee": "Dana",
+        "link": "https://linear.app/farnalabs/issue/FAR-3384",
+        "updated_at": "2026-12-21T10:00:00.000Z"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "c1a2b3c4-0000-0000-0000-000000000001",
+                "identifier": "FAR-3384",
+                "title": "Tracker and source-host bindings",
+                "description": "Add tracker and source-host ports",
+                "state": {
+                  "name": "In Progress"
+                },
+                "assignee": {
+                  "name": "Dana"
+                },
+                "url": "https://linear.app/farnalabs/issue/FAR-3384",
+                "updatedAt": "2026-12-21T10:00:00.000Z"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:linear:ticket-write-status",
+      "operation": "write_ticket_status",
+      "arguments": {
+        "issue_ref": "FAR-3384",
+        "status": "Done"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            query ($id: ID!) {\n              issue(id: $id) { id }\n            }\n            ",
+              "variables": {
+                "id": "FAR-3384"
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            query ($id: ID!) {\n              issue(id: $id) {\n                team { states { nodes { id name type } } }\n              }\n            }\n            ",
+              "variables": {
+                "id": "FAR-3384"
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            mutation ($issueId: String!, $stateId: String!) {\n              issueUpdate(id: $issueId, input: { stateId: $stateId }) {\n                success\n                issue { id state { name } }\n              }\n            }\n            ",
+              "variables": {
+                "issueId": "c1a2b3c4-0000-0000-0000-000000000001",
+                "stateId": "state-done"
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "status_update": {
+          "issue_id": "c1a2b3c4-0000-0000-0000-000000000001",
+          "status": "Done"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "c1a2b3c4-0000-0000-0000-000000000001"
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "team": {
+                  "states": {
+                    "nodes": [
+                      {
+                        "id": "state-done",
+                        "name": "Done",
+                        "type": "completed"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issueUpdate": {
+                "success": true,
+                "issue": {
+                  "id": "c1a2b3c4-0000-0000-0000-000000000001",
+                  "state": {
+                    "name": "Done"
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:linear:ticket-write-comment",
+      "operation": "write_ticket_comment",
+      "arguments": {
+        "issue_ref": "FAR-3384",
+        "comment": "Done work"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            query ($id: ID!) {\n              issue(id: $id) { id }\n            }\n            ",
+              "variables": {
+                "id": "FAR-3384"
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            mutation ($input: CommentCreateInput!) {\n              commentCreate(input: $input) {\n                success\n                comment { id body }\n              }\n            }\n            ",
+              "variables": {
+                "input": {
+                  "issueId": "c1a2b3c4-0000-0000-0000-000000000001",
+                  "body": "[Farna Control] Done work"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "comment": {
+          "issue_id": "c1a2b3c4-0000-0000-0000-000000000001",
+          "comment_id": "cm-1",
+          "body": "[Farna Control] Done work"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "c1a2b3c4-0000-0000-0000-000000000001"
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "commentCreate": {
+                "success": true,
+                "comment": {
+                  "id": "cm-1",
+                  "body": "[Farna Control] Done work"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:linear:ticket-link",
+      "operation": "link_ticket",
+      "arguments": {
+        "issue_ref": "FAR-3384",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            query ($id: ID!) {\n              issue(id: $id) { id }\n            }\n            ",
+              "variables": {
+                "id": "FAR-3384"
+              }
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n            mutation ($input: CommentCreateInput!) {\n              commentCreate(input: $input) {\n                success\n                comment { id body }\n              }\n            }\n            ",
+              "variables": {
+                "input": {
+                  "issueId": "c1a2b3c4-0000-0000-0000-000000000001",
+                  "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "issue_id": "c1a2b3c4-0000-0000-0000-000000000001",
+        "comment_id": "cm-2",
+        "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "id": "c1a2b3c4-0000-0000-0000-000000000001"
+              }
+            }
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "commentCreate": {
+                "success": true,
+                "comment": {
+                  "id": "cm-2",
+                  "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "tracker:linear:ticket-link-find",
+      "operation": "find_ticket_link",
+      "arguments": {
+        "issue_ref": "FAR-3384",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n                query ($id: ID!, $after: String) {\n                  issue(id: $id) {\n                    comments(first: 100, after: $after) {\n                      nodes { id body createdAt }\n                      pageInfo { hasNextPage endCursor }\n                    }\n                  }\n                }\n                ",
+              "variables": {
+                "id": "FAR-3384",
+                "after": null
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "comment_id": "cm-2",
+        "id": "cm-2",
+        "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "comments": {
+                  "nodes": [
+                    {
+                      "id": "cm-2",
+                      "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+                      "createdAt": "2026-12-21T10:00:00.000Z"
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

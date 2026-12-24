@@ -16,6 +16,8 @@
 nameOverride: ""
 fullnameOverride: ""
 
+saqRunnerOnly: false
+
 # -- Image Pull Secrets -----------------------------------------------------
 # Required for private GHCR images (ghcr.io/farnalabs/farna-control/*).
 # Example: imagePullSecrets: [{name: ghcr-secret}]
@@ -299,6 +301,12 @@ backend:
   # Example:
   #   FARNA_CONTROL_LOG_LEVEL: debug
   #   FARNA_CONTROL_DEV_MODE: "true"
+  #
+  # An execution engine must be configured before a run can be created: set
+  # FARNA_CONTROL_E2B_API_KEY, FARNA_CONTROL_DOCKER_HOST, or
+  # FARNA_CONTROL_KUBERNETES_ENABLED=1 plus FARNA_CONTROL_KUBERNETES_NAMESPACE
+  # (same env on saqRunner and saqSystem).
+  # See README "First Run: Configure an Execution Engine".
 
   # -- Rollout / drain (FAR-3132) -----------------------------------------
   # terminationGracePeriodSeconds is uvicorn's own graceful shutdown
@@ -335,9 +343,44 @@ backend:
   affinity: {}
   podAnnotations: {}
 
+docker:
+  tls:
+    enabled: false
+    existingSecret: ""
+    caKey: ca.pem
+    certKey: cert.pem
+    keyKey: key.pem
+    mountPath: /etc/docker/certs
+
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
   replicaCount: 1
+
+  # FAR-3492: the runs worker is the gating SAQ queue. maxSurge 1 /
+  # maxUnavailable 0 keeps the old worker serving until the replacement pod is
+  # Ready, and the readiness probe below makes Ready mean "this pod's SAQ
+  # worker heartbeat is registered in Redis" — without it a replacement pod is
+  # Ready as soon as its container starts (before the worker registers), so a
+  # roll removes the old worker and can leave the runs queue confirmed-empty
+  # for enough consecutive readiness probes to 503 /healthz/ready.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  # Readiness endpoint served by farna.core.saq_worker when
+  # FARNA_CONTROL_WORKER_READY_PORT is set (the deployment sets 8082). 200
+  # only once this worker's saq:{queue}:stats heartbeat is live; 503 while
+  # starting, draining, or when the heartbeat check cannot read Redis.
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: http-worker
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
 
   # FAR-3132: the SAQ worker's own bounded shutdown is a 30s job-drain grace
   # plus up to a 60s cancellation hard deadline (90s ceiling) and then the
@@ -379,17 +422,41 @@ saqRunner:
 
 # -- SAQ System (scheduler + reconcile + system crons) ----------------------
 saqSystem:
-  replicaCount: 1
+  # FAR-3338: two replicas give the scheduler/reconciler a hot standby — during
+  # a rollout and after a crash a surviving system worker keeps firing crons
+  # and running dispatcher_reconcile. Safe because every system cron is
+  # unique=True (SAQ dedupes on the fleet-wide cron:<qualname> key; all system
+  # crons are pinned unique by the unit suite), the alternate
+  # dispatcher_reconcile invoker takes the FAR-3149 Redis lease, and startup
+  # cron reconciliation preserves active/queued/due/retry registrations and
+  # atomically replaces stale future schedules (FAR-3338).
+  # Never add a non-unique system cron or raise this count without those
+  # guarantees — see docs/operations/topology.md.
+  replicaCount: 2
 
-  # FAR-3132: the system worker owns the scheduler (fire_due_triggers), the
-  # reconciler and every system cron. Two of them running at once means two
-  # schedulers and double crons, so a rollout must never overlap old and new
-  # pods. `Recreate` terminates the old pod before starting the new one - an
-  # explicit single-writer guarantee. Never raise replicaCount above 1 without
-  # a leader-election guarantee; this strategy protects the replacement
-  # ordering, not concurrency.
+  # FAR-3338 / FAR-3132: maxSurge 1 / maxUnavailable 0 keeps a system worker
+  # serving through a roll — the new pod must be Ready before the old one is
+  # removed, so there is never a scheduler gap. The PDB template renders a
+  # saq-system budget at two replicas (minAvailable 1 permits one voluntary
+  # disruption while keeping one replica serving); at one replica the PDB is
+  # omitted so a node drain is never blocked.
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+
+  # FAR-3492: the same worker-ready readiness endpoint as saq-runner, so
+  # "Ready" gates the scheduler's replacement on this pod's SAQ heartbeat
+  # existing (the strategy above then keeps the old scheduler until then).
+  readinessProbe:
+    httpGet:
+      path: /healthz/worker
+      port: http-worker
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
 
   # FAR-3132: same SAQ shutdown ceiling as the runner (90 s) plus handback, so
   # the scheduler is never SIGKILLed mid-handback on a rollout.
@@ -537,7 +604,9 @@ migration:
   # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
   # before Postgres can fail the statement with a legible timeout error - the
   # guarantee would never fire. Both are generous enough for a real migration;
-  # tighten them if your migrations are small and fast.
+  # tighten them if your migrations are small and fast. The snapshot step clears
+  # PGOPTIONS for its own pg_dump so a large dump is not killed by these
+  # migration bounds; activeDeadlineSeconds still bounds the whole Job.
   lockTimeoutSeconds: 60
   statementTimeoutSeconds: 1500
   # Retries a transient connection failure at Job start without looping into a
@@ -546,6 +615,8 @@ migration:
   activeDeadlineSeconds: 1800
   # Optional command override (mainly for the chart's own kind lifecycle test,
   # which stubs the run for speed/hermeticity). Empty keeps the real runner.
+  # A command override replaces the whole default command, including its
+  # pre-upgrade snapshot step.
   command: []
   resources:
     requests:
@@ -554,6 +625,56 @@ migration:
     limits:
       cpu: "1"
       memory: 1Gi
+  # Pre-upgrade database snapshot (FAR-2675, reusing the FAR-2667 snapshot
+  # callable the compose entrypoint and native launcher use). The migration Job
+  # runs `python -m farna.launcher.upgrade --db-url "$DATABASE_ADMIN_URL"
+  # --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" --skip-if-pristine` AFTER the
+  # database-ahead check and BEFORE `alembic upgrade heads`, so a failed
+  # migration has a verified recovery point. It dumps as the OWNER role
+  # (DATABASE_ADMIN_URL), not the NOBYPASSRLS application role.
+  #
+  # The snapshot lands on its OWN PersistentVolumeClaim, never the database's
+  # volume: a rollback must not depend on the volume the restore is repairing,
+  # and the claim survives `helm uninstall` / `helm rollback` through
+  # `helm.sh/resource-policy: keep`. The chart-created claim is a pre-install /
+  # pre-upgrade hook only while it does not exist (lookup-gated, weight -20),
+  # so it exists before the migration Job on every install and upgrade -
+  # including a fresh install and the first upgrade of a release installed
+  # before this chart version - and once it exists Helm manages it as an
+  # ordinary resource and never recreates it. The Job mounts it on install too:
+  # `--skip-if-pristine` makes a pristine fresh database take no dump, while an
+  # install against an already-populated database still gets a snapshot.
+  #
+  # The snapshot volume cannot grow itself. Before dumping, the shared snapshot
+  # callable refuses unless the filesystem has at least
+  # max(2 GiB, 1.25 x pg_database_size(current_database())) free PLUS the bytes
+  # of the snapshots retention keeps; a refusal fails the Job before any
+  # migration is applied, naming the shortfall. Retention keeps the two newest
+  # verified snapshots plus the newest snapshot of the database's current
+  # schema (at most three), so the volume does not fill across upgrades. Size
+  # the claim for the database plus headroom and the retained snapshots.
+  snapshot:
+    enabled: true
+    # Existing claim to use instead of a chart-created one. When set, the chart
+    # renders no PVC and the Job mounts this claim on install and upgrade alike
+    # (the operator guarantees it exists and is writable by uid/fsGroup 1000).
+    # Use this for GitOps, or clusters without a default StorageClass.
+    existingClaim: ""
+    # Size of the chart-created claim. Must fit max(2 GiB, 1.25 x database) plus
+    # the retained snapshots; a too-small claim fails the Job at the disk guard
+    # (nothing is migrated). Size it for restore headroom too: `farna-control
+    # restore` needs about 2x the dump size free on the measured filesystem and
+    # writes a pre-restore safety dump. Increasing it later needs a StorageClass
+    # that allows volume expansion.
+    size: 10Gi
+    # StorageClass for the chart-created claim. Empty uses the cluster default.
+    # storageClass and accessModes are immutable after the claim exists: to
+    # change them, create a replacement claim and set existingClaim.
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    # Mount path inside the migration Job; FARNA_CONTROL_SNAPSHOT_DIR points here.
+    mountPath: /backups
 
 # -- PodDisruptionBudget (FAR-3132) -----------------------------------------
 # One PDB per workload is rendered ONLY when that workload's replicaCount is at

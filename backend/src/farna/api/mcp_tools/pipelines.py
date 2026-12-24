@@ -1809,7 +1809,7 @@ async def _replace_pipeline_graph_txn(
     return updated_nodes, updated_edges
 
 
-async def _update_pipeline_graph_impl(
+async def _update_pipeline_graph_impl(  # NOSONAR S3776 - orchestration endpoint delegates validation/persistence helpers
     pipeline_id: str,
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],

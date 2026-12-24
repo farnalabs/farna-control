@@ -43,6 +43,7 @@ from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
@@ -1251,13 +1252,14 @@ async def admin_regenerate_api_key(
 ) -> dict[str, str]:
     _require_org_admin(current_user, "regenerate API key")
 
-    from farna.auth.api_key import create_api_key
-
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
 
-            _, raw_key = await create_api_key(
+            # Rotation, not just an extra key: revoke every live default org key
+            # in the same transaction that mints the replacement, so the previous
+            # key stops working immediately.
+            _, raw_key = await rotate_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1312,6 +1314,7 @@ async def admin_list_users(
     page_size: int = Query(20, ge=1, le=1000),
     search: str | None = Query(None, min_length=1),
     role: str | None = Query(None, pattern=r"^(admin|operator|runner|viewer)$"),
+    include_deactivated: bool = Query(False),
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
@@ -1328,6 +1331,7 @@ async def admin_list_users(
                 page_size=page_size,
                 search=search,
                 role_filter=role,
+                include_deactivated=include_deactivated,
             )
 
     except ProgrammingError:
@@ -1351,12 +1355,15 @@ async def _list_org_accounts(
     page_size: int = 20,
     search: str | None = None,
     role_filter: str | None = None,
+    include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
     conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
     if search:
         conditions.append(Account.email.ilike(f"%{search}%"))
     if role_filter:
         conditions.append(OrgMembership.role == role_filter)
+    if not include_deactivated:
+        conditions.append(OrgMembership.deactivated_at.is_(None))
 
     count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
     total = (await session.execute(count_q)).scalar() or 0
@@ -1422,7 +1429,7 @@ async def _tombstone_org_membership(
             OrgApiKey.organisation_id == org_id,
             OrgApiKey.revoked_at.is_(None),
         )
-        .values(revoked_at=revoked_at)
+        .values(revoked_at=revoked_at, revocation_reason=REVOCATION_REASON_OPERATOR)
     )
 
 

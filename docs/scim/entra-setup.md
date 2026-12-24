@@ -1,0 +1,284 @@
+# Microsoft Entra SCIM 2.0 setup guide (DRAFT)
+
+> **Status: DRAFT. Not validated.** This guide is pending the FAR-3239
+> Microsoft Entra conformance run. No live Entra tenant has driven this surface
+> yet, so do not present this guide as validated. Any step marked **verify in
+> the FAR-3239 run** must be confirmed against the real Entra tenant before
+> this guide is published or sent to an operator. SCIM is disabled by default
+> and planned for Beta; see [provisioning.md](provisioning.md).
+
+This guide walks an operator through configuring Microsoft Entra ID (Azure AD)
+SCIM 2.0 provisioning against a self-hosted Farna Control install. Routes,
+payloads and limits come from the code and the
+[conformance matrix](conformance-matrix.md); the Entra portal labels and flow
+are deliberately marked for confirmation because they have not been observed
+yet.
+
+## 0. Prerequisites
+
+- A self-hosted Farna Control install reachable at a stable HTTPS URL through
+  the shipped front door. The [acceptance contract](acceptance-contract.md)
+  records PostgreSQL 16 and a recorded build SHA as part of the environment.
+- SCIM enabled with a strong token and an explicit target organisation:
+
+  ```text
+  FARNA_CONTROL_SCIM_ENABLED=true
+  FARNA_CONTROL_SCIM_TOKEN=<at least 32 random characters>
+  FARNA_CONTROL_SCIM_DEFAULT_ORG_ID=<uuid of the target organisation>
+  ```
+
+  See [provisioning.md](provisioning.md) for the enabling checks, token
+  strength rule, rotation procedure and plan entitlement. Do not enable SCIM in
+  production before FAR-3239 passes.
+- A Team plan whose `identity` entitlement grants the `scim` feature flag.
+- At least one active admin and one break-glass account in the target
+  organisation, so the break-glass and last-admin checks are meaningful.
+- A Microsoft Entra tenant with an enterprise application using the
+  **non-gallery** provisioning connector.
+- A user and a group in scope so a full add, update and remove cycle is
+  possible.
+
+## 1. Confirm discovery before configuring Entra
+
+Entra validates a connection by reading the discovery endpoints and issuing a
+probe filter request. With SCIM enabled and the token exported as
+`FARNA_CONTROL_SCIM_TOKEN`, confirm each document responds with the bearer
+token:
+
+```bash
+curl -i -H "Authorization: Bearer $FARNA_CONTROL_SCIM_TOKEN" \
+  -H "Accept: application/scim+json" \
+  "https://<your-install>/scim/v2/ServiceProviderConfig"
+
+curl -i -H "Authorization: Bearer $FARNA_CONTROL_SCIM_TOKEN" \
+  "https://<your-install>/scim/v2/Schemas"
+
+curl -i -H "Authorization: Bearer $FARNA_CONTROL_SCIM_TOKEN" \
+  "https://<your-install>/scim/v2/ResourceTypes"
+```
+
+Expected for each:
+
+- `GET /scim/v2/ServiceProviderConfig`: `200` with a SCIM
+  `ServiceProviderConfig` document advertising `patch.supported` true,
+  `filter.supported` true and `maxResults` 100, and marking `bulk`, `sort`,
+  `etag` and `changePassword` false.
+- `GET /scim/v2/Schemas`: `200` with a SCIM `ListResponse` whose `Resources`
+  include the User schema (`urn:ietf:params:scim:schemas:core:2.0:User`) and the
+  Group schema (`urn:ietf:params:scim:schemas:core:2.0:Group`), each with its
+  `id` and `attributes`, including `externalId`.
+- `GET /scim/v2/ResourceTypes`: `200` with a SCIM `ListResponse` describing
+  User and Group, including their endpoints `/Users` and `/Groups`.
+
+Without a token each endpoint returns `401` with a SCIM error document and
+`WWW-Authenticate: Bearer`; discovery is not anonymous and does not use a
+browser session.
+
+You can also probe a filter, which is the shape Entra's connection test uses:
+
+```bash
+curl -i -H "Authorization: Bearer $FARNA_CONTROL_SCIM_TOKEN" \
+  "https://<your-install>/scim/v2/Users?filter=userName%20eq%20%22nobody@example.test%22"
+```
+
+Expected: `200` with a `ListResponse` (empty `Resources` is fine for a probe).
+A malformed or unsupported filter returns `400` with `scimType: invalidFilter`.
+
+## 2. Configure the Entra enterprise application
+
+1. In the Entra portal, create an enterprise application using the
+   **non-gallery** provisioning connector. **Verify in the FAR-3239 run:** the
+   exact gallery/non-gallery label and creation path in the current portal.
+2. Open the application's Provisioning settings and set the provisioning mode
+   to Automatic. **Verify in the FAR-3239 run:** the exact mode label.
+3. Under Admin Credentials, set:
+   - **Tenant URL**: `<install-url>` with the SCIM path `/scim/v2`. The
+     capture README records the Entra tenant URL shape as
+     `<install-url>?tenantId=<anything>`; the `tenantId` value there is a
+     placeholder for the capture, never a real tenant id or a secret, and must
+     not be written into a fixture or repository file.
+   - **Secret Token**: the same `FARNA_CONTROL_SCIM_TOKEN` bearer token.
+   **Verify in the FAR-3239 run:** the exact Entra field labels, whether the
+   portal shows a separate SCIM base URL, how Entra composes the `/scim/v2`
+   path with the tenant URL, and the tenant URL shape Entra actually sends.
+4. Save the credentials and run **Test Connection**.
+   - Expected: **Test Connection** succeeds. Every discovery read
+     (`ServiceProviderConfig`, `Schemas`, `ResourceTypes`) and the probe filter
+     request is `2xx`; there is no `400`, `401`, `404` or `500` in the capture.
+   - **Verify in the FAR-3239 run:** the exact Test Connection button and
+     result dialog, and the captured status of each discovery request.
+
+## 3. Authentication and token behaviour
+
+- Every request carries `Authorization: Bearer <token>`, the shared
+  `FARNA_CONTROL_SCIM_TOKEN` for this single-organisation install.
+- The token is boot-only. Rotating it is an environment change plus a restart
+  of every process; an admin UI runtime-config override is rejected. See
+  [provisioning.md](provisioning.md) and
+  [`docs/configuration-reference.md`](../configuration-reference.md).
+- A missing or invalid token returns `401` with `WWW-Authenticate: Bearer` and
+  a SCIM error document. Repeated authentication failures trigger the
+  per-identity lockout and a `429` with `Retry-After`; a request presenting the
+  configured token bypasses the failed-auth lockout but still consumes the
+  request ceiling.
+- The default request ceiling is 60 requests per 60 seconds, keyed by the
+  presented token's digest. The front door has its own SCIM rate limit (nginx:
+  50 requests per second, burst 100; Caddy: 3000 events per minute) and a 2 MB
+  body cap, separate from the API.
+- The surface is public through the shipped front door with no mandatory CIDR
+  allowlist. Authentication is the bearer token, not network position.
+
+## 4. Attribute mappings
+
+Map Entra attributes to the attributes the server actually implements.
+
+Supported core User attributes:
+
+- `userName` (required; maps to the account email; server-unique).
+- `name.givenName`, `name.familyName`, `name.formatted`, `name.middleName`.
+- `displayName`.
+- `emails` (`value`, `type`, `primary`).
+- `active` (effective active: global account flag AND live membership).
+- `externalId` (the Entra object identifier; persisted per organisation).
+
+Supported enterprise user extension attributes
+(`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):
+
+- `department`, `division`, `organization`, `employeeNumber`.
+- `manager.value` (echoed); a resolved `manager.displayName` is returned when
+  the manager is a member of the organisation.
+
+Not stored or not returned (do not map them and rely on them):
+`honorificPrefix`, `honorificSuffix`, `nickName`, `profileUrl`, `title`,
+`userType`, `preferredLanguage`, `locale`, `timezone`, `phoneNumbers`, and the
+`display` sub-attribute of emails.
+
+Mapping notes:
+
+- **`externalId` idempotency.** Map a stable Entra identifier to `externalId`.
+  A repeated create carrying the same `externalId` returns `200` with the
+  existing visible resource; a re-create after a delete revives the SCIM-deleted
+  membership with `201` rather than a permanent conflict.
+- **Unique identifier.** `userName` and `externalId` are both filterable
+  (`userName eq`, `externalId eq`, `id eq`). **Verify in the FAR-3239 run:**
+  which matching/identifier setting the Entra provisioning UI exposes for this
+  application and what it emits.
+- **Role is not managed by SCIM.** A SCIM-created user receives the `runner`
+  organisation grant. A role update through PATCH or PUT is intentionally not
+  wired.
+- **No local password.** SCIM never writes a local password
+  (`changePassword.supported` is false). SCIM-created accounts have no local
+  password.
+- **Secondary emails.** Additional stored emails are echoed on the User
+  resource, but `emails.value` filters only the primary account email. Do not
+  rely on filtering by a secondary address (a known gap).
+- **Attribute key case.** Attribute names are matched case-insensitively, but a
+  mixed-case write payload is not rewritten to canonical case (a known gap).
+- **`manager.$ref` is not echoed** (a known gap).
+
+## 5. PATCH forms Entra sends
+
+Entra sends a capitalised `Replace` operation; the server accepts `add`,
+`replace` and `remove` in any letter case.
+
+Deactivate:
+
+```json
+{
+  "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+  "Operations": [{"op": "Replace", "path": "active", "value": false}]
+}
+```
+
+Expected: `200`; a following `GET` shows `active` false. Reactivate with
+`"value": true`; expected `200` and a following `GET` shows `active` true. A
+revival never lifts an operator-level ban.
+
+Group member replacement (Entra form): a PATCH with
+`{"op": "replace", "path": "members", "value": [{"value": "<user-id>"}]}`
+replaces the membership set exactly, adding and removing to match the payload.
+A following `GET /scim/v2/Groups/{id}` lists the resulting members. Every
+member reference must be a live human user in the target organisation and must
+not be a break-glass account or a service principal; a mixed valid/invalid
+request changes nothing and returns `400` with `scimType: invalidValue`. A new
+team membership receives the role `viewer`; the role is never taken from the
+Entra payload.
+
+An unsupported PATCH path returns `400` with `scimType: invalidPath`, an
+unsupported verb returns `400` with `scimType: invalidSyntax`, and an invalid
+value returns `400` with `scimType: invalidValue`.
+
+## 6. Filters Entra sends
+
+Entra uses filters on user and group lookups:
+
+- `userName eq "<email>"`
+- `displayName eq "<group name>"`
+- `id eq "<uuid>"`
+- `externalId eq "<idp-object-id>"`
+
+All return `200` with the correctly filtered resources when supported. An
+unsupported filter returns `400` with `scimType: invalidFilter` and no resource
+data. Filter input is bounded to 1024 characters and 16 levels of nesting.
+
+## 7. Group provisioning
+
+1. Enable group provisioning for the application's scope. **Verify in the
+   FAR-3239 run:** the exact Entra label for group provisioning and the
+   attribute-mapping rows it creates by default.
+2. A group create arrives as `POST /scim/v2/Groups` with a `displayName`. It
+   maps to one Farna Control team in the target organisation. A duplicate live
+   `displayName` returns `409` with `scimType: uniqueness`.
+3. A group member add or a full member replacement arrives through `PATCH`
+   (see section 5). A group member remove uses a value selector
+   (`members[value eq "<user-id>"]`) or the replacement form.
+4. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`.
+
+## 8. Full-cycle validation and evidence
+
+The acceptance contract's Entra full cycle (AC2) covers:
+
+1. `GET /scim/v2/ServiceProviderConfig` returns `200`.
+2. `GET /scim/v2/Schemas` returns `200` with a `ListResponse` containing the
+   User and Group schemas with `id` and `attributes`.
+3. `GET /scim/v2/ResourceTypes` returns `200` with a `ListResponse` describing
+   User and Group, including `/Users` and `/Groups`.
+4. **Test Connection** succeeds with only `2xx` responses in the capture.
+5. A test user is created, updated, deactivated and deleted with the lifecycle
+   truth above, and a test group is created with a member added and removed.
+6. Entra reports the provisioning job as successful for the test user and
+   group.
+
+Record the capture with the harness (see
+[`docs/scim/README.md`](README.md) and `scripts/scim_conformance/README.md`):
+
+```bash
+python3 scripts/scim_conformance capture \
+  --base-url "$BASE_URL" \
+  --token-env FARNA_CONTROL_SCIM_TOKEN \
+  --scenario entra-full-cycle \
+  --tenant entra-dev \
+  --build-sha "$(git rev-parse HEAD)" \
+  --out docs/scim/evidence/<date>-entra/entra-full-cycle.json
+```
+
+Also record the Entra provisioning log export and a screenshot or text export
+of the successful Test Connection. Never add the bearer token, a cookie, a
+client secret or a real tenant id to a fixture or a repository file; use the
+short tenant label `entra-dev` in provenance.
+
+## Verify in the FAR-3239 run
+
+These items need confirmation against the real Entra tenant and must not be
+presented as validated until then:
+
+- Every Entra portal label, menu path and step in sections 2 to 7.
+- The exact Tenant URL shape and the Secret Token field label.
+- The Test Connection result and the discovery/probe requests it issues.
+- The Entra attribute mappings the portal creates by default.
+- The PATCH form Entra emits for user updates, deactivation, member add and
+  member replacement.
+- The Entra provisioning log format and the full-cycle exchange captured by
+  `scim_conformance`.
+- The status of AC2 to AC12 and AC14 in [baseline.md](baseline.md), which
+  remain **blocked** until the live capture is recorded.

@@ -6,7 +6,10 @@ code:
   - backend/src/farna/cli/backup.py
   - backend/src/farna/cli/main.py
   - backend/src/farna/db/plain_dump.py
+  - backend/src/farna/launcher/restore.py
   - backend/src/farna/launcher/upgrade.py
+  - backend/src/farna/launcher/entry.py
+  - backend/src/farna/launcher/supervisor.py
   - deploy/supervisor/entrypoint.sh
   - scripts/backup.py
   - scripts/restore.py
@@ -21,6 +24,9 @@ unit-tests:
   - backend/tests/unit/cli/test_backup_paths.py
   - backend/tests/unit/cli/test_backup_refactor_branches.py
   - backend/tests/unit/cli/test_backup_restore_semantics.py
+  - backend/tests/unit/cli/test_restore_protocol_cli.py
+  - backend/tests/unit/launcher/test_restore_protocol.py
+  - backend/tests/integration/test_restore_resume_protocol.py
   - backend/tests/unit/launcher/test_upgrade.py
   - backend/tests/unit/launcher/test_upgrade_snapshot.py
   - backend/tests/unit/launcher/test_cross_machine_restore.py
@@ -184,16 +190,19 @@ operator-facing contract lives in `docs/operations/backup.md`.
       (`scripts/verify_backup_restore.py`, `.github/workflows/backup-restore-nightly.yml`).
       <!-- behaviour: backup-restore-12 | tests: none -->
 
-- [x] Both upgrade paths take a pre-upgrade snapshot immediately before the
-      migrations run, through one shared callable
+- [x] The Compose, native and Helm upgrade paths take a pre-upgrade snapshot
+      immediately before migrations run, through one shared callable
       (`launcher/upgrade.py::take_upgrade_snapshot`): the container entrypoint
-      (`deploy/supervisor/entrypoint.sh`) writes to the `/backups` bind mount
-      and aborts the boot when no verified snapshot can be produced, and the
-      native launcher writes beside the cluster (a sibling of `pgdata/`, never
-      inside it). A pristine database (first install) is a no-op
-      (`deploy/supervisor/entrypoint.sh`, `launcher/upgrade.py`;
-      `test_upgrade_snapshot.py::TestEntrypointMode`).
-      <!-- behaviour: backup-restore-13 | tests: backend/tests/unit/launcher/test_upgrade_snapshot.py -->
+      (`deploy/supervisor/entrypoint.sh`) writes to the `/backups` bind mount,
+      the Helm pre-install/pre-upgrade migration Job writes to its separate
+      `migration.snapshot.*` PVC as `DATABASE_ADMIN_URL`, and the native launcher
+      writes beside the cluster (a sibling of `pgdata/`, never inside it). Fly
+      is the documented exception in its Known Gaps entry. A pristine database
+      (first install) is a no-op; a database ahead of the Job's image skips both
+      snapshot and migration
+      (`deploy/supervisor/entrypoint.sh`, `deploy/helm/farna-control/templates/migration-job.yaml`,
+      `launcher/upgrade.py`; `test_upgrade_snapshot.py::TestEntrypointMode`).
+      <!-- behaviour: backup-restore-13 | tests: backend/tests/unit/launcher/test_upgrade_snapshot.py, backend/tests/unit/test_helm_snapshot.py -->
 - [x] The snapshot refuses the upgrade before writing anything when the output
       filesystem has less than `max(2 GB, 1.25 x pg_database_size)` free,
       naming the required space, the available space and that nothing has been
@@ -396,6 +405,26 @@ operator-facing contract lives in `docs/operations/backup.md`.
       starting anything (`scripts/compose-restore.sh`,
       `scripts/package_compose_release.py`).
       <!-- behaviour: backup-restore-28 | tests: none -->
+- [x] A `--data-dir` restore is a resumable protocol the next `start` completes:
+      it writes `<data-dir>/restore.json` before the replay commit, updates it
+      to `post_commit` after the replay commit and after each post-commit step
+      (checkpoint re-insertion, credential re-encryption, posture re-run,
+      data-directory adoption), and the replay transaction carries a commit
+      sentinel inside the same `psql -1` transaction so a crash between the
+      commit and the marker update is decided by the database rather than
+      guessed. The next `farna-control start --data-dir <dir>` completes the
+      remaining steps in order before loading any launcher state (or discards a
+      replay that never committed and boots the unchanged database), every
+      post-commit step is idempotent and re-runnable, and `farna-control status`
+      records the restore state including a pending mixed-key credential
+      re-encryption (`backend/src/farna/launcher/restore.py`,
+      `backend/src/farna/cli/backup.py`, `backend/src/farna/launcher/entry.py`,
+      `backend/src/farna/launcher/supervisor.py`;
+      `test_restore_resume_protocol.py::test_a_committed_replay_whose_marker_update_never_happened_is_recovered`,
+      `::test_each_post_commit_step_rerun_twice_is_idempotent`,
+      `test_restore_protocol.py::test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data`,
+      `test_restore_protocol_cli.py::test_complete_pending_restore_runs_only_the_pending_steps_in_order`).
+      <!-- behaviour: backup-restore-29 | tests: backend/tests/integration/test_restore_resume_protocol.py::test_a_committed_replay_whose_marker_update_never_happened_is_recovered, backend/tests/integration/test_restore_resume_protocol.py::test_each_post_commit_step_rerun_twice_is_idempotent, backend/tests/unit/launcher/test_restore_protocol.py::test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data, backend/tests/unit/cli/test_restore_protocol_cli.py::test_complete_pending_restore_runs_only_the_pending_steps_in_order -->
 
 ## Consistency guarantee (FAR-2949)
 

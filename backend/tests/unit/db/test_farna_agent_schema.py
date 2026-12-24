@@ -57,7 +57,7 @@ _FIXTURE_TABLES = (
     *_NEW_TABLES,
 )
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0390_farna_agent_schema.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0398_farna_agent_schema.py"
 
 
 def _load_migration() -> ModuleType:
@@ -767,7 +767,7 @@ async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncE
             )
 
 
-_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0394_agent_version_remove_modes.py"
+_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0399_agent_version_remove_modes.py"
 
 
 def test_remove_mode_migration_metadata_and_gate() -> None:

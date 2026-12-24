@@ -37,6 +37,18 @@ class _BareProvider:
     async def destroy_workspace(self, provider_ref: str) -> None:
         return None
 
+    async def read_file(self, provider_ref: str, path: str) -> bytes:
+        return b""
+
+    async def write_file(self, provider_ref: str, path: str, data: bytes) -> None:
+        return None
+
+    async def list_files(self, provider_ref: str, path: str) -> list[str]:
+        return []
+
+    async def get_info(self, provider_ref: str, path: str) -> Any:
+        return SimpleNamespace(path=path, size=0, is_dir=False)
+
 
 def _hub_with(provider_type: str, provider: Any) -> RuntimeProviderHub:
     hub = RuntimeProviderHub()
