@@ -523,7 +523,7 @@ below 1.
   - the capacity-parked runs completed after roughly 300s; the fast re-dispatch
     path is the shipped `dispatcher_reconcile` cron, whose per-row job gate
     waits for the denied attempt's finished SAQ job record to expire
-    (`SAQ_RUN_TTL` 300s, finish-origin) plus the 60s tick
+    (`SAQ_RUN_TTL` hard-coded 300s in `dispatch.py`, finish-origin) plus the 60s tick
     (`stale_run_recovery_sweep` is a slower backstop: 5-minute sweep with a
     12-minute stranded-redispatch TTL, up to ~17 minutes). The test asserts the
     parked and re-claimed records and the completed end state, not the cron

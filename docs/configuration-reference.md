@@ -509,7 +509,7 @@ sampled observations:
   - *Read from product records (deterministic):* the overflow runs were waited
     into `runs.status='pending'` with `runs.error_code='org_capacity_limited'`
     (the claim-time admission demotion). That state persists for the re-dispatch
-    TTL (`SAQ_RUN_TTL=300s`), so the wait reads a sustained record, not a timed
+    TTL (the hard-coded 300s `SAQ_RUN_TTL` in `dispatch.py`), so the wait reads a sustained record, not a timed
     sample. After completion, every parked run had `claim_count >= 2` and the
     admission batch had `claim_count == 1`, so the parked set is exactly the
     re-claimed set; every run recorded exactly one execution-attempt row (the
@@ -526,7 +526,8 @@ sampled observations:
   - *Recovery attribution:* the capacity-parked runs completed after roughly
     300s. The fast re-dispatch path is the shipped `dispatcher_reconcile` cron
     (60s tick), whose per-row `q.job()` gate skips a run while the denied
-    attempt's finished SAQ job record still exists (`SAQ_RUN_TTL=300s`,
+    attempt's finished SAQ job record still exists (the hard-coded 300s
+    `SAQ_RUN_TTL` in `dispatch.py`,
     finish-origin), matching the ~300s wait; `stale_run_recovery_sweep` is a
     slower backstop (5-minute sweep, 12-minute stranded-redispatch TTL, so up
     to ~17 minutes). The test asserts the parked and re-claimed records and the

@@ -61,6 +61,7 @@ on:
       - "backend/src/farna/launcher/entry.py"
       - "backend/src/farna/launcher/supervisor.py"
       - "backend/src/farna/launcher/config_source.py"
+      - "backend/src/farna/launcher/env_contract.py"
       - "backend/src/farna/composition_root/selection.py"
       - "backend/src/farna/core/runtime_provider/hub.py"
       - "backend/src/farna/core/bundled_runner/profile.py"

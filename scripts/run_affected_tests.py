@@ -67,7 +67,6 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
     # exits 5. It IS exercised by the dedicated K8s conformance workflow, so it
     # is deferred here like the other infrastructure-dependent suites.
     "conformance": "needs a live Kubernetes cluster; the K8s conformance workflow selects it explicitly",
-    "native": _NATIVE_SUITE_DEFERRED_REASON,
 }
 _ALL_MODES_DEFERRED_SUITES: dict[str, str] = {"native": _NATIVE_SUITE_DEFERRED_REASON}
 _PREPUSH_MAX_FILES = 40

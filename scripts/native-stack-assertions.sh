@@ -298,7 +298,7 @@ ns_cleanup_workdir() {
     printf '[%s] WARNING: refusing cleanup of %s: ownership marker is missing\n' "${NS_LOG_TAG}" "${resolved}" >&2
     return 1
   fi
-  IFS= read -r recorded < "${marker}" || recorded=""
+  IFS= read -r recorded < "${marker}" || true
   if [[ "${recorded}" != "${NS_CLEANUP_TOKEN}" ]]; then
     printf '[%s] WARNING: refusing cleanup of %s: ownership marker does not match this run\n' "${NS_LOG_TAG}" "${resolved}" >&2
     return 1

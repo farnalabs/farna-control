@@ -407,6 +407,15 @@ def test_claim_then_cleanup_removes_the_fresh_workdir(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_claim_then_cleanup_accepts_an_ownership_marker_without_a_trailing_newline(tmp_path: Path) -> None:
+    result = _run(
+        tmp_path,
+        'ns_claim_workdir\nwd="${NS_CLAIMED_WORKDIR}"\ntoken="$(cat "$wd/.ns-workdir-owner")"\nprintf "%s" "$token" > "$wd/.ns-workdir-owner"\nns_cleanup_workdir "$wd"\ntest ! -e "$wd"\n',
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_cleanup_refuses_when_ownership_marker_is_tampered(tmp_path: Path) -> None:
     result = _run(
         tmp_path,

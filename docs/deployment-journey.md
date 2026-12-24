@@ -63,7 +63,7 @@ without managing servers or databases.
 │  │(managed) │  │(managed) │  │ App (Docker)    │ │
 │  └──────────┘  └──────────┘  └────────┬────────┘ │
 │                                       │          │
-│                  LocalRuntimeProvider │(in-proc) │
+│                  LocalRuntimeProvider │(MXC)     │
 │                   max_concurrency = 2 │          │
 └───────────────────────────────────────┴──────────┘
 ```
