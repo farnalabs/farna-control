@@ -100,7 +100,6 @@ rather than in the manifest registry.
       <!-- behaviour: secrets-backend-12 | tests: backend/tests/unit/core/test_fernet_rotation.py::test_falls_back_to_old_fernet_on_invalid_token, backend/tests/unit/core/test_fernet_rotation.py::test_re_encrypts_old_encrypted_data_with_new_key, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates -->
 
 ## Known Gaps
-## Known Gaps
 
 - **External backends are exercised against stubbed SDKs, not a live service.**
   ``openbao`` / ``vault`` / ``aws`` construction and calls are unit-tested with

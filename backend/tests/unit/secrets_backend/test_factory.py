@@ -155,7 +155,8 @@ def test_aws_backend_without_static_credentials_is_not_warned_about(
     """AWS resolves credentials through its ambient chain, so no static key is not a misconfiguration.
 
     Warning on every factory call for a legitimately configured AWS deployment
-    is log noise, which is why only Vault has an "unconfigured" signal.
+    is log noise, which is why only Vault and OpenBao have an "unconfigured"
+    signal.
     """
     with _stub_external_backend(monkeypatch, "aws") as expected_cls:
         monkeypatch.delenv("AWS_ACCESS_KEY_ID", raising=False)

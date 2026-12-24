@@ -1378,9 +1378,7 @@ class Settings(BaseSettings):
     vault_role_id: str = Field("")
     vault_secret_id: str = Field("")
 
-    # OpenBao configuration (used when FARNA_CONTROL_SECRETS_BACKEND=openbao).
-    # Vault-API compatible KV v2 backend; mirrors the OPENBAO_* env vars read by
-    # farna.core.secrets_backend.openbao.
+    # OpenBao configuration (used when FARNA_CONTROL_SECRETS_BACKEND=openbao)
     openbao_addr: str = Field("")
     openbao_token: str = Field("", repr=False)
     openbao_role_id: str = Field("")

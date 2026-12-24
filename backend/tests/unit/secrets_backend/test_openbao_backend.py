@@ -13,7 +13,6 @@ from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy.exc import OperationalError
 
 from farna.core.secrets_backend.openbao import OpenBaoSecretsBackend
 from farna.db.rls import _TENANT_KEY
@@ -44,15 +43,16 @@ def _make_session(
     org_id: uuid.UUID | str | None = _ORG_A,
     *,
     info: Any = None,
-    execute_error: Exception | None = None,
+    dialect_name: str = "sqlite",
 ) -> MagicMock:
     """Mock async session whose current_setting query returns *org_id*."""
     session = MagicMock()
     session.info = {} if info is None else info
+    bind = MagicMock()
+    bind.dialect.name = dialect_name
+    session.get_bind = MagicMock(return_value=bind)
 
     async def mock_execute(stmt: Any, *args: Any, **kwargs: Any) -> Any:
-        if execute_error is not None:
-            raise execute_error
         result = MagicMock()
         if "current_setting" in str(stmt):
             result.scalar.return_value = str(org_id) if org_id is not None else None
@@ -288,12 +288,35 @@ class TestOpenBaoOrgContext:
 
         getattr(backend._client.secrets.kv.v2, _CLIENT_METHODS[operation]).assert_not_called()
 
-    async def test_org_id_falls_back_to_session_info(self, openbao_env: None, mock_hvac: MagicMock) -> None:
-        session = _make_session(
-            org_id=None,
-            info={_TENANT_KEY: str(_ORG_A)},
-            execute_error=OperationalError("stmt", {}, Exception("not available")),
+    async def test_generic_backend_reads_org_from_session_info(self, openbao_env: None, mock_hvac: MagicMock) -> None:
+        session = _make_session(org_id=None, info={_TENANT_KEY: str(_ORG_A)})
+        backend = _make_backend(session=session)
+        backend._client.secrets.kv.v2.read_secret_version.return_value = {"data": {"data": {"value": "my-value"}}}
+
+        value = await backend.get_secret("my-key")
+
+        assert value == "my-value"
+        backend._client.secrets.kv.v2.read_secret_version.assert_called_once_with(
+            path=f"modulo/secrets/{_ORG_A}/my-key",
+            mount_point="secret",
         )
+
+    async def test_postgres_without_guc_fails_closed_despite_foreign_session_info(
+        self,
+        openbao_env: None,
+        mock_hvac: MagicMock,
+    ) -> None:
+        """Postgres RLS reads only the GUC; a populated session.info must never shadow it."""
+        session = _make_session(org_id=None, info={_TENANT_KEY: str(_ORG_B)}, dialect_name="postgresql")
+        backend = _make_backend(session=session)
+
+        with pytest.raises(RuntimeError, match="RLS organisation context not set"):
+            await backend.get_secret("my-key")
+
+        backend._client.secrets.kv.v2.read_secret_version.assert_not_called()
+
+    async def test_postgres_guc_takes_precedence_over_session_info(self, openbao_env: None, mock_hvac: MagicMock) -> None:
+        session = _make_session(org_id=_ORG_A, info={_TENANT_KEY: str(_ORG_B)}, dialect_name="postgresql")
         backend = _make_backend(session=session)
         backend._client.secrets.kv.v2.read_secret_version.return_value = {"data": {"data": {"value": "my-value"}}}
 
@@ -308,7 +331,7 @@ class TestOpenBaoOrgContext:
     async def test_invalid_org_id_raises_runtime_error(self, openbao_env: None, mock_hvac: MagicMock) -> None:
         backend = _make_backend(session=_make_session(org_id="not-a-uuid"))
 
-        with pytest.raises(RuntimeError, match="invalid organisation_id"):
+        with pytest.raises(RuntimeError, match="RLS organisation context not set"):
             await backend.get_secret("my-key")
 
     async def test_non_dict_session_info_fails_closed(self, openbao_env: None, mock_hvac: MagicMock) -> None:
@@ -469,7 +492,7 @@ class TestOpenBaoOperations:
     def test_secret_path_normalizes_trailing_slash(self, openbao_env: None, mock_hvac: MagicMock) -> None:
         backend = _make_backend()
         backend._path_prefix = "modulo/secrets/"
-        assert backend._secret_path("my-key", _ORG_A) == f"modulo/secrets/{_ORG_A}/my-key"
+        assert backend._org_secret_path("my-key", _ORG_A) == f"modulo/secrets/{_ORG_A}/my-key"
 
     @pytest.mark.parametrize(
         ("operation", "failure", "expected_exc", "expected_message"),

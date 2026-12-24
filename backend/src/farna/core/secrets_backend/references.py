@@ -92,8 +92,9 @@ def _backend_is_org_scoped(secrets_backend: SecretsBackend) -> bool:
 
     The default Fernet backend stores ``secrets.organisation_id`` and scopes
     every read/write, so a foreign-org key is indistinguishable from a missing
-    one. Externally-hosted backends (Vault, AWS) resolve a GLOBAL key namespace
-    and keep the ``False`` default (see :class:`SecretsBackend`).
+    one. The OpenBao backend prefixes every path with the active organisation
+    id and is scoped too. The Vault and AWS backends resolve a GLOBAL key
+    namespace and keep the ``False`` default (see :class:`SecretsBackend`).
     """
     return bool(getattr(secrets_backend, "organisation_scoped", False))
 
