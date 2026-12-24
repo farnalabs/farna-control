@@ -242,7 +242,6 @@ async def _collect_model_ids(
                 return model_ids, False
             response = await client.get(target, headers=headers)
         else:
-            assert next_params is not None
             response = await client.get(url, params=next_params, headers=headers)
         if not response.is_success:
             return model_ids, False

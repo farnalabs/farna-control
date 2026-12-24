@@ -55,6 +55,8 @@ def test_classify_health_failure_prefers_structured_status_code() -> None:
     assert classify_health_failure("", status_code=503) == "unreachable"
     assert classify_health_failure("model not found", status_code=400) == "model_not_found"
     assert classify_health_failure("model not found", status_code=404) == "model_not_found"
+    assert classify_health_failure("404 Not Found", status_code=404) == "unreachable"
+    assert classify_health_failure("endpoint does not exist", status_code=404) == "unreachable"
     assert classify_health_failure("Configured model 'x' was not found in the provider's model list", status_code=404) == "model_not_found"
 
 

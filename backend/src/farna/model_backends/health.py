@@ -36,12 +36,10 @@ _RATE_LIMIT_MARKERS = (
 )
 
 _MODEL_MARKERS = (
-    "404",
     "model_not_found",
     "model not found",
     "no such model",
     "unknown model",
-    "does not exist",
     "not found in the provider",
 )
 
@@ -70,6 +68,8 @@ def classify_health_failure(
         return "unreachable"
     text = (detail or "").lower()
     if any(marker in text for marker in _MODEL_MARKERS):
+        return "model_not_found"
+    if "model" in text and "does not exist" in text:
         return "model_not_found"
     if any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return "rate_limited"
