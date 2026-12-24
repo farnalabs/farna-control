@@ -4,6 +4,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from subprocess import Popen
 
@@ -105,7 +106,10 @@ def test_with_timeout_python_fallback_kills_a_grandchild_that_outlives_the_paren
     bin_dir.mkdir()
     python = shutil.which("python3")
     assert python is not None
+    sleep_bin = shutil.which("sleep")
+    assert sleep_bin is not None
     (bin_dir / "python3").symlink_to(python)
+    (bin_dir / "sleep").symlink_to(sleep_bin)
     child_file = tmp_path / "grandchild.pid"
     child_code = (
         "import signal, subprocess, sys, time\n"
@@ -161,6 +165,24 @@ def test_with_timeout_fails_closed_when_no_mechanism_exists(tmp_path: Path) -> N
     assert "rc=127" in result.stdout, result.stdout
     assert "ERROR" in result.stderr
     assert "no timeout mechanism" in result.stderr
+
+
+@pytest.fixture
+def spawn_sleep() -> Iterator[Callable[[], Popen[bytes]]]:
+    processes: list[Popen[bytes]] = []
+
+    def _spawn() -> Popen[bytes]:
+        sleep_bin = shutil.which("sleep")
+        assert sleep_bin is not None, "sleep is required for this test"
+        proc = Popen([sleep_bin, "300"], start_new_session=True)  # noqa: S603 - resolved sleep executable owned by this test
+        processes.append(proc)
+        return proc
+
+    yield _spawn
+    for proc in processes:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait()
 
 
 def _fake_users_cli(tmp_path: Path, *, exact_exit: int | None = None) -> Path:
@@ -488,7 +510,7 @@ def test_stop_stack_terminates_a_recorded_process_when_stop_fails(tmp_path: Path
                 proc.wait()
 
 
-def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path) -> None:
+def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake_ps = bin_dir / "ps"
@@ -507,7 +529,7 @@ def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path) 
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = "424242"
+    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
@@ -568,7 +590,7 @@ def test_stop_stack_fails_when_ps_cannot_inspect_a_live_recorded_process(tmp_pat
             recorded.wait()
 
 
-def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path) -> None:
+def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake_ps = bin_dir / "ps"
@@ -587,7 +609,7 @@ def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path) -> None:
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = "424242"
+    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
@@ -598,7 +620,7 @@ def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path) -> None:
     assert "could not inspect recorded stack process" in (tmp_path / "err").read_text(encoding="utf-8")
 
 
-def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path) -> None:
+def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     fake_ps = bin_dir / "ps"
@@ -617,7 +639,7 @@ def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path) -> N
     )
     env = dict(os.environ)
     env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
-    env["FAKE_PS_PID"] = "424242"
+    env["FAKE_PS_PID"] = str(spawn_sleep().pid)
     result = _run(
         tmp_path,
         'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
