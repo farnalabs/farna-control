@@ -434,6 +434,18 @@ def test_restored_database_revision_fails_closed_on_connection_error(monkeypatch
         restore.restored_database_revision("postgresql://owner@localhost/db")
 
 
+def test_restored_database_revision_fails_closed_through_the_shared_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psycopg
+
+    def _refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise psycopg.OperationalError("connection refused")
+
+    monkeypatch.setattr(psycopg, "connect", _refuse)
+    with pytest.raises(restore.SchemaPinError, match="could not read the restored database"):
+        restore.restored_database_revision("postgresql://owner@localhost/db")
+    assert upgrade._database_revisions("postgresql://owner@localhost/db") == ["unknown"]
+
+
 @pytest.mark.usefixtures("_reset_launcher_settings")
 def test_a_resumed_restore_that_records_the_pin_refuses_in_the_same_boot(
     tmp_path: Path,
