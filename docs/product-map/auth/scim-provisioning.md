@@ -340,7 +340,7 @@ resolution strictly org-scoped and truthful.
       <!-- behaviour: scim-provisioning-20 | tests: backend/tests/unit/scim/test_scim_filter.py::test_emails_value_filter_matches_stored_entries, backend/tests/unit/scim/test_scim_filter.py::test_unassigned_emails_excludes_every_operator, backend/tests/unit/scim/test_scim_filter.py::test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_matches_stored_secondary_and_primary, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_every_stored_email_value -->
 - [x] The Enterprise User manager echoes `value` and `$ref` (the URI of the
       manager User resource) whenever a manager value is stored, with
-      `displayName` resolved only for a visible organisation member; the
+      `displayName` resolved only for an organisation member; the
       registry and discovery mark `manager.$ref` implemented, and a non-member
       manager still carries `$ref` without `displayName`.
       <!-- behaviour: scim-provisioning-21 | tests: backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member, backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_manager_matches_rfc_7643_mutability_and_types, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member -->
@@ -403,7 +403,7 @@ resolution strictly org-scoped and truthful.
   JSONB / SQLite JSON expansion, unassigned guard, primary fallback only when
   never stored); `manager.$ref` echoes the manager User URI whenever a manager
   value is stored (registry/discovery marked implemented, displayName still
-  only for visible members); create/replace/PATCH accept mixed-case attribute
+  only for organisation members); create/replace/PATCH accept mixed-case attribute
   keys and persist/render canonical attribute-name case; and the native
   single-port SPA fallback excludes the `/scim` path space so unmatched SCIM
   paths are 404 not `index.html`. Ticked behaviours 20-23 with proving tests and

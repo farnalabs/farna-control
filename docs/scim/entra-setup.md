@@ -147,7 +147,7 @@ Supported enterprise user extension attributes
 - `department`, `division`, `organization`, `employeeNumber`.
 - `manager.value` and `manager.$ref` (the URI of the manager User resource,
   echoed whenever a manager value is stored); a resolved `manager.displayName`
-  is returned only when the manager is a visible member of the organisation.
+  is returned only when the manager is a member of the organisation.
   `manager.$ref` is also accepted on write as a User resource URI.
 
 Not stored or not returned (do not map them and rely on them):
@@ -181,8 +181,8 @@ Mapping notes:
   extension attributes); attribute values keep their supplied case.
 - **`manager.$ref` is echoed.** The manager echoes `value` plus `$ref` (the URI
   of the manager User resource `<public-base-url>/scim/v2/Users/<manager-id>`);
-  `displayName` is resolved only when the manager is a visible organisation
-  member with its own displayName not explicitly removed.
+  `displayName` is resolved only when the manager is an organisation member with
+  its own displayName not explicitly removed.
 
 ## 5. PATCH forms Entra sends
 

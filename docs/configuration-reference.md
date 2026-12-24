@@ -1031,7 +1031,7 @@ Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 attributes: `department`, `division`, `organization`, `employeeNumber` and
 `manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
 a manager value is stored, and a resolved `displayName` only when the manager is
-a visible member of the organisation; `manager.$ref` is also accepted on write).
+a member of the organisation; `manager.$ref` is also accepted on write).
 Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
 `externalId` and `meta`. Group member references must be live human users in the
 target organisation (never break-glass or service accounts); a new team

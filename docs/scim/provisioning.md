@@ -294,8 +294,8 @@ Enterprise user extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.
 - `department`, `division`, `organization`, `employeeNumber`.
 - `manager`: `value` is stored and echoed together with `$ref` (the URI of the
   manager User resource, `<public-base-url>/scim/v2/Users/<manager-id>`);
-  `displayName` is resolved read-only when the manager is a visible member of
-  the organisation and has not explicitly removed its own `displayName`.
+  `displayName` is resolved read-only when the manager is a member of the
+  organisation and has not explicitly removed its own `displayName`.
 
 Declared but not stored or not returned, so discovery omits them or marks them
 unimplemented: `name.honorificPrefix`, `name.honorificSuffix`, `nickName`,
