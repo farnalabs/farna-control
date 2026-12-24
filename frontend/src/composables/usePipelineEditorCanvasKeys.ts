@@ -16,6 +16,11 @@ import {
   type PositionedCanvasNode,
 } from '../views/pipelineEditorCanvasKeyboard'
 
+function focusedGraphNodeId(): string | null {
+  const active = document.activeElement as HTMLElement | null
+  return active?.closest<HTMLElement>('.vue-flow__node')?.dataset.id ?? null
+}
+
 /**
  * Canvas keyboard operation and command palette for
  * `views/PipelineEditorView.vue`.
@@ -130,11 +135,6 @@ export function usePipelineEditorCanvasKeys({
     return Array.from(root.querySelectorAll<HTMLElement>('.vue-flow__node')).find(
       (el) => el.dataset.id === id,
     ) ?? null
-  }
-
-  function focusedGraphNodeId(): string | null {
-    const active = document.activeElement as HTMLElement | null
-    return active?.closest<HTMLElement>('.vue-flow__node')?.dataset.id ?? null
   }
 
   function focusGraphNode(id: string): void {
