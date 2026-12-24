@@ -21,7 +21,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_FEATURE_NOT_AVAILABLE, MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import deny_break_glass_mint, get_db_session, require_in_dev_operator, require_permission
+from farna.api.dependencies import (
+    deny_break_glass_mint,
+    get_db_session,
+    require_in_dev_operator,
+    require_permission,
+    require_permission_any_credential,
+)
 from farna.api.middleware.sensitive_mask import (
     SENSITIVE_VALUE_MASK,
     mask_config_json,
@@ -1090,7 +1096,7 @@ def _code_source_list_response(result: Any) -> CodeSourceListResponse:
 async def connector_code_source_descriptor_endpoint(
     connector_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_CONNECTOR_LIST),
     settings: Settings = Depends(get_settings),
 ) -> CodeSourceDescriptorResponse:
     """Return code-source provider capabilities and native terminology for one connector."""
@@ -1116,7 +1122,7 @@ async def connector_code_source_repositories_endpoint(
     cursor: str | None = Query(default=None),
     owner: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_CONNECTOR_LIST),
     settings: Settings = Depends(get_settings),
 ) -> CodeSourceListResponse:
     """List repositories/projects for onboarding with a bounded limit and cursor."""
@@ -1139,7 +1145,7 @@ async def connector_code_source_branches_endpoint(
     limit: int = Query(50, ge=1, le=100),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_CONNECTOR_LIST),
     settings: Settings = Depends(get_settings),
 ) -> CodeSourceListResponse:
     """List branches for a repository/project with a bounded limit and cursor."""
@@ -1162,7 +1168,7 @@ async def connector_code_source_pull_requests_endpoint(
     limit: int = Query(50, ge=1, le=100),
     cursor: str | None = Query(default=None),
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_CONNECTOR_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_CONNECTOR_LIST),
     settings: Settings = Depends(get_settings),
 ) -> CodeSourceListResponse:
     """List open pull/merge requests for a repository/project with a bounded limit and cursor."""
