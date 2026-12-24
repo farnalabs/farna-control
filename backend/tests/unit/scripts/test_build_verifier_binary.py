@@ -1922,23 +1922,25 @@ def test_the_docs_state_the_operator_requirements_and_the_dispatch_from_main_mod
     assert "the binaries are built from the verified tag SHA" in flat
     assert "the dispatched default-branch commit that ran the reviewed workflow definition" in flat
 
-    # Approval gate + reused repository signing credentials (no new credentials).
-    # The docs stay concise and do NOT enumerate the signing secret names; those
-    # live in the workflow.
-    assert "The verifier release is gated by a lightweight `approve` job bound to the GitHub Environment `verifier-release`" in flat
-    assert "required reviewers are mandatory" in flat
-    assert "That environment is an approval gate, not a secret boundary" in flat
-    assert "No new signing credentials are needed" in flat
-    assert "reuses the repository's existing release signing credentials" in flat
-    assert "`PYPI_TOKEN` publishes the wheel" in flat
-    assert "The build job itself declares no environment" in flat
-    assert "`repo:farnalabs/farna-control:ref:refs/heads/main`" in flat
-    assert "a same-repo pull request workflow that edits a workflow file can read repository secrets (fork pull requests receive none)" in flat
-    assert "moving shared secrets into a protected environment for every release workflow is tracked under FAR-3432" in flat
+    # Approval gate + environment-scoped signing credentials (FAR-3432).
+    # The docs enumerate the nine signing secret names as environment secrets.
+    assert "The verifier release is gated by a lightweight `approve` job bound to the GitHub Environment `verifier-release-approval`" in flat
+    assert "restricted to the `main` branch, with required reviewers `farnalabs` and `farna-reviewbot` and self-review prevented" in flat
+    assert "That environment is the single approval gate and carries no secrets" in flat
+    assert "The signing credentials are environment-scoped, not repository secrets" in flat
+    assert "The `verifier-release` environment holds the same nine signing secrets the product release workflows use" in flat
+    assert "It is restricted to the `main` branch with no required reviewers" in flat
+    assert "The repository-level copies of the signing secrets are deleted" in flat
+    assert "A same-repo pull request workflow that edits a workflow file cannot read an environment secret" in flat
+    assert "The verifier signing jobs bind `verifier-release`" in flat
+    assert "`repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release`" in flat
+    assert "`PYPI_TOKEN` publishes the wheel from the `pypi` environment" in flat
+    assert "The publish job declares it and pauses for approval" in flat
     assert "[release-process.md](release-process.md)" in docs
     assert "[release artefact verification ladder](#release-artefact-verification-ladder)" in docs
     for name in EXPECTED_CALL_SECRETS:
-        assert name not in flat, f"the docs must not enumerate the signing secret {name}"
+        assert name in flat, f"the docs must name the environment-scoped signing secret {name}"
+    assert "MINISIGN_SECRET_KEY" in flat
 
     # PyPI wheel publication.
     assert "A verifier release also publishes the standalone `farna-verifier` wheel to PyPI" in flat
