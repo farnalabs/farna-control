@@ -81,6 +81,7 @@ def _apply_user_error(
 class _Account:
     email: str
     display_name: str
+    scim_display_name: str | None = None
 
 
 class _FakeGroup:
@@ -320,8 +321,11 @@ def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: 
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_PATH, id="write-filtered-path"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_VALUE, id="remove-filtered-with-value"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="active", value=True), SCIM_TYPE_INVALID_VALUE, id="remove-scalar-with-value"),
-        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="userName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-userName"),
-        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path="displayName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-displayName"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="userName"), SCIM_TYPE_MUTABILITY, id="remove-required-userName"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path="displayName"), SCIM_TYPE_MUTABILITY, id="remove-required-displayName"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="groups"), SCIM_TYPE_MUTABILITY, id="remove-read-only-groups"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="meta"), SCIM_TYPE_MUTABILITY, id="remove-read-only-meta"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="id"), SCIM_TYPE_MUTABILITY, id="remove-read-only-id"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value="maybe"), SCIM_TYPE_INVALID_VALUE, id="active-not-boolean"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value=123), SCIM_TYPE_INVALID_VALUE, id="active-number"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="userName", value=123), SCIM_TYPE_INVALID_VALUE, id="userName-number"),
@@ -376,6 +380,13 @@ def test_user_name_paths_rebuild_display_name(
     account = _Account(email="jane@example.com", display_name=before)
     apply_user_patch_operations(account, USER_SCHEMA, operations)
     assert account.display_name == after
+
+
+def test_user_remove_writable_optional_display_name_is_allowed() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_display_name = "Stored Name"
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.scim_display_name is None
 
 
 def test_recorded_okta_name_patch_applies_exactly() -> None:

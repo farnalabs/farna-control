@@ -20,7 +20,9 @@ Nullable with no server default, so ``ADD COLUMN`` is metadata-only on Postgres
 Downgrade
 ---------
 Drops ``catalogue_source``, restoring the exact pre-0393 shape. **DATA LOSS**
-for every catalogue provenance recorded after this migration.
+for every catalogue provenance recorded after this migration. Renumbered from
+``0392_agent_catalogue_source`` after ``0392_node_environment_profile_pins``
+landed on main.
 
 Revision ID: 0393_agent_catalogue_source
 Revises: 0392_node_environment_profile_pins
