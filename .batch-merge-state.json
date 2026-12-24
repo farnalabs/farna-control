@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
-  "batch_head_sha": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
+  "batch_head_sha": "0bf2117933fe5157151509cafb3265e04506b70e",
   "batch_id": "1798143566-7eb7adfa",
   "branch": "batch/1798143566-7eb7adfa",
-  "checkpointed_at": "2026-12-24T20:19:39Z",
+  "checkpointed_at": "2026-12-24T20:19:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T20:19:45Z",
+      "head_sha": "0bf2117933fe5157151509cafb3265e04506b70e",
+      "included_count": 1,
+      "pending_count": 5,
+      "pr_number": 4723
+    }
+  ],
   "created_at": "2026-12-24T20:19:26Z",
   "dispatched_at": null,
   "excluded": [
@@ -161,12 +169,7 @@
       "title": "feat(FAR-1465): detect audit-chain lapses and surface chain health"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-1768-openbao-secrets",
       "head_sha": "07a061961125cd12d8394cf9f6129a75f6ee01e9",
@@ -178,7 +181,13 @@
       ],
       "number": 4723,
       "title": "feat(FAR-1768): add OpenBao external secrets backend"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3581-runtime-config-spacing",
       "head_sha": "9b062e0805e55eb52e038b2ba088b95605b315d2",
@@ -239,6 +248,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T20:19:39Z",
+  "updated_at": "2026-12-24T20:19:45Z",
   "version": 1
 }
