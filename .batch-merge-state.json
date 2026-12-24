@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-24T07:58:39Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798099107-3dbf6d5b::4695": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798099107-3dbf6d5b",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "8e889baffeOOpbnA8VlEM5nR\",\"part\":{\"id\":\"prt_2a717b961001jdJbBmQdJ3oi7F\",\"messageID\":\"msg_2a717ab72001ia3YEvol4GMtnj\",\"sessionID\":\"ses_d58e889baffeOOpbnA8VlEM5nR\",\"type\":\"text\",\"text\":\"I stopped without making changes because the only conflicted path is forbidden.\\n\\n- Unmerged path: `.github/workflows/verifier-release.yml` (still contains conflict markers at lines 79, 91, 96).\\n- Rule 4 forbids editing `.github/**` paths (this is not the pipeline heartbeat manifest), and the previous attempt was rejected with `conflict_forbidden_paths` for touching this exact file.\\n- Because the conflict cannot be resolved without editing that forbidden file, per rule 5 I left the markers untouched and stopped so the orchestrator can abort this PR merge and continue.\",\"time\":{\"start\":1798099679585,\"end\":1798099679624}}}\n{\"type\":\"step_finish\",\"timestamp\":1798099679677,\"sessionID\":\"ses_d58e889baffeOOpbnA8VlEM5nR\",\"part\":{\"id\":\"prt_2a717b98d001iTTUv29oX00CwF\",\"reason\":\"stop\",\"messageID\":\"msg_2a717ab72001ia3YEvol4GMtnj\",\"sessionID\":\"ses_d58e889baffeOOpbnA8VlEM5nR\",\"type\":\"step-finish\",\"tokens\":{\"total\":24819,\"input\":335,\"output\":124,\"reasoning\":40,\"cache\":{\"write\":0,\"read\":24320}},\"cost\":0.00022161}}\n"
-      },
-      "forbidden_paths": [
-        ".github/workflows/verifier-release.yml"
-      ],
-      "last_failure_at": "2026-12-24T08:07:59Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4695,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "fba53ece-0a06-4857-8cef-134e9b0f6fa0",
   "created_at": "2026-12-24T07:58:28Z",
   "dispatched_at": null,
@@ -125,6 +106,21 @@
       "number": 4690,
       "reason": "base is not main",
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "agent_returncode": 0,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": "nID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"part\":{\"id\":\"prt_2a71c4b4d0010zeGlfcreSnNav\",\"messageID\":\"msg_2a71c423c001gsU7w8nhdiUZUN\",\"sessionID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798099980048,\"sessionID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"part\":{\"id\":\"prt_2a71c4ece001CaaTknId36I3J0\",\"messageID\":\"msg_2a71c423c001gsU7w8nhdiUZUN\",\"sessionID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"type\":\"text\",\"text\":\"Cannot resolve: the only conflicted path is `.github/workflows/verifier-release.yml`, a forbidden `.github/**` path (not the pipeline heartbeat manifest) that rule 4 bars editing. Conflict markers remain at lines 79/91/96 and the working tree is untouched; per rule 5, stopping so the orchestrator can abort this PR merge.\",\"time\":{\"start\":1798099979982,\"end\":1798099979989}}}\n{\"type\":\"step_finish\",\"timestamp\":1798099980048,\"sessionID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"part\":{\"id\":\"prt_2a71c4ed9001xSqRY5txSWqf16\",\"reason\":\"stop\",\"messageID\":\"msg_2a71c423c001gsU7w8nhdiUZUN\",\"sessionID\":\"ses_d58e3f1e5ffekSp21qO07d1wME\",\"type\":\"step-finish\",\"tokens\":{\"total\":24694,\"input\":240,\"output\":75,\"reasoning\":59,\"cache\":{\"write\":0,\"read\":24320}},\"cost\":0.00018936}}\n",
+      "conflict_failure_reason": "conflict_forbidden_paths",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "forbidden_paths": [
+        ".github/workflows/verifier-release.yml"
+      ],
+      "head_sha": "fa0719cbf45931854584061ad7aab3bc739c257c",
+      "number": 4695,
+      "reason": "merge conflict unresolved",
+      "title": "feat(FAR-3432): move release signing secrets into protected environments"
     }
   ],
   "included": [],
@@ -132,24 +128,9 @@
     "batch_size": 1,
     "max_batch_size": 100
   },
-  "pending_prs": [
-    {
-      "head_ref": "deliver/far-3432-env-secrets",
-      "head_sha": "fa0719cbf45931854584061ad7aab3bc739c257c",
-      "labels": [
-        "agent-generated",
-        "changelog: none",
-        "risk: high",
-        "area: backend",
-        "area: ci",
-        "area: docs"
-      ],
-      "number": 4695,
-      "title": "feat(FAR-3432): move release signing secrets into protected environments"
-    }
-  ],
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T08:09:22Z",
+  "updated_at": "2026-12-24T08:13:00Z",
   "version": 1
 }
