@@ -115,7 +115,7 @@ def restore_commit_sentinel_sql(marker_id: str) -> str:
     """
     safe_id = validate_marker_id(marker_id)
     return (
-        f"CREATE TABLE public.{RESTORE_COMMIT_SENTINEL_TABLE} (marker_id text PRIMARY KEY); "  # nosec B608  # noqa: S608 -- fixed table constant, validated hex id
+        f"CREATE TABLE public.{RESTORE_COMMIT_SENTINEL_TABLE} (marker_id text PRIMARY KEY); "  # nosec B608  # noqa: S608 -- fixed table constant; validated hex id
         f"INSERT INTO public.{RESTORE_COMMIT_SENTINEL_TABLE} (marker_id) VALUES ('{safe_id}');"  # nosec B608
     )
 
