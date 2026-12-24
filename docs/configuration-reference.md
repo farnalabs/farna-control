@@ -871,17 +871,21 @@ now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
 with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
 answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
-still not offered in a normal deployment. It is planned for Beta; turning it on
-before then is an explicit opt-in for development and validation only. The
-`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
-without it answers HTTP `402` with the SCIM error envelope.
+still not offered in a normal deployment. On the native single-port installer
+the SPA fallback also excludes the `/scim` path space (a first path segment
+equal to `scim`, not lookalikes such as `/scimfoo`), so an unmatched `/scim`
+path answers `404` JSON/SCIM error rather than `index.html` whether SCIM is
+enabled or disabled. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only. The `scim` feature flag is
+granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
+`402` with the SCIM error envelope.
 
 The surface is self-hosted and single-organisation only: one shared bearer token
 targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,
-capability status and known gaps.
+capability status and deliberate non-goals.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -1005,41 +1009,48 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are
 `userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
-Group attributes are `displayName`, `externalId` and `id`. Malformed or
-unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
-`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
-and value filters, and rejects unknown or read-only paths with `400`
-(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
-Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
-with exact `totalResults`.
+Group attributes are `displayName`, `externalId` and `id`. `emails.value`
+matches every stored SCIM email value (case-insensitively), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when emails is explicitly unassigned. Malformed or unsupported filters return
+`400` with `scimType: invalidFilter`. PATCH accepts `add`, `replace` and
+`remove` case-insensitively, including sub-attribute paths and value filters,
+and rejects unknown or read-only paths with `400` (`invalidPath` or
+`mutability`) and unsupported verbs with `invalidSyntax`. Attribute names are
+case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
+accept mixed-case attribute keys — including nested `name` and `emails` entry
+keys, extension objects and their attributes, and `members` entry keys — and
+persist and render canonical attribute-name case while attribute values keep
+their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
+to 100 (default 20), with exact `totalResults`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
 `primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
 `created`, `lastModified`, `location`; no `version`). Enterprise extension
 attributes: `department`, `division`, `organization`, `employeeNumber` and
-`manager` (`value` plus a resolved `displayName` when the manager is a member;
-`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
-`$ref`, `type`), `externalId` and `meta`. Group member references must be live
-human users in the target organisation (never break-glass or service accounts);
-a new team membership is created with the role `viewer`.
+`manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
+a manager value is stored, and a resolved `displayName` only when the manager is
+a visible member of the organisation; `manager.$ref` is also accepted on write).
+Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
+`externalId` and `meta`. Group member references must be live human users in the
+target organisation (never break-glass or service accounts); a new team
+membership is created with the role `viewer`.
 
-### SCIM non-goals and known gaps
+### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
 (`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
-Known gaps:
-
-- Additional stored emails are echoed on the User resource, but `emails.value`
-  filters only the primary account email.
-- The enterprise manager echoes `value` and a resolved `displayName`, but
-  `manager.$ref` is not echoed.
-- Mixed-case attribute keys are honoured case-insensitively, but write payloads
-  are not rewritten to canonical attribute-name case.
-- On the native single-port installer, an unmatched `/scim` path falls through
-  to the SPA fallback when SCIM is disabled.
+The four supported-subset gaps previously recorded for SCIM are closed:
+`emails.value` filters every stored SCIM email value, `manager.$ref` is echoed
+as the URI of the manager User resource (and accepted on write), mixed-case
+write attribute keys are persisted and rendered in canonical attribute-name
+case, and the native single-port SPA fallback excludes `/scim` whether SCIM is
+enabled or disabled. The surface remains a supported subset, not full RFC 7643
+or RFC 7644 coverage; unimplemented RFC 7643 attributes and the non-goals above
+stay outside it.
 
 ---
 
