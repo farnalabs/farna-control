@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "batch_head_sha": "49ff05eae7e94488078c11f8410cae81cb0a2d22",
+  "batch_head_sha": "69560697c162be6066a3179ff841fb38df8b3f8c",
   "batch_id": "1798076909-e04a0844",
   "branch": "batch/1798076909-e04a0844",
   "checkpointed_at": "2026-12-24T01:48:40Z",
@@ -135,13 +135,7 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3383-rules-projection",
       "head_sha": "123e20f8fc1575f2afceb66e6a03ac6a2499f05c",
@@ -154,7 +148,13 @@
       ],
       "number": 4658,
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3455-restore-resume",
       "head_sha": "b19e8cd90a5810ef86fac2678d712a9db00ec849",
@@ -213,6 +213,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T02:02:25Z",
+  "updated_at": "2026-12-24T02:06:24Z",
   "version": 1
 }
