@@ -63,10 +63,11 @@ capability.
 
 ## Known Gaps
 
-- Concrete adapter manifests for the remaining Beta reference-stack ports are registered by the binding tickets that follow this contract schema. The execution-environment, tracker (`linear`) and source-host (`github`) manifests are registered.
+- Concrete adapter manifests for the remaining Beta reference-stack ports are registered by the binding tickets that follow this contract schema. The execution-environment, tracker (`linear`), source-host (`github`) and rules-projection (`python-workspace-rules`) manifests are registered.
 
 ## QA History
 
 - 2026-12-15: Added the closed manifest schema, named fail-closed contract errors, port contracts and conformance capability probe with unit proofs.
 - 2026-12-18: Aligned the contract-version policy: minor versions are additive and compatible within a major version, while a major-version mismatch fails closed with a named error naming the port, contract version and adapter.
+- 2026-12-22: Registered the closed rules-projection manifest (`python-workspace-rules`) with its version-manifest proof.
 - 2026-12-22: Exposed the validated closed execution-environment runtime capability manifest, named contract-version/capability refusals, per-required-capability probe proofs, optional log-tail capability delta recording and runtime adapter identity-alias conformance decisions.

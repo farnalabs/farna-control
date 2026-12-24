@@ -5612,6 +5612,12 @@ export default {
       "qualifier_author": "Author",
       "qualifier_reason": "Reason"
     },
+    "RunNotProven": {
+      "title": "Not proven",
+      "hint": "What this run did not cover or verify.",
+      "empty": "Nothing recorded as not proven for this run.",
+      "unavailable": "Not proven status was not recorded for this run."
+    },
     "RunBindingSnapshot": {
       "title": "Frozen binding snapshot",
       "hint": "Resolved from this run's mint-time binding snapshot. Later live configuration changes do not alter these values.",

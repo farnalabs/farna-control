@@ -54,6 +54,8 @@ seconds, behind a hard `60 s` ceiling.
 - `farna.launcher.upgrade`: `UPGRADE_MARKER_FILENAME`, `UPGRADE_MARKER_SCHEMA_VERSION`,
   `SNAPSHOT_PREFIX`, `SNAPSHOT_MANIFEST_NAME`, `SNAPSHOT_IN_PROGRESS_NAME`,
   `RETENTION_COUNT`;
+- `farna.launcher.restore`: `RESTORE_MARKER_FILENAME`, `RESTORE_MARKER_SCHEMA_VERSION`,
+  `RESTORE_PHASES`, `POST_COMMIT_STEPS`, `RESTORE_COMMIT_SENTINEL_TABLE`;
 - `farna.db.alignment`: `STATE_AHEAD`, `STATE_OK`, `EXIT_DATABASE_AHEAD`.
 
 `test_vocabulary_and_constants_are_imported_from_production` in
@@ -276,13 +278,23 @@ boot files:
 - **Fly gap — `deploy/fly/entrypoint.sh`, `deploy/fly/release.sh`.** Neither
   calls the snapshot helper, both run the alignment report and an `alembic
   upgrade`, and the Fly mode is the sole declared exclusion in `FLY_GAP_EXCLUSION`.
-- **Restore — `backend/src/farna/cli/backup.py`.** `_run_psql` passes `-X`, `-1`,
-  `-v ON_ERROR_STOP=1`, the schema reset (`-c`) before the dump (`-f`).
-  `_run_restore` runs `_restore_cluster` before `_ensure_restore_posture` before
-  `_restore_data_dir`; `_restore_cluster` runs the replay (`_run_psql`) before
-  the checkpoint exports before credential re-encryption. `_validate_dump_integrity`
+- **Restore — `backend/src/farna/cli/backup.py`, `backend/src/farna/launcher/restore.py`.**
+  `_run_psql` passes `-X`, `-1`, `-v ON_ERROR_STOP=1`, the schema reset (`-c`)
+  before the dump (`-f`), and (for a data-dir restore) the replay commit
+  sentinel inside the SAME transaction. `_run_restore` writes the restore
+  marker (`_begin_restore_protocol`) BEFORE `_restore_cluster`, runs
+  `_restore_cluster` before `_ensure_restore_posture` before `_restore_data_dir`,
+  and marks each post-commit step complete; `_restore_cluster` runs the replay
+  (`_run_psql`) before the marker's `post_commit` update before the checkpoint
+  exports before credential re-encryption. `_validate_dump_integrity`
   and `_verify_file_checksums` enforce dump presence, checksum and completion
-  before the target is wiped.
+  before the target is wiped. `launcher/restore.py` owns the marker state
+  machine (`replaying` -> `post_commit` -> `completed`, `POST_COMMIT_STEPS`);
+  `entry._run_foreground` calls `_complete_pending_restore_before_boot` (which
+  delegates to `cli/backup.complete_pending_restore`) BEFORE loading launcher
+  state, so the next `start` completes the pending post-commit steps.
+  `supervisor.collect_status` surfaces the credential-free marker readout
+  (`restore_status`), including `mixed_key_pending`.
 - **Alignment — `backend/src/farna/db/alignment.py`.** `ensure_release_aligned`
   reports skew with a warning and never refuses on skew (ADR 072).
 

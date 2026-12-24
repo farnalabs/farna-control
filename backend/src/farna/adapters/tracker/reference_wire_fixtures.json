@@ -291,6 +291,59 @@
           }
         }
       ]
+    },
+    {
+      "name": "tracker:linear:ticket-link-find",
+      "operation": "find_ticket_link",
+      "arguments": {
+        "issue_ref": "FAR-3384",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "POST",
+            "path": "/graphql",
+            "body": {
+              "query": "\n                query ($id: ID!, $after: String) {\n                  issue(id: $id) {\n                    comments(first: 100, after: $after) {\n                      nodes { id body createdAt }\n                      pageInfo { hasNextPage endCursor }\n                    }\n                  }\n                }\n                ",
+              "variables": {
+                "id": "FAR-3384",
+                "after": null
+              }
+            }
+          }
+        ]
+      },
+      "response": {
+        "comment_id": "cm-2",
+        "id": "cm-2",
+        "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+        "pull_request_url": "https://github.com/farnalabs/farna-control/pull/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "data": {
+              "issue": {
+                "comments": {
+                  "nodes": [
+                    {
+                      "id": "cm-2",
+                      "body": "[Farna Control] Linked pull request: https://github.com/farnalabs/farna-control/pull/12",
+                      "createdAt": "2026-12-21T10:00:00.000Z"
+                    }
+                  ],
+                  "pageInfo": {
+                    "hasNextPage": false,
+                    "endCursor": null
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   ]
 }
