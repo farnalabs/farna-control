@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -298,9 +299,12 @@ def test_chart_values_keep_tls_disabled_by_default() -> None:
 
 
 def _render_helm_chart(*settings: str) -> tuple[int, list[dict[str, Any]]]:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm is not installed, so the chart cannot be rendered here")
     chart = REPO_ROOT / "deploy" / "helm" / "farna-control"
     command = [
-        "helm",
+        helm,
         "template",
         "farna-control",
         str(chart),
