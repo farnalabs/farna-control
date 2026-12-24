@@ -58,7 +58,7 @@ Recorded on `dev-1` at committed code revision `e672a58bc` with FROM `ghcr.io/fa
 - `known_from_defects`: `events_endpoint_pre_roll` (HTTP 500, the known pre-FAR-3445 `v0.4.10` events transaction defect); no readiness 503s occurred in this run, so there is no `system_queue_readiness_503` entry.
 - Matrix: every assertion PASS, `passed_expectations: true`, exit 0.
 
-In this run the pre-fix FROM readiness 503 was not emitted: the chart's worker readiness probe keeps the old system worker serving through its own roll, and the FAR-3507 candidate never gates API readiness on that worker. The classification stays in force for a FROM pod that does emit the old 503 while it can still serve.
+In this run the pre-fix FROM readiness 503 was not emitted: the `v0.4.10` FROM install omits the post-FAR-3492 worker probe it cannot answer, the candidate upgrade's worker readiness probe gates replacement of the old system worker until the new heartbeat is registered, and the FAR-3507 candidate never gates API readiness on that worker. The classification stays in force for a FROM pod that does emit the old 503 while it can still serve.
 
 ### Earlier baseline (commit `6fbc852d`)
 

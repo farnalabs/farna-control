@@ -11,7 +11,9 @@ maxUnavailable 0), the real migration Job and the PDB rendered.
 Real traffic (GET /healthz/ready and GET /api/v1/pipelines through the chart's
 Service) and real pipeline runs (a local stub OpenAI-compatible model backend,
 never a paid provider) run before and during a ``helm upgrade``. After the
-upgrade the harness asserts zero HTTP 5xx at the Service, every in-flight run
+upgrade the harness asserts zero unclassified HTTP 5xx at the Service (a
+provable pre-FAR-3507 FROM readiness 503 is recorded under
+known_from_defects) and zero connection errors, every in-flight run
 reaches completion exactly once with one human-gate review, a reconnected
 client gets durable run events, and seeded state survives. It records the
 request count, observed interruption window, run handoff time, phase timings,
@@ -80,7 +82,7 @@ READINESS_DEFECT_TICKET = "FAR-3507"
 KNOWN_FROM_SYSTEM_QUEUE_READINESS_DEFECT_VERSIONS = frozenset({"v0.4.10"})
 FROM_VERSIONS_WITHOUT_WORKER_READY_ENDPOINT = frozenset({"v0.4.10"})
 _OLD_SYSTEM_QUEUE_WORDING_RE = re.compile(r"^no live saq workers on queue\(s\) \[(?P<queues>[^\]]*)\]")
-_CONSECUTIVE_PROBES_SUFFIX_RE = re.compile(r" \(\d+ consecutive probes\)$")
+_CONSECUTIVE_PROBES_SUFFIX_RE = re.compile(r" \(\d+ consecutive probes\)\Z")
 _PROBE_HOST_RE = re.compile(r", probe_host=(?P<host>\S+)")
 _SYSTEM_QUEUE_RE = re.compile(r"(?:^|[-_.])system(?:$|[-_.])")
 
@@ -848,7 +850,6 @@ class Rehearsal:
         self._pod_watch_thread: threading.Thread | None = None
         self._timeline_lock = threading.RLock()
         self.known_readiness_defects: list[dict[str, Any]] = []
-        self.unclassified_server_errors: list[dict[str, Any]] = []
 
     @contextlib.contextmanager
     def phase(self, name: str) -> Iterator[None]:
@@ -1495,7 +1496,6 @@ class Rehearsal:
             traffic = self.metrics.snapshot()
             known_defects, unclassified = self._classify_server_errors()
             self.known_readiness_defects = known_defects
-            self.unclassified_server_errors = unclassified
             unclassified_5xx = len(unclassified)
             zero_5xx_ok = unclassified_5xx == 0 and traffic["connection_errors"] == 0
             self._assertion(
