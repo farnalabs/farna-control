@@ -661,11 +661,12 @@ def _perform_upgrade_fallback(
 def _assert_schema_pin_allows_start(data_dir: Path) -> None:
     from farna.db import alignment
     from farna.launcher import restore
+    from farna.util import sanitise_log_value
 
     try:
         pin = restore.load_schema_pin(data_dir)
     except restore.SchemaPinError as exc:
-        _log.error("entry.schema_pin_refused state=corrupt data_dir=%s error=%s", data_dir, exc)
+        _log.exception("entry.schema_pin_refused state=corrupt data_dir=%s", data_dir)
         raise SchemaPinRefusedError(
             f"Refusing to start: the post-restore schema pin at {restore.schema_pin_path(data_dir)} is unreadable "
             f"({exc}), so this boot cannot prove it would not migrate above the restored schema. Review the record, "
@@ -676,12 +677,11 @@ def _assert_schema_pin_allows_start(data_dir: Path) -> None:
     try:
         report = alignment.evaluate_schema_pin(pin["pinned_revision"])
     except alignment.AlignmentCheckError as exc:
-        _log.error(
-            "entry.schema_pin_refused state=%s pinned_revision=%s data_dir=%s error=%s",
-            pin["state"],
-            pin["pinned_revision"],
+        _log.exception(
+            "entry.schema_pin_refused state=%s pinned_revision=%s data_dir=%s",
+            sanitise_log_value(pin["state"]),
+            sanitise_log_value(pin["pinned_revision"]),
             data_dir,
-            exc,
         )
         raise SchemaPinRefusedError(
             f"Refusing to start: the post-restore schema pin (state={pin['state']}, revision {pin['pinned_revision']}) "
@@ -693,9 +693,9 @@ def _assert_schema_pin_allows_start(data_dir: Path) -> None:
         return
     _log.error(
         "entry.schema_pin_refused state=%s pinned_revision=%s release_head=%s data_dir=%s",
-        pin["state"],
-        pin["pinned_revision"],
-        report.release_head,
+        sanitise_log_value(pin["state"]),
+        sanitise_log_value(pin["pinned_revision"]),
+        sanitise_log_value(report.release_head),
         data_dir,
     )
     pin_path = restore.schema_pin_path(data_dir)

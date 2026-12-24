@@ -587,7 +587,7 @@ def restored_database_revision(db_url: str) -> str:
 def _record_restore_schema_pin(data_dir: Path, marker: dict[str, Any]) -> Path | None:
     from farna.launcher.upgrade import _DUMP_NAME
 
-    if not (Path(marker["backup_dir"]) / _DUMP_NAME).is_file():
+    if not (Path(marker["backup_dir"]) / _DUMP_NAME).is_file():  # NOSONAR S6549 - fixed archive database dump filename under the local 0600 restore marker
         return None
     revision = restored_database_revision(marker["db_url"])
     return record_schema_pin(
