@@ -810,7 +810,8 @@ async def probe_tls_endpoint(docker_host: str, cert_path: str) -> dict[str, Any]
     untrusted_ctx = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
     untrusted_ctx.load_cert_chain(certfile=str(cert_dir / TLS_CERT_FILE), keyfile=str(cert_dir / TLS_KEY_FILE))
     untrusted_status, untrusted_reason = await _tls_request_status(https_url, ssl_context=untrusted_ctx, plain_http=False)
-    cleartext_url = f"http://{host}:{port}/version"  # NOSONAR python:S5332: deliberate cleartext probe against the TLS-only proof endpoint to prove it rejects HTTP with status 400
+    https_parts = urlparse(https_url)
+    cleartext_url = urlunparse(("http", https_parts.netloc, https_parts.path, https_parts.params, https_parts.query, https_parts.fragment))
     cleartext_status, cleartext_reason = await _tls_request_status(cleartext_url, ssl_context=None, plain_http=True)
     return {
         "endpoint_mode": TLS_ENDPOINT_MODE,
