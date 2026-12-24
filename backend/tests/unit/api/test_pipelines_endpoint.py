@@ -4189,6 +4189,7 @@ async def test_save_locked_graph_rejects_a_conversion_that_drops_the_terminal_ve
             org_id=_ORG_ID,
             principal=principal,
             pipeline_owner_team_id=None,
+            pipeline_config=None,
             nodes=[converted_node],
             edges=[],
             run_context_defaults={"terminal_verdict": {"node_id": "publish-verdict"}},

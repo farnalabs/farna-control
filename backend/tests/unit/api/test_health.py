@@ -1451,6 +1451,67 @@ class TestCheckSaqWorkersPerQueue:
         assert "boot grace" in result.detail
         assert health_mod._consecutive_stale_probes == 0
 
+    async def test_undeterminable_in_boot_grace_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: an undeterminable read inside the boot grace is
+        not part of a sustained-outage window, so it clears any stale timer and
+        the first post-grace failure starts a fresh window."""
+        import farna.api.routes.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        with patch.object(health_mod, "_START_TIME", datetime.now(UTC)):
+            result = await self._run_read_error()
+        assert result.status == "ok"
+        assert result.detail is not None
+        assert "boot grace" in result.detail
+        assert health_mod._undeterminable_store_since is None
+        post_grace = await self._run_read_error()
+        assert post_grace.status == "degraded"
+
+    async def test_hard_gate_false_undeterminable_clears_the_outage_timer(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: SAQ_HARD_GATE=false is alert-only, so it resets
+        the sustained-outage timer; re-enabling the hard gate starts a fresh
+        window instead of escalating from the stale start."""
+        import farna.api.routes.health as health_mod
+
+        health_mod._undeterminable_store_since = time.monotonic() - health_mod._UNDETERMINABLE_STORE_OUTAGE_SECONDS - 1
+        relaxed = await self._run_read_error(saq_hard_gate=False)
+        assert relaxed.status == "ok"
+        assert relaxed.detail is not None
+        assert "SAQ_HARD_GATE=false" in relaxed.detail
+        assert health_mod._undeterminable_store_since is None
+        gated = await self._run_read_error(saq_hard_gate=True)
+        assert gated.status == "degraded"
+
+    async def test_redis_restart_grace_resets_a_partial_confirmed_empty_streak(self, reset_stale_probes: None) -> None:
+        """FAR-3491 follow-up: a partial confirmed-empty streak from before a
+        Redis restart must not escalate the first probe after the restart
+        grace ends."""
+        import farna.api.routes.health as health_mod
+
+        settings = _make_settings()
+        grace = AsyncMock(return_value=False)
+        with (
+            patch("farna.api.routes.health.get_settings", return_value=settings),
+            patch("farna.api.routes.health._configured_queues", MagicMock(return_value=["runs", "system"])),
+            patch("farna.api.routes.health._live_worker_hostnames", AsyncMock(return_value=set())),
+            patch("farna.api.routes.health._redis_within_restart_grace", grace),
+        ):
+            pre_restart = [await _check_fleet_saq_workers() for _ in range(3)]
+            assert [r.status for r in pre_restart] == ["degraded", "degraded", "degraded"]
+            assert health_mod._consecutive_stale_probes == 3
+            grace.return_value = True
+            during_grace = await _check_fleet_saq_workers()
+            assert during_grace.status == "degraded"
+            assert during_grace.detail is not None
+            assert "Redis restarted" in during_grace.detail
+            assert health_mod._consecutive_stale_probes == 0
+            grace.return_value = False
+            post_grace = await _check_fleet_saq_workers()
+        assert post_grace.status == "degraded"
+        assert post_grace.detail is not None
+        assert "(1/4 probes)" in post_grace.detail
+        assert health_mod._consecutive_stale_probes == 1
+
     async def test_confirmed_empty_inside_redis_restart_grace_hard_gate_false_is_alert_only(self, reset_stale_probes: None) -> None:
         """SAQ_HARD_GATE=false keeps its alert-only relaxation inside the
         Redis store-restart grace (ok + warning, never a 503)."""

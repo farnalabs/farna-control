@@ -1,3 +1,12 @@
+{{- if .Values.saqRunnerOnly }}
+Farna Control runner-only release installed.
+
+Release: {{ .Release.Name }}
+Namespace: {{ include "farna-control.namespace" . }}
+
+This release renders only the saq-runner Deployment, ServiceAccount, Secret and ConfigMap.
+The primary release owns the API, scheduler, migrations and orphan reconciler on the shared database and queue.
+{{- else }}
 Farna Control has been installed!
 
 Release: {{ .Release.Name }}
@@ -146,4 +155,5 @@ is pending.
 
 Recovery procedure: see the chart README, "Recovering from a failed migration
 (Kubernetes)".
+{{- end }}
 {{- end }}

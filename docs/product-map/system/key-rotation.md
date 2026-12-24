@@ -101,6 +101,17 @@ documented key-rotation procedure.
       `test_fernet_rotation.py`,
       `test_fernet_rotation_triggers_jsonb_set.py`).
       <!-- behaviour: key-rotation-10 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_uses_system_factory, backend/tests/unit/api/test_toctou_fixes.py::test_background_task_releases_with_acquired_token, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates -->
+- [x] A failed rotation appends `fernet_key_rotation_failed` to the initiating
+      org's audit chain with the error type and a bounded, key-redacted message
+      on a fresh app-role session (RLS set to that org, so the failure is
+      recorded even when the refusal is the unprovisioned system role). The
+      append is best-effort: an audit-write failure is logged and never masks
+      the in-memory `failed` result or skips the lock release
+      (`api/routes/admin_rotation.py`,
+      `test_break_glass_rotation_mint_deny.py::test_run_rotation_background_records_failed_audit_event`,
+      `::test_rotation_failure_audit_write_error_does_not_mask_failure`,
+      `::test_run_rotation_background_refuses_when_system_role_unprovisioned`).
+      <!-- behaviour: key-rotation-11 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_records_failed_audit_event, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_rotation_failure_audit_write_error_does_not_mask_failure, backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_refuses_when_system_role_unprovisioned -->
 
 ## Known Gaps
 
@@ -114,9 +125,6 @@ documented key-rotation procedure.
   `asyncio` task; the re-encryption transaction rolls back and the Redis lock
   expires after its TTL, so the operator must start again. There is no resume,
   no cancellation endpoint, and no progress percentage.
-- **Failure is not recorded in the audit chain.** A failed rotation logs and
-  stores a `failed` result in memory but appends no event; only
-  `fernet_key_rotation_started` and `fernet_key_rotation_completed` exist.
 - **No UI.** Rotation is a documented `curl` procedure only (deliberate for an
   `admin.rotation.manage` operational control), so there is no admin page to
   start it, show progress, or display the last result.
@@ -125,6 +133,15 @@ documented key-rotation procedure.
   per-org rotation scope, matching the single-key `fernet` backend.
 
 ## QA History
+
+- 2026-12-24: **Improve Architecture product-map walk** - closed the
+  audit-on-failure gap: `_run_rotation_background` now appends
+  `fernet_key_rotation_failed` (error type plus a bounded, key-redacted message)
+  on both the unprovisioned-system-role refusal and the exception path, on a
+  fresh app-role session with RLS set to the initiating org. The append is
+  best-effort so it cannot mask the `failed` result or skip the lock release.
+  Added `key-rotation-11` with three proving tests in
+  `test_break_glass_rotation_mint_deny.py`; removed the Known Gap bullet.
 
 - 2026-12-10: **Improve Architecture product-map walk** - bound all ten ticked
   behaviours to named proving tests (was: five unbound, three module-only

@@ -402,9 +402,15 @@ Helm's `saqRunner.replicaCount` default and Fly's single machine stay at **1**.
 A Helm install can run two runner replicas explicitly against one shared Docker
 endpoint; that two-pod topology is live-proven in kind across two distinct
 nodes behind a filtered socket proxy or a TLS-only remote Docker engine, with
-injected and crash-induced orphan reclamation (see *What is proved today*),
-while runners on separate physical machines or distinct Docker engines behind
-one deployment remain unproven. The native launcher defaults every SAQ worker's Postgres pool
+injected and crash-induced orphan reclamation (see *What is proved today*). A
+second live proof runs two releases (the primary release plus a
+`saqRunnerOnly: true` runner-only release) on two distinct kind nodes against
+two distinct Docker engines while sharing Postgres, Redis, one `runs` queue and
+one `FARNA_CONTROL_RUNNER_MACHINE_ID`; a harness for two releases on two
+explicit Linux SSH hosts at the same clean checkout revision and tree (`--mode separate-hosts`)
+exists with unit tests, but runners on separate physical machines remain
+unproven live (no second independent Docker host is available here or in CI)
+and distinct engines inside one release remain unsupported. The native launcher defaults every SAQ worker's Postgres pool
 to 20 (both runs workers plus the system worker), and the root, local, prod and
 coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
 is sized for Fly's larger Postgres). In both the native and the
@@ -630,27 +636,134 @@ least 1, so a total below the worker count yields one per worker — lower
   foreign-machine-id container survived, and zero proof containers remained
   after cleanup. In the same run the injected-orphan proof also passed
   (destroyed 198.5s after injection, foreign container survived, zero left).
+- **Two Helm runner replicas reaching distinct Docker engines**
+  (`python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines`,
+  the `runner-distinct-engines` job in
+  `.github/workflows/helm-runner-replicas.yml`; `.sh` wrapper takes the same
+  `--mode distinct-engines`). Observed on dev-1 2026-12-24: one throwaway
+  three-node kind cluster (control-plane plus two workers) with two privileged
+  Docker-in-Docker engines in separate namespaces, each behind its own filtered
+  `docker-socket-proxy`; the primary `farna-control` release in
+  `farna-helm-runners` (backend, frontend, one `saq-system`, one runner) and a
+  `saqRunnerOnly` `farna-control-runner-b` release in `farna-helm-runners-b`
+  (one runner Deployment and pod only) shared one Postgres, one Redis, one
+  `runs` queue and `FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof`. The
+  two runner pods ran on distinct worker nodes (`...-worker`, `...-worker2`),
+  both configured `FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375`
+  with each namespace's proxy Service pointing at its own engine; each runner's
+  engine probe returned a distinct engine ID matching the engine pod behind its
+  Service (`069d573a-4216-4b58-b2ea-88d56e611559` and
+  `72d99d2b-51d3-4454-b8f0-76f1b526dd82`, Docker 28.5.2). Both proxies denied
+  `GET /networks` with HTTP 403. With the org cap of 2 and each runner at
+  `SAQ_WORKER_CONCURRENCY=1`, peak live dispatch markers was 2 and peak
+  concurrent workspace containers was 2 across the two engines (never
+  exceeded); all four runs completed with exactly one completed attempt and one
+  workspace-container create each (two on engine A, two on engine B), every
+  workspace attached only to the dedicated workspace bridge and carried the
+  expected machine-id label, and zero workspace containers remained on either
+  engine. An expired shared-machine-id orphan injected on engine A was
+  destroyed by the primary `saq-system` reconciler after 213.582s
+  (`scanned: 1`, `orphans_destroyed: 1`) while a foreign-machine-id container
+  survived; an expired shared-machine-id container and a foreign-machine-id
+  container injected on engine B before the same sweep both survived it (the
+  single reconciler is scoped to engine A) and were cleaned by the harness with
+  zero peer containers left. Run locally with
+  `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines --evidence-dir /tmp/helm-runner-distinct-engines-evidence2 --cluster-name helm-runner-distinct-engines-proof2`
+  (allow ~13 minutes including image builds).
+
+**Separate-host harness (FAR-3584), not yet live-proven.**
+`python3 deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts`
+(module `scripts/verify_helm_runner_replicas_separate_hosts.py`) implements the
+two-host topology over two explicit SSH targets. Both hosts must be Linux hosts
+with `/etc/machine-id`, a local Docker daemon and a **clean** repository checkout
+at the **same clean checkout revision and tree** (matching git HEAD SHA and
+`HEAD^{tree}`; dirty checkouts are refused); each host builds the backend and
+frontend images and the harness records their actual Docker image IDs as
+observations (they need not match across independent builds). It requires
+`--host-a`, `--host-b`, both with the repository checked out (`--host-a-repo`,
+`--host-b-repo`), advertised IP literals (`--host-a-address`,
+`--host-b-address`, defaulting to each endpoint's host part only when that host
+part is itself an IP literal; shorthand IPv4 literals are canonicalized), SSH
+ports and a cluster base name. It runs the primary release
+(`farna-control`) with Postgres and Redis on Host A, a `saqRunnerOnly` runner
+release (`farna-control-runner-b`) on Host B whose chart values point at Host
+A's advertised Postgres (host port 15432 -> node port 30432) and Redis (host
+port 16379 -> node port 30379), and a NodePort for Host B's filtered Docker
+socket proxy (host port 22375 -> node port 30375) so Host A's backend can
+observe Host B's engine. Host-port mappings bind the advertised IP literal (not
+`0.0.0.0`); the mapped NodePorts bind cluster-wide inside each kind cluster and
+Redis is unauthenticated, so this proof requires a private or tailnet network
+with an external firewall boundary. Each runner keeps
+`FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375` inside its own
+cluster, both use `FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof`, and each
+cluster runs its own privileged Docker-in-Docker engine. The harness refuses
+loopback (including IPv4-mapped IPv6 and shorthand forms), unspecified or
+same-host endpoints before any cluster command, refuses non-Linux hosts and
+endpoints whose SSH probes report the same `machine-id` or the same host Docker
+daemon id, and deletes both kind clusters in teardown even after a failed phase
+(`--keep` leaves them and records `kept`). Unit tests cover endpoint validation
+and refusal, input and SSH key/known_hosts validation, host identity
+validation, cross-host clean-checkout and revision/tree identity, clean-up and
+teardown after phase failure, plan and chart-value rendering, evidence
+validation and workflow structure; the live flow itself has not been observed
+because no second independent Docker host is available (see the blocker
+below).
+
+**Observed blocker for the live separate-host proof (2026-12-24).** The
+workstation has one Linux host and one Docker daemon: `docker context ls`
+lists only the default `unix:///var/run/docker.sock` context, and `docker info`
+reports a single daemon id. No second independently reachable Docker host is
+configured or authorized for this task, and GitHub-hosted
+`ubicloud-standard-4` runners are likewise single VMs with one Docker daemon
+and no provisioned external host credentials. Observed locally:
+`python3 deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts
+--host-a dev@localhost --host-b dev@127.0.0.1 --host-a-repo /home/dev/Farna
+--host-b-repo /home/dev/Farna --evidence-dir /tmp/far3584-refusal` exited 1
+with `refusing loopback or local SSH host endpoint ...; the separate-hosts
+proof requires two distinct machines`, and an identical-host pair exited 1 with
+`refusing the same SSH host for both endpoints`; no matrix evidence was
+written. The dedicated workflow `.github/workflows/helm-runner-separate-hosts.yml`
+is dispatch-only with required host/checkout inputs and fixed concurrency, and
+requires both `SEPARATE_HOSTS_SSH_KEY` and `SEPARATE_HOSTS_KNOWN_HOSTS` (pinned
+known_hosts entries for both hosts, rejecting marker lines). It validates
+inputs before any SSH use and
+has no remote cluster-deletion step; the harness owns teardown. It has not been
+run. Manual run instructions are in the Helm chart README section "Runner
+replica proof (kind)".
 
 **What is not yet proved (deferred).**
 
-- Runner workers on **separate physical machines** or on **distinct Docker
-  engines behind one deployment**. The proofs above cover two runner pods on
-  two distinct kind node names on one host, sharing one Docker endpoint (either
-  one filtered socket proxy or one TLS-only engine). Exact infrastructure
-  blocker: the local dev-1 proof host and the GitHub-hosted
-  `ubicloud-standard-4` CI runner are each a single host; kind nodes are
-  containers on that host's one Docker daemon, not separate physical machines,
-  and no second reachable Docker host/engine exists for the proof harness.
-  Separately, the chart deliberately exposes one
-  `FARNA_CONTROL_DOCKER_HOST` for all `saqRunner` replicas and scopes the
-  deployment's capacity count and orphan sweep to one engine (see "One Docker
-  endpoint per deployment" below); per-replica distinct engines are not a
-  supported chart topology, so no single-deployment proof of that shape can be
-  run without changing the product contract.
+- A **live** result for runner workers on **separate physical machines**. All
+  observed proofs above run on one physical host (dev-1 or the
+  GitHub-hosted `ubicloud-standard-4` runner); kind nodes are containers on
+  that host's one Docker daemon, not separate physical machines. The
+  `--mode separate-hosts` harness and its unit tests are ready (Linux hosts,
+  same clean checkout revision and tree, recorded image IDs, pinned known
+  hosts), but no second host was available to run it (observed blocker above).
+- Distinct Docker engines **inside one Helm release**. The chart deliberately
+  exposes one `FARNA_CONTROL_DOCKER_HOST` per release and scopes the
+  deployment's orphan reconciler to that endpoint (see "One Docker endpoint per
+  deployment" below). The distinct-engine proof uses two releases (primary plus
+  `saqRunnerOnly`), not two engines under one release.
+- A capacity-denial reset in the distinct-engines mode: each runner ran at
+  `SAQ_WORKER_CONCURRENCY=1`, so the shared cap of 2 was reached exactly and a
+  third concurrent dispatch was not attempted. The `capacity.org` denial/reset
+  path is proved in the socket-proxy and TLS modes; peak live markers and peak
+  concurrent workspace containers across the two engines (2, never above 2)
+  prove the cap held across engines.
+- Orphan reclamation on a second engine: the single `saq-system` reconciler in
+  the distinct-engine proof is scoped to engine A, so the expired shared
+  machine-id container injected on engine B survived (and was harness-cleaned).
+  A second engine needs its own reconciler deployment to reclaim its orphans.
+- The crash-induced orphan proof in the distinct-engines mode: it runs in the
+  socket-proxy mode only.
 
 Two runner processes against one Docker endpoint are therefore *observed correct
-end to end*, not merely correct by construction. A replica count spanning
-machines or engines is not - see "One Docker endpoint per deployment" below.
+end to end*, not merely correct by construction. Two runner processes on two
+different Helm releases and two distinct Docker engines sharing one queue are
+*observed correct end to end* too, including capacity cap and endpoint scoping.
+A replica count spanning physical machines or one release spanning engines is
+not - see "One Docker endpoint per deployment" below.
 
 **Why `saq-system` runs two replicas (FAR-3338).** `saq-system` owns the
 system cron schedule, the dispatcher reconcile and the cross-org sweeps. The
@@ -672,14 +785,21 @@ against a single Docker endpoint (the local socket, or `FARNA_CONTROL_DOCKER_HOS
 / `DOCKER_HOST`). Workspace capacity and the reconciler's orphan sweep are
 scoped to that endpoint by the deployment-identity label, so two deployments
 sharing one engine never destroy each other's workspaces. Running two independent
-Docker engines behind one deployment is **not** a supported model: it would split
-the capacity count and the orphan reconciler across engines that cannot see each
-other. Do not attempt to scale the runner by adding engines. On a native install
-the launcher discovers a LOCAL Docker endpoint at boot (unix socket, loopback
-TCP, named pipe or a local Docker context) and sets `FARNA_CONTROL_DOCKER_HOST`
-for the API and both SAQ children, so the seeded Bundled Runner (Docker) profile
-is dispatchable without operator configuration; a REMOTE endpoint is never
-auto-established and still requires explicit configuration with TLS.
+Docker engines inside ONE release is **not** a supported model: it would split
+the orphan reconciler across engines that cannot see each other. To reach a
+second engine, install a second, runner-only release (`saqRunnerOnly: true`) in
+its own namespace against the same Postgres, Redis and `runs` queue and the same
+`FARNA_CONTROL_RUNNER_MACHINE_ID`; that is the topology proved by
+`--mode distinct-engines`. Keep one `saq-system` per shared queue: the orphan
+reconciler of a release only lists and destroys on its own configured endpoint,
+so a second engine's abandoned workspaces need a reconciler configured for that
+engine. Do not attempt to scale one release's runner by adding engines. On a
+native install the launcher discovers a LOCAL Docker endpoint at boot (unix
+socket, loopback TCP, named pipe or a local Docker context) and sets
+`FARNA_CONTROL_DOCKER_HOST` for the API and both SAQ children, so the seeded
+Bundled Runner (Docker) profile is dispatchable without operator configuration;
+a REMOTE endpoint is never auto-established and still requires explicit
+configuration with TLS.
 
 **A capacity denial is not terminal while budget remains.** A fresh
 `execute_run` that is denied at dispatch because the org is at capacity raises

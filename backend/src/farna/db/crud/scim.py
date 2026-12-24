@@ -86,6 +86,7 @@ from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.scim.schema import UNASSIGNED_DISPLAY_NAME, attribute_is_unassigned, normalize_unassigned_markers
 
 _log = logging.getLogger(__name__)
 
@@ -97,7 +98,9 @@ class ScimUserAttributes:
     ``None`` means "not stored": displayName falls back to the account display
     name, the name sub-attributes fall back to splitting the account display
     name, and an absent ``emails`` list derives a primary work address from the
-    account email. ``manager_value`` is the supplied manager value (a UUID
+    account email. ``unassigned`` records the canonical attributes explicitly
+    unassigned by PATCH remove, so they stay omitted instead of re-deriving that
+    legacy fallback. ``manager_value`` is the supplied manager value (a UUID
     string).
     """
 
@@ -112,6 +115,7 @@ class ScimUserAttributes:
     organization: str | None = None
     employee_number: str | None = None
     manager_value: str | None = None
+    unassigned: list[str] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,6 +139,7 @@ _ATTRIBUTE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("scim_organization", "organization"),
     ("scim_employee_number", "employee_number"),
     ("scim_manager_value", "manager_value"),
+    ("scim_unassigned", "unassigned"),
 )
 
 
@@ -151,6 +156,7 @@ def scim_user_attributes_from_account(account: Any) -> ScimUserAttributes:
     """
     raw_emails = getattr(account, "scim_emails", None)
     emails = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else None
+    unassigned = normalize_unassigned_markers(getattr(account, "scim_unassigned", None))
     return ScimUserAttributes(
         display_name=_attribute_str(account, "scim_display_name"),
         name_given=_attribute_str(account, "scim_name_given"),
@@ -163,6 +169,7 @@ def scim_user_attributes_from_account(account: Any) -> ScimUserAttributes:
         organization=_attribute_str(account, "scim_organization"),
         employee_number=_attribute_str(account, "scim_employee_number"),
         manager_value=_attribute_str(account, "scim_manager_value"),
+        unassigned=unassigned or None,
     )
 
 
@@ -269,7 +276,10 @@ async def scim_set_user_attributes(
     if membership is None:
         raise ValueError(f"SCIM attribute update for account {account_id} has no membership in organisation {org_id}")
     for column, field in _ATTRIBUTE_COLUMNS:
-        setattr(membership, column, getattr(attributes, field))
+        value = getattr(attributes, field)
+        if field == "unassigned":
+            value = normalize_unassigned_markers(value) or None
+        setattr(membership, column, value)
     await session.flush()
     # Populate the server-generated updated_at (onupdate) while the request
     # transaction is open so the response meta build never lazy-loads on an
@@ -316,9 +326,9 @@ async def scim_user_manager_display_map(
     """Bulk resolve manager displayNames for manager values that are org members.
 
     Returns ``canonical uuid string -> display name`` (the manager's SCIM
-    displayName when stored, else the account display name). A manager value
-    that is not a UUID or not a member of *org_id* is simply absent, so the
-    serialiser omits displayName.
+    displayName when stored, else the account display name unless the manager
+    explicitly removed displayName). A manager value that is not a UUID or not a
+    member of *org_id* is simply absent, so the serialiser omits displayName.
     """
     ids: set[uuid.UUID] = set()
     for value in manager_values:
@@ -331,7 +341,7 @@ async def scim_user_manager_display_map(
     if not ids:
         return {}
     stmt = (
-        select(Account.id, Account.display_name, OrgMembership.scim_display_name)
+        select(Account.id, Account.display_name, OrgMembership.scim_display_name, OrgMembership.scim_unassigned)
         .join(OrgMembership, OrgMembership.account_id == Account.id)
         .where(
             OrgMembership.organisation_id == org_id,
@@ -340,7 +350,9 @@ async def scim_user_manager_display_map(
     )
     rows = (await session.execute(stmt)).all()
     resolved: dict[str, str] = {}
-    for account_id, display_name, scim_display_name in rows:
+    for account_id, display_name, scim_display_name, scim_unassigned in rows:
+        if attribute_is_unassigned(scim_unassigned, UNASSIGNED_DISPLAY_NAME):
+            continue
         name = scim_display_name if isinstance(scim_display_name, str) and scim_display_name else display_name
         if isinstance(name, str):
             resolved[str(account_id)] = name

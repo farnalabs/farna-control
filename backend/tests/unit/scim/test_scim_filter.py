@@ -543,6 +543,21 @@ class TestUserFilterSemantics:
         assert await _matched_emails(session, 'displayName eq "Stored Alice"') == {"alice@example.com"}
         assert not await _matched_emails(session, 'displayName eq "Alice Smith"')
 
+    async def test_unassigned_attributes_do_not_match_derived_or_lifecycle_fallbacks(self, session: AsyncSession) -> None:
+        async with session.begin():
+            membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == _ALICE))).scalar_one()
+            membership.scim_unassigned = ["active", "displayName", "emails"]
+        assert "alice@example.com" not in await _matched_emails(session, 'displayName eq "Alice Smith"')
+        assert "alice@example.com" not in await _matched_emails(session, 'displayName co "Alice"')
+        assert "alice@example.com" not in await _matched_emails(session, 'displayName ne "Nobody"')
+        assert "alice@example.com" not in await _matched_emails(session, "displayName pr")
+        assert "alice@example.com" not in await _matched_emails(session, 'emails.value eq "alice@example.com"')
+        assert "alice@example.com" not in await _matched_emails(session, "emails.value pr")
+        assert "alice@example.com" not in await _matched_emails(session, "active eq true")
+        assert "alice@example.com" not in await _matched_emails(session, "active eq false")
+        assert "alice@example.com" not in await _matched_emails(session, "active pr")
+        assert await _matched_emails(session, 'userName eq "alice@example.com"') == {"alice@example.com"}
+
     async def test_ne_excludes_null_rows(self, session: AsyncSession) -> None:
         # accounts.email is nullable at the DB level (a service principal has no
         # email). SQL ``<>`` yields UNKNOWN against NULL, so a NULL row is

@@ -48,6 +48,10 @@ TLS_ENDPOINT_MODE = "mtls"
 TLS_CA_FILE = "ca.pem"
 TLS_CERT_FILE = "cert.pem"
 TLS_KEY_FILE = "key.pem"
+PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
+PEER_ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_PEER_ORPHAN_EVIDENCE "
+ENGINE_PROBE_EVIDENCE_PREFIX = "HELM_RUNNER_ENGINE_PROBE_EVIDENCE "
+DISTINCT_ENDPOINT_MODE = "distinct_engines_socket_proxy"
 
 
 class EvidenceError(AssertionError):
@@ -59,7 +63,7 @@ def _require(condition: bool, message: str) -> None:
         raise EvidenceError(message)
 
 
-def _validate_common_evidence(evidence: dict[str, Any]) -> None:
+def _validate_common_evidence(evidence: dict[str, Any], *, require_capacity_reset: bool = True) -> None:
     cap = int(evidence["cap"])
     _require(cap == ORG_CAP, f"evidence cap {cap} does not match the proof cap {ORG_CAP}")
     run_ids = list(evidence["run_ids"])
@@ -74,11 +78,13 @@ def _validate_common_evidence(evidence: dict[str, Any]) -> None:
     _require(all(int(creates[run_id]) == 1 for run_id in run_ids), f"a run had other than one workspace create: {creates}")
     _require(int(evidence["peak_concurrent_workspace_containers"]) <= cap, f"workspace concurrency exceeded cap {cap}: {evidence['peak_concurrent_workspace_containers']}")
     _require(int(evidence["peak_concurrent_workspace_containers"]) == cap, f"workspace concurrency never reached cap {cap}: {evidence['peak_concurrent_workspace_containers']}")
-    _require(int(evidence["reset_capacity_attempts"]) >= 1, "no attempt was refused and reset for capacity")
-    _require(evidence["reset_error_codes"] == ["capacity.org"], f"capacity resets carried unexpected codes: {evidence['reset_error_codes']}")
+    if require_capacity_reset:
+        _require(int(evidence["reset_capacity_attempts"]) >= 1, "no attempt was refused and reset for capacity")
+        _require(evidence["reset_error_codes"] == ["capacity.org"], f"capacity resets carried unexpected codes: {evidence['reset_error_codes']}")
     _require(int(evidence["runs_with_completed_attempt"]) == len(run_ids), f"not every run has a completed attempt: {evidence['runs_with_completed_attempt']}")
     _require(int(evidence["completed_attempt_rows"]) == len(run_ids), f"a run was executed more than once: {evidence['completed_attempt_rows']} completed attempts for {len(run_ids)} runs")
-    _require(int(evidence["runs_claimed_more_than_once"]) >= 1, "no parked run was reclaimed after a capacity denial")
+    if require_capacity_reset:
+        _require(int(evidence["runs_claimed_more_than_once"]) >= 1, "no parked run was reclaimed after a capacity denial")
     _require(int(evidence["terminal_markers_final"]) == 0, f"dispatch markers remained after terminal: {evidence['terminal_markers_final']}")
     _require(len(evidence["initial_worker_ids"]) == 2, f"expected two registered runs workers before enqueue: {evidence['initial_worker_ids']}")
     _require(len(evidence["job_worker_ids"]) == 2, f"expected two distinct job worker identities: {evidence['job_worker_ids']}")
@@ -216,6 +222,80 @@ def validate_crash_evidence(evidence: dict[str, Any]) -> None:
     remaining = evidence.get("crash_injected_remaining_after_cleanup")
     _require(isinstance(remaining, int) and not isinstance(remaining, bool), f"crash_injected_remaining_after_cleanup is not an int: {remaining!r}")
     _require(remaining == 0, f"crash-proof containers remained after cleanup: {remaining}")
+
+
+def validate_distinct_engines_evidence(evidence: dict[str, Any]) -> None:
+    _validate_common_evidence(evidence, require_capacity_reset=False)
+    _require(evidence.get("endpoint_mode") == DISTINCT_ENDPOINT_MODE, f"endpoint_mode was {evidence.get('endpoint_mode')!r}, expected {DISTINCT_ENDPOINT_MODE!r}")
+    _require(evidence.get("socket_proxy_denied_path") == PROXY_DENIED_PROBE_PATH, f"primary proxy probe path was {evidence.get('socket_proxy_denied_path')!r}")
+    _require(evidence.get("socket_proxy_denied_status") == PROXY_DENIED_EXPECTED_STATUS, f"primary proxy GET {PROXY_DENIED_PROBE_PATH} returned {evidence.get('socket_proxy_denied_status')!r}")
+    _require(evidence.get("socket_proxy_denied_path_b") == PROXY_DENIED_PROBE_PATH, f"peer proxy probe path was {evidence.get('socket_proxy_denied_path_b')!r}")
+    _require(evidence.get("socket_proxy_denied_status_b") == PROXY_DENIED_EXPECTED_STATUS, f"peer proxy GET {PROXY_DENIED_PROBE_PATH} returned {evidence.get('socket_proxy_denied_status_b')!r}")
+    endpoints = evidence.get("engine_endpoints")
+    _require(isinstance(endpoints, dict), f"engine_endpoints is not an object: {endpoints!r}")
+    _require(set(endpoints) == {"a", "b"}, f"engine_endpoints keys were {sorted(endpoints)}")
+    _require(bool(endpoints.get("a")), "engine_endpoints.a is empty")
+    _require(bool(endpoints.get("b")), "engine_endpoints.b is empty")
+    _require(endpoints.get("a") != endpoints.get("b"), f"both engine endpoints are {endpoints.get('a')!r}")
+    run_ids = list(evidence["run_ids"])
+    creates_by_engine = evidence.get("engine_creates")
+    _require(isinstance(creates_by_engine, dict), f"engine_creates is not an object: {creates_by_engine!r}")
+    _require(set(creates_by_engine) == {"a", "b"}, f"engine_creates keys were {sorted(creates_by_engine)}")
+    for engine in ("a", "b"):
+        table = creates_by_engine[engine]
+        _require(isinstance(table, dict), f"engine_creates.{engine} is not an object: {table!r}")
+        _require(set(table) == set(run_ids), f"engine_creates.{engine} missing runs: {sorted(set(run_ids) - set(table))}")
+        _require(all(isinstance(value, int) and not isinstance(value, bool) and value >= 0 for value in table.values()), f"engine_creates.{engine} has invalid counts: {table!r}")
+    owners = evidence.get("workspace_engine_by_run")
+    _require(isinstance(owners, dict), f"workspace_engine_by_run is not an object: {owners!r}")
+    _require(set(owners) == set(run_ids), f"workspace_engine_by_run keys were {sorted(owners)}")
+    for run_id in run_ids:
+        total = int(creates_by_engine["a"][run_id]) + int(creates_by_engine["b"][run_id])
+        _require(total == 1, f"run {run_id} had {total} workspace creates across both engines")
+        owner = owners[run_id]
+        _require(isinstance(owner, list), f"workspace engine for run {run_id} is not a list: {owner!r}")
+        _require(len(owner) == 1, f"run {run_id} was created by {owner!r}, expected exactly one engine")
+    engine_runs = evidence.get("engine_runs")
+    _require(isinstance(engine_runs, dict) and set(engine_runs) == {"a", "b"}, f"engine_runs is invalid: {engine_runs!r}")
+    a_runs = set(engine_runs["a"])
+    b_runs = set(engine_runs["b"])
+    _require(not (a_runs & b_runs), f"engines a and b both created runs {sorted(a_runs & b_runs)}")
+    _require(a_runs | b_runs == set(run_ids), f"engine run ownership was {sorted(a_runs | b_runs)}, expected {sorted(run_ids)}")
+    expected_engine_runs = RUN_COUNT // 2
+    _require(len(a_runs) == expected_engine_runs, f"engine a observed {len(a_runs)} runs, expected {expected_engine_runs}")
+    _require(len(b_runs) == expected_engine_runs, f"engine b observed {len(b_runs)} runs, expected {expected_engine_runs}")
+    engine_machine_ids = evidence.get("engine_machine_ids")
+    _require(isinstance(engine_machine_ids, dict) and set(engine_machine_ids) == {"a", "b"}, f"engine_machine_ids is invalid: {engine_machine_ids!r}")
+    expected_machine_id = str(evidence.get("expected_machine_id") or "")
+    _require(bool(expected_machine_id), "expected_machine_id is empty")
+    for engine in ("a", "b"):
+        mine = engine_machine_ids[engine]
+        _require(isinstance(mine, list), f"engine_machine_ids.{engine} is not a list: {mine!r}")
+        _require(mine == [expected_machine_id], f"engine {engine} workspace machine ids were {mine!r}, expected [{expected_machine_id!r}]")
+    remaining = evidence.get("remaining_workspace_containers_by_engine")
+    _require(isinstance(remaining, dict) and set(remaining) == {"a", "b"}, f"remaining_workspace_containers_by_engine is invalid: {remaining!r}")
+    for engine in ("a", "b"):
+        value = remaining[engine]
+        _require(isinstance(value, int) and not isinstance(value, bool), f"remaining_workspace_containers_by_engine.{engine} is not an int: {value!r}")
+        _require(value == 0, f"engine {engine} still had {value} workspace containers after completion")
+
+
+def validate_peer_orphan_evidence(evidence: dict[str, Any]) -> None:
+    for key in ("orphan_container_id", "foreign_container_id", "orphan_run_id", "foreign_run_id", "expected_machine_id", "orphan_machine_id", "foreign_machine_id"):
+        _require(bool(evidence.get(key)), f"peer orphan evidence is missing {key}")
+    _require(evidence.get("orphan_initial_exists") is True, "peer orphan container was not observed after injection")
+    _require(evidence.get("foreign_initial_exists") is True, "peer foreign container was not observed after injection")
+    expected = str(evidence.get("expected_machine_id") or "")
+    _require(evidence.get("orphan_machine_id") == expected, f"peer orphan machine-id label was {evidence.get('orphan_machine_id')!r}, expected {expected!r}")
+    _require(evidence.get("foreign_machine_id") != expected, "peer foreign machine-id equals the deployment machine identity")
+    _require(evidence.get("peer_orphan_survived") is True, "the primary reconciler deleted a workspace on the peer Docker engine")
+    _require(evidence.get("peer_foreign_survived") is True, "the peer foreign machine-id container was deleted")
+    remaining = evidence.get("peer_remaining_after_cleanup")
+    _require(isinstance(remaining, int) and not isinstance(remaining, bool), f"peer_remaining_after_cleanup is not an int: {remaining!r}")
+    _require(remaining == 0, f"peer engine containers remained after cleanup: {remaining}")
+    errors = evidence.get("peer_cleanup_errors")
+    _require(isinstance(errors, list), f"peer_cleanup_errors is not a list: {errors!r}")
+    _require(not errors, f"peer container cleanup errors occurred: {errors}")
 
 
 def _normalize_db_url(raw: str) -> str:
@@ -1430,6 +1510,231 @@ async def run_proof(*, tls_mode: bool = False) -> dict[str, Any]:
     return evidence
 
 
+async def probe_engine_identity(docker_host: str) -> dict[str, Any]:
+    import aiohttp
+
+    base = _proxy_http_base(docker_host)
+    url = f"{base}/info"
+    try:
+        async with aiohttp.ClientSession() as session, session.get(url, timeout=aiohttp.ClientTimeout(total=10.0)) as response:
+            status = int(response.status)
+            payload = await response.json(content_type=None)
+    except (aiohttp.ClientError, TimeoutError) as exc:
+        raise EvidenceError(f"engine info probe GET {url} failed: {type(exc).__name__}: {exc}") from exc
+    if status != 200:
+        raise EvidenceError(f"engine info probe GET {url} returned status {status}")
+    if not isinstance(payload, dict) or not payload.get("ID"):
+        raise EvidenceError(f"engine info probe GET {url} returned no engine ID")
+    return {
+        "docker_host": docker_host,
+        "engine_id": str(payload["ID"]),
+        "server_version": str(payload.get("ServerVersion") or ""),
+        "name": str(payload.get("Name") or ""),
+    }
+
+
+async def sample_combined_workspace_concurrency(
+    dockers: dict[str, Any],
+    run_ids: tuple[uuid.UUID, ...],
+    stop_event: asyncio.Event,
+) -> tuple[int, list[str], int]:
+    run_id_set = {str(run_id) for run_id in run_ids}
+    peak = 0
+    peak_ids: list[str] = []
+    samples = 0
+    while not stop_event.is_set():
+        live: set[str] = set()
+        for docker in dockers.values():
+            containers = await docker.containers.list(filters=json.dumps({"label": [RUN_LABEL]}))
+            for container in containers:
+                run_id = WorkspaceObserver._container_run_id(container)[0]
+                if run_id in run_id_set:
+                    live.add(run_id)
+        samples += 1
+        if len(live) > peak:
+            peak = len(live)
+            peak_ids = sorted(live)
+        await asyncio.sleep(0.25)
+    return peak, peak_ids, samples
+
+
+async def observe_peer_orphans_and_cleanup(
+    docker: Any,
+    *,
+    orphan_id: str,
+    foreign_id: str,
+    orphan_run_id: str,
+    foreign_run_id: str,
+) -> dict[str, Any]:
+    orphan_survived = await container_exists(docker, orphan_id)
+    foreign_survived = await container_exists(docker, foreign_id)
+    cleanup = await cleanup_injected_containers(
+        docker,
+        container_ids=[orphan_id, foreign_id],
+        run_ids=[orphan_run_id, foreign_run_id],
+    )
+    return {
+        "peer_orphan_survived": orphan_survived,
+        "peer_foreign_survived": foreign_survived,
+        "peer_remaining_after_cleanup": cleanup["injected_remaining_after_cleanup"],
+        "peer_cleanup_errors": cleanup["cleanup_errors"],
+    }
+
+
+async def run_distinct_engines_proof() -> dict[str, Any]:
+    import aiodocker
+
+    dsn = _database_url()
+    redis_url = _redis_url()
+    docker_host_a = _docker_host()
+    docker_host_b = (os.environ.get(PEER_DOCKER_HOST_ENV) or "").strip()
+    if not docker_host_b:
+        raise EvidenceError(f"{PEER_DOCKER_HOST_ENV} is not present in the pod environment")
+    workspace_network = _workspace_network()
+    expected_machine_id = _expected_machine_id()
+    denied_a = await probe_denied_proxy_path(docker_host_a)
+    denied_b = await probe_denied_proxy_path(docker_host_b)
+    redis_client = await open_redis(redis_url)
+    initial_ids, initial_raw = await worker_ids_from_stats(redis_client)
+    if len(initial_ids) < 2:
+        initial_ids = await wait_for_workers(redis_client, expected=2, deadline_seconds=120)
+        _, initial_raw = await worker_ids_from_stats(redis_client)
+    conn = await open_database(dsn)
+    docker_a = aiodocker.Docker(url=docker_host_a)
+    docker_b = aiodocker.Docker(url=docker_host_b)
+    observer_a: WorkspaceObserver | None = None
+    observer_b: WorkspaceObserver | None = None
+    try:
+        topology = await seed_topology(conn, cap=ORG_CAP, run_count=RUN_COUNT, workspace_network=workspace_network)
+        await seed_policy_decisions(_sqlalchemy_database_url(), topology)
+        observer_a = WorkspaceObserver(docker_a, run_ids=topology.run_ids)
+        observer_b = WorkspaceObserver(docker_b, run_ids=topology.run_ids)
+        await observer_a.start()
+        await observer_b.start()
+        sampler_stop = asyncio.Event()
+        attribution_stop = asyncio.Event()
+        marker_task = asyncio.create_task(sample_peak_live_markers(dsn, topology.run_ids, sampler_stop))
+        attribution_task = asyncio.create_task(capture_job_attribution(redis_client, topology.run_ids, attribution_stop))
+        concurrency_task = asyncio.create_task(sample_combined_workspace_concurrency({"a": docker_a, "b": docker_b}, topology.run_ids, sampler_stop))
+        try:
+            await enqueue_runs(redis_client, topology)
+            statuses = await wait_for_terminal(conn, topology.run_ids, deadline_seconds=300)
+        finally:
+            sampler_stop.set()
+            attribution_stop.set()
+            peak_markers, peak_marker_ids, marker_samples = await marker_task
+            attribution = await attribution_task
+            peak_concurrent, peak_concurrent_ids, concurrency_samples = await concurrency_task
+        attempts = await wait_for_completed_attempts(conn, topology.run_ids, deadline_seconds=120)
+        initial_markers, final_markers = await wait_for_no_remaining_markers(conn, topology.run_ids, deadline_seconds=130)
+        remaining_a = await wait_for_workspace_cleanup(docker_a, topology.run_ids, deadline_seconds=90)
+        remaining_b = await wait_for_workspace_cleanup(docker_b, topology.run_ids, deadline_seconds=90)
+        registered_ids, registered_raw = await worker_ids_from_stats(redis_client)
+        claim_rows = await conn.fetch(
+            "SELECT id::text AS id, status, claim_count FROM runs WHERE id = ANY($1::uuid[])",
+            list(topology.run_ids),
+        )
+    finally:
+        for observer in (observer_a, observer_b):
+            if observer is not None:
+                with contextlib.suppress(Exception):
+                    await observer.stop()
+        with contextlib.suppress(Exception):
+            await docker_a.close()
+        with contextlib.suppress(Exception):
+            await docker_b.close()
+        await conn.close()
+        with contextlib.suppress(Exception):
+            await redis_client.aclose()
+
+    run_ids = [str(run_id) for run_id in topology.run_ids]
+    claim_counts = {row["id"]: int(row["claim_count"] or 0) for row in claim_rows}
+    resets = [row for row in attempts if row["terminal_reason"] == "reset"]
+    creates_a = {run_id: int(observer_a.creates.get(run_id, 0)) for run_id in run_ids}
+    creates_b = {run_id: int(observer_b.creates.get(run_id, 0)) for run_id in run_ids}
+    creates_per_run = {run_id: creates_a[run_id] + creates_b[run_id] for run_id in run_ids}
+    workspace_engine_by_run = {run_id: sorted(engine for engine, creates in (("a", creates_a[run_id]), ("b", creates_b[run_id])) if creates > 0) for run_id in run_ids}
+    engine_runs = {
+        "a": sorted(run_id for run_id in run_ids if creates_a[run_id] > 0),
+        "b": sorted(run_id for run_id in run_ids if creates_b[run_id] > 0),
+    }
+    machine_ids_by_run = {run_id: list(observer_a.machine_ids_by_run.get(run_id, [])) + list(observer_b.machine_ids_by_run.get(run_id, [])) for run_id in run_ids}
+    networks_by_run = {run_id: sorted(set(observer_a.networks_by_run.get(run_id, set())) | set(observer_b.networks_by_run.get(run_id, set()))) for run_id in run_ids}
+    evidence = {
+        "cap": ORG_CAP,
+        "run_ids": run_ids,
+        "statuses": statuses,
+        "peak_live_markers": peak_markers,
+        "peak_live_marker_run_ids": peak_marker_ids,
+        "marker_samples": marker_samples,
+        "creates_per_run": creates_per_run,
+        "peak_concurrent_workspace_containers": peak_concurrent,
+        "peak_concurrent_run_ids": peak_concurrent_ids,
+        "container_samples": concurrency_samples,
+        "reset_capacity_attempts": len(resets),
+        "reset_error_codes": sorted({str(row["error_code"]) for row in resets}),
+        "runs_with_completed_attempt": len({row["run_id"] for row in attempts if row["terminal_reason"] == "completed"}),
+        "completed_attempt_rows": sum(1 for row in attempts if row["terminal_reason"] == "completed"),
+        "runs_claimed_more_than_once": sum(1 for count in claim_counts.values() if count > 1),
+        "claim_counts": claim_counts,
+        "attempt_rows": attempts,
+        "terminal_markers_initial": initial_markers,
+        "terminal_markers_final": final_markers,
+        "remaining_workspace_containers": remaining_a + remaining_b,
+        "remaining_workspace_containers_by_engine": {"a": remaining_a, "b": remaining_b},
+        "workspace_network": workspace_network,
+        "workspace_networks_by_run": networks_by_run,
+        "expected_machine_id": expected_machine_id,
+        "workspace_machine_ids_by_run": machine_ids_by_run,
+        "workspace_machine_ids": sorted(observer_a.machine_ids | observer_b.machine_ids),
+        "workspace_images": sorted(observer_a.images | observer_b.images),
+        "workspace_sampling_list_errors": observer_a.list_errors + observer_b.list_errors,
+        "workspace_inspection_errors": observer_a.inspect_errors + observer_b.inspect_errors,
+        "initial_worker_ids": sorted(initial_ids),
+        "initial_worker_stats_members": initial_raw,
+        "registered_worker_ids": sorted(registered_ids),
+        "registered_worker_stats_members": registered_raw,
+        "job_worker_ids": sorted(attribution.job_worker_ids),
+        "job_attributed_runs": sorted(attribution.runs_attributed),
+        "attribution_samples": attribution.samples,
+        "endpoint_mode": DISTINCT_ENDPOINT_MODE,
+        "engine_endpoints": {"a": docker_host_a, "b": docker_host_b},
+        "engine_creates": {"a": creates_a, "b": creates_b},
+        "engine_runs": engine_runs,
+        "workspace_engine_by_run": workspace_engine_by_run,
+        "engine_machine_ids": {"a": sorted(observer_a.machine_ids), "b": sorted(observer_b.machine_ids)},
+        "engine_peak_concurrent": {"a": observer_a.peak_concurrent, "b": observer_b.peak_concurrent},
+        "socket_proxy_denied_path": PROXY_DENIED_PROBE_PATH,
+        "socket_proxy_denied_status": denied_a,
+        "socket_proxy_denied_path_b": PROXY_DENIED_PROBE_PATH,
+        "socket_proxy_denied_status_b": denied_b,
+    }
+    try:
+        validate_distinct_engines_evidence(evidence)
+    except EvidenceError:
+        summary = {
+            key: evidence.get(key)
+            for key in (
+                "initial_worker_ids",
+                "registered_worker_ids",
+                "job_worker_ids",
+                "claim_counts",
+                "attempt_rows",
+                "peak_live_markers",
+                "peak_concurrent_workspace_containers",
+                "creates_per_run",
+                "engine_endpoints",
+                "engine_creates",
+                "engine_runs",
+                "workspace_engine_by_run",
+                "remaining_workspace_containers_by_engine",
+            )
+        }
+        print(f"evidence summary: {json.dumps(summary, sort_keys=True, default=list)}", file=sys.stderr)
+        raise
+    return evidence
+
+
 def _parse_payload(raw: str) -> dict[str, Any]:
     parsed = json.loads(raw)
     if not isinstance(parsed, dict):
@@ -1513,19 +1818,74 @@ def _crash_main(command: str, payload: dict[str, Any]) -> int:
     return 0
 
 
-def main() -> int:
-    if len(sys.argv) > 1 and sys.argv[1] in ("orphan-inject", "orphan-observe", "crash-begin", "crash-terminalize", "crash-observe"):
+def _peer_observe_main(payload: dict[str, Any]) -> int:
+    async def _run() -> dict[str, Any]:
+        import aiodocker
+
+        docker_host = str(payload.get("docker_host") or os.environ.get(PEER_DOCKER_HOST_ENV) or "")
+        if not docker_host:
+            raise EvidenceError(f"{PEER_DOCKER_HOST_ENV} is not present in the pod environment")
+        docker = aiodocker.Docker(url=docker_host)
         try:
-            payload = _parse_payload(sys.argv[2])
-        except Exception as exc:
-            prefix = CRASH_EVIDENCE_PREFIX if sys.argv[1].startswith("crash-") else ORPHAN_EVIDENCE_PREFIX
-            print(f"{prefix}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
-            return 1
-        if sys.argv[1] == "orphan-inject":
-            return _orphan_inject_main(payload)
-        if sys.argv[1] == "orphan-observe":
-            return _orphan_observe_main(payload)
-        return _crash_main(sys.argv[1], payload)
+            return await observe_peer_orphans_and_cleanup(
+                docker,
+                orphan_id=str(payload["peer_orphan_container_id"]),
+                foreign_id=str(payload["peer_foreign_container_id"]),
+                orphan_run_id=str(payload["peer_orphan_run_id"]),
+                foreign_run_id=str(payload["peer_foreign_run_id"]),
+            )
+        finally:
+            with contextlib.suppress(Exception):
+                await docker.close()
+
+    try:
+        evidence = asyncio.run(_run())
+    except Exception as exc:
+        print(f"{PEER_ORPHAN_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+        return 1
+    print(f"{PEER_ORPHAN_EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True)}", flush=True)
+    ok = evidence.get("peer_orphan_survived") is True and evidence.get("peer_foreign_survived") is True and evidence.get("peer_remaining_after_cleanup") == 0 and not evidence.get("peer_cleanup_errors")
+    return 0 if ok else 1
+
+
+def _engine_probe_main(payload: dict[str, Any]) -> int:
+    try:
+        docker_host = str(payload.get("docker_host") or _docker_host())
+        evidence = asyncio.run(probe_engine_identity(docker_host))
+    except Exception as exc:
+        print(f"{ENGINE_PROBE_EVIDENCE_PREFIX}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+        return 1
+    print(f"{ENGINE_PROBE_EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True)}", flush=True)
+    return 0
+
+
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_SUBCOMMAND_HANDLERS = {
+    "orphan-inject": _orphan_inject_main,
+    "orphan-observe": _orphan_observe_main,
+    "peer-observe": _peer_observe_main,
+    "engine-probe": _engine_probe_main,
+}
+
+
+def _subcommand_evidence_prefix(subcommand: str) -> str:
+    if subcommand.startswith("crash-"):
+        return CRASH_EVIDENCE_PREFIX
+    if subcommand == "peer-observe":
+        return PEER_ORPHAN_EVIDENCE_PREFIX
+    if subcommand == "engine-probe":
+        return ENGINE_PROBE_EVIDENCE_PREFIX
+    return ORPHAN_EVIDENCE_PREFIX
+
+
+def _run_subcommand(subcommand: str, payload: dict[str, Any]) -> int:
+    handler = _SUBCOMMAND_HANDLERS.get(subcommand)
+    if handler is not None:
+        return handler(payload)
+    return _crash_main(subcommand, payload)
+
+
+def _configure_proof_defaults() -> None:
     os.environ.setdefault("SAQ_REENQUEUE_WINDOW", "2")
     os.environ.setdefault("RUNNER_CAPACITY_GATE_ENABLED", "true")
     os.environ.setdefault("SAQ_RUNS_QUEUE", RUNS_QUEUE)
@@ -1535,9 +1895,21 @@ def main() -> int:
     os.environ.setdefault("SAQ_WORKER_CONCURRENCY", "3")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    tls_mode = len(sys.argv) > 1 and sys.argv[1] == "proof-tls"
+
+
+def main() -> int:
+    command = sys.argv[1] if len(sys.argv) > 1 else ""
+    if command in _SUBCOMMANDS:
+        try:
+            payload = _parse_payload(sys.argv[2])
+        except Exception as exc:
+            prefix = _subcommand_evidence_prefix(command)
+            print(f"{prefix}{json.dumps({'error': f'{type(exc).__name__}: {exc}'})}", flush=True)
+            return 1
+        return _run_subcommand(command, payload)
+    _configure_proof_defaults()
     try:
-        evidence = asyncio.run(run_proof(tls_mode=tls_mode))
+        evidence = asyncio.run(run_distinct_engines_proof()) if command == "distinct-engines" else asyncio.run(run_proof(tls_mode=command == "proof-tls"))
     except EvidenceError as exc:
         print(f"Helm runner replica proof failed: {exc}", file=sys.stderr)
         return 1
