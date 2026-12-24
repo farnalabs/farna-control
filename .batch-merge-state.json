@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "c1f0b9932cda11b720e4dc7d0591d957b78dc1a8",
   "batch_head_sha": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
   "batch_id": "1798145130-4cb187d5",
@@ -30,7 +30,7 @@
     }
   ],
   "created_at": "2026-12-24T20:45:30Z",
-  "dispatched_at": "2026-12-24T20:46:11Z",
+  "dispatched_at": "2026-12-24T21:07:35Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -165,47 +165,6 @@
       "title": "feat(FAR-1465): detect audit-chain lapses and surface chain health"
     }
   ],
-  "failed_at": "2026-12-24T21:02:32Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159700721289,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159700721396,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159707747502,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159700721289,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159700721396,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159707747502,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51664182432
-  },
   "included": [
     {
       "head_ref": "deliver/far-3554-scim-gaps-v3",
@@ -249,8 +208,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51664182432
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -273,34 +234,8 @@
     }
   ],
   "repair_commit": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 5/6)"
-    ],
-    "run_id": 51664182432
-  },
-  "run_id": 51664182432,
-  "updated_at": "2026-12-24T21:07:32Z",
-  "validation_conclusion": "failure",
+  "run_id": 51667182798,
+  "updated_at": "2026-12-24T21:08:06Z",
   "validation_pr_number": 4738,
   "version": 1
 }
