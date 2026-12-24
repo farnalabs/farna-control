@@ -33,6 +33,7 @@ from typing import Final
 
 import pytest
 
+import farna.cli.main as cli_main
 from farna.cli import backup as backup_module
 from farna.db import alignment
 from farna.launcher import entry as entry_module
@@ -108,6 +109,12 @@ def test_vocabulary_and_constants_are_imported_from_production() -> None:
     assert frozenset({"replaying", "post_commit", "completed"}) == m.RESTORE_MARKER_PHASES
     assert m.RESTORE_COMMIT_SENTINEL_TABLE == restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE
     assert restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE == "_farna_restore_commit"
+    assert restore_protocol.SCHEMA_PIN_FILENAME == "schema-pin.json"
+    assert restore_protocol.SCHEMA_PIN_SCHEMA_VERSION == 1
+    assert restore_protocol.SCHEMA_PIN_STATE_PINNED == "pinned"
+    assert alignment.STATE_PIN_REFUSED == "pin_refused"
+    assert alignment.EXIT_SCHEMA_PIN_REFUSED == 77
+    assert alignment.FORWARD_UPGRADE_COMMAND == "farna-control upgrade forward"
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +462,66 @@ def test_s2_alignment_guard_reports_skew_and_skips_the_migration_it_does_not_own
 
 
 # ---------------------------------------------------------------------------
-# 7. The bidirectional doc map and the assumption test references.
+# 7. D5 post-restore schema pin: recorded by restore, refused by boot, cleared
+#    only by an explicit forward upgrade.
+# ---------------------------------------------------------------------------
+def test_d5_restore_pin_vocabulary_and_refusal_state_are_shipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """D5: the pin record is written by restore, read by boot, cleared only explicitly."""
+    head = alignment.release_head()
+    assert head is not None
+    older = next(revision for revision in sorted(alignment.release_revision_ids()) if revision != head)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / restore_protocol.RESTORE_DUMP_FILENAME).write_bytes(b"-- dump\n")
+    data_dir = tmp_path / "data"
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=archive,
+        marker_id="a" * 32,
+        previous_fernet_key=None,
+        db_url="postgresql://owner@localhost/db",
+        admin_url="postgresql://owner@localhost/db",
+        app_url="postgresql://app@localhost/db",
+        reencryption_required=False,
+        target_fernet_key_hash="target-hash",
+    )
+    monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: older)
+    restore_protocol.mark_replay_committed(data_dir)
+    pin = restore_protocol.load_schema_pin(data_dir)
+    assert pin is not None
+    assert pin["state"] == restore_protocol.SCHEMA_PIN_STATE_PINNED
+    assert pin["pinned_revision"] == older
+
+    with pytest.raises(entry_module.SchemaPinRefusedError, match="SCHEMA PIN REFUSED"):
+        entry_module._assert_schema_pin_allows_start(data_dir)
+    assert restore_protocol.schema_pin_path(data_dir).is_file()
+
+    assert upgrade.clear_restore_schema_pin(data_dir, reason="explicit forward upgrade") is True
+    assert restore_protocol.load_schema_pin(data_dir) is None
+    assert entry_module._assert_schema_pin_allows_start(data_dir) is None
+
+
+def test_d5_a_boot_cannot_clear_the_pin_and_only_forward_upgrade_clears_it() -> None:
+    """D5 conformance: no boot code clears the pin; explicit upgrade paths do."""
+    entry_source = Path(entry_module.__file__).read_text(encoding="utf-8")
+    start_source = inspect.getsource(cli_main.start.callback)
+    native_source = inspect.getsource(cli_main.upgrade_native.callback)
+    boot_sources = (entry_source, start_source, native_source)
+    for source in boot_sources:
+        assert "clear_schema_pin" not in source
+        assert "clear_restore_schema_pin" not in source
+    forward_source = inspect.getsource(cli_main.upgrade_forward.callback)
+    assert "clear_restore_schema_pin(" in forward_source
+    assert forward_source.index("clear_restore_schema_pin(") < forward_source.index("run_start(")
+    perform_source = inspect.getsource(upgrade.perform_upgrade)
+    assert perform_source.index("clear_restore_schema_pin(") < perform_source.index("write_upgrade_marker(")
+    assert perform_source.index("clear_restore_schema_pin(") < perform_source.index("boot_runner(")
+    assert "_assert_schema_pin_allows_start" in start_source
+    assert start_source.index("_assert_schema_pin_allows_start(resolved_dir)") < start_source.index("ctx.exit(0)")
+
+
+# ---------------------------------------------------------------------------
+# 8. The bidirectional doc map and the assumption test references.
 # ---------------------------------------------------------------------------
 def _resolve_assumption_test(reference: str) -> tuple[Path, str]:
     file_name, test_name = reference.split("::", 1)
@@ -502,6 +568,10 @@ def test_the_wiring_file_pins_the_shipped_mechanisms_named_in_the_doc() -> None:
         "deploy/fly/release.sh",
         "scripts/install.sh",
         "backend/src/farna/launcher/upgrade.py",
+        "backend/src/farna/launcher/restore.py",
+        "backend/src/farna/launcher/entry.py",
+        "backend/src/farna/launcher/service.py",
+        "backend/src/farna/cli/main.py",
         "backend/src/farna/cli/backup.py",
         "backend/src/farna/db/alignment.py",
     ):

@@ -348,8 +348,9 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     _scrub_for_launcher_command()
     import contextlib
 
+    from farna.db import alignment
+    from farna.launcher import entry as entry_module
     from farna.launcher import upgrade as upgrade_module
-    from farna.launcher.entry import run_start
     from farna.launcher.supervisor import held_system_port_message, launcher_is_running, system_port_held
 
     if data_dir is None:
@@ -366,10 +367,12 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # and the port is then legitimately held by our own worker.
     resolved_dir = _resolve_data_dir(data_dir)
     if check_upgrade_marker:
-        from farna.launcher.entry import _assert_upgrade_marker_allows_start
-
         try:
-            _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+            entry_module._assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+            entry_module._assert_schema_pin_allows_start(resolved_dir)
+        except entry_module.SchemaPinRefusedError as exc:
+            click.echo(f"error: {exc}", err=True)
+            ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
         except (RuntimeError, OSError) as exc:
             raise click.ClickException(str(exc)) from exc
         ctx.exit(0)
@@ -383,7 +386,10 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # detached boot completes (FAR-3029). Never the admin-creation reminder.
     click.echo("Starting Farna Control. First boot can take a minute.", err=True)
     try:
-        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
+        code = entry_module.run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
+    except entry_module.SchemaPinRefusedError as exc:
+        click.echo(f"error: {exc}", err=True)
+        ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
     except KeyboardInterrupt:
         ctx.exit(0)
     except (RuntimeError, OSError) as exc:
@@ -1024,7 +1030,7 @@ class UpgradeGroup(click.Group):
 
 @cli.group("upgrade", cls=UpgradeGroup, context_settings={"ignore_unknown_options": True})
 def upgrade_group() -> None:
-    """Upgrade helpers: the native bundle upgrade (bare form) and `preflight`."""
+    """Upgrade helpers: the native bundle upgrade (bare form), `preflight` and `forward`."""
 
 
 @upgrade_group.command(_NATIVE_UPGRADE_COMMAND, hidden=True)
@@ -1089,6 +1095,50 @@ def upgrade_native(
     click.echo(f"  bundle: {resolved_root / 'current'}")
     if result.snapshot is not None:
         click.echo(f"  pre-upgrade snapshot: {result.snapshot}")
+
+
+@upgrade_group.command("forward")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Data dir override (default: the per-OS launcher root).",
+)
+@click.option("--detach", is_flag=True, default=False, help="Detach the launcher after the forward migration.")
+@click.pass_context
+def upgrade_forward(ctx: click.Context, data_dir: Path | None, detach: bool) -> None:
+    """Explicit forward upgrade: clear the post-restore schema pin, then migrate.
+
+    The ONLY command that clears the schema pin a restore records (Decision D5
+    in the install/upgrade recovery model). It commits to migrating the restored
+    schema forward and starts this release, whose boot then migrates and serves;
+    a plain ``farna-control start`` never clears the pin and refuses to migrate
+    above it.
+    """
+    _scrub_for_launcher_command()
+    from farna.db import alignment
+    from farna.launcher import entry as entry_module
+    from farna.launcher import upgrade as upgrade_module
+
+    resolved_dir = _resolve_data_dir(data_dir)
+    try:
+        cleared = upgrade_module.clear_restore_schema_pin(resolved_dir, reason="explicit forward upgrade")
+    except OSError as exc:
+        raise click.ClickException(f"could not clear the post-restore schema pin in {resolved_dir}: {exc}") from exc
+    if cleared:
+        click.echo(f"post-restore schema pin cleared ({resolved_dir}) — migrating this release forward")
+    else:
+        click.echo(f"no post-restore schema pin is active in {resolved_dir}")
+    try:
+        code = entry_module.run_start(resolved_dir, detach=detach)
+    except entry_module.SchemaPinRefusedError as exc:
+        click.echo(f"error: {exc}", err=True)
+        ctx.exit(alignment.EXIT_SCHEMA_PIN_REFUSED)
+    except KeyboardInterrupt:
+        ctx.exit(0)
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    ctx.exit(code)
 
 
 def _init_once_register_upgrade_preflight() -> None:

@@ -134,6 +134,7 @@ __all__ = [
     "assert_not_held",
     "atomic_symlink_swap",
     "check_no_downgrade",
+    "clear_restore_schema_pin",
     "default_install_root",
     "enforce_snapshot_disk_headroom",
     "extract_and_verify_bundle",
@@ -1431,6 +1432,26 @@ UPGRADE_MARKER_ACKNOWLEDGED = "acknowledged"
 #: cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`.
 UPGRADE_MARKER_GATE_CAPABILITY = "farna-upgrade-marker-gate-v1"
 _UPGRADE_MARKER_STATES = frozenset({UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED})
+
+
+def clear_restore_schema_pin(data_dir: Path, *, reason: str) -> bool:
+    """Clear the post-restore schema pin as part of an EXPLICIT forward upgrade.
+
+    The pin a restore records is a migration ceiling. Only an explicit operator
+    forward upgrade (``farna-control upgrade <version>`` or ``farna-control
+    upgrade forward``) commits to migrating the restored schema forward and may
+    clear it; a plain boot reads the pin and refuses, never clearing it.
+    """
+    from farna.launcher import restore
+
+    removed = restore.clear_schema_pin(data_dir)
+    if removed:
+        _log.warning("upgrade.schema_pin_cleared data_dir=%s reason=%s", data_dir, reason)
+    else:
+        _log.info("upgrade.schema_pin_absent data_dir=%s reason=%s", data_dir, reason)
+    return removed
+
+
 _RETAINED_VERSIONS = 2
 _CACHE_PREFIXES = (".staging-", ".downloads-", ".current.new.", ".mxc.staging.", ".mxc.previous.")
 _MXC_DIRNAME = "mxc"
@@ -3506,6 +3527,11 @@ def perform_upgrade(
             tarball=tarball,
             version=version,
         )
+        # Explicit forward upgrade (D5): the ONLY path that clears a post-restore
+        # schema pin. Done after the verified pre-upgrade snapshot exists and
+        # BEFORE the new release boots — the new release's own boot refuses to
+        # migrate above the pin otherwise.
+        clear_restore_schema_pin(data_dir, reason=f"explicit forward upgrade {previous_version} -> {version}")
 
         # -- The DESTRUCTIVE phase (stages 4-8) ---------------------------
         # Intent is durable before the stop so a crash cannot make current look

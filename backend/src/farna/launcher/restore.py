@@ -20,6 +20,13 @@ same transaction when the restore has a data dir, and the start's resume uses
 that row to tell a committed replay from a rolled-back one — the marker write
 after the commit cannot be atomic with the commit itself.
 
+Credential-bearing marker writes live beside the marker; after the replay
+commit, a restore that replayed a database dump also records the restored
+database's recorded revision as a durable **schema pin** (``schema-pin.json``,
+Decision D5 in the install/upgrade recovery model). The pin is the migration
+ceiling: a boot refuses to migrate above it, and only an explicit forward
+upgrade clears it.
+
 Credentials (the previous FERNET_KEY, the resolved connection URLs) ride in
 the owner-only marker (0600 on POSIX, an owner-only DACL on Windows) only until
 they are spent: the previous key is cleared when the credential-re-encryption
@@ -28,7 +35,8 @@ step completes and every credential field is cleared when the restore reaches
 ``farna-control status`` prints.
 
 Load this module without importing ``farna.cli`` / psycopg / click: the
-launcher boot reads :func:`restore_is_pending` before its heavy imports.
+launcher boot reads :func:`restore_is_pending` and :func:`load_schema_pin`
+before its heavy imports (psycopg is imported lazily inside the one reader).
 """
 
 from __future__ import annotations
@@ -50,6 +58,14 @@ RESTORE_PHASE_REPLAYING: Final[str] = "replaying"
 RESTORE_PHASE_POST_COMMIT: Final[str] = "post_commit"
 RESTORE_PHASE_COMPLETED: Final[str] = "completed"
 RESTORE_PHASES: Final[frozenset[str]] = frozenset({RESTORE_PHASE_REPLAYING, RESTORE_PHASE_POST_COMMIT, RESTORE_PHASE_COMPLETED})
+#: The archive member carrying the database dump. A restore pins the schema
+#: ONLY when this dump was replayed (a JSON-export-only restore changes no schema).
+RESTORE_DUMP_FILENAME: Final[str] = "database.sql"
+#: The durable post-restore schema pin (Decision D5): the restored database's
+#: recorded revision is the migration ceiling a boot refuses to cross.
+SCHEMA_PIN_FILENAME: Final[str] = "schema-pin.json"
+SCHEMA_PIN_SCHEMA_VERSION: Final[int] = 1
+SCHEMA_PIN_STATE_PINNED: Final[str] = "pinned"
 
 #: The ordered post-commit steps (D4). A restore records them in this order and
 #: a resume completes only the steps not yet recorded.
@@ -76,28 +92,46 @@ _MARKER_ID_RE: Final[re.Pattern[str]] = re.compile(r"\A[0-9a-f]{32}\Z")
 __all__ = [
     "POST_COMMIT_STEPS",
     "RESTORE_COMMIT_SENTINEL_TABLE",
+    "RESTORE_DUMP_FILENAME",
     "RESTORE_MARKER_FILENAME",
     "RESTORE_MARKER_SCHEMA_VERSION",
     "RESTORE_PHASE_COMPLETED",
     "RESTORE_PHASE_POST_COMMIT",
     "RESTORE_PHASE_REPLAYING",
+    "SCHEMA_PIN_FILENAME",
+    "SCHEMA_PIN_SCHEMA_VERSION",
+    "SCHEMA_PIN_STATE_PINNED",
     "RestoreProtocolError",
+    "SchemaPinError",
     "begin_restore",
+    "clear_schema_pin",
     "discard_restore_marker",
     "load_restore_marker",
+    "load_schema_pin",
     "mark_post_commit_step_completed",
     "mark_replay_committed",
     "marker_path",
     "pending_steps",
+    "record_schema_pin",
     "restore_commit_sentinel_sql",
     "restore_is_pending",
     "restore_status",
+    "restored_database_revision",
+    "schema_pin_path",
     "validate_marker_id",
 ]
 
 
 class RestoreProtocolError(RuntimeError):
     """The restore protocol marker is unreadable, invalid or out of order."""
+
+
+class SchemaPinError(RestoreProtocolError):
+    """The post-restore schema pin cannot be read, recorded or validated.
+
+    Subclasses :class:`RestoreProtocolError` so a restore's existing marker
+    error handler turns a pin-recording failure into the same legible refusal.
+    """
 
 
 def marker_path(data_dir: Path) -> Path:
@@ -329,14 +363,20 @@ def begin_restore(
 
 
 def mark_replay_committed(data_dir: Path, *, committed_at: float | None = None) -> Path:
-    """Update the marker AFTER the replay commit committed.
+    """Update the marker AFTER the replay commit committed and record the pin.
 
-    Idempotent: a marker already past ``replaying`` is left untouched.
+    A restore that replayed a database dump records the restored database's
+    recorded revision as the durable schema pin BEFORE the marker leaves
+    ``replaying``: a crash between the two is recovered by the next start (the
+    still-``replaying`` marker re-runs this function), and a marker already
+    past ``replaying`` is left untouched. A JSON-export-only restore (no dump)
+    changes no schema, so it records no pin.
     """
     path = marker_path(data_dir)
     marker = _read_raw(path)
     if marker["phase"] != RESTORE_PHASE_REPLAYING:
         return path
+    _record_restore_schema_pin(data_dir, marker)
     marker["phase"] = RESTORE_PHASE_POST_COMMIT
     marker["committed_at"] = time.time() if committed_at is None else committed_at
     _validate_marker(marker, path)
@@ -422,3 +462,157 @@ def restore_status(data_dir: Path) -> dict[str, Any] | None:
         "credentials_reencrypted": reencrypted,
         "mixed_key_pending": bool(marker["reencryption_required"] and not reencrypted and not completed),
     }
+
+
+# ── Post-restore schema pin (durable migration ceiling) ─────────────────────
+
+
+def schema_pin_path(data_dir: Path) -> Path:
+    """The schema pin record's path inside *data_dir*."""
+    return data_dir / SCHEMA_PIN_FILENAME
+
+
+def _validate_schema_pin(payload: Any, path: Path) -> dict[str, Any]:
+    """Validate a decoded pin record; fail closed naming no credential."""
+    if not isinstance(payload, dict):
+        raise SchemaPinError(f"schema pin record {path} is not a JSON object")
+    schema_version = payload.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != SCHEMA_PIN_SCHEMA_VERSION:
+        raise SchemaPinError(f"schema pin record {path} has unsupported schema_version {schema_version!r}")
+    state = payload.get("state")
+    if state != SCHEMA_PIN_STATE_PINNED:
+        raise SchemaPinError(f"schema pin record {path} has invalid state {state!r}")
+    pinned_revision = payload.get("pinned_revision")
+    if not isinstance(pinned_revision, str) or not pinned_revision:
+        raise SchemaPinError(f"schema pin record {path} has no pinned_revision")
+    pinned_at = payload.get("pinned_at")
+    if isinstance(pinned_at, bool) or not isinstance(pinned_at, (int, float)):
+        raise SchemaPinError(f"schema pin record {path} has non-numeric pinned_at")
+    marker_id = payload.get("restore_marker_id")
+    if not isinstance(marker_id, str) or _MARKER_ID_RE.fullmatch(marker_id) is None:
+        raise SchemaPinError(f"schema pin record {path} has invalid restore_marker_id")
+    backup_dir = payload.get("backup_dir")
+    if not isinstance(backup_dir, str) or not backup_dir:
+        raise SchemaPinError(f"schema pin record {path} has no backup_dir")
+    return payload
+
+
+def load_schema_pin(data_dir: Path) -> dict[str, Any] | None:
+    """Read and validate the schema pin; ``None`` when no pin exists.
+
+    Raises :class:`SchemaPinError` on a corrupt or invalid record — the boot
+    fails closed because an unreadable pin cannot prove the migration ceiling.
+    """
+    path = schema_pin_path(data_dir)
+    if not path.exists():
+        return None
+    try:
+        decoded = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise SchemaPinError(f"schema pin record {path} is unreadable: {exc.strerror or type(exc).__name__}") from exc
+    except ValueError as exc:
+        raise SchemaPinError(f"schema pin record {path} is not valid JSON: {exc}") from exc
+    return _validate_schema_pin(decoded, path)
+
+
+def record_schema_pin(
+    data_dir: Path,
+    *,
+    pinned_revision: str,
+    restore_marker_id: str,
+    backup_dir: str,
+    pinned_at: float | None = None,
+) -> Path:
+    """Record *pinned_revision* as the durable migration ceiling (idempotent).
+
+    Called by the restore protocol with the revision the RESTORED database
+    records after the replay commit. Re-recording the same restore's pin is a
+    no-op so a crash recovery never churns the record.
+    """
+    from farna.launcher.upgrade import _write_private_json
+
+    safe_marker_id = validate_marker_id(restore_marker_id)
+    if not isinstance(pinned_revision, str) or not pinned_revision:
+        raise SchemaPinError("a schema pin needs a non-empty restored revision")
+    path = schema_pin_path(data_dir)
+    try:
+        existing = load_schema_pin(data_dir)
+    except SchemaPinError:
+        existing = None
+    if existing is not None and existing["pinned_revision"] == pinned_revision and existing["restore_marker_id"] == safe_marker_id and existing["backup_dir"] == backup_dir:
+        return path
+    payload: dict[str, Any] = {
+        "schema_version": SCHEMA_PIN_SCHEMA_VERSION,
+        "state": SCHEMA_PIN_STATE_PINNED,
+        "pinned_revision": pinned_revision,
+        "pinned_at": time.time() if pinned_at is None else pinned_at,
+        "restore_marker_id": safe_marker_id,
+        "backup_dir": backup_dir,
+    }
+    _validate_schema_pin(payload, path)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    _write_private_json(path, payload)
+    return path
+
+
+def clear_schema_pin(data_dir: Path) -> bool:
+    """Remove the schema pin; ONLY an explicit forward upgrade may call this.
+
+    A boot reads the pin (never clears it) so a plain restart cannot lift the
+    restored migration ceiling. Returns whether a pin record was removed.
+    """
+    path = schema_pin_path(data_dir)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def restored_database_revision(db_url: str, *, timeout_seconds: int = 15) -> str:
+    """The revision the RESTORED database records after the replay commit.
+
+    Reads ``alembic_version`` from the restored database and fails CLOSED: an
+    unreadable database, a missing version table or anything other than exactly
+    one recorded revision raises :class:`SchemaPinError` so a restore never
+    silently skips recording its migration ceiling.
+    """
+    import psycopg
+
+    from farna.db.url_utils import psycopg_connect_args
+
+    try:
+        dsn, password = psycopg_connect_args(db_url)
+        with psycopg.connect(dsn, connect_timeout=timeout_seconds, password=password) as conn, conn.cursor() as cur:
+            cur.execute("SELECT to_regclass('public.alembic_version') IS NOT NULL")
+            present = cur.fetchone()
+            if not present or not present[0]:
+                raise SchemaPinError("the restored database has no alembic_version table; the restored schema revision cannot be pinned")
+            cur.execute("SELECT version_num FROM alembic_version")
+            rows = cur.fetchall()
+    except SchemaPinError:
+        raise
+    except Exception as exc:
+        raise SchemaPinError(f"could not read the restored database's recorded revision to pin the schema: {exc}") from exc
+    revisions = sorted({str(row[0]) for row in rows if row and row[0]})
+    if len(revisions) != 1:
+        found = f"{len(revisions)} alembic revisions ({', '.join(revisions)})" if revisions else "no alembic revision"
+        raise SchemaPinError(f"the restored database records {found}; a schema pin needs exactly one restored revision")
+    return revisions[0]
+
+
+def _record_restore_schema_pin(data_dir: Path, marker: dict[str, Any]) -> Path | None:
+    """Pin the restored database's revision when the archive replayed a dump.
+
+    A JSON-export-only restore replays no database dump, so the schema was not
+    touched and there is no restored schema to pin.
+    """
+    if not (Path(marker["backup_dir"]) / RESTORE_DUMP_FILENAME).is_file():
+        return None
+    revision = restored_database_revision(marker["db_url"])
+    return record_schema_pin(
+        data_dir,
+        pinned_revision=revision,
+        restore_marker_id=marker["marker_id"],
+        backup_dir=marker["backup_dir"],
+    )

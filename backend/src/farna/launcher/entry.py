@@ -185,6 +185,7 @@ __all__ = [
     "REQUIRED_BUNDLED_BINARIES",
     "WINDOWS_REQUIRED_BUNDLED_BINARIES",
     "BootError",
+    "SchemaPinRefusedError",
     "default_data_dir",
     "resolve_bin_dir",
     "run_start",
@@ -193,6 +194,10 @@ __all__ = [
 
 class BootError(RuntimeError):
     """Raised when the launcher boot cannot proceed safely."""
+
+
+class SchemaPinRefusedError(BootError):
+    """The boot would migrate the database schema above the restored pin."""
 
 
 def default_data_dir() -> Path:
@@ -291,6 +296,9 @@ def run_start(
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
+    # The post-restore schema pin is checked BEFORE the upgrade-marker fallback
+    # so a re-exec to an older release can never bypass the restored ceiling.
+    _assert_schema_pin_allows_start(effective_data_dir)
     fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
         _reexec_previous_release(
@@ -645,6 +653,63 @@ def _perform_upgrade_fallback(
         sanitise_log_value(marker_path),
     )
     return launcher
+
+
+def _assert_schema_pin_allows_start(data_dir: Path) -> None:
+    """Refuse a boot whose migration head is above the post-restore schema pin.
+
+    Decision D5 in the install/upgrade recovery model: a restore records the
+    restored database's revision as a durable migration ceiling; any boot
+    refuses to migrate above it, and the pin is cleared ONLY by an explicit
+    forward upgrade command. This gate READS the pin through the shared
+    alignment evaluation (:func:`farna.db.alignment.evaluate_schema_pin`,
+    the mirror of the ahead-of-database check) and never writes or clears it —
+    a plain boot can never lift the ceiling.
+
+    Raises :class:`SchemaPinRefusedError` (a :class:`BootError`) on a corrupt
+    pin, an unreadable release migration tree, or a release head above the pin.
+    """
+    from farna.db import alignment
+    from farna.launcher import restore
+
+    try:
+        pin = restore.load_schema_pin(data_dir)
+    except restore.SchemaPinError as exc:
+        _log.error("entry.schema_pin_refused state=corrupt data_dir=%s error=%s", data_dir, exc)
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin at {restore.schema_pin_path(data_dir)} is unreadable "
+            f"({exc}), so this boot cannot prove it would not migrate above the restored schema. Review the record, "
+            f"then clear it with the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}`."
+        ) from exc
+    if pin is None:
+        return
+    try:
+        report = alignment.evaluate_schema_pin(pin["pinned_revision"])
+    except alignment.AlignmentCheckError as exc:
+        _log.error(
+            "entry.schema_pin_refused state=%s pinned_revision=%s data_dir=%s error=%s",
+            pin["state"],
+            pin["pinned_revision"],
+            data_dir,
+            exc,
+        )
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin (state={pin['state']}, revision {pin['pinned_revision']}) "
+            f"cannot be checked against this release's migration tree ({exc}), so this boot cannot prove it would not "
+            f"migrate above the pin. Run the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}` to clear the "
+            "pin and migrate, or restore a matching snapshot."
+        ) from exc
+    if report.state != alignment.STATE_PIN_REFUSED:
+        return
+    _log.error(
+        "entry.schema_pin_refused state=%s pinned_revision=%s release_head=%s data_dir=%s",
+        pin["state"],
+        pin["pinned_revision"],
+        report.release_head,
+        data_dir,
+    )
+    pin_path = restore.schema_pin_path(data_dir)
+    raise SchemaPinRefusedError(f"{report.message} Pin record: {pin_path} (state={pin['state']}, restored from {pin['backup_dir']}).")
 
 
 def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None, upgrade_boot: bool = False) -> Path | None:

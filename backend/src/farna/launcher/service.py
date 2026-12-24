@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from farna.db.alignment import EXIT_DATABASE_AHEAD
+from farna.db.alignment import EXIT_DATABASE_AHEAD, EXIT_SCHEMA_PIN_REFUSED
 from farna.launcher import policy
 from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
 from farna.launcher.platform import is_windows
@@ -353,8 +353,12 @@ def render_unit(executable: Path) -> str:
         # EXIT_DATABASE_AHEAD (78) is a retained compatibility export: the
         # ADR 072 reporter no longer exits it on skew. Keep it listed as a
         # prevented restart status so an install still able to surface the
-        # legacy refusal is left FAILED instead of restarting into it.
-        f"RestartPreventExitStatus={int(EXIT_DATABASE_AHEAD)}",
+        # legacy refusal is left FAILED instead of restarting into it. The
+        # post-restore schema-pin refusal (EXIT_SCHEMA_PIN_REFUSED) is also a
+        # deliberate hard stop (migrating above the restored ceiling needs an
+        # explicit forward upgrade), so systemd leaves the unit FAILED and
+        # never restart-loops the boot gate.
+        f"RestartPreventExitStatus={int(EXIT_DATABASE_AHEAD)} {int(EXIT_SCHEMA_PIN_REFUSED)}",
         "KillSignal=SIGTERM",
         "TimeoutStopSec=90s",
         "",
