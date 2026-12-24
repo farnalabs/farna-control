@@ -108,6 +108,37 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
+  "failed_at": "2026-12-24T03:45:28Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159157737540,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159166002949,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159157737540,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159166002949,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51500435489
+  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -209,7 +240,7 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     51495906221
   ],
@@ -245,7 +276,8 @@
   ],
   "repair_commit": "5ab326a2d1f40e7479be9265955499b99d47e21e",
   "run_id": 51500435489,
-  "updated_at": "2026-12-24T03:27:28Z",
+  "updated_at": "2026-12-24T03:45:28Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4689,
   "version": 1
 }
