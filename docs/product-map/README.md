@@ -258,10 +258,11 @@ Fresh entries for these features are added to the graph below as behavior tracke
 - **feat-lifecycle-maps** - Internal lifecycle maps and stage workflows (dev-mode dogfood only; not Alpha-facing) - routes: `/lifecycle-maps`, `/lifecycle-maps/:id/editor`, `/lifecycle-maps/:id`
 - **feat-system-maps** - Bounded visual authoring of delivery system maps (ships at Beta; release-gated behind developer mode until then – `/system-maps` and `/system-maps/:id` are `unreleased`, visible only in developer mode; inside that gate authoring requires the org-aware default-OFF `system_maps` flag plus the operator/admin role and `system_maps_access` grant, and published maps stay viewer-readable via `system_maps_read` + `system_maps.read`) - routes: `/system-maps`, `/system-maps/:id`
 - **feat-governance-stack** - Read-only governance-hierarchy taxonomy readout over existing list APIs - routes: `/governance`
+- **feat-agents-catalogue** - Agents catalogue of prebuilt runtime and persona bundles with copy-to-edit provenance and add-to-pipeline - routes: `/agents`
 - **feat-determination** - Read-only SDLC determination scan, evidence-backed proposal review, and a recorded review decision that never activates a pipeline - routes: `/determination`
 
 ### Monitor
-- **feat-observability** - Error dashboard and observability exports (Error Forwarders and Browser Monitoring deferred from the MVP nav – hidden via unreleased; see FAR-547 / FAR-543) - routes: `/settings/observability`, `/admin/errors`, `/admin/errors/:id`
+- **feat-observability** - Error dashboard, error forwarders, and observability exports (Browser Monitoring deferred from the MVP nav – hidden via unreleased; see FAR-543; Error Forwarders is re-enabled for instance administrators – see FAR-547) - routes: `/settings/observability`, `/settings/error-forwarders`, `/admin/errors`, `/admin/errors/:id`
 - **feat-notifications** - Notifications, email delivery, and notification logs - routes: `/notifications`, `/settings/email`, `/admin/notification-delivery`, `/settings/notifications`
 - **feat-costs** - Cost tracking, spend limits, cost controls, and cost components - routes: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`, `/admin/costs/components`
 - **feat-hitl** - Human-in-the-loop approval gates and review - routes: `/settings/hitl-review`
@@ -298,7 +299,7 @@ Fresh entries for these features are added to the graph below as behavior tracke
 
 ### System
 - **feat-license** - Feature licensing and plan tiers - routes: `/settings/license`
-- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Rate Limits deferred from the MVP nav – hidden via unreleased; see FAR-550; Runtime Config is re-enabled for instance administrators – see FAR-549) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`, `/settings/runtime-config`
+- **feat-runtime** - Runtime configuration, rate limits, retention, and sandbox concurrency on the Runners page (Runtime Config and Rate Limits are re-enabled for instance administrators – see FAR-549 / FAR-550) - routes: `/admin/housekeeping`, `/admin/run-retention`, `/admin/runners/profiles`, `/admin/runners/concurrency`, `/settings/runtime-config`, `/settings/rate-limits`
 - **feat-system-config** - System-level configuration administration - routes: `/admin/system/config`
 - **feat-system-orgs** - System-level organization administration - routes: `/admin/system/orgs`
 - **feat-product-analytics** - Product usage and adoption analytics for system administrators - routes: `/admin/product-analytics`
@@ -1528,6 +1529,7 @@ Behavior-tracker entries in this directory. Infra-only surfaces (no UI route in
 - [feat-determination](build/determination.md) => PRD N/A
 
 ### Configure
+- [feat-agents-catalogue](configure/agents-catalogue.md) => PRD N/A
 - [feat-apply](configure/apply.md) => PRD N/A
 - [feat-connectors](configure/connectors.md) => PRD N/A
 - [feat-external-agent-registry](configure/external-agent-registry.md) => PRD N/A

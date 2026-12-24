@@ -25,7 +25,7 @@ checks that the matrix, its cited tests and this companion agree.
 - `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
 - `etag` (`rfc7644-etag`): No ETag, meta.version or conditional request handling; etag.supported is false.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
-- `search` (`rfc7644-search`): No POST /.search endpoint.
+- `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
 - `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
@@ -233,6 +233,8 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unknown_user_is_404_no_target`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_duplicate_user_is_409_uniqueness`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRouteFailures::test_unsupported_patch_operation_is_400_invalid_syntax`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_search_is_a_scim_501_when_authenticated`
+  - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRequestValidationMapsTo400::test_malformed_json_is_400_invalid_syntax`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestRateLimitMapping::test_a_429_carries_retry_after_and_the_scim_envelope`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestLastAdminGuardErrorMapping::test_last_admin_lockout_returns_409_with_guard_reason`
 - **Note:** Errors use the urn:ietf:params:scim:api:messages:2.0:Error envelope with a string status and scimType where applicable, including auth, validation, uniqueness, PATCH and rate-limit failures.
@@ -260,7 +262,7 @@ checks that the matrix, its cited tests and this companion agree.
 - **Section:** RFC 7644 §3.4.3
 - **Requirement:** Querying resources using HTTP POST (/.search).
 - **Proving tests:** none (capability is not supported)
-- **Note:** No POST /.search endpoint; filtering is available only through GET query parameters.
+- **Note:** POST /.search is authenticated and returns 501 Not Implemented in the SCIM error envelope; filtering remains available through GET query parameters.
 
 ### rfc7644-change-password (not_supported)
 

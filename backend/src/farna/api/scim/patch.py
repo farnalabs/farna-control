@@ -536,7 +536,7 @@ def _validate_remove_value(path: PatchPath, raw_value: Any) -> Any:
     if raw_value is not None:
         raise patch_error(f"Removing '{path.raw}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
     if path.target.required:
-        raise patch_error(f"Attribute '{path.raw}' is required and cannot be removed", SCIM_TYPE_INVALID_VALUE)
+        raise patch_error(f"Attribute '{path.raw}' is required and cannot be removed", SCIM_TYPE_MUTABILITY)
     return None
 
 
