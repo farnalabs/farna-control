@@ -25,8 +25,8 @@ from farna.auth.permissions import FERNET_ROTATION_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.fernet_rotation import rotate_all_encrypted_data
-from farna.core.saq_worker import _make_session_factory, _make_system_session_factory
-from farna.db.rls import set_rls_org
+from farna.core.saq_worker import _make_system_session_factory
+from farna.db.background import background_session
 from farna.fernet_key import validate_fernet_key
 from farna.settings import Settings, get_settings
 
@@ -357,8 +357,7 @@ def _rotation_failure_payload(exc: Exception, *secrets: str) -> dict[str, Any]:
 
 async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, payload: dict[str, Any]) -> None:
     try:
-        async with _make_session_factory()() as session, session.begin():
-            await set_rls_org(session, org_id)
+        async with background_session(org_id, execution_context=False) as session:
             await append_audit_event(
                 session,
                 org_id=org_id,
@@ -368,8 +367,15 @@ async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, 
                 resource_id=org_id,
                 payload_json=payload,
             )
-    except Exception:
-        _log.exception("rotation.failed_audit_append_failed")
+    except Exception as exc:
+        _log.error(
+            "rotation.failed_audit_append_failed",
+            extra={
+                "org_id": str(org_id),
+                "actor_user_id": str(actor_user_id),
+                "error_type": type(exc).__name__,
+            },
+        )
 
 
 async def _run_rotation_background(
@@ -450,15 +456,19 @@ async def _run_rotation_background(
     except HTTPException:
         raise
     except Exception as exc:
-        _log.exception("rotation.failed")
+        payload = _rotation_failure_payload(exc, new_key, old_key)
+        _log.error(
+            "rotation.failed",
+            extra={"error_type": payload["error_type"], "error": payload["error"]},
+        )
         _last_rotation_result = {
             "status": "failed",
-            "error": str(exc),
+            "error": payload["error"],
         }
         await _record_rotation_failure(
             org_id=org_id,
             actor_user_id=actor_user_id,
-            payload=_rotation_failure_payload(exc, new_key, old_key),
+            payload=payload,
         )
     finally:
         # Always release the Redis lock — covers success, failure, and crash
