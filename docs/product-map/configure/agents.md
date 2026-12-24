@@ -6,6 +6,11 @@ code:
   - frontend/src/views/agents
   - frontend/src/components/agents
   - frontend/src/views/AgentEditorView.vue
+  - frontend/src/views/PipelineEditorView.vue
+  - frontend/src/components/pipeline/NodeAgentVersionSection.vue
+  - frontend/src/components/pipeline/NodeRunnerSection.vue
+  - frontend/src/components/pipeline/nodeAgentVersion.ts
+  - frontend/src/components/pipeline/useNodeAgentVersions.ts
   - frontend/src/composables/useAgentDisplay.ts
   - frontend/src/router/index.ts
   - frontend/src/config/navigation.ts
@@ -17,7 +22,9 @@ unit-tests:
   - frontend/src/__tests__/AgentsManagementViews.spec.ts
   - frontend/src/__tests__/useAgentDisplay.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
+  - frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts
   - frontend/tests/e2e/agents-management.spec.ts
+  - frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts
   - backend/tests/unit/api/test_farna_agents_api.py
   - backend/tests/unit/api/test_agents_endpoint.py
 status: partial
@@ -69,9 +76,18 @@ routes.
 - [ ] Snippet library list, search, folder navigation, editor and delete flows
       (FAR-3526)
       <!-- behaviour: agents-06 | tests: none -->
-- [ ] Pipeline node picker selects an exact published agent version and runner
-      profile
-      <!-- behaviour: agents-07 | tests: none -->
+- [x] The pipeline editor's sandbox_agent inspector selects an agent and pins
+      one exact version UUID for save, shows the agent-on-runner summary beside
+      the existing runner selector/effective runner/source, keeps legacy inline
+      prompt/commands when no version is pinned, blocks saving a newly chosen
+      agent until an exact version is pinned (or the explicit legacy
+      no-pinned-version option is chosen), and displays server-owned validation for kind,
+      published state, harness/capability, model-class resolution and
+      environment-profile failures without client-fabricated mismatch badges
+      (`frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts`,
+      `frontend/src/components/pipeline/NodeAgentVersionSection.spec.ts`,
+      `frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts`)
+      <!-- behaviour: agents-07 | tests: frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::pins an exact agent version on save and shows the agent-on-runner summary, frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::blocks saving a chosen agent without an exact version and names the node, frontend/src/__tests__/PipelineEditorViewAgentPicker.spec.ts::shows a server agent-version save refusal next to the node, frontend/tests/e2e/pipeline-editor-agent-picker.spec.ts::pins an exact version and saves it on the pipeline graph -->
 - [ ] Run detail shows dispatched agent version, resolved digest and runner
       provenance
       <!-- behaviour: agents-08 | tests: none -->
@@ -85,5 +101,4 @@ routes.
   delivered by FAR-3526.
 - Agent management UI part B (inheritance inherited/changed display, preview/diff
   and skills/MCP/secret/permission editors) is delivered by FAR-3528.
-- Pipeline node picker pinned-version selection and run-detail provenance are not
-  part of the management UI slices.
+- Run-detail provenance is not part of the management UI slices.

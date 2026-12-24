@@ -32,6 +32,11 @@
         <span class="mx-1 text-muted-foreground" aria-hidden="true">·</span>
         <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_source_label') }}:</span>
         <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-source">{{ sourceLabel }}</span>
+        <span
+          v-if="showAgentSummary"
+          class="mt-0.5 block font-medium"
+          data-testid="pipeline-editor-node-agent-summary"
+        >{{ agentSummaryText }}</span>
       </p>
       <div
         v-if="serverError || profilesError"
@@ -92,6 +97,8 @@ interface Props {
   snapshotPins?: Record<string, unknown> | null
   enclosingCompositeScopes?: ReadonlyArray<CompositeRunnerScope>
   profilesError?: string | null
+  showAgentSummary?: boolean
+  agentLabel?: string | null
 }
 
 const props = withDefaults(defineProps<Props>(), {
@@ -105,6 +112,8 @@ const props = withDefaults(defineProps<Props>(), {
   snapshotPins: null,
   enclosingCompositeScopes: () => [],
   profilesError: null,
+  showAgentSummary: false,
+  agentLabel: null,
 })
 
 const emit = defineEmits<{
@@ -189,6 +198,19 @@ const SOURCE_LABEL_KEYS: Record<RunnerSource, string> = {
 }
 
 const sourceLabel = computed(() => t(SOURCE_LABEL_KEYS[resolution.value.source]))
+
+const agentSummaryText = computed(() =>
+  props.agentLabel
+    ? t('views.PipelineEditorView.node_runner_summary', {
+      agent: props.agentLabel,
+      runner: effectiveLabel.value,
+      source: sourceLabel.value,
+    })
+    : t('views.PipelineEditorView.node_runner_summary_legacy', {
+      runner: effectiveLabel.value,
+      source: sourceLabel.value,
+    }),
+)
 
 const selectorValue = computed(() => props.environmentProfileId ?? '')
 
