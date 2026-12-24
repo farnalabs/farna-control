@@ -701,6 +701,9 @@ class TestStoredEmailFilterSemantics:
         assert "json_each" in sqlite_sql
         assert "json_extract" in sqlite_sql
         assert "jsonb_array_elements" not in sqlite_sql
+        default_sql = str(select(Account.id).where(expression))
+        assert "jsonb_array_elements" in default_sql
+        assert "json_each" not in default_sql
 
 
 class TestGroupFilterSemantics:

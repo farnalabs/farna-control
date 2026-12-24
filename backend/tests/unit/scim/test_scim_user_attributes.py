@@ -1000,6 +1000,46 @@ def test_patch_no_path_mixed_case_value_object_is_canonicalised() -> None:
     assert account.scim_name_given == "No"  # type: ignore[attr-defined]
 
 
+def test_patch_manager_ref_invalid_value_is_rejected() -> None:
+    account = _Account()
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", "value": "/"})()],
+        )
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+
+
+def test_patch_manager_object_with_only_ref_sets_the_manager_value() -> None:
+    account = _Account()
+    other = uuid.uuid4()
+    _apply(
+        account,
+        [
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": "manager",
+                    "value": {"$REF": f"{BASE_URL}/scim/v2/Users/{other}"},
+                },
+            )()
+        ],
+    )
+    assert account.scim_manager_value == str(other)  # type: ignore[attr-defined]
+
+
+def test_patch_manager_object_with_invalid_ref_is_rejected() -> None:
+    account = _Account()
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [type("Op", (), {"op": "replace", "path": "manager", "value": {"$ref": "/"}})()],
+        )
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+
+
 def test_patch_manager_display_name_is_read_only_mutability() -> None:
     account = _Account()
     with pytest.raises(HTTPException) as exc_info:

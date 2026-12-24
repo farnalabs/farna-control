@@ -8,11 +8,19 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from httpx import Response
+from pydantic import ValidationError
 
 from farna.api.main import app
 from farna.api.routes.scim import (
     _MSG_COULD_NOT_VERIFY_LAST,
     _MSG_NO_ACTIVE_ADMIN_EXISTS,
+    ScimEmail,
+    ScimGroupRequest,
+    ScimMemberRef,
+    ScimName,
+    ScimPatchOperation,
+    ScimPatchRequest,
+    ScimUserRequest,
     _resolve_group_member_ids,
     get_scim_audit_principal,
 )
@@ -2517,6 +2525,16 @@ class TestScimAuditPrincipal:
         tenant = get_scim_audit_principal(scim=ScimPrincipal(organisation_id=ORG_ID))
         assert tenant.account_id != USER_ID
         assert tenant.principal_kind != "human"
+
+
+@pytest.mark.parametrize(
+    "model",
+    [ScimName, ScimEmail, ScimMemberRef, ScimUserRequest, ScimGroupRequest, ScimPatchOperation, ScimPatchRequest],
+    ids=["name", "email", "member-ref", "user-request", "group-request", "patch-operation", "patch-request"],
+)
+def test_request_models_reject_a_non_mapping_body(model: type) -> None:
+    with pytest.raises(ValidationError):
+        model.model_validate(["not", "a", "mapping"])
 
 
 class TestMixedCaseWritePayloads:

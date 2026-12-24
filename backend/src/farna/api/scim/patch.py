@@ -1006,8 +1006,6 @@ def _apply_manager(target: Any, operation: ParsedOperation) -> None:
         _set_transient(target, "scim_manager_value", value or None)
         return
     value = operation.value
-    if not isinstance(value, Mapping):
-        raise patch_error("Attribute 'manager' requires a value", SCIM_TYPE_INVALID_VALUE)
     if value.get("value"):
         _set_transient(target, "scim_manager_value", str(value["value"]))
         return

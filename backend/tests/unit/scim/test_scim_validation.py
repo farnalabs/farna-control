@@ -9,6 +9,7 @@ from farna.api.scim.validation import (
     canonicalize_named_keys,
     canonicalize_object_keys,
     canonicalize_resource_payload,
+    manager_value_from_ref,
     validate_patch_schemas,
     validate_required_attributes,
     validate_resource_request,
@@ -176,6 +177,32 @@ def test_canonicalize_helpers_prefer_a_populated_duplicate_over_an_empty_one() -
     named = canonicalize_named_keys({"OP": "replace", "Path": "active", "VALUE": False}, {"op": "op", "path": "path", "value": "value"})
     assert named == {"op": "replace", "path": "active", "value": False}
     assert canonicalize_object_keys({"GivenName": "Jane"}, USER_SCHEMA.find("name").sub_attributes) == {"givenName": "Jane"}
+
+
+def test_canonicalize_helpers_keep_the_first_populated_duplicate_and_preserve_non_string_or_unknown_keys() -> None:
+    kept = canonicalize_resource_payload(
+        {"name": {"givenName": "First"}, "NAME": {"givenName": "Second"}},
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+    )
+    assert kept == {"name": {"givenName": "First"}}
+    assert canonicalize_object_keys({1: "int-key", "unknown": "kept"}, USER_SCHEMA.find("name").sub_attributes) == {
+        1: "int-key",
+        "unknown": "kept",
+    }
+    assert canonicalize_named_keys({1: "int-key"}, {"op": "op"}) == {1: "int-key"}
+    assert canonicalize_resource_payload({1: "int-key"}, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,)) == {1: "int-key"}
+
+
+@pytest.mark.parametrize("value", [None, 7, "", "   ", "/", "///"])
+def test_manager_value_from_ref_rejects_values_without_a_trailing_segment(value: object) -> None:
+    assert manager_value_from_ref(value) is None
+
+
+def test_manager_value_from_ref_returns_the_trailing_segment() -> None:
+    manager_id = "00000000-0000-0000-0000-000000000002"
+    assert manager_value_from_ref(f"https://control.example/scim/v2/Users/{manager_id}") == manager_id
+    assert manager_value_from_ref(f"https://control.example/scim/v2/Users/{manager_id}/") == manager_id
 
 
 # ── Required attributes ──────────────────────────────────────────────
