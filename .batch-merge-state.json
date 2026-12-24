@@ -1,5 +1,185 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-24T21:29:58Z",
+  "attempt": 0,
+  "base_sha": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
+  "batch_head_sha": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
+  "batch_id": "1798147828-0c1dc54f",
+  "branch": "batch/1798147828-0c1dc54f",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-24T21:30:29Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "not approved",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "570d61b9fb1d5cbaddb2c6ed9fb6b975c5852d3e",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "e439a4d0a51e4088953843f1dd759a9cc7e78256",
+      "number": 4650,
+      "reason": "base is not main",
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_sha": "035adea438b41c22bb57ff8dd55c30191170c9af",
+      "number": 4651,
+      "reason": "base is not main",
+      "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
+    },
+    {
+      "head_sha": "a052f3602b3d8a77917deb76e1467f4781620c03",
+      "number": 4652,
+      "reason": "base is not main",
+      "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
+    },
+    {
+      "head_sha": "37f0f095578f716dbe5258e18a037a5aaa937d22",
+      "number": 4653,
+      "reason": "base is not main",
+      "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
+    },
+    {
+      "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
+      "number": 4654,
+      "reason": "base is not main",
+      "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
+    },
+    {
+      "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "c07caf2bcd325f229c2e7678f5eb84f9c4b11c09",
+      "number": 4676,
+      "reason": "base is not main",
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_sha": "fc763e94a60b421ea8fb3dc81a622b2f780d24cc",
+      "number": 4677,
+      "reason": "base is not main",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_sha": "ece1a3353bda0ca13abaa29510edcca0f2adfa17",
+      "number": 4681,
+      "reason": "base is not main",
+      "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
+    },
+    {
+      "head_sha": "e90599e5d053cdc833b1c59b735a1ef9dac0ff12",
+      "number": 4690,
+      "reason": "base is not main",
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    },
+    {
+      "head_sha": "6cf22d4079eaa912d9a1fe5c542e246fca245f62",
+      "number": 4717,
+      "reason": "base is not main",
+      "title": "feat(FAR-3528): agent management UI part B: inheritance, preview and resource editors"
+    },
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "7d316002caa6acd251bbece19ce63131aaf616c1",
+      "number": 4725,
+      "reason": "base is not main",
+      "title": "feat(FAR-3530): run detail and evidence provenance for Farna Agent pins"
+    },
+    {
+      "head_sha": "5b3a4341665abb50c3c610498de65f9d730ad08c",
+      "number": 4739,
+      "reason": "not approved",
+      "title": "feat(FAR-3578): functional System > Organisations management screen"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3565-code-source-contract",
+      "head_sha": "19d027615d00da5a42f45b9ad72bde2360bbfe3f",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4719,
+      "title": "feat(FAR-3565): common code-source contract and forge validation matrix"
+    },
+    {
+      "head_ref": "deliver/far-3577-sysadmin-grant",
+      "head_sha": "29f15eb2b45911286f6ca416b2bee9adff69be53",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4730,
+      "title": "feat(FAR-3577): system admins can grant and revoke system admin from the Users screen"
+    },
+    {
+      "head_ref": "deliver/far-1465-audit-chain-continuity",
+      "head_sha": "cb61e1039ed8875d89f9d46a60d50cb99cd0962c",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4736,
+      "title": "feat(FAR-1465): detect audit-chain lapses and surface chain health"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-24T21:30:29Z",
   "version": 1
 }
