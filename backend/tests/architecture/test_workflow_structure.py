@@ -878,10 +878,14 @@ def test_signing_canary_traverses_nested_signatures() -> None:
     violations: list[str] = []
     if SPC_NESTED_SIGNATURE_OID not in run:
         violations.append(f"  signing-canary.yml: missing nested signature OID {SPC_NESTED_SIGNATURE_OID}")
-    if "UnauthenticatedAttributes" not in run:
-        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnauthenticatedAttributes")
+    if "UnauthenticatedAttributes" in run:
+        violations.append("  signing-canary.yml: uses the nonexistent SignerInfo.UnauthenticatedAttributes; the property is UnsignedAttributes")
+    if "UnsignedAttributes" not in run:
+        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnsignedAttributes")
     if "SignedCms" not in run or ".Decode(" not in run:
         violations.append("  signing-canary.yml: does not decode nested SignedCms")
+    if ".Values" not in run:
+        violations.append("  signing-canary.yml: does not read the attribute's .Values AsnEncodedDataCollection")
     assert not violations, "signing-canary.yml does not traverse nested signatures to find the company identity:\n" + "\n".join(violations)
 
 
@@ -1911,6 +1915,18 @@ def test_production_drain_clears_only_after_all_post_deploy_gates() -> None:
     for name in required[:3]:
         step = next(step for step in production_steps if step.get("name") == name)
         assert "if" not in step or "rolled_back == 'false'" in str(step.get("if")), f"{name} must remain gated against a rollback"
+
+
+def test_production_drain_never_stalls_with_a_deploy() -> None:
+    """The production drain must be entered before the real pre-deploy
+    migrations, so the migration machine and deploy swap run with admission
+    frozen."""
+    production_steps = (_deploy_jobs().get("deploy-production") or {}).get("steps") or []
+    names = [step.get("name") for step in production_steps if isinstance(step, dict)]
+    required = ["Enter production sandbox drain", "Pre-deploy migrations (one-off machine)"]
+    missing = [name for name in required if name not in names]
+    assert not missing, f"deploy.yml production drain/migration steps missing: {missing}"
+    assert names.index(required[0]) < names.index(required[1]), "production sandbox drain must be entered before pre-deploy migrations"
 
 
 def test_production_drain_bootstrap_does_not_deadlock_the_deploy() -> None:

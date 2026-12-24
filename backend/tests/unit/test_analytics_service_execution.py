@@ -490,11 +490,11 @@ class TestExportFilters:
         from_, to_ = self._bounds()
         params = svc.AnalyticsParams(error_code="SomeMysteryError")
         conditions, bind, _needs_join = _export_filters(org_id=_ORG, params=params, effective_from=from_, effective_to=to_)
-        assert set(bind["error_codes"]) == {"SomeMysteryError", "harness.unknown"}
+        assert set(bind["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
         cond = conditions[-1]
         compiled = str(cond.compile())
         assert "IN" in compiled.upper()
-        assert "NOT IN" not in compiled.upper()
+        assert "NOT IN" in compiled.upper(), "the class-shaped fallback excludes known aliases bound elsewhere"
 
 
 class TestSerializeFactRow:

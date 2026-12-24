@@ -64,7 +64,7 @@ async def test_parked_run_cancels_through_the_normal_path() -> None:
         patch("farna.api.routes.runs.set_mutation_row_lock_timeout", new=AsyncMock()),
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=run)),
         patch("farna.api.routes.runs.request_cancellation", new=request),
-        patch("farna.core.cost_controller.finalize.finalize_cancelled_run", new=finalize),
+        patch("farna.api.routes.runs.finalize_cancelled_run", new=finalize),
     ):
         await _cancel_run(session, principal, uuid.uuid4())
 
@@ -88,7 +88,7 @@ async def test_parked_run_skips_cost_finalization() -> None:
         patch("farna.api.routes.runs.set_mutation_row_lock_timeout", new=AsyncMock()),
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=parked)),
         patch("farna.api.routes.runs.request_cancellation", new=AsyncMock(return_value=parked)),
-        patch("farna.core.cost_controller.finalize.finalize_cancelled_run", new=parked_finalize),
+        patch("farna.api.routes.runs.finalize_cancelled_run", new=parked_finalize),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 
@@ -102,7 +102,7 @@ async def test_parked_run_skips_cost_finalization() -> None:
         patch("farna.api.routes.runs.set_mutation_row_lock_timeout", new=AsyncMock()),
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=running)),
         patch("farna.api.routes.runs.request_cancellation", new=AsyncMock(return_value=running)),
-        patch("farna.core.cost_controller.finalize.finalize_cancelled_run", new=running_finalize),
+        patch("farna.api.routes.runs.finalize_cancelled_run", new=running_finalize),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 
@@ -120,7 +120,7 @@ async def test_every_paused_status_is_cancellable(status: str) -> None:
         patch("farna.api.routes.runs.set_mutation_row_lock_timeout", new=AsyncMock()),
         patch("farna.api.routes.runs.get_run", new=AsyncMock(return_value=run)),
         patch("farna.api.routes.runs.request_cancellation", new=request),
-        patch("farna.core.cost_controller.finalize.finalize_cancelled_run", new=AsyncMock()),
+        patch("farna.api.routes.runs.finalize_cancelled_run", new=AsyncMock()),
     ):
         await _cancel_run(MagicMock(), _principal(), uuid.uuid4())
 

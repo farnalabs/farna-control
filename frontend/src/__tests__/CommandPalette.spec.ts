@@ -154,6 +154,9 @@ describe('CommandPalette', () => {
 
   it('hides the system page from users without the system-admin claim', async () => {
     authState.isSystemAdmin = false
+    // Developer mode on so the system-admin claim is the ONLY gate that can
+    // hide the row: an unreleased route would otherwise be hidden regardless.
+    usePlanStore().$patch({ devMode: true })
     await openPalette()
 
     // FAR-2619 gave /admin/system/config a home in the SYSTEM-group sidebar
@@ -162,12 +165,24 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain('System Config')
   })
 
-  it('offers the system page to a system admin and navigates to it', async () => {
+  it('hides the system page from a system admin while developer mode is off', async () => {
     authState.isSystemAdmin = true
     await openPalette()
 
+    // FAR-3582: /admin/system/config is `visibility: unreleased`, so even a
+    // system admin does not see it in the palette (or the sidebar) until
+    // developer mode is on.
+    expect(resultLabels()).not.toContain('System Config')
+  })
+
+  it('offers the system page to a system admin in developer mode and navigates to it', async () => {
+    authState.isSystemAdmin = true
+    usePlanStore().$patch({ devMode: true })
+    await openPalette()
+
     // FAR-2619 moved the page into the SYSTEM sidebar group, so the palette
-    // surfaces it from the nav with the route's breadcrumb label.
+    // surfaces it from the nav with the route's breadcrumb label once FAR-3582's
+    // unreleased gate is satisfied by developer mode.
     const labels = resultLabels()
     const system = resultOptions()[labels.indexOf('System Config')]
     expect(system).toBeDefined()

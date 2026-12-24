@@ -190,3 +190,33 @@ Feature: GitHub Connector
     When I query resource "repos"
     Then the connector raises a GitHub error with code "circuit_open"
     And the connector reports an open circuit state
+
+  Scenario: Real connector pagination surfaces the Link-header next cursor
+    Given a real GitHub connector with a valid token
+    When I query GitHub resource "repos" through the real connector
+    Then the result has records
+    And the result reports a next page cursor
+
+  Scenario: Real connector retries a transient 502 before succeeding
+    Given a real GitHub connector with a valid token
+    When the GitHub API returns HTTP 502 once then succeeds
+    Then the result has records
+    And the GitHub request was attempted 2 times
+
+  Scenario: Real connector honours a configurable GHES API base URL
+    Given a GitHub connector configured with base URL "https://ghe.example.com/api/v3"
+    When I query GitHub resource "repos" through the real connector
+    Then the result has records
+    And the GitHub request was sent to "https://ghe.example.com/api/v3/user/repos"
+
+  Scenario: Real connector classic PAT health check reports a missing scope
+    Given a real GitHub connector with a valid token
+    When the GitHub user probe declares classic scopes "repo"
+    Then the health result ok is false
+    And the health result detail contains "missing_scope:read:org"
+
+  Scenario: Real connector creates a pull request
+    Given a real GitHub connector with a valid token
+    When I create a GitHub pull request through the real connector
+    Then the write succeeds
+    And the created GitHub pull request has number 7

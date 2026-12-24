@@ -2,11 +2,13 @@
 
 A *gate-step pin* asserts that a workflow step which runs a blocking check still
 exists, still runs on the PRs it is meant for, and still cannot be made
-advisory. Three pins enforce that shape against ``ci.yml``:
+advisory. Five pins enforce that shape against ``ci.yml``:
 
 - the whole-tree brand scan (``test_workflow_structure``),
-- the behaviour-bindings gate (``test_behaviour_bindings``), and
-- the product-map consistency scan (``test_product_map_consistency``).
+- the repo-wide ticket-id scanner (``test_workflow_structure``),
+- the behaviour-bindings gate (``test_behaviour_bindings``),
+- the product-map consistency scan (``test_product_map_consistency``), and
+- the ticket-id comment ratchet (``test_ticket_id_comment_gate``).
 
 The FAR-3202 brand guard was the first hardened pin. Its rejection arms are
 generalised here so a fix to one arm lands for every pin at once, instead of
@@ -466,3 +468,39 @@ def gate_step_violations(
         if value in tokens:
             violations.append(f"  the {gate_label} step {detail}")
     return violations
+
+
+#: The CI step that runs the ticket-id comment ratchet (FAR-3255).
+TICKET_ID_COMMENT_RATCHET_SCRIPT = "scripts/run_check_ticket_id_comments.py"
+
+
+def ticket_id_comment_gate_violations(job: Mapping[str, Any]) -> list[str]:
+    """Every way the ticket-id comment ratchet gate can be made non-blocking or unreachable.
+
+    The gate runs as a named step in ci.yml's ``workflow-contract`` job
+    (FAR-3255). That job is legitimately gated on ``current-head-gate`` and
+    needs ``changes`` for its sibling step, so the job-level ``if:``/``needs:``
+    arms are opted out here and the job's own wiring is pinned separately by
+    ``test_ticket_id_comment_gate``. The job-level advisory arm and every
+    step-level arm still apply.
+    """
+    return gate_step_violations(
+        job,
+        gate_label="ticket-id comment ratchet",
+        token=TICKET_ID_COMMENT_RATCHET_SCRIPT,
+        job_label="the `workflow-contract` job",
+        step_condition_consequence="can skip the ticket-id comment ratchet on some PRs",
+        require_job_unconditional=False,
+        required_fragments=[
+            (
+                "uv run --no-build --project backend --no-sync",
+                "does not run against the synced venv via `uv run --no-build --project backend --no-sync`",
+            ),
+        ],
+        required_run_tokens=[
+            (
+                TICKET_ID_COMMENT_RATCHET_SCRIPT,
+                "does not name `scripts/run_check_ticket_id_comments.py` explicitly",
+            ),
+        ],
+    )

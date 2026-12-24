@@ -675,7 +675,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "observability": "Observability",
     "email_config": "Email configuration",
     "environment_profiles": "Environment profiles",
-    "node_environment_profile_binding": "Node environment profile binding",
+    "node_environment_profile_binding": "Node environment-profile binding",
     "schema_version_history": "Schema version history",
     "sso": "Single sign-on (SSO)",
     "team_rbac": "Team RBAC",
@@ -1005,6 +1005,45 @@ def license_claims_org(data: LicenseData, org: Any) -> bool:
     if not claimed:
         return True
     return claimed == str(getattr(org, "id", ""))
+
+
+def has_valid_configured_license_key(settings: Any, org: Any | None) -> bool:
+    """Whether any CONFIGURED licence source holds a valid, applicable, active key.
+
+    The readout aggregate behind ``has_license_key``: it answers "is a valid
+    key configured" rather than "did the effective ladder resolve a licence"
+    (the ``is_valid`` field, which is ``resolve_effective_license(...) is not
+    None``). Each configured source is checked with the SAME guards the ladder
+    applies — a key is verified (never trusted on presence), a parked key whose
+    signed ``starts_at`` is still in the future does not count, and an
+    org-level key must claim this org (``license_claims_org``, FAR-2060) — so a
+    foreign-org or not-yet-active key cannot appear valid in one readout while
+    the plan gate rejects it.
+
+    The in-memory licence (``get_license()``) is the active slot only: a parked
+    successor is not returned by ``get_license`` until its start arrives, so it
+    is never counted early.
+    """
+    from farna.core.license import get_license
+
+    if get_license() is not None:
+        return True
+    if (
+        _verified_license_key(
+            getattr(settings, "license_key", "") or "",
+            "Failed to parse env-var license key",
+        )
+        is not None
+    ):
+        return True
+    if org is None:
+        return False
+    org_settings = getattr(org, "settings_json", None)
+    org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
+    if not org_key:
+        return False
+    data = _verified_license_key(str(org_key), "Failed to parse org-level license key")
+    return data is not None and license_claims_org(data, org)
 
 
 def resolve_effective_license(settings: Any, org: Any | None) -> LicenseData | None:

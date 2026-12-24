@@ -1,4 +1,4 @@
-import { test, expect, loginAsAdmin, loginForSystemRoute, isDevModeTarget } from './setup/fixtures'
+import { test, expect, loginAsAdmin, loginForSystemRoute } from './setup/fixtures'
 
 test.describe('Settings Email', { tag: "@regression" }, () => {
   test('renders the Email Settings page', { tag: "@regression" }, async ({ page, env }) => {
@@ -25,9 +25,14 @@ test.describe('Settings Email', { tag: "@regression" }, () => {
 
 test.describe('Settings Error Forwarders', { tag: "@regression" }, () => {
   test('renders the Error Forwarders page', { tag: "@regression" }, async ({ page, env }) => {
-    test.skip(!isDevModeTarget(env), 'Route is dev-mode-gated (unreleased); only runs on a dev-mode target')
-    await loginForSystemRoute(page, env)
+    const systemAdmin = await loginForSystemRoute(page, env)
     await page.goto('/settings/error-forwarders')
+    if (!systemAdmin) {
+      await expect(page).toHaveURL(/\/locked\?.*reason=system_admin/)
+      await expect(page.getByTestId('locked-route')).toBeVisible()
+      await expect(page.locator('h1')).toContainText('restricted to instance administrators')
+      return
+    }
     await expect(page.locator('h1')).toContainText('Error Forwarders')
   })
 })

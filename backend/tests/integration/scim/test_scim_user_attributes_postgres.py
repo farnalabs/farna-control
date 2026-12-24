@@ -90,7 +90,7 @@ async def _membership_scim_row(engine: AsyncEngine, org_id: uuid.UUID, account_i
                 text(
                     "SELECT scim_display_name, scim_name_given, scim_name_middle, scim_name_family, "
                     "scim_name_formatted, scim_emails, scim_department, scim_division, scim_organization, "
-                    "scim_employee_number, scim_manager_value, created_at, updated_at "
+                    "scim_employee_number, scim_manager_value, created_at, updated_at, scim_unassigned, deactivated_at "
                     "FROM org_memberships WHERE organisation_id = :oid AND account_id = :aid"
                 ),
                 {"oid": str(org_id), "aid": str(account_id)},
@@ -110,6 +110,8 @@ async def _membership_scim_row(engine: AsyncEngine, org_id: uuid.UUID, account_i
         "scim_manager_value": row[10],
         "created_at": row[11],
         "updated_at": row[12],
+        "scim_unassigned": row[13],
+        "deactivated_at": row[14],
     }
 
 
@@ -142,7 +144,11 @@ async def test_create_persists_and_echoes_every_user_attribute(
         "division": "Engineering",
         "organization": "Farnalabs",
         "employeeNumber": "E-42",
-        "manager": {"value": str(scim_seed.admin_id), "displayName": "SCIM Admin"},
+        "manager": {
+            "value": str(scim_seed.admin_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.admin_id}",
+            "displayName": "SCIM Admin",
+        },
     }
     assert not created["groups"]
 
@@ -162,6 +168,80 @@ async def test_create_persists_and_echoes_every_user_attribute(
     fetched = await scim_client.get(f"/scim/v2/Users/{created['id']}", headers=scim_headers())
     assert fetched.status_code == 200, fetched.text
     assert fetched.json() == created
+
+
+async def test_get_and_list_users_honour_attribute_projection(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("projection")
+    body = _full_user_body(user_name, manager_value=str(scim_seed.admin_id))
+    created = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    included = await scim_client.get(
+        f"/scim/v2/Users/{user_id}",
+        params={"attributes": f"displayName,name.givenName,emails.value,{_ENTERPRISE_SCHEMA}:department"},
+        headers=scim_headers(),
+    )
+    assert included.status_code == 200, included.text
+    payload = included.json()
+    assert set(payload) == {"schemas", "id", "meta", "displayName", "name", "emails", _ENTERPRISE_SCHEMA}
+    assert payload["name"] == {"givenName": "Jane"}
+    assert payload["emails"] == [{"value": user_name}, {"value": f"home-{user_name}"}]
+    assert payload[_ENTERPRISE_SCHEMA] == {"department": "Platform"}
+    assert payload["schemas"] == [_USER_SCHEMA, _ENTERPRISE_SCHEMA]
+    assert payload["meta"]["resourceType"] == "User"
+    assert "userName" not in payload
+    assert "active" not in payload
+
+    excluded = await scim_client.get(
+        f"/scim/v2/Users/{user_id}",
+        params={"excludedAttributes": "name,emails,active,groups"},
+        headers=scim_headers(),
+    )
+    assert excluded.status_code == 200, excluded.text
+    excluded_payload = excluded.json()
+    assert "name" not in excluded_payload
+    assert "emails" not in excluded_payload
+    assert "active" not in excluded_payload
+    assert "groups" not in excluded_payload
+    assert excluded_payload["userName"] == user_name
+    assert excluded_payload["displayName"] == "Jane Q. Doe"
+    assert excluded_payload["id"] == user_id
+
+    listed = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"', "attributes": "userName,emails.value"},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    list_payload = listed.json()
+    assert list_payload["schemas"] == ["urn:ietf:params:scim:api:messages:2.0:ListResponse"]
+    assert list_payload["totalResults"] == 1
+    assert list_payload["itemsPerPage"] == 1
+    assert list_payload["startIndex"] == 1
+    resource = list_payload["Resources"][0]
+    assert set(resource) == {"schemas", "id", "meta", "userName", "emails"}
+    assert resource["emails"] == [{"value": user_name}, {"value": f"home-{user_name}"}]
+    assert resource["meta"]["resourceType"] == "User"
+
+    listed_excluded = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"', "excludedAttributes": "name,emails,active,groups"},
+        headers=scim_headers(),
+    )
+    assert listed_excluded.status_code == 200, listed_excluded.text
+    excluded_list_payload = listed_excluded.json()
+    assert excluded_list_payload["totalResults"] == 1
+    assert excluded_list_payload["itemsPerPage"] == 1
+    assert excluded_list_payload["startIndex"] == 1
+    excluded_resource = excluded_list_payload["Resources"][0]
+    assert set(excluded_resource) == {"schemas", "id", "meta", "userName", "displayName", _ENTERPRISE_SCHEMA}
+    assert excluded_resource["userName"] == user_name
+    assert excluded_resource["displayName"] == "Jane Q. Doe"
+    assert excluded_resource["meta"]["resourceType"] == "User"
 
 
 async def test_meta_block_is_accurate_and_carries_no_version(
@@ -219,11 +299,9 @@ async def test_patch_advances_last_modified_and_matches_follow_up_get(
         updated = datetime.fromisoformat(patched.json()["meta"]["lastModified"])
         assert updated > previous
         fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
-        if live_after:
-            assert fetched.status_code == 200, fetched.text
-            assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
-        else:
-            assert fetched.status_code == 404, fetched.text
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["active"] is live_after
+        assert datetime.fromisoformat(fetched.json()["meta"]["lastModified"]) == updated
         previous = updated
 
 
@@ -318,7 +396,11 @@ async def test_patch_round_trips_attributes_and_extension_paths(
     assert body[_ENTERPRISE_SCHEMA]["division"] == "Engineering"
     assert body[_ENTERPRISE_SCHEMA]["organization"] == "Farnalabs"
     assert body[_ENTERPRISE_SCHEMA]["employeeNumber"] == "E-99"
-    assert body[_ENTERPRISE_SCHEMA]["manager"] == {"value": str(scim_seed.admin_id), "displayName": "SCIM Admin"}
+    assert body[_ENTERPRISE_SCHEMA]["manager"] == {
+        "value": str(scim_seed.admin_id),
+        "$ref": f"http://test/scim/v2/Users/{scim_seed.admin_id}",
+        "displayName": "SCIM Admin",
+    }
 
     remove_body = {
         "schemas": [_PATCH_SCHEMA],
@@ -333,23 +415,380 @@ async def test_patch_round_trips_attributes_and_extension_paths(
     removed_body = removed.json()
     assert "manager" not in removed_body[_ENTERPRISE_SCHEMA]
     assert removed_body[_ENTERPRISE_SCHEMA]["division"] == "Engineering"
-    assert removed_body["displayName"] == "Janet Q. Doe"
+    assert "displayName" not in removed_body
     fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
     assert fetched.status_code == 200, fetched.text
-    assert fetched.json()["displayName"] == "Janet Q. Doe"
+    assert "displayName" not in fetched.json()
+
+
+async def test_patch_remove_unassigns_optional_user_attributes_and_restores_them(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("remove-unassign")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json=_full_user_body(user_name, manager_value=str(scim_seed.admin_id)),
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {"op": "remove", "path": "displayName"},
+                {"op": "remove", "path": "name"},
+                {"op": "remove", "path": "emails"},
+                {"op": "remove", "path": "active"},
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    removed_body = removed.json()
+    assert "displayName" not in removed_body
+    assert "name" not in removed_body
+    assert "emails" not in removed_body
+    assert "active" not in removed_body
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    fetched_body = fetched.json()
+    assert "displayName" not in fetched_body
+    assert "name" not in fetched_body
+    assert "emails" not in fetched_body
+    assert "active" not in fetched_body
+
+    listed = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"'},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    resources = listed.json()["Resources"]
+    assert len(resources) == 1
+    assert "displayName" not in resources[0]
+    assert "name" not in resources[0]
+    assert "emails" not in resources[0]
+    assert "active" not in resources[0]
+
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, user_id)
+    assert stored["scim_unassigned"] == ["active", "displayName", "emails", "name"]
+    assert stored["scim_display_name"] is None
+    assert stored["scim_name_given"] is None
+    assert stored["scim_name_family"] is None
+    assert stored["scim_emails"] is None
+    assert stored["deactivated_at"] is None
+
+    restored = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {"op": "replace", "path": "displayName", "value": "Restored Display"},
+                {"op": "replace", "path": "name", "value": {"givenName": "Restored", "familyName": "Name"}},
+                {"op": "replace", "path": "emails", "value": [{"value": user_name, "type": "work", "primary": True}]},
+                {"op": "replace", "path": "active", "value": True},
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert restored.status_code == 200, restored.text
+    restored_body = restored.json()
+    assert restored_body["displayName"] == "Restored Display"
+    assert restored_body["name"]["givenName"] == "Restored"
+    assert restored_body["name"]["familyName"] == "Name"
+    assert restored_body["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+    assert restored_body["active"] is True
+    after_restore = await _membership_scim_row(db_engine, scim_seed.org_id, user_id)
+    assert after_restore["scim_unassigned"] is None
+
+
+async def test_patch_remove_name_sub_attribute_keeps_it_unassigned_after_other_part_change(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("name-sub-remove")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name, "name": {"givenName": "Jane", "familyName": "Doe"}},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": "name.givenName"}]},
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    assert removed.json()["name"]["givenName"] is None
+    assert removed.json()["name"]["familyName"] == "Doe"
+
+    changed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "replace", "path": "name.familyName", "value": "Smith"}]},
+        headers=scim_headers(),
+    )
+    assert changed.status_code == 200, changed.text
+    assert changed.json()["name"]["givenName"] is None
+    assert changed.json()["name"]["familyName"] == "Smith"
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["name"]["givenName"] is None
+    assert fetched.json()["name"]["familyName"] == "Smith"
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, user_id)
+    assert stored["scim_unassigned"] == ["name.givenName"]
+    assert stored["scim_name_family"] == "Smith"
+
+
+async def test_removed_attributes_do_not_match_filters(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("filter-remove")
+    display_name = f"Filter Removed {uuid.uuid4().hex[:8]}"
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "displayName": display_name,
+            "emails": [{"value": user_name, "type": "work", "primary": True}],
+            "active": True,
+        },
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    before = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}" and displayName eq "{display_name}"'},
+        headers=scim_headers(),
+    )
+    assert before.status_code == 200, before.text
+    assert [resource["id"] for resource in before.json()["Resources"]] == [user_id]
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {"op": "remove", "path": "displayName"},
+                {"op": "remove", "path": "emails"},
+                {"op": "remove", "path": "active"},
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+
+    still_named = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"'},
+        headers=scim_headers(),
+    )
+    assert still_named.status_code == 200, still_named.text
+    assert [resource["id"] for resource in still_named.json()["Resources"]] == [user_id]
+
+    for filter_text in (
+        f'displayName eq "{display_name}"',
+        f'userName eq "{user_name}" and emails.value eq "{user_name}"',
+        f'userName eq "{user_name}" and active eq true',
+        f'userName eq "{user_name}" and active eq false',
+        f'userName eq "{user_name}" and active pr',
+        f'userName eq "{user_name}" and displayName pr',
+    ):
+        response = await scim_client.get("/scim/v2/Users", params={"filter": filter_text}, headers=scim_headers())
+        assert response.status_code == 200, response.text
+        assert response.json()["totalResults"] == 0, filter_text
+
+
+async def test_manager_display_name_omitted_after_manager_removes_display_name(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    manager_name = _unique_email("manager-remove")
+    subordinate_name = _unique_email("subordinate")
+    manager = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": manager_name, "displayName": "Visible Manager"},
+        headers=scim_headers(),
+    )
+    assert manager.status_code == 201, manager.text
+    manager_id = manager.json()["id"]
+    subordinate = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA, _ENTERPRISE_SCHEMA],
+            "userName": subordinate_name,
+            _ENTERPRISE_SCHEMA: {"manager": {"value": manager_id}},
+        },
+        headers=scim_headers(),
+    )
+    assert subordinate.status_code == 201, subordinate.text
+    subordinate_id = subordinate.json()["id"]
+    assert subordinate.json()[_ENTERPRISE_SCHEMA]["manager"] == {
+        "value": manager_id,
+        "$ref": f"http://test/scim/v2/Users/{manager_id}",
+        "displayName": "Visible Manager",
+    }
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{manager_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": "displayName"}]},
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{subordinate_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()[_ENTERPRISE_SCHEMA]["manager"] == {
+        "value": manager_id,
+        "$ref": f"http://test/scim/v2/Users/{manager_id}",
+    }
+
+
+async def test_patch_extension_root_add_replace_remove_round_trips(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("extension-root")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = uuid.UUID(created.json()["id"])
+
+    added = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {
+                    "op": "add",
+                    "path": _ENTERPRISE_SCHEMA,
+                    "value": {"department": "Platform", "manager": {"value": str(scim_seed.admin_id)}},
+                }
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert added.status_code == 200, added.text
+    added_body = added.json()
+    assert added_body[_ENTERPRISE_SCHEMA]["department"] == "Platform"
+    assert added_body[_ENTERPRISE_SCHEMA]["manager"]["value"] == str(scim_seed.admin_id)
+    assert _ENTERPRISE_SCHEMA in added_body["schemas"]
+
+    replaced = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "replace", "path": _ENTERPRISE_SCHEMA, "value": {"organization": "Only Org"}}]},
+        headers=scim_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    replaced_body = replaced.json()
+    assert replaced_body[_ENTERPRISE_SCHEMA] == {"organization": "Only Org"}
+    assert _ENTERPRISE_SCHEMA in replaced_body["schemas"]
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": _ENTERPRISE_SCHEMA}]},
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    removed_body = removed.json()
+    assert _ENTERPRISE_SCHEMA not in removed_body
+    assert removed_body["schemas"] == [_USER_SCHEMA]
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert _ENTERPRISE_SCHEMA not in fetched.json()
+    assert fetched.json()["schemas"] == [_USER_SCHEMA]
+
+    listed = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}"'},
+        headers=scim_headers(),
+    )
+    assert listed.status_code == 200, listed.text
+    resource = listed.json()["Resources"][0]
+    assert _ENTERPRISE_SCHEMA not in resource
+    assert resource["schemas"] == [_USER_SCHEMA]
+
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, user_id)
+    assert stored["scim_department"] is None
+    assert stored["scim_division"] is None
+    assert stored["scim_organization"] is None
+    assert stored["scim_employee_number"] is None
+    assert stored["scim_manager_value"] is None
+
+
+async def test_patch_emails_add_without_stored_list_uses_only_added_values(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
+) -> None:
+    user_name = _unique_email("emails-add")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+    user_id = uuid.UUID(created.json()["id"])
+
+    patched = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "add", "path": "emails", "value": [{"value": f"added-{user_name}", "type": "other", "primary": True}]}],
+        },
+        headers=scim_headers(),
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["emails"] == [{"value": f"added-{user_name}", "type": "other", "primary": True}]
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["emails"] == [{"value": f"added-{user_name}", "type": "other", "primary": True}]
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, user_id)
+    assert stored["scim_emails"] == [{"value": f"added-{user_name}", "type": "other", "primary": True}]
 
 
 async def test_case_varied_attribute_names_round_trip_on_create_and_replace(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
+    db_engine: AsyncEngine,
 ) -> None:
     user_name = _unique_email("case-varied")
+    secondary = _unique_email("case-secondary")
     create_body = {
-        "schemas": [_USER_SCHEMA],
+        "SCHEMAS": [_USER_SCHEMA, _ENTERPRISE_SCHEMA],
         "USERNAME": user_name,
         "displayname": "Case Created",
         "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Created"},
-        "EMAILS": [{"value": user_name, "type": "work", "primary": True}],
+        "EMAILS": [
+            {"VALUE": user_name, "Type": "work", "PRIMARY": True},
+            {"VALUE": secondary, "TYPE": "home", "Primary": False},
+        ],
+        "ACTIVE": True,
+        "EXTERNALID": "case-ext-created",
+        _ENTERPRISE_SCHEMA.upper(): {
+            "DEPARTMENT": "Platform",
+            "MANAGER": {"VALUE": str(scim_seed.admin_id)},
+        },
     }
     created_resp = await scim_client.post("/scim/v2/Users", json=create_body, headers=scim_headers())
     assert created_resp.status_code == 201, created_resp.text
@@ -357,15 +796,38 @@ async def test_case_varied_attribute_names_round_trip_on_create_and_replace(
     assert created["displayName"] == "Case Created"
     assert created["name"]["givenName"] == "Case"
     assert created["name"]["familyName"] == "Created"
-    assert created["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+    assert created["emails"] == [
+        {"value": user_name, "type": "work", "primary": True},
+        {"value": secondary, "type": "home", "primary": False},
+    ]
+    assert created["active"] is True
+    assert created["externalId"] == "case-ext-created"
+    assert created["schemas"] == [_USER_SCHEMA, _ENTERPRISE_SCHEMA]
+    assert created[_ENTERPRISE_SCHEMA] == {
+        "department": "Platform",
+        "manager": {
+            "value": str(scim_seed.admin_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.admin_id}",
+            "displayName": "SCIM Admin",
+        },
+    }
+    stored = await _membership_scim_row(db_engine, scim_seed.org_id, uuid.UUID(created["id"]))
+    assert stored["scim_emails"] == [
+        {"value": user_name, "type": "work", "primary": True},
+        {"value": secondary, "type": "home", "primary": False},
+    ]
+    assert stored["scim_department"] == "Platform"
+    assert stored["scim_manager_value"] == str(scim_seed.admin_id)
 
     replace_body = {
-        "schemas": [_USER_SCHEMA],
+        "SCHEMAS": [_USER_SCHEMA, _ENTERPRISE_SCHEMA],
         "USERNAME": user_name,
         "displayname": "Case Replaced",
         "NAME": {"GIVENNAME": "Case", "FAMILYNAME": "Replaced"},
-        "EMAILS": [{"value": user_name, "type": "work", "primary": True}],
-        "active": True,
+        "EMAILS": [{"VALUE": user_name, "Type": "work", "PRIMARY": True}],
+        "ACTIVE": True,
+        "EXTERNALID": "case-ext-replaced",
+        _ENTERPRISE_SCHEMA: {"Division": "Engineering", "MANAGER": {"VALUE": str(scim_seed.admin_id)}},
     }
     replaced_resp = await scim_client.put(f"/scim/v2/Users/{created['id']}", json=replace_body, headers=scim_headers())
     assert replaced_resp.status_code == 200, replaced_resp.text
@@ -374,6 +836,44 @@ async def test_case_varied_attribute_names_round_trip_on_create_and_replace(
     assert replaced["name"]["givenName"] == "Case"
     assert replaced["name"]["familyName"] == "Replaced"
     assert replaced["emails"] == [{"value": user_name, "type": "work", "primary": True}]
+    assert replaced["externalId"] == "case-ext-replaced"
+    assert replaced["schemas"] == [_USER_SCHEMA, _ENTERPRISE_SCHEMA]
+    assert replaced[_ENTERPRISE_SCHEMA]["division"] == "Engineering"
+    assert replaced[_ENTERPRISE_SCHEMA]["manager"]["value"] == str(scim_seed.admin_id)
+    replaced_stored = await _membership_scim_row(db_engine, scim_seed.org_id, uuid.UUID(created["id"]))
+    assert replaced_stored["scim_emails"] == [{"value": user_name, "type": "work", "primary": True}]
+    assert replaced_stored["scim_division"] == "Engineering"
+
+    patched_resp = await scim_client.patch(
+        f"/scim/v2/Users/{created['id']}",
+        json={
+            "SCHEMAS": [_PATCH_SCHEMA],
+            "OPERATIONS": [
+                {"OP": "replace", "PATH": "displayName", "VALUE": "Case Patched"},
+                {"OP": "replace", "PATH": "NAME", "VALUE": {"GIVENNAME": "Case", "FAMILYNAME": "Patched"}},
+                {
+                    "OP": "replace",
+                    "PATH": "EMAILS",
+                    "VALUE": [{"VALUE": secondary, "TYPE": "home", "PRIMARY": True}],
+                },
+                {"OP": "replace", "PATH": "MANAGER", "VALUE": {"VALUE": str(scim_seed.admin_id)}},
+                {"OP": "replace", "PATH": f"{_ENTERPRISE_SCHEMA}:DEPARTMENT", "VALUE": "Case Dept"},
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert patched_resp.status_code == 200, patched_resp.text
+    patched = patched_resp.json()
+    assert patched["displayName"] == "Case Patched"
+    assert patched["name"]["givenName"] == "Case"
+    assert patched["name"]["familyName"] == "Patched"
+    assert patched["emails"] == [{"value": secondary, "type": "home", "primary": True}]
+    assert patched[_ENTERPRISE_SCHEMA]["department"] == "Case Dept"
+    assert patched[_ENTERPRISE_SCHEMA]["manager"]["value"] == str(scim_seed.admin_id)
+    patched_stored = await _membership_scim_row(db_engine, scim_seed.org_id, uuid.UUID(created["id"]))
+    assert patched_stored["scim_emails"] == [{"value": secondary, "type": "home", "primary": True}]
+    assert patched_stored["scim_department"] == "Case Dept"
+    assert patched_stored["scim_manager_value"] == str(scim_seed.admin_id)
 
 
 async def test_patch_external_id_only_updates_meta_timestamp(
@@ -501,14 +1001,20 @@ async def test_manager_display_name_omitted_when_manager_is_not_an_org_member(
 
     assert created.status_code == 201, created.text
     manager = created.json()[_ENTERPRISE_SCHEMA]["manager"]
-    assert manager == {"value": str(scim_seed.foreign_account_id)}
+    assert manager == {
+        "value": str(scim_seed.foreign_account_id),
+        "$ref": f"http://test/scim/v2/Users/{scim_seed.foreign_account_id}",
+    }
 
     unknown_manager = uuid.uuid4()
     body[_ENTERPRISE_SCHEMA] = {"manager": {"value": str(unknown_manager)}}
     body["userName"] = _unique_email("manager-unknown")
     second = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
     assert second.status_code == 201, second.text
-    assert second.json()[_ENTERPRISE_SCHEMA]["manager"] == {"value": str(unknown_manager)}
+    assert second.json()[_ENTERPRISE_SCHEMA]["manager"] == {
+        "value": str(unknown_manager),
+        "$ref": f"http://test/scim/v2/Users/{unknown_manager}",
+    }
 
 
 async def _account_identity_row(engine: AsyncEngine, account_id: uuid.UUID) -> dict[str, str]:
@@ -658,7 +1164,7 @@ async def test_boundary_255_character_name_is_accepted_and_persisted(
     assert updated["display_name"] == patched_combined
 
 
-async def test_long_user_name_fallback_is_bounded_and_persisted_across_create_and_patch_remove(
+async def test_long_user_name_fallback_is_bounded_and_patch_remove_omits_display_name(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
     db_engine: AsyncEngine,
@@ -700,40 +1206,169 @@ async def test_long_user_name_fallback_is_bounded_and_persisted_across_create_an
     )
 
     assert removed.status_code == 200, removed.text
-    assert removed.json()["displayName"] == expected_display
+    assert "displayName" not in removed.json()
+    fetched = await scim_client.get(f"/scim/v2/Users/{user_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert "displayName" not in fetched.json()
     after_remove = await _account_identity_row(db_engine, user_id)
-    assert after_remove["display_name"] == expected_display
+    assert after_remove["display_name"] == "Named Display"
 
 
-async def test_emails_filter_matches_the_primary_account_email(
+async def test_emails_filter_matches_every_stored_email_value(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,
 ) -> None:
     user_name = _unique_email("emailfilter")
     secondary = _unique_email("secondary")
+    third = _unique_email("third")
     body = {
         "schemas": [_USER_SCHEMA],
         "userName": user_name,
         "emails": [
             {"value": user_name, "type": "work", "primary": True},
             {"value": secondary, "type": "home", "primary": False},
+            {"value": third, "type": "other", "primary": False},
         ],
     }
     created = await scim_client.post("/scim/v2/Users", json=body, headers=scim_headers())
     assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
 
-    matching = await scim_client.get(
+    for filter_text in (
+        f'emails.value eq "{user_name}"',
+        f'emails.value eq "{secondary}"',
+        f'emails.value eq "{secondary.upper()}"',
+        f'emails.value eq "{third}"',
+        f'emails.value co "{secondary.split("@")[0].upper()}"',
+        f'emails.value sw "{secondary[:8]}"',
+        f'emails.value ew "{third[-12:]}"',
+    ):
+        matching = await scim_client.get(
+            "/scim/v2/Users",
+            params={"filter": f'userName eq "{user_name}" and {filter_text}'},
+            headers=scim_headers(),
+        )
+        assert matching.status_code == 200, matching.text
+        assert [resource["id"] for resource in matching.json()["Resources"]] == [user_id], filter_text
+
+    for filter_text in (
+        "emails.value pr",
+        f'emails.value ne "{user_name}"',
+    ):
+        matching = await scim_client.get(
+            "/scim/v2/Users",
+            params={"filter": f'userName eq "{user_name}" and {filter_text}'},
+            headers=scim_headers(),
+        )
+        assert matching.status_code == 200, matching.text
+        assert [resource["id"] for resource in matching.json()["Resources"]] == [user_id], filter_text
+
+    fallback_name = _unique_email("emailfallback")
+    fallback = await scim_client.post(
         "/scim/v2/Users",
-        params={"filter": f'emails.value eq "{user_name}"'},
+        json={"schemas": [_USER_SCHEMA], "userName": fallback_name},
         headers=scim_headers(),
     )
-    assert matching.status_code == 200, matching.text
-    assert [resource["id"] for resource in matching.json()["Resources"]] == [created.json()["id"]]
-
-    non_matching = await scim_client.get(
+    assert fallback.status_code == 201, fallback.text
+    fallback_match = await scim_client.get(
         "/scim/v2/Users",
-        params={"filter": f'emails.value eq "{secondary}"'},
+        params={"filter": f'userName eq "{fallback_name}" and emails.value eq "{fallback_name}"'},
         headers=scim_headers(),
     )
-    assert non_matching.status_code == 200, non_matching.text
-    assert non_matching.json()["totalResults"] == 0
+    assert fallback_match.status_code == 200, fallback_match.text
+    assert [resource["id"] for resource in fallback_match.json()["Resources"]] == [fallback.json()["id"]]
+
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [{"op": "replace", "path": "emails", "value": [{"value": third, "type": "work", "primary": True}]}],
+        },
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+    replaced = await scim_client.get(
+        "/scim/v2/Users",
+        params={"filter": f'userName eq "{user_name}" and emails.value eq "{user_name}"'},
+        headers=scim_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()["totalResults"] == 0
+
+
+async def test_unassigned_emails_match_no_emails_value_filter(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("email-unassigned")
+    stored = _unique_email("stored-unassigned")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "emails": [{"value": stored, "type": "work", "primary": True}],
+        },
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+    removed = await scim_client.patch(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "remove", "path": "emails"}]},
+        headers=scim_headers(),
+    )
+    assert removed.status_code == 200, removed.text
+
+    for filter_text in (
+        f'emails.value eq "{stored}"',
+        f'emails.value eq "{user_name}"',
+        'emails.value co "unassigned"',
+        'emails.value ne "someone@example.com"',
+        "emails.value pr",
+    ):
+        response = await scim_client.get(
+            "/scim/v2/Users",
+            params={"filter": f'userName eq "{user_name}" and {filter_text}'},
+            headers=scim_headers(),
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["totalResults"] == 0, filter_text
+
+
+async def test_emails_filter_survives_a_put_that_clears_stored_emails(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    user_name = _unique_email("email-put-clear")
+    created = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA],
+            "userName": user_name,
+            "emails": [{"value": user_name, "type": "work", "primary": True}],
+        },
+        headers=scim_headers(),
+    )
+    assert created.status_code == 201, created.text
+    user_id = created.json()["id"]
+
+    cleared = await scim_client.put(
+        f"/scim/v2/Users/{user_id}",
+        json={"schemas": [_USER_SCHEMA], "userName": user_name},
+        headers=scim_headers(),
+    )
+    assert cleared.status_code == 200, cleared.text
+
+    for filter_text in (
+        f'emails.value eq "{user_name}"',
+        "emails.value pr",
+        'emails.value ne "nobody@example.com"',
+    ):
+        response = await scim_client.get(
+            "/scim/v2/Users",
+            params={"filter": f'userName eq "{user_name}" and {filter_text}'},
+            headers=scim_headers(),
+        )
+        assert response.status_code == 200, response.text
+        assert [resource["id"] for resource in response.json()["Resources"]] == [user_id], filter_text

@@ -57,11 +57,11 @@ _FIXTURE_TABLES = (
     *_NEW_TABLES,
 )
 
-_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0390_farna_agent_schema.py"
+_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0399_farna_agent_schema.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0390_farna_agent_schema", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0399_farna_agent_schema", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -210,8 +210,8 @@ def test_new_tables_are_declared_org_global_in_tenant_scope() -> None:
 
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
-    assert module.revision == "0390_farna_agent_schema"
-    assert module.down_revision == "0389_node_environment_profile_pins"
+    assert module.revision == "0399_farna_agent_schema"
+    assert module.down_revision == "0398_pipeline_config_json"
     assert tuple(module._NEW_TABLES) == _NEW_TABLES
 
 
@@ -767,20 +767,20 @@ async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncE
             )
 
 
-_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0394_agent_version_remove_modes.py"
+_REMOVE_MODE_MIGRATION_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0400_agent_version_remove_modes.py"
 
 
 def test_remove_mode_migration_metadata_and_gate() -> None:
-    spec = importlib.util.spec_from_file_location("migration_0394_agent_version_remove_modes", _REMOVE_MODE_MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0400_agent_version_remove_modes", _REMOVE_MODE_MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.revision == "0394_agent_version_remove_modes"
-    assert module.down_revision == "0390_farna_agent_schema"
+    assert module.revision == "0400_agent_version_remove_modes"
+    assert module.down_revision == "0399_farna_agent_schema"
     assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
     assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
-    assert assert_single_linear_head(script_directory()) == "0394_agent_version_remove_modes"
+    assert assert_single_linear_head(script_directory()) == "0400_agent_version_remove_modes"
 
 
 async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:

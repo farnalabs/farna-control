@@ -9,6 +9,47 @@ import { useCurrentUser } from '../composables/useCurrentUser'
 type FirstRunReadiness = components['schemas']['FirstRunReadiness']
 type RunnerReadiness = components['schemas']['RunnerReadiness']
 
+export type FirstRunGoal = 'find_bug' | 'review_pr' | 'deliver_ticket'
+
+export const FIRST_RUN_GOAL_ORDER: readonly FirstRunGoal[] = ['find_bug', 'review_pr', 'deliver_ticket']
+
+/**
+ * The single gate for the outcome-first onboarding flow. Keep it false until
+ * the Source, Model, Runner and Result steps are runnable: with it false the
+ * wizard keeps its existing model-key-first action screen untouched.
+ */
+export const ONBOARDING_GOAL_STEP_ENABLED = false
+
+export interface FirstRunGoalRecommendationInput {
+  runnableGoals: readonly FirstRunGoal[]
+  sourceRunnable: boolean
+  runnerRunnable: boolean
+}
+
+/** Keep only known goals, in card order, with duplicates removed. */
+export function normalizeRunnableGoals(goals: readonly FirstRunGoal[]): FirstRunGoal[] {
+  const runnable = new Set(goals)
+  return FIRST_RUN_GOAL_ORDER.filter(goal => runnable.has(goal))
+}
+
+/** Find a bug is recommended only when a source and runner can run it. */
+export function recommendedFirstRunGoal(input: FirstRunGoalRecommendationInput): FirstRunGoal | null {
+  if (!input.sourceRunnable || !input.runnerRunnable) return null
+  return input.runnableGoals.includes('find_bug') ? 'find_bug' : null
+}
+
+/**
+ * The first runnable card is pre-selected; a stored choice wins only while it
+ * is still runnable.
+ */
+export function resolveFirstRunGoalSelection(
+  runnableGoals: readonly FirstRunGoal[],
+  preferred?: FirstRunGoal | null,
+): FirstRunGoal | null {
+  if (preferred && runnableGoals.includes(preferred)) return preferred
+  return runnableGoals[0] ?? null
+}
+
 export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () => {
   const { isOperator } = useCurrentUser()
 
@@ -20,6 +61,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
   const dismissing = ref(false)
   const dismissedLocally = ref(false)
   const open = ref(false)
+  const selectedGoal = ref<FirstRunGoal | null>(null)
 
   let loadPromise: Promise<void> | null = null
   let autoOpened = false
@@ -96,6 +138,7 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
         readiness.value = { ...readiness.value, dismissed: true, should_show: false }
       }
       autoOpened = true
+      selectedGoal.value = null
       open.value = false
       return true
     } catch (e: unknown) {
@@ -110,8 +153,13 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     await load(true)
   }
 
+  function setSelectedGoal(goal: FirstRunGoal | null): void {
+    selectedGoal.value = goal
+  }
+
   function close(): void {
     if (dismissing.value) return
+    selectedGoal.value = null
     open.value = false
   }
 
@@ -124,11 +172,13 @@ export const useFirstRunOnboardingStore = defineStore('onboardingFirstRun', () =
     error,
     dismissing,
     open,
+    selectedGoal,
     shouldShowWizard,
     suppressesBanner,
     load,
     recheckRunner,
     dismiss,
     close,
+    setSelectedGoal,
   }
 })

@@ -20,50 +20,59 @@ PUT and PATCH, and filterable with the text operators. It is the create
 idempotency key, consistently for Users and Groups: a POST carrying an
 ``externalId`` that matches a live resource resolves to that resource — HTTP
 200 unchanged, no duplicate row and no success audit event (no state changed).
-A POST whose ``externalId`` matches a tombstoned membership revives THAT
-membership in place (clearing the tombstone and updating identity fields while
-preserving its role) and answers 201, so the deactivated row is never replaced
-by a duplicate insert. A POST with a new ``externalId`` creates a distinct
+A POST whose ``externalId`` matches a SCIM-deleted membership revives THAT
+membership in place (clearing both lifecycle markers and updating identity
+fields while preserving its role) and answers 201, so the deleted row is never
+replaced by a duplicate insert; a matching deactivated (visible) membership
+returns 200 unchanged. A POST with a new ``externalId`` creates a distinct
 resource (201); a POST without one behaves as before.
 
-FAR-3228: lifecycle truth and pagination
-----------------------------------------
-A SCIM User resource exists in an organisation only while its ``OrgMembership``
-is live (``deactivated_at IS NULL``). A tombstoned membership (from DELETE or a
-PUT/PATCH ``active=false``) is not a SCIM resource for external reads:
+FAR-3228 / FAR-3549: lifecycle truth and pagination
+---------------------------------------------------
+A SCIM User resource is the org membership. Deactivation (``deactivated_at``)
+and SCIM deletion (``scim_deleted_at``) are distinct states:
 
-* GET a tombstoned user is 404 ``noTarget``;
-* LIST excludes tombstoned memberships, service principals and break-glass
+* ``PUT``/``PATCH active=false`` stamps ``deactivated_at`` only: the membership
+  stays a READABLE resource with ``active=false``; GET by id returns 200 with
+  ``active=false``, LIST includes it by default, and filters ``active eq false``
+  match it while ``active eq true`` does not;
+* ``DELETE`` stamps both ``deactivated_at`` and ``scim_deleted_at``: GET is 404
+  ``noTarget``, LIST excludes it, and a filter cannot resurrect it;
+* LIST excludes SCIM-deleted memberships, service principals and break-glass
   accounts in the SQL predicate shared by the count and the page (before
   OFFSET/LIMIT), so ``totalResults`` is exact, ``itemsPerPage`` is the number
-  actually returned, and a filter applies to the same live set only;
-* internal mutation lookups (PUT/PATCH/DELETE) still load the tombstoned
-  membership so PUT/PATCH ``active=true`` can revive it
-  (``reactivate_membership``) and DELETE can be idempotent. A revive never
-  writes the operator-only ``accounts.active`` ban and never touches a
-  break-glass account;
-* DELETE is idempotent: deleting a live membership tombstones it and returns
-  204; repeating DELETE on the already-tombstoned membership is a no-op 204
-  (no mutation, no success event). A 404 is returned only when the id is not a
-  human SCIM resource in the caller's organisation (unknown, foreign-org,
-  service principal or break-glass).
+  actually returned; a deactivated-but-visible user is NOT excluded;
+* GET/PUT/PATCH by id resolve a deactivated membership (so ``active=true`` can
+  reactivate it) but 404 a SCIM-deleted one; ``DELETE`` still resolves a
+  SCIM-deleted membership so a repeat DELETE is an idempotent 204 no-op (no
+  mutation, no success event);
+* a POST with the same ``externalId`` revive path clears BOTH markers
+  (``scim_revive_user``); a revive never writes the operator-only
+  ``accounts.active`` ban and never touches a break-glass account;
+* the rendered ``active`` value is the global ``accounts.active`` flag AND a
+  live membership (not deactivated); the global flag is never emitted on its
+  own;
+* a 404 is returned only when the id is not a visible human SCIM resource in
+  the caller's organisation (unknown, foreign-org, SCIM-deleted, service
+  principal or break-glass).
 
 Pagination follows RFC 7644: ``startIndex`` is 1-based, ``count`` is capped at
 100, the filter and exclusions are applied before paging, ``itemsPerPage`` is
 the number actually returned in this page, and ``totalResults`` is the true
-count of matching live resources. Groups list pagination obeys the same rules.
+count of matching visible resources. Groups list pagination obeys the same
+rules.
 """
 
 import logging
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ColumnElement, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -72,7 +81,14 @@ from farna.api.constants import MSG_RESOURCE_ALREADY_EXISTS
 from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
-from farna.api.scim.errors import SCIM_TYPE_INVALID_FILTER, SCIM_TYPE_NO_TARGET, ScimJSONResponse, scim_error_body
+from farna.api.scim.errors import (
+    SCIM_TYPE_INVALID_FILTER,
+    SCIM_TYPE_INVALID_PATH,
+    SCIM_TYPE_INVALID_VALUE,
+    SCIM_TYPE_NO_TARGET,
+    ScimJSONResponse,
+    scim_error_body,
+)
 from farna.api.scim.filter import (
     ScimFilterError,
     parse_group_filter,
@@ -85,7 +101,10 @@ from farna.api.scim.patch import (
     normalize_emails,
 )
 from farna.api.scim.validation import (
+    canonicalize_named_keys,
+    canonicalize_resource_payload,
     find_attribute_value,
+    manager_value_from_ref,
     validate_patch_schemas,
     validate_resource_request,
 )
@@ -123,6 +142,7 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_membership_is_deleted,
     scim_refresh_user_timestamps,
     scim_remove_group_member,
     scim_revive_user,
@@ -153,11 +173,23 @@ from farna.scim.schema import (
     SCIM_PATH_PREFIX,
     SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_NAME,
+    UNASSIGNED_NAME_FAMILY,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
     USER_SCHEMA,
+    ScimAttribute,
     ScimSchema,
     assert_renderers,
+    attribute_is_unassigned,
     bound_display_name,
+    find_schema_by_urn,
     group_member_ref,
+    strip_schema_urn_prefix,
 )
 from farna.settings import Settings, get_settings
 
@@ -285,20 +317,51 @@ def _require_human_scim_user(account: Account | None, user_id: uuid.UUID, reques
     return account
 
 
-def _skip_undisclosable_member(user: Account | None) -> bool:
-    """True when a group member reference must be skipped.
+def _invalid_group_member_error(value: str) -> HTTPException:
+    """The one 400 ``invalidValue`` every rejected SCIM group member returns.
 
-    Mirrors the existing foreign-org skip: a service principal or a break-glass
-    account is not added to a SCIM group. The reference is simply not applied —
-    the group mutation succeeds for its other members, exactly as for a
-    foreign-org id.
+    The detail names the offending client-supplied value and nothing about why
+    it was refused, so a break-glass or service-principal member is
+    indistinguishable from an unknown or foreign one.
     """
-    if user is None:
-        return True
-    if is_service_account(user) or _is_break_glass(user):
-        _log.warning("SCIM group member reference not applied: principal is not provisionable")
-        return True
-    return False
+    return _scim_error(
+        status.HTTP_400_BAD_REQUEST,
+        f"Invalid member value '{value}'",
+        SCIM_TYPE_INVALID_VALUE,
+    )
+
+
+async def _resolve_group_member_ids(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    member_values: Sequence[str],
+) -> list[uuid.UUID]:
+    """Strictly resolve every requested SCIM group member ref in *org_id*.
+
+    FAR-3230: the single member-resolution path shared by group create, replace
+    and PATCH add. A ref is accepted only when it is a valid UUID for a live
+    human account whose membership in the caller's organisation is live
+    (non-tombstoned), and that is neither a service principal nor break-glass.
+    Every requested ref is validated BEFORE any caller mutates the group, so a
+    mixed valid/invalid request adds none and answers 400 ``invalidValue``.
+
+    Duplicates are collapsed preserving first-seen order. The role is always
+    the CRUD default (``viewer``); no caller supplies one.
+    """
+    resolved: list[uuid.UUID] = []
+    seen: set[uuid.UUID] = set()
+    for raw_value in member_values:
+        try:
+            member_id = uuid.UUID(raw_value)
+        except (ValueError, AttributeError, TypeError):
+            raise _invalid_group_member_error(raw_value) from None
+        user = await scim_get_user(session, org_id, member_id, live_only=True)
+        if user is None or is_service_account(user) or _is_break_glass(user):
+            raise _invalid_group_member_error(raw_value)
+        if member_id not in seen:
+            seen.add(member_id)
+            resolved.append(member_id)
+    return resolved
 
 
 async def _assert_user_create_allowed(
@@ -311,7 +374,8 @@ async def _assert_user_create_allowed(
 
     A break-glass collision must neither re-activate nor disclose the account:
     it gets the same 409 an ordinary existing account gets, with no mutation.
-    A live (non-deactivated) membership in this org is also a 409. Both use the
+    A visible membership (live or deactivated ``active=false``, i.e. not
+    SCIM-deleted) in this org is also a 409. Both use the
     identical message (:func:`_user_create_collision_error`), so the response
     never reveals which kind of collision occurred. Read-only: no row is
     written here.
@@ -325,7 +389,7 @@ async def _assert_user_create_allowed(
         bind_audit_reason(request, _REASON_BREAK_GLASS_PROTECTED)
         raise _user_create_collision_error(user_name)
     membership = await get_membership_by_account_and_org(session, existing.id, org_id)
-    if membership is not None and membership.deactivated_at is None:
+    if membership is not None and not scim_membership_is_deleted(membership):
         raise _user_create_collision_error(user_name)
 
 
@@ -481,16 +545,63 @@ def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) ->
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
 
+def _is_unassigned(context: _UserContext, name: str) -> bool:
+    return attribute_is_unassigned(context.attributes.unassigned, name)
+
+
 def _render_display_name(context: _UserContext) -> object:
-    """Render ``displayName``: stored value, else the account display name."""
+    """Render ``displayName``: stored value, else account display name, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_DISPLAY_NAME):
+        return _OMIT
     if context.attributes.display_name is not None:
         return context.attributes.display_name
     display_name = context.account.display_name
     return display_name if display_name is not None else _OMIT
 
 
-def _render_name(context: _UserContext) -> dict[str, object]:
-    """Render ``name`` from stored SCIM name parts, falling back to the account display name."""
+def _name_part_or_none(context: _UserContext, marker: str, value: str | None) -> str | None:
+    if _is_unassigned(context, marker):
+        return None
+    return value
+
+
+def _stored_name_values(context: _UserContext) -> dict[str, object]:
+    attributes = context.attributes
+    given = _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, attributes.name_given or "")
+    middle = _name_part_or_none(context, UNASSIGNED_NAME_MIDDLE, attributes.name_middle)
+    family = _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, attributes.name_family or "")
+    derived = " ".join(part for part in (given, family) if part)
+    source = attributes.name_formatted if attributes.name_formatted is not None else derived
+    formatted = _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, source)
+    return {
+        "formatted": formatted,
+        "givenName": given,
+        "middleName": middle,
+        "familyName": family,
+    }
+
+
+def _account_name_values(context: _UserContext) -> dict[str, object]:
+    display_name = context.account.display_name
+    parts = (display_name or "").split(" ")
+    given_value = parts[0] if display_name else ""
+    family_value = " ".join(parts[1:]) if len(parts) > 1 else ""
+    return {
+        "formatted": _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
+        "givenName": _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
+        "middleName": None,
+        "familyName": _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
+    }
+
+
+def _render_name(context: _UserContext) -> object:
+    """Render ``name`` from stored parts (falling back to account display name), or omit when unassigned.
+
+    An explicitly unassigned name sub-attribute renders as null within the
+    remaining name object.
+    """
+    if _is_unassigned(context, UNASSIGNED_NAME):
+        return _OMIT
     attributes = context.attributes
     stored = (
         attributes.name_given,
@@ -498,36 +609,14 @@ def _render_name(context: _UserContext) -> dict[str, object]:
         attributes.name_family,
         attributes.name_formatted,
     )
-    if any(value is not None for value in stored):
-        given = attributes.name_given or ""
-        middle = attributes.name_middle
-        family = attributes.name_family or ""
-        formatted = attributes.name_formatted if attributes.name_formatted is not None else " ".join(part for part in (given, family) if part)
-    else:
-        display_name = context.account.display_name
-        parts = (display_name or "").split(" ")
-        given = parts[0] if display_name else ""
-        middle = None
-        family = " ".join(parts[1:]) if len(parts) > 1 else ""
-        formatted = display_name
-    values: dict[str, object] = {
-        "formatted": formatted,
-        "givenName": given,
-        "middleName": middle,
-        "familyName": family,
-    }
+    values = _stored_name_values(context) if any(value is not None for value in stored) else _account_name_values(context)
     return {sub.name: values.get(sub.name) for sub in context.schema.find("name").sub_attributes if sub.implemented}
 
 
-def _render_emails(context: _UserContext) -> list[dict[str, object]]:
-    """Render ``emails``: the stored multi-valued list, else a primary work address from userName.
-
-    When the membership stores no email list, the single work/primary entry is
-    derived from the account email (the SCIM ``userName``), so the resource
-    always carries a primary email. Additional stored emails are echoed but are
-    not matched by the ``emails.value`` filter, which matches the account
-    ``userName`` email only.
-    """
+def _render_emails(context: _UserContext) -> object:
+    """Render ``emails``: stored list, derived primary, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_EMAILS):
+        return _OMIT
     emails = context.schema.find("emails")
     stored = context.attributes.emails
     if stored:
@@ -550,6 +639,12 @@ def _render_emails(context: _UserContext) -> list[dict[str, object]]:
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
 
 
+def _render_active(context: _UserContext) -> object:
+    if _is_unassigned(context, UNASSIGNED_ACTIVE):
+        return _OMIT
+    return context.active
+
+
 def _render_groups(context: _UserContext) -> list[dict[str, object]]:
     """Render the read-only ``groups`` entries computed from team memberships."""
     groups_attribute = context.schema.find("groups")
@@ -565,11 +660,14 @@ def _render_groups(context: _UserContext) -> list[dict[str, object]]:
 
 
 def _render_manager(context: _UserContext) -> object:
-    """Render the enterprise manager: ``{value}`` plus resolved displayName."""
+    """Render the enterprise manager value, its User ``$ref`` and resolved displayName."""
     value = context.attributes.manager_value
     if value is None:
         return _OMIT
-    manager: dict[str, object] = {"value": value}
+    manager: dict[str, object] = {
+        "value": value,
+        "$ref": f"{context.base_url}{USER_SCHEMA.endpoint}/{value}",
+    }
     if context.manager_display_name:
         manager["displayName"] = context.manager_display_name
     return manager
@@ -596,7 +694,7 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "name": _render_name,
         "emails": _render_emails,
         "groups": _render_groups,
-        "active": lambda context: context.active,
+        "active": _render_active,
     }
 )
 
@@ -664,6 +762,225 @@ def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str,
     return payload
 
 
+_ProjectionPath = tuple[str, ...]
+_PROJECTION_CORE_ATTRIBUTES: Final = frozenset({"id", "meta", "schemas"})
+_PROJECTION_DROP: Final = object()
+
+
+class _ScimProjectionError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _ScimProjection:
+    schema: ScimSchema
+    extensions: tuple[ScimSchema, ...]
+    included: tuple[_ProjectionPath, ...] | None
+    excluded: tuple[_ProjectionPath, ...] | None
+
+    def apply(self, payload: Mapping[str, object]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        retained_extension_urns: set[str] = set()
+        for key, value in payload.items():
+            if key in _PROJECTION_CORE_ATTRIBUTES:
+                result[key] = value
+                continue
+            extension = find_schema_by_urn(self.extensions, key)
+            if extension is not None:
+                projected_extension = self._project_extension(extension, value)
+                if projected_extension is not None:
+                    result[extension.urn] = projected_extension
+                    retained_extension_urns.add(extension.urn)
+                continue
+            try:
+                attribute = self.schema.find(key)
+            except KeyError:
+                result[key] = value
+                continue
+            projected = self._project_value(attribute, value, (attribute.name,))
+            if projected is not _PROJECTION_DROP:
+                result[attribute.name] = projected
+        schemas = result.get("schemas")
+        if isinstance(schemas, list):
+            result["schemas"] = self._project_schemas(schemas, retained_extension_urns)
+        return result
+
+    def _project_schemas(self, schemas: list[object], retained_extension_urns: set[str]) -> list[object]:
+        extension_urns = {extension.urn.lower(): extension.urn for extension in self.extensions}
+        projected: list[object] = []
+        for entry in schemas:
+            if isinstance(entry, str):
+                matched = extension_urns.get(entry.lower())
+                if matched is not None and matched not in retained_extension_urns:
+                    continue
+            projected.append(entry)
+        return projected
+
+    def _project_extension(self, extension: ScimSchema, value: object) -> dict[str, object] | None:
+        if not isinstance(value, Mapping):
+            return None
+        projected: dict[str, object] = {}
+        for attribute in extension.attributes:
+            if attribute.name not in value:
+                continue
+            projected_value = self._project_value(attribute, value[attribute.name], (extension.urn, attribute.name))
+            if projected_value is not _PROJECTION_DROP:
+                projected[attribute.name] = projected_value
+        return projected or None
+
+    def _project_value(self, attribute: ScimAttribute, value: object, path: _ProjectionPath) -> object:
+        if self._is_excluded(path) or not self._is_included(path):
+            return _PROJECTION_DROP
+        if not attribute.sub_attributes:
+            return value
+        if attribute.multi_valued:
+            return self._project_multi_valued(attribute, value, path)
+        if not isinstance(value, Mapping):
+            return value
+        return self._project_mapping(attribute, value, path) or _PROJECTION_DROP
+
+    def _project_multi_valued(self, attribute: ScimAttribute, value: object, path: _ProjectionPath) -> object:
+        if not isinstance(value, list):
+            return value
+        entries: list[object] = []
+        for entry in value:
+            if not isinstance(entry, Mapping):
+                entries.append(entry)
+                continue
+            filtered = self._project_mapping(attribute, entry, path)
+            if filtered:
+                entries.append(filtered)
+        if entries:
+            return entries
+        return [] if self._is_directly_selected(path) else _PROJECTION_DROP
+
+    def _project_mapping(self, attribute: ScimAttribute, mapping: Mapping[str, object], path: _ProjectionPath) -> dict[str, object]:
+        projected: dict[str, object] = {}
+        for sub_attribute in attribute.sub_attributes:
+            if sub_attribute.name not in mapping:
+                continue
+            sub_path = (*path, sub_attribute.name)
+            value = self._project_value(sub_attribute, mapping[sub_attribute.name], sub_path)
+            if value is not _PROJECTION_DROP:
+                projected[sub_attribute.name] = value
+        return projected
+
+    def _is_included(self, path: _ProjectionPath) -> bool:
+        if self.included is None:
+            return True
+        return any(_path_is_prefix(requested, path) or _path_is_prefix(path, requested) for requested in self.included)
+
+    def _is_excluded(self, path: _ProjectionPath) -> bool:
+        if self.excluded is None:
+            return False
+        return any(_path_is_prefix(excluded_path, path) for excluded_path in self.excluded)
+
+    def _is_directly_selected(self, path: _ProjectionPath) -> bool:
+        if self.included is None:
+            return True
+        return any(_path_is_prefix(requested, path) for requested in self.included)
+
+
+def _path_is_prefix(prefix: _ProjectionPath, path: _ProjectionPath) -> bool:
+    return len(prefix) <= len(path) and path[: len(prefix)] == prefix
+
+
+def _parse_projection(
+    schema: ScimSchema,
+    *,
+    extensions: Sequence[ScimSchema] = (),
+    attributes: str | None = None,
+    excluded_attributes: str | None = None,
+) -> _ScimProjection | None:
+    if attributes is None and excluded_attributes is None:
+        return None
+    extension_schemas = tuple(extensions)
+    included = None if attributes is None else _parse_projection_list(attributes, "attributes", schema, extension_schemas)
+    excluded = None if excluded_attributes is None else _parse_projection_list(excluded_attributes, "excludedAttributes", schema, extension_schemas)
+    return _ScimProjection(
+        schema=schema,
+        extensions=extension_schemas,
+        included=included,
+        excluded=excluded,
+    )
+
+
+def _parse_projection_list(
+    raw: str,
+    parameter: str,
+    schema: ScimSchema,
+    extensions: tuple[ScimSchema, ...],
+) -> tuple[_ProjectionPath, ...]:
+    paths: list[_ProjectionPath] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            raise _ScimProjectionError(f"{parameter} contains an empty attribute path")
+        paths.append(_resolve_projection_path(token, schema, extensions))
+    return tuple(paths)
+
+
+def _resolve_projection_path(
+    token: str,
+    schema: ScimSchema,
+    extensions: tuple[ScimSchema, ...],
+) -> _ProjectionPath:
+    schemas = (schema, *extensions)
+    exact = find_schema_by_urn(schemas, token)
+    if exact is not None:
+        if not exact.extension:
+            raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
+        return (exact.urn,)
+    stripped = strip_schema_urn_prefix(schemas, token)
+    if stripped is not None:
+        candidate, remainder = stripped
+        if not remainder:
+            raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
+        if candidate.extension:
+            return (candidate.urn, *_resolve_relative_path(candidate, remainder, token))
+        return _resolve_relative_path(candidate, remainder, token)
+    if token.lower() == "schemas":
+        return ("schemas",)
+    return _resolve_relative_path(schema, token, token)
+
+
+def _resolve_relative_path(schema: ScimSchema, relative: str, original: str) -> _ProjectionPath:
+    segments = relative.split(".")
+    if any(not segment for segment in segments):
+        raise _ScimProjectionError(f"Invalid SCIM attribute path {original!r}")
+    try:
+        attribute = schema.find(relative)
+    except KeyError:
+        raise _ScimProjectionError(f"Unknown SCIM attribute path {original!r}") from None
+    if not attribute.implemented:
+        raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+    path = [attribute.name]
+    if len(segments) > 1:
+        top = schema.find(segments[0])
+        if not top.implemented:
+            raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+        path.insert(0, top.name)
+    return tuple(path)
+
+
+def _scim_projection(
+    schema: ScimSchema,
+    *,
+    extensions: Sequence[ScimSchema] = (),
+    attributes: str | None,
+    excluded_attributes: str | None,
+) -> _ScimProjection | None:
+    try:
+        return _parse_projection(
+            schema,
+            extensions=extensions,
+            attributes=attributes,
+            excluded_attributes=excluded_attributes,
+        )
+    except _ScimProjectionError as exc:
+        raise _scim_error(status.HTTP_400_BAD_REQUEST, str(exc), SCIM_TYPE_INVALID_PATH) from None
+
+
 def _stored_external_id(resource: object) -> str | None:
     """Read a resource's stored SCIM externalId, tolerating a non-string test double."""
     value = getattr(resource, "scim_external_id", None)
@@ -679,14 +996,14 @@ def _user_to_scim(
     attributes: ScimUserAttributes | None = None,
     groups: list[ScimGroupRef] | None = None,
     manager_display_name: str | None = None,
+    projection: _ScimProjection | None = None,
 ) -> dict[str, object]:
     """Render a SCIM User resource from the schema registry.
 
-    ``active`` is the EFFECTIVE membership state. Every read and mutation path
-    passes it explicitly (GET/LIST resolve it from the org membership;
-    create/replace/patch echo the just-written membership state) so the SCIM
-    ``active`` value is always membership-scoped and never the account-global
-    ``accounts.active`` operator ban, which SCIM does not write.
+    ``active`` is the EFFECTIVE active state: the account-global flag AND a
+    live org membership. Every read and mutation path passes it explicitly
+    (GET/LIST resolve it from the org membership; create/replace/patch echo the
+    just-written membership state); SCIM never writes the account-global flag.
     ``account.active`` remains only as a defensive fallback for a future call
     site that omits the membership state.
 
@@ -711,7 +1028,7 @@ def _user_to_scim(
     if extension:
         payload[ENTERPRISE_USER_SCHEMA_URN] = extension
         payload["schemas"] = [context.schema.urn, ENTERPRISE_USER_SCHEMA_URN]
-    return payload
+    return payload if projection is None else projection.apply(payload)
 
 
 def _group_to_scim(
@@ -720,6 +1037,7 @@ def _group_to_scim(
     base_url: str,
     *,
     external_id: str | None = None,
+    projection: _ScimProjection | None = None,
 ) -> dict[str, object]:
     """Render a SCIM Group resource from the schema registry."""
     context = _GroupContext(
@@ -729,7 +1047,8 @@ def _group_to_scim(
         base_url=base_url,
         external_id=external_id,
     )
-    return _render_attributes(context.schema, context, _GROUP_VALUE_RENDERERS)
+    payload = _render_attributes(context.schema, context, _GROUP_VALUE_RENDERERS)
+    return payload if projection is None else projection.apply(payload)
 
 
 def _get_base_url(settings: Settings) -> str:
@@ -762,6 +1081,8 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     enterprise = _enterprise_payload(payload)
     manager = find_attribute_value(enterprise, "manager")
     manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    if manager_value is None and isinstance(manager, Mapping):
+        manager_value = manager_value_from_ref(find_attribute_value(manager, "$ref"))
     raw_emails = find_attribute_value(payload, "emails")
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
@@ -835,6 +1156,10 @@ async def _load_page_projection(
 # ── Request / Response models ────────────────────────────────────────
 
 
+_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({"schemas": "schemas", "operations": "Operations"})
+_PATCH_OPERATION_KEYS: Mapping[str, str] = MappingProxyType({"op": "op", "path": "path", "value": "value"})
+
+
 class ScimName(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -867,7 +1192,8 @@ class ScimUserRequest(BaseModel):
     registry validation can reject a client-supplied readOnly attribute and
     ignore an unknown/unimplemented one instead of losing them to Pydantic.
     ``userName`` is optional here because the registry validation enforces the
-    required attribute with the SCIM error envelope.
+    required attribute with the SCIM error envelope. Attribute keys are
+    canonicalised case-insensitively (RFC 7643 section 2.1) before validation.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -880,6 +1206,13 @@ class ScimUserRequest(BaseModel):
     active: bool = True
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+
 
 class ScimGroupRequest(BaseModel):
     """A SCIM Group create/replace body (see :class:`ScimUserRequest`)."""
@@ -890,6 +1223,13 @@ class ScimGroupRequest(BaseModel):
     displayName: str | None = None
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, GROUP_SCHEMA)
 
 
 class ScimPatchOperation(BaseModel):
@@ -903,6 +1243,17 @@ class ScimPatchRequest(BaseModel):
 
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        canonical = canonicalize_named_keys(data, _PATCH_REQUEST_KEYS)
+        operations = canonical.get("Operations")
+        if isinstance(operations, list):
+            canonical["Operations"] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
+        return canonical
 
 
 class ScimListResponse(BaseModel):
@@ -1079,6 +1430,30 @@ async def get_resource_type(
     return _resource_type_document(schema, _discovery_base_url(settings))
 
 
+@router.post(
+    "/.search",
+    dependencies=[
+        Depends(require_scim_feature),
+        Depends(
+            audited(
+                "scim_search_rejected",
+                "scim_resource",
+                principal_dep=get_scim_audit_principal,
+            ),
+        ),
+    ],
+    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+)
+async def search_resources(
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> None:
+    """Reject RFC 7644 POST search until the service advertises that operation."""
+    raise _scim_error(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "SCIM POST /.search is not implemented; use resource GET filters instead",
+    )
+
+
 # ── Users ────────────────────────────────────────────────────────────
 
 
@@ -1087,18 +1462,22 @@ async def list_users(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
     filter_expression = _filter_expression(filter, parse_user_filter)
+    projection = _scim_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            # FAR-3228: scim_list_users applies the tombstone, service-principal
-            # and break-glass exclusions in the same SQL predicate as the count
-            # and the filter, BEFORE paging, so totalResults is exact and the
-            # page is never underfilled by post-paging filtering.
             accounts, total = await scim_list_users(
                 session,
                 principal.organisation_id,
@@ -1106,9 +1485,6 @@ async def list_users(
                 start_index=start_index,
                 count=count,
             )
-            # FAR-3228: resolve the membership-scoped ``active`` for the whole
-            # page in one query (never one lookup per row) so the list projects
-            # the same state as a single GET or a mutation.
             active_by_account = await scim_user_active_map(
                 session,
                 principal.organisation_id,
@@ -1164,6 +1540,7 @@ async def list_users(
                 attributes=attributes,
                 groups=groups_by_account.get(account.id, []),
                 manager_display_name=_manager_display_from_map(attributes.manager_value, manager_display_by_id),
+                projection=projection,
             )
         )
     return ScimListResponse(
@@ -1216,10 +1593,11 @@ async def _revive_tombstoned_external_id_user(
     user_name: str,
     attributes: ScimUserAttributes,
 ) -> Account:
-    """Revive the deactivated membership that already owns ``req.externalId``.
+    """Revive the SCIM-deleted membership that already owns ``req.externalId``.
 
-    The member keeps its role and identity row; its userName/display name are
-    updated from the re-push. A collision with a different protected or live
+    FAR-3549: clearing both markers makes the resource readable again. The
+    member keeps its role and identity row; its userName/display name are
+    updated from the re-push. A collision with a different protected or visible
     account still returns the generic 409.
     """
     await _assert_user_create_allowed(session, request, org_id, user_name)
@@ -1242,6 +1620,10 @@ async def _revive_tombstoned_external_id_user(
     return account
 
 
+def _account_is_scim_deleted(account: Account) -> bool:
+    return getattr(account, "scim_membership_scim_deleted", False) is True and getattr(account, "scim_membership_deactivated", False) is True
+
+
 async def _resolve_existing_user_for_create(
     session: AsyncSession,
     request: Request,
@@ -1251,10 +1633,18 @@ async def _resolve_existing_user_for_create(
     user_name: str,
     attributes: ScimUserAttributes,
 ) -> _UserCreateOutcome:
-    """Return the existing live User (idempotent) or revive its tombstone."""
-    if await scim_user_active(session, org_id, existing.id):
+    """Return an existing visible User idempotently, or revive a SCIM-deleted one.
+
+    FAR-3549: a SCIM-deleted membership is absent and must be revived (both
+    markers cleared). A visible membership — live or deactivated
+    (``active=false``) — is an existing resource, so the POST answers 200
+    unchanged (no state change, no success audit event).
+    """
+    deleted = _account_is_scim_deleted(existing)
+    if not deleted:
         await scim_load_user_profile(session, org_id, existing)
-        return _UserCreateOutcome(account=existing, active=True, idempotent=True)
+        active = await scim_user_active(session, org_id, existing.id)
+        return _UserCreateOutcome(account=existing, active=active, idempotent=True)
     account = await _revive_tombstoned_external_id_user(session, request, org_id, req, existing, user_name, attributes)
     active = await scim_user_active(session, org_id, account.id)
     return _UserCreateOutcome(account=account, active=active, idempotent=False)
@@ -1410,10 +1800,18 @@ async def create_user(
 async def get_user(
     user_id: uuid.UUID,
     request: Request,
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    projection = _scim_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     external_id: str | None = None
     user_attributes: ScimUserAttributes | None = None
     groups: list[ScimGroupRef] = []
@@ -1421,34 +1819,18 @@ async def get_user(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            # FAR-3228: external GET is the live-resource lookup; a tombstoned
-            # membership is not a SCIM resource and resolves to 404 noTarget.
             account = await scim_get_user(session, principal.organisation_id, user_id)
-            # FAR-3228: a GET must report the same membership-scoped ``active``
-            # as a mutation, never the account-global ``accounts.active``
-            # operator ban. Resolve it here, inside the same transaction; a
-            # missing account is 404 below, so its active value is irrelevant.
             if account is not None:
+                account = _require_human_scim_user(account, user_id, request)
                 active = await scim_user_active(session, principal.organisation_id, user_id)
-                if not active:
-                    # Defensive: the live-only lookup already excludes a
-                    # tombstoned membership; keep the route authoritative if a
-                    # lookup ever returns one.
-                    account = None
-                else:
-                    # Reject a service principal / break-glass account BEFORE
-                    # resolving the read-only projection, so the refusal never
-                    # does projection work for a principal that is not
-                    # SCIM-addressable (and never exposes it).
-                    account = _require_human_scim_user(account, user_id, request)
-                    external_id = _stored_external_id(account)
-                    user_attributes = scim_user_attributes_from_account(account)
-                    groups, manager_display_name = await _load_user_projection(
-                        session,
-                        principal.organisation_id,
-                        account,
-                        user_attributes,
-                    )
+                external_id = _stored_external_id(account)
+                user_attributes = scim_user_attributes_from_account(account)
+                groups, manager_display_name = await _load_user_projection(
+                    session,
+                    principal.organisation_id,
+                    account,
+                    user_attributes,
+                )
             else:
                 active = False
     except HTTPException:
@@ -1491,6 +1873,7 @@ async def get_user(
         attributes=user_attributes,
         groups=groups,
         manager_display_name=manager_display_name,
+        projection=projection,
     )
 
 
@@ -1529,9 +1912,7 @@ async def replace_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            # FAR-3228: PUT is an internal mutation lookup - it must find a
-            # tombstoned membership so active=true can revive it.
-            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
+            account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
 
             if not req.active:
@@ -1561,7 +1942,6 @@ async def replace_user(
                 attributes=attributes,
             )
             scim_stamp_user_timestamps(account, membership)
-            # FAR-3229: echo the membership-scoped active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
             groups, manager_display_name = await _load_user_projection(
                 session,
@@ -1666,9 +2046,7 @@ async def patch_user(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             bind_audit_resource(request, user_id)
-            # FAR-3228: PATCH is an internal mutation lookup - it must find a
-            # tombstoned membership so active=true can revive it.
-            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
+            account = await scim_get_user(session, principal.organisation_id, user_id)
             account = _require_human_scim_user(account, user_id, request)
             external_id = _stored_external_id(account)
 
@@ -1682,8 +2060,6 @@ async def patch_user(
             if outcome.deactivate_requested:
                 account = await _deactivate_scim_user(session, principal.organisation_id, user_id)
             elif outcome.activate_requested:
-                # FAR-3229: an explicit ``active=true`` revives a tombstoned
-                # membership, so re-enabling is not a no-op that echoes false.
                 account = await scim_update_user(
                     session,
                     account,
@@ -1725,7 +2101,6 @@ async def patch_user(
                 account,
                 user_attributes,
             )
-            # FAR-3229: echo the membership-scoped active state.
             active = await scim_user_active(session, principal.organisation_id, account.id)
             await append_machine_audit_event(
                 session,
@@ -1825,15 +2200,9 @@ async def delete_user(
                     _MSG_NO_ACTIVE_ADMIN_EXISTS,
                 )
             bind_audit_resource(request, user_id)
-            # FAR-3228: DELETE is an internal mutation lookup that finds a
-            # tombstoned membership so a repeat DELETE can be an idempotent
-            # 204 no-op instead of disclosing it as a live resource. 404 is
-            # reserved for an id that is not a human SCIM resource here.
-            account = await scim_get_user(session, principal.organisation_id, user_id, include_deactivated=True)
+            account = await scim_get_user(session, principal.organisation_id, user_id, include_deleted=True)
             account = _require_human_scim_user(account, user_id, request)
-            if getattr(account, "scim_membership_deactivated", False) is True:
-                # Already tombstoned: idempotent DELETE, no mutation and no
-                # success audit event (no state changed).
+            if _account_is_scim_deleted(account):
                 deleted = True
             else:
                 await assert_not_last_admin(
@@ -1915,11 +2284,18 @@ async def list_groups(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
     filter_expression = _filter_expression(filter, parse_group_filter)
+    projection = _scim_projection(
+        GROUP_SCHEMA,
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1935,7 +2311,7 @@ async def list_groups(
             for g in groups:
                 memberships = await scim_list_group_members(session, g.id)
                 members = [group_member_ref(str(m.account_id), base_url) for m in memberships]
-                resources.append(_group_to_scim(g, members, base_url, external_id=_stored_external_id(g)))
+                resources.append(_group_to_scim(g, members, base_url, external_id=_stored_external_id(g), projection=projection))
     except HTTPException:
         _log.warning("SCIM list_groups: re-raising HTTPException")
         raise
@@ -2010,36 +2386,13 @@ async def _resolve_group_creator_id(session: AsyncSession, org_id: uuid.UUID) ->
     return first_account.id
 
 
-async def _add_scim_group_members(
-    session: AsyncSession,
-    org_id: uuid.UUID,
-    team_id: uuid.UUID,
-    member_refs: list[ScimMemberRef],
-) -> None:
-    """Apply a create-group member list, skipping malformed/undisclosable refs."""
-    for member_ref in member_refs:
-        try:
-            uid = uuid.UUID(member_ref.value)
-        except ValueError:
-            continue
-        user = await scim_get_user(session, org_id, uid)
-        if _skip_undisclosable_member(user):
-            continue
-        await scim_add_group_member(
-            session,
-            org_id=org_id,
-            team_id=team_id,
-            user_id=uid,
-        )
-
-
 async def _create_new_scim_group(
     session: AsyncSession,
     request: Request,
     org_id: uuid.UUID,
     req: ScimGroupRequest,
     display_name: str,
-) -> Team:
+) -> tuple[Team, list[uuid.UUID]]:
     """Create a new Group after the displayName guard and audit it."""
     existing = await get_team_by_name(session, org_id, display_name)
     if existing is not None:
@@ -2047,6 +2400,11 @@ async def _create_new_scim_group(
             status.HTTP_409_CONFLICT,
             f"Group with displayName {display_name} already exists",
         )
+    member_ids = await _resolve_group_member_ids(
+        session,
+        org_id,
+        [ref.value for ref in req.members],
+    )
     creator_id = await _resolve_group_creator_id(session, org_id)
     team = await scim_create_group(
         session,
@@ -2055,7 +2413,13 @@ async def _create_new_scim_group(
         account_id=creator_id,
         external_id=req.externalId,
     )
-    await _add_scim_group_members(session, org_id, team.id, req.members)
+    for member_id in member_ids:
+        await scim_add_group_member(
+            session,
+            org_id=org_id,
+            team_id=team.id,
+            user_id=member_id,
+        )
     await append_machine_audit_event(
         session,
         request=request,
@@ -2065,7 +2429,7 @@ async def _create_new_scim_group(
         resource_id=team.id,
         channel=_SCIM_AUDIT_CHANNEL,
     )
-    return team
+    return team, list(member_ids)
 
 
 async def _create_or_resolve_group(
@@ -2084,8 +2448,8 @@ async def _create_or_resolve_group(
             idempotent=True,
             member_ids=[membership.account_id for membership in memberships],
         )
-    team = await _create_new_scim_group(session, request, org_id, req, display_name)
-    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=[])
+    team, member_ids = await _create_new_scim_group(session, request, org_id, req, display_name)
+    return _GroupCreateOutcome(team=team, idempotent=False, member_ids=member_ids)
 
 
 # Group membership drives org role assignment via the provider's group
@@ -2156,19 +2520,24 @@ async def create_group(
     base_url = _get_base_url(settings)
     if outcome.idempotent:
         response.status_code = status.HTTP_200_OK
-        members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
-    else:
-        members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in outcome.member_ids]
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
 @router.get("/Groups/{group_id}", dependencies=[Depends(require_scim_feature)])
 async def get_group(
     group_id: uuid.UUID,
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    projection = _scim_projection(
+        GROUP_SCHEMA,
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -2208,7 +2577,7 @@ async def get_group(
             detail="SCIM get_group failed due to an unexpected error",
         ) from None
 
-    return _group_to_scim(group, members, base_url, external_id=_stored_external_id(group))
+    return _group_to_scim(group, members, base_url, external_id=_stored_external_id(group), projection=projection)
 
 
 @router.put(
@@ -2246,6 +2615,11 @@ async def replace_group(
             if group is None:
                 raise _scim_error(status.HTTP_404_NOT_FOUND, f"Group {group_id} not found")
 
+            member_ids = await _resolve_group_member_ids(
+                session,
+                principal.organisation_id,
+                [ref.value for ref in req.members],
+            )
             await scim_update_group(
                 session,
                 group,
@@ -2258,19 +2632,13 @@ async def replace_group(
             for em in existing_members:
                 await scim_remove_group_member(session, group.id, em.account_id)
 
-            for member_ref in req.members:
-                try:
-                    uid = uuid.UUID(member_ref.value)
-                except ValueError:
-                    continue
-                user = await scim_get_user(session, principal.organisation_id, uid)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=uid,
-                    )
+            for member_id in member_ids:
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=member_id,
+                )
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -2311,7 +2679,7 @@ async def replace_group(
         ) from None
 
     base_url = _get_base_url(settings)
-    members = [group_member_ref(str(m.value), base_url) for m in req.members]
+    members = [group_member_ref(str(member_id), base_url) for member_id in member_ids]
     return _group_to_scim(group, members, base_url, external_id=req.externalId)
 
 
@@ -2368,15 +2736,16 @@ async def patch_group(
                 memberships = await scim_list_group_members(session, group.id)
                 return [membership.account_id for membership in memberships]
 
+            async def _resolve_members(raw_values: Sequence[str]) -> list[uuid.UUID]:
+                return await _resolve_group_member_ids(session, principal.organisation_id, raw_values)
+
             async def _add_member(user_id: uuid.UUID) -> None:
-                user = await scim_get_user(session, principal.organisation_id, user_id)
-                if not _skip_undisclosable_member(user):
-                    await scim_add_group_member(
-                        session,
-                        org_id=principal.organisation_id,
-                        team_id=group.id,
-                        user_id=user_id,
-                    )
+                await scim_add_group_member(
+                    session,
+                    org_id=principal.organisation_id,
+                    team_id=group.id,
+                    user_id=user_id,
+                )
 
             async def _remove_member(user_id: uuid.UUID) -> None:
                 await scim_remove_group_member(session, group.id, user_id)
@@ -2388,6 +2757,7 @@ async def patch_group(
                     add_member=_add_member,
                     remove_member=_remove_member,
                     set_external_id=_set_external_id,
+                    resolve_members=_resolve_members,
                 ),
                 GROUP_SCHEMA,
                 req.Operations,

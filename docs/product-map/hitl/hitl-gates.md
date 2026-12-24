@@ -311,7 +311,7 @@ capacity projection is never exceeded.
       (`core/hitl_manager/deadline_warning.py`, `test_deadline_warning`,
       `test_hitl_deadline_warning`)
       <!-- behaviour: hitl-gates-21 | tests: none -->
-- [x] Conditional HITL: an eval condition decides whether a gate activates at
+- [x] Conditional HITL: a check condition decides whether a gate activates at
       run time (conditional_hitl BDD + `test_conditional_hitl`)
       <!-- behaviour: hitl-gates-22 | tests: none -->
 - [x] Fire-time decision briefing: a fired gate captures a bounded, redacted
@@ -466,8 +466,8 @@ capacity projection is never exceeded.
   drift: removed the never-executed, superseded feature files
   (`hitl/approval_gate.feature` marked `@deprecated`, `hitl/human_only_gate.feature`,
   `hitl/modify_then_approve.feature`, `hitl/overdue_warning.feature`) and the
-  byte-identical duplicate `eval/conditional_hitl.feature` (the registered copy
-  lives at `evals/conditional_hitl.feature`). The covered behaviors are
+  byte-identical duplicate `check/conditional_hitl.feature` (the registered copy
+  lives at `checks/conditional_hitl.feature`). The covered behaviors are
   unchanged; the architecture suite now guards against new orphaned `.feature`
   files (see `backend/tests/architecture/test_product_map_feature_gaps.py`).
   Status: covered.

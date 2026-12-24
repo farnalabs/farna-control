@@ -399,7 +399,7 @@ def test_stamp_guardrail_blocked_run_marks_terminal_check_failed() -> None:
     message = "policy gate mechanism error: snapshot policy-gate pin fingerprint mismatch (remediation: create a new run)"
     _stamp_guardrail_blocked_run(run, message)
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert run.error_detail == message
     assert run.completed_at is not None
 

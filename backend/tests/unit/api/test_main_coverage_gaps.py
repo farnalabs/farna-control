@@ -542,6 +542,52 @@ async def test_lifespan_full_boot_and_teardown(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.anyio
+async def test_lifespan_primes_cached_hostname_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3509: lifespan startup warms the cached hostname syscall in a worker thread.
+
+    The readiness path calls ``resolve_instance_identity()`` on the event loop;
+    priming the cache during startup moves ``socket.gethostname()`` off the
+    loop thread so later calls are cache hits.
+    """
+    import threading
+
+    import farna.settings as settings_mod
+
+    calls: list[int] = []
+
+    def _hostname() -> str:
+        calls.append(threading.get_ident())
+        return "primed-box"
+
+    settings = _make_settings()
+    monkeypatch.delenv("HOSTNAME", raising=False)
+    monkeypatch.setattr(settings_mod.socket, "gethostname", _hostname)
+    monkeypatch.setattr(main, "get_settings", lambda: settings)
+    monkeypatch.setattr(main, "validate_scim_boot_config", lambda settings: None)
+    monkeypatch.setattr(main, "_configure_license_and_otel", lambda settings: None)
+    monkeypatch.setattr(main, "_discover_plugins", lambda settings: None)
+    monkeypatch.setattr(main, "_configure_capacity_platform_probe", lambda settings: None)
+    monkeypatch.setattr(main, "_run_boot_guards_and_seeds", AsyncMock())
+    monkeypatch.setattr(main, "_register_shutdown_manager", lambda settings: None)
+    monkeypatch.setattr(main, "_start_background_tasks", AsyncMock(return_value={}))
+    monkeypatch.setattr(main, "_teardown_tasks", AsyncMock())
+    monkeypatch.setattr("farna.core.license_bootstrap.restore_persisted_license", AsyncMock())
+    monkeypatch.setattr("farna.core.health_alerts.install_event_loop_stall_attribution", MagicMock())
+
+    settings_mod._cached_socket_hostname.cache_clear()
+    loop_thread = threading.get_ident()
+    try:
+        async with main._lifespan(main.app):
+            pass
+        assert len(calls) == 1
+        assert calls[0] != loop_thread
+        assert settings_mod.resolve_instance_identity() == "primed-box"
+        assert len(calls) == 1
+    finally:
+        settings_mod._cached_socket_hostname.cache_clear()
+
+
+@pytest.mark.anyio
 async def test_lifespan_seeds_demo_orgs_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _make_settings(seed_demo_orgs=True)
     _patch_lifespan_seams(monkeypatch, settings)

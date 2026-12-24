@@ -2248,42 +2248,32 @@ def _reconcile_row(status: str = "running") -> SimpleNamespace:
 
 async def test_reconcile_one_row_recheck_variants():
     row = _reconcile_row()
+    session = _MockSession()
     q = MagicMock()
     q.name = "runs"
-    session = _MockSession()
-    summary: dict[str, Any] = {
-        "scanned": 0,
-        "skipped": 0,
-        "redis_errors": 0,
-        "repaired": 0,
-        "deduped": 0,
-        "capacity_deferred": 0,
-    }
-    # Re-check fails -> return unchanged counter.
+    q.job = AsyncMock(return_value=None)
+    summary = ch._dispatcher_summary()
     with (
         patch.object(ch, "_reconcile_nodeless_repair", new_callable=AsyncMock, return_value=None),
         patch.object(ch, "_reconcile_enqueue_failed", new_callable=AsyncMock, return_value=None),
-        patch.object(ch, "_read_reconcile_job", new_callable=AsyncMock, side_effect=[(None, True), (None, False)]),
     ):
         got = await ch._reconcile_one_row(session, q, _redis(), ORG, row, 20, 0, summary, [], stale_window=600)
     assert got == 0
-    # Re-check finds a job -> skipped.
-    summary2: dict[str, Any] = {
-        "scanned": 0,
-        "skipped": 0,
-        "redis_errors": 0,
-        "repaired": 0,
-        "deduped": 0,
-        "capacity_deferred": 0,
-    }
+    assert q.job.await_count == 1
+    assert summary["node_started_deferred"] == 1
+
+    q_with_job = MagicMock()
+    q_with_job.name = "runs"
+    q_with_job.job = AsyncMock(return_value=object())
+    summary2 = ch._dispatcher_summary()
     with (
         patch.object(ch, "_reconcile_nodeless_repair", new_callable=AsyncMock, return_value=None),
         patch.object(ch, "_reconcile_enqueue_failed", new_callable=AsyncMock, return_value=None),
-        patch.object(ch, "_read_reconcile_job", new_callable=AsyncMock, side_effect=[(None, True), ("job-1", True)]),
     ):
-        got = await ch._reconcile_one_row(session, q, _redis(), ORG, row, 20, 0, summary2, [], stale_window=600)
+        got = await ch._reconcile_one_row(session, q_with_job, _redis(), ORG, row, 20, 0, summary2, [], stale_window=600)
     assert got == 0
     assert summary2["skipped"] == 1
+    assert q_with_job.job.await_count == 1
 
 
 async def test_capacity_defer_pending_run_no_pipeline_false():
@@ -2292,8 +2282,8 @@ async def test_capacity_defer_pending_run_no_pipeline_false():
     # FAR-1025: the pipeline is resolved via execute(select(Pipeline)...), so a
     # missing row must come back as a scalar result yielding None.
     session = _MockSession([_mock_result(scalar_one_or_none=None)])
-    deferred = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
-    assert deferred is False
+    outcome = await ch._capacity_defer_pending_run(session, row, {"capacity_deferred": 0})
+    assert outcome == "continue"
 
 
 async def test_re_enqueue_run_gates_on_dispatch_run():

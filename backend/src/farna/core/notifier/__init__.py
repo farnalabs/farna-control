@@ -18,6 +18,7 @@ and the subscribable webhook subset in ``api/routes.admin_notifications.py``
                       queue_pressure_critical, capacity_backpressure,
                       capacity_saturation, capacity_recovered (FAR-1344),
                       capacity_redis_pressure (FAR-2002)
+  - Audit chain:      audit_chain_lapse — FAR-1465 continuity lapse
   (event_mapper additionally configures the two HITL gate-removal events
   hitl_review_removed / hitl_review_removal_denied, which are AuditEvent-only.)
 
@@ -59,6 +60,7 @@ from farna.db.models.notification_delivery import NotificationDeliveryLog
 from farna.db.models.notification_endpoint import NotificationEndpoint
 
 __all__ = [
+    "EVENT_AUDIT_CHAIN_LAPSE",
     "EVENT_BUDGET_EXCEEDED",
     "EVENT_CAPACITY_BACKPRESSURE",
     "EVENT_CAPACITY_RECOVERED",
@@ -323,6 +325,7 @@ EVENT_CAPACITY_REDIS_PRESSURE = "capacity_redis_pressure"
 # left holding a stale "degraded".
 EVENT_PIPELINE_DECAY = "pipeline_decay"
 EVENT_PIPELINE_DECAY_RECOVERED = "pipeline_decay_recovered"
+EVENT_AUDIT_CHAIN_LAPSE = "audit_chain_lapse"
 
 
 @dataclass
@@ -630,6 +633,9 @@ class Notifier:
         retain_payload: bool,
         team_id: uuid.UUID | None = None,
     ) -> list[DispatchResult]:
+        from farna.core.notifier.event_mapper import canonicalize_error_payload
+
+        payload = canonicalize_error_payload(payload)
         # Post-terminal emission guard (hitl.awaiting). ``hitl_awaiting`` is
         # dispatched from the run lifecycle (executor._dispatch_hitl_awaiting)
         # — the sole EVENT_HITL_AWAITING call site — and re-enters it on every

@@ -15,7 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
-from farna.db.models.base import JSONB_COL, OrgScoped
+from farna.db.models.base import JSONB_COL, JSONB_COL_NONE_AS_NULL, OrgScoped
 
 # Repeated FK ondelete behaviour (S1192).
 _ONDELETE_SET_NULL = "SET NULL"
@@ -88,6 +88,7 @@ class Agent(OrgScoped):
     model_backend_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("model_backends.id", ondelete="RESTRICT"), nullable=True, index=True)
     connector_type_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False, default=list)
     required_environment_capabilities: Mapped[list[str]] = mapped_column(JSONB_COL, nullable=False, default=list)
+    catalogue_source: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL_NONE_AS_NULL, nullable=True, default=None)
     checks: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB_COL, nullable=True, default=None)
     retry_policy: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False, default=dict)
     max_input_length: Mapped[int | None] = mapped_column(Integer)

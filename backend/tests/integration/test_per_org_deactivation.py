@@ -324,6 +324,46 @@ async def test_reactivate_restores_callers_org_only(db_engine: AsyncEngine, app_
     assert _login_org_of(login.json()["access_token"]) == org_a
 
 
+async def test_user_list_hides_deactivated_memberships_unless_included(db_engine: AsyncEngine, client: AsyncClient) -> None:
+    org_id = await _create_org(db_engine, "ListDeactivated")
+    admin_id = await _create_account(db_engine, email=f"list-admin-{uuid.uuid4().hex[:12]}@example.com")
+    active_id = await _create_account(db_engine, email=f"list-active-{uuid.uuid4().hex[:12]}@example.com")
+    departed_email = f"list-departed-{uuid.uuid4().hex[:12]}@example.com"
+    departed_id = await _create_account(db_engine, email=departed_email)
+    await _create_membership(db_engine, org_id=org_id, account_id=admin_id, role="admin")
+    await _create_membership(db_engine, org_id=org_id, account_id=active_id, role="runner")
+    await _create_membership(db_engine, org_id=org_id, account_id=departed_id, role="runner")
+
+    headers = {"Authorization": f"Bearer {_admin_token(org_id, admin_id)}"}
+    deactivate = await client.post(f"/api/v1/admin/users/{departed_id}/deactivate", headers=headers)
+    assert deactivate.status_code == 200, deactivate.text
+
+    default_resp = await client.get("/api/v1/admin/users", params={"page": 1, "page_size": 50}, headers=headers)
+    assert default_resp.status_code == 200, default_resp.text
+    default_ids = {item["id"] for item in default_resp.json()["items"]}
+    assert default_resp.json()["total"] == 2
+    assert default_ids == {str(admin_id), str(active_id)}
+
+    filtered_resp = await client.get(
+        "/api/v1/admin/users",
+        params={"page": 1, "page_size": 50, "search": departed_email, "role": "runner"},
+        headers=headers,
+    )
+    assert filtered_resp.status_code == 200, filtered_resp.text
+    assert filtered_resp.json()["total"] == 0
+    assert not filtered_resp.json()["items"]
+
+    included_resp = await client.get(
+        "/api/v1/admin/users",
+        params={"page": 1, "page_size": 50, "search": departed_email, "role": "runner", "include_deactivated": "true"},
+        headers=headers,
+    )
+    assert included_resp.status_code == 200, included_resp.text
+    assert included_resp.json()["total"] == 1
+    assert included_resp.json()["items"][0]["id"] == str(departed_id)
+    assert included_resp.json()["items"][0]["is_active"] is False
+
+
 async def test_org_b_admin_cannot_clear_org_a_tombstone(db_engine: AsyncEngine, app_engine: AsyncEngine, client: AsyncClient) -> None:
     org_a = await _create_org(db_engine, "PerOrgAuthA")
     org_b = await _create_org(db_engine, "PerOrgAuthB")

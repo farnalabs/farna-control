@@ -36,8 +36,8 @@
 > - `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (D17; the FAR-1914
 >   `session.get(Run, with_for_update=True)` locked re-read at `7021`, same
 >   reconcile transaction bound).
-> - `core/eval/finding_resolver.py::apply_mute_policy` (D18; the
->   `.with_for_update()` call at `244`, serializing concurrent mute-policy
+> - `core/checks/finding_resolver.py::apply_mute_policy` (D18; the
+>   `.with_for_update()` call at `299`, serializing concurrent mute-policy
 >   evaluations in the caller-owned transaction, FAR-2028).
 >
 > **FAR-1823 (this branch) removed D4's org-row lock** (`export_org_data`): the
@@ -182,7 +182,7 @@ unrelated writer or is held across non-lock work.
 | B9 | `api/routes/api_keys.py:307` | `_enforce_user_key_quota` | FOR UPDATE (`session.get`) | caller txn | Locks the **Account** row to serialize the per-user API-key mint quota (read-count-mint). | **watch** – shares the Account row with the preferences lock C8, so unrelated account writes serialize against key minting. |
 | B10 | `api/routes/product_analytics_identity.py:359` | `_lock_rotation_anchor` | FOR UPDATE | caller txn | Locks the per-instance identity row as the rotation critical-section anchor; **fails closed** if the anchor row is missing (a no-row `FOR UPDATE` takes no lock). Rotatable identity/sequence state, not a secret – grouped here as the closest rotation bucket. | no. |
 
-### C – entity CRUD (20)
+### C – entity CRUD (22)
 
 > **FAR-1832 removed C1, C2 and C3** (analytics-consent read, sandbox-concurrency
 > writer, HITL-window writer): each is now a single-statement atomic settings patch
@@ -219,6 +219,8 @@ unrelated writer or is held across non-lock work.
 | C21 | `core/workflow_import_export/__init__.py:160` | `_get_existing_names` | FOR UPDATE (opt-in) | caller txn, **deliberately unbounded** | Locks existing entity names during import for deterministic name reconciliation. The lock is behind `for_update=True`, and **no production caller passes it** (both public wrappers default to `False`; verified by the FAR-1825 guard), so no lock is taken today. Enabling it means sweeping it. | watch – scanning a name set under lock; hold grows with import size. |
 | C22 | `core/assistant/context_source_service.py:138` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (FAR-1825, in the helper before the branch) | Org-scoped assistant-context-source upsert. | no. |
 | C23 | `core/assistant/context_source_service.py:148` | `_upsert_context_source` | FOR UPDATE | caller txn, **bounded** (same FAR-1825 bound as C22 – one statement precedes both branches) | User-scoped assistant-context-source upsert (per-user variant of C22). | no. |
+| C24 | `db/crud/account.py:66` | `get_account_by_id` | FOR UPDATE (opt-in `for_update=True`) | caller txn, **bounded** by `set_mutation_row_lock_timeout` at the top of `api/routes/admin.py::admin_update_system_admin` (FAR-3577) | Locks the target Account row for the locked re-read in the system-admin grant/revoke mutation. | **watch** – Account row shared with B9/C8; only the system-admin mutation passes `for_update=True`. |
+| C25 | `db/crud/last_admin_guard.py:159` | `assert_not_last_system_admin` | FOR UPDATE (ordered by `Account.id`) | caller txn, **bounded** by the same `admin_update_system_admin` transaction bound (FAR-3577) | Locks every active, non-break-glass human system-admin row so two concurrent revokes cannot both observe a surviving admin. | watch – locks all system-admin rows, not only the target; deliberate to serialize instance-level revokes. |
 
 ### D – operational / other (14 lock sites; D4 retained as a none-row)
 
@@ -246,7 +248,7 @@ unrelated writer or is held across non-lock work.
 | D15 | `core/cron_helpers.py:5849` | `_fail_node_deadline_run` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (`cron_helpers.py:9305`, FAR-1601) | FAR-1999 node-deadline reaper: locks the run row, re-checks every premise on the locked row, then terminal-fails it. Background reconciliation only (no request path). | no – single-run fence. |
 | D16 | `core/cron_helpers.py:6009` | `_write_terminal_triage_marker` | FOR UPDATE | own savepoint inside the caller's sweep txn, **bounded** by `_TERMINAL_TRIAGE_PERSIST_TIMEOUT` (`asyncio.wait_for`) and the reconcile org transaction's bound (`cron_helpers.py:9305`) | FAR-704-family terminal-triage marker: locked read-merge-write of the run's triage marker so the delete-absent half never drops a concurrent writer's key (same contract as `node_runner._write_raw_output_marker`). Best-effort observability only. | no – single-run marker fence. |
 | D17 | `core/cron_helpers.py:7021` | `_terminalize_aged_nodeless_zombies` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (same bound at `cron_helpers.py:9305`) | FAR-1329/FAR-1914 age-bound nodeless router: locks the run row so the premise re-check (`_locked_row_disproves_nodeless_premise`) and the terminal write share ONE lock; defers (fails closed) when the locked row is unreadable. Background reconciliation only. | no – single-run fence. |
-| D18 | `core/eval/finding_resolver.py:244` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Eval definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is an eval/guardrail background and API service path; the caller owns the transaction. | no. |
+| D18 | `core/checks/finding_resolver.py:299` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Check definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is a check/guardrail background and API service path; the caller owns the transaction. | no. |
 
 > **D9 is retired (FAR-1833).** The org spend-ceiling gate
 > (`core/cost_controller/finalize.py::_apply_spend_ceiling_gate`) no longer takes
@@ -288,7 +290,7 @@ with D7 retired by FAR-1822, C1/C2/C3/D14 removed by FAR-1832, D9 retired by
 FAR-1833, **D4's row lock removed by FAR-1823**, and the four post-cutover sites added by other work (A19
 `_replace_pipeline_graph_txn`, D15 `_fail_node_deadline_run`, D16
 `_write_terminal_triage_marker`, D17 `_terminalize_aged_nodeless_zombies`, and D18
-`core/eval/finding_resolver.py::apply_mute_policy` (FAR-2028).
+`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028).
 FAR-1825 re-ran §1's commands against the branch tip and reads the same **63**
 SQLAlchemy sites (59 `.with_for_update(` + 4 `with_for_update=`), so the inventory
 and the measurement agree when D4's removed lock and D18's new lock are accounted for; see §9 and §10.
@@ -552,7 +554,7 @@ shipped behavior. The corrections:
     §3/§5/§7 carry the post-change shape; removed row IDs are left as gaps so cross-references
     stay stable.
 *Post-cutover re-derivation (FAR-1825):* five more sites landed by other work after
-     that cutover (A19, D15–D17 in `cron_helpers`, and D18 in `core/eval/finding_resolver.py`), so the branch tip now
+     that cutover (A19, D15–D17 in `cron_helpers`, and D18 in `core/checks/finding_resolver.py`), so the branch tip now
      measures **59** `.with_for_update(` sites, **63** SQLAlchemy call sites, **65** total
      row-lock sites – see the re-derivation block in §1 and the FAR-1825 section below.
 
@@ -618,7 +620,7 @@ at `cron_helpers.py:9305`, FAR-1601); **D16**
 `6009`, a best-effort marker write inside the reconcile sweep's bounded transaction);
 and **D17** `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (the FAR-1914
 locked re-read at `7021`, same reconcile transaction bound); and **D18**
-`core/eval/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C remains exactly
+`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C remains exactly
 **20** sites.
 
 **Post-FAR-1823 (D4 excluded):** the `.with_for_update(` count is 58, SQLAlchemy
@@ -711,3 +713,20 @@ pinned tests fail otherwise.
    C8) all take caller-transaction locks with no `set_mutation_row_lock_timeout` in front
    of them. Category B was out of scope for FAR-1825; a B-series sweep (with the same
    surface-mapping work) is a separate delivery.
+
+### Composed-batch repair note (FAR-3577)
+
+Two Account-row locks landed with the system-admin grant/revoke endpoint and are now
+part of the category-C inventory (caller-bounded by
+`api/routes/admin.py::admin_update_system_admin` via `set_mutation_row_lock_timeout`
+at the top of its mutation transaction):
+
+- **C24** `db/crud/account.py::get_account_by_id` (`for_update=True` opt-in) – locks
+  the target Account row for the locked re-read before writing `is_system_admin`.
+- **C25** `db/crud/last_admin_guard.py::assert_not_last_system_admin` – locks every
+  active, non-break-glass human system-admin Account row in id order so two concurrent
+  revokes cannot both observe a surviving admin.
+
+With those two sites, the §3 category-C total is **22** SQLAlchemy row-lock sites.
+`db/crud/last_admin_guard.py` was also added to `_ROW_LOCK_FILES` in
+`backend/tests/unit/api/test_far1825_lock_timeout_sweep.py`.

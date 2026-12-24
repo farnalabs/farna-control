@@ -20,11 +20,14 @@ async def list_agents_by_kind(
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
+    catalogue_only: bool = False,
 ) -> PageResult[Agent]:
     """List organisation agents with an optional kind filter and cursor pagination."""
     base = select(Agent).where(Agent.organisation_id == org_id)
     if kind is not None:
         base = base.where(Agent.kind == kind)
+    if catalogue_only:
+        base = base.where(Agent.catalogue_source.is_not(None))
     if page <= 1:
         paginator = CursorPaginator(sort_field="created_at", sort_dir="desc")
         paginated = base
@@ -48,6 +51,8 @@ async def list_agents_by_kind(
         total_query = select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id)
         if kind is not None:
             total_query = total_query.where(Agent.kind == kind)
+        if catalogue_only:
+            total_query = total_query.where(Agent.catalogue_source.is_not(None))
         total = (await session.execute(total_query)).scalar_one()
         return PageResult(
             items=items,
@@ -60,6 +65,8 @@ async def list_agents_by_kind(
     total_query = select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id)
     if kind is not None:
         total_query = total_query.where(Agent.kind == kind)
+    if catalogue_only:
+        total_query = total_query.where(Agent.catalogue_source.is_not(None))
     total = (await session.execute(total_query)).scalar_one()
     offset = (page - 1) * page_size
     items = list((await session.execute(base.order_by(Agent.created_at.desc(), Agent.id.desc()).offset(offset).limit(page_size))).scalars())
