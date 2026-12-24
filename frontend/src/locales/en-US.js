@@ -1659,7 +1659,7 @@ export default {
       "executable_help": "Uncheck to keep the agent as a template that cannot run on its own.",
       "create_agent": "Create agent",
       "save_changes": "Save changes",
-      "back_to_agents": "Back to agents",
+      "back_to_pipelines": "Back to pipelines",
       "validation_failed": "Some fields need attention before this can be saved."
     },
     "PipelineEditorView": {

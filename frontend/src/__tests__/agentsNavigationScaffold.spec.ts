@@ -98,7 +98,7 @@ describe('Agents navigation and route scaffolding', () => {
       },
       '/agents/new': {
         name: 'agent-create',
-        parent: '/agents',
+        parent: '/pipelines',
         required_permissions: ['agent.create'],
         product_map: ['feat-agents'],
       },
@@ -112,7 +112,7 @@ describe('Agents navigation and route scaffolding', () => {
       },
       '/agents/:id/edit': {
         name: 'agent-edit',
-        parent: '/agents',
+        parent: '/pipelines',
         required_permissions: ['agent.update'],
         product_map: ['feat-agents'],
       },
