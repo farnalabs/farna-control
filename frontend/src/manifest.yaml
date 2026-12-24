@@ -1339,6 +1339,9 @@ elements:
       - testid: admin-system-orgs-members-panel
         type: element
         dynamic_testid: false
+      - testid: admin-system-orgs-members-header
+        type: element
+        dynamic_testid: false
       - testid: admin-system-orgs-members-close
         type: element
         dynamic_testid: false
