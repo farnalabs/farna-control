@@ -195,8 +195,17 @@
     "max_batch_size": 100
   },
   "pending_prs": [],
-  "phase": "conflict_pending",
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "db/crud/last_admin_guard.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/last_admin_guard.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-24T21:51:43Z",
+  "updated_at": "2026-12-24T21:52:30Z",
   "version": 1
 }
