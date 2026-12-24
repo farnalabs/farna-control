@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "53c65529d7846df74f25215b418055e7832523a9",
-  "batch_head_sha": "6904c2f5f03e006289cc112f9cd5f8b57e4abe8a",
+  "batch_head_sha": "18cfce777b9483e46329e74b6d6c6d7da5d87c62",
   "batch_id": "1798129230-68501ad7",
   "branch": "batch/1798129230-68501ad7",
-  "checkpointed_at": "2026-12-24T16:20:52Z",
+  "checkpointed_at": "2026-12-24T16:20:55Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 1,
       "pr_number": 4711
+    },
+    {
+      "checkpointed_at": "2026-12-24T16:20:55Z",
+      "head_sha": "18cfce777b9483e46329e74b6d6c6d7da5d87c62",
+      "included_count": 3,
+      "pending_count": 0,
+      "pr_number": 4712
     }
   ],
   "created_at": "2026-12-24T16:20:30Z",
@@ -147,13 +154,7 @@
       ],
       "number": 4711,
       "title": "improve: record audit event when Fernet key rotation fails"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3456-schema-pin",
       "head_sha": "5bbe5e135020d9190f5bf42221b4be598fca1cf2",
@@ -167,8 +168,13 @@
       "title": "fix(FAR-3456): pin the schema after a restore and refuse to migrate above it"
     }
   ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T16:20:52Z",
+  "updated_at": "2026-12-24T16:20:55Z",
   "version": 1
 }
