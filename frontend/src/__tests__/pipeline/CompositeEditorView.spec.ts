@@ -106,6 +106,34 @@ function setMatchMedia(matches: boolean) {
   })) as unknown as typeof window.matchMedia
 }
 
+function setMatchMediaController(initial: boolean) {
+  const listeners = new Set<(event: MediaQueryListEvent) => void>()
+  let matches = initial
+  const mediaQuery = {
+    get matches() {
+      return matches
+    },
+    media: '(min-width: 768px)',
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: vi.fn((_event: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.add(listener)
+    }),
+    removeEventListener: vi.fn((_event: string, listener: (event: MediaQueryListEvent) => void) => {
+      listeners.delete(listener)
+    }),
+    dispatchEvent: vi.fn(),
+  } as unknown as MediaQueryList
+  window.matchMedia = vi.fn().mockImplementation(() => mediaQuery) as unknown as typeof window.matchMedia
+  return {
+    set(next: boolean) {
+      matches = next
+      listeners.forEach((listener) => listener({ matches } as MediaQueryListEvent))
+    },
+  }
+}
+
 function templatePayload() {
   return {
     id: 'tpl-1',
@@ -1299,18 +1327,20 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
 
   it('preserves unsaved VueFlow drag positions when saving a runner binding', async () => {
     routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    let resolvePut: ((response: unknown) => void) | undefined
     putMock.mockImplementationOnce(
       (_url: string, init?: { body?: { nodes?: Array<Record<string, unknown>>; edges?: unknown[] } }) => {
         const bodyNodes = JSON.parse(JSON.stringify(init?.body?.nodes ?? [])) as Array<Record<string, unknown>>
         const staleNodes = bodyNodes.map((node) =>
           node.id === 'leaf-1' ? { ...node, position: { x: 20, y: 20 } } : node,
         )
-        return Promise.resolve({
-          data: {
-            nodes: staleNodes,
-            edges: JSON.parse(JSON.stringify(init?.body?.edges ?? [])) as unknown[],
-          },
-          error: undefined,
+        const edges = JSON.parse(JSON.stringify(init?.body?.edges ?? [])) as unknown[]
+        return new Promise((resolve) => {
+          resolvePut = () =>
+            resolve({
+              data: { nodes: staleNodes, edges },
+              error: undefined,
+            })
         })
       },
     )
@@ -1324,6 +1354,7 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     }
     const flowLeaf = vm.flowNodes.find((node) => node.id === 'leaf-1')!
     flowLeaf.position = { x: 350, y: 450 }
+    vm.rawNodes.push({ id: 123 })
     await nextTick()
     vm.onNodeClick({ node: { id: 'leaf-1' } })
     await nextTick()
@@ -1334,6 +1365,12 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       .find((component) => component.props('inputId') === 'pipeline-node-runner')
     expect(select).toBeDefined()
     select!.vm.$emit('update:modelValue', 'prof-e2b')
+    await nextTick()
+    expect(resolvePut).toBeDefined()
+    flowLeaf.position = { x: 600, y: 700 }
+    const compIndex = vm.flowNodes.findIndex((node) => node.id === 'comp-1')
+    vm.flowNodes.splice(compIndex, 1)
+    resolvePut!({})
     await flush()
 
     const [, putInit] = putMock.mock.calls[0]
@@ -1341,8 +1378,8 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       (node) => node.id === 'leaf-1',
     )
     expect(sentLeaf?.position).toEqual({ x: 350, y: 450 })
-    expect(vm.flowNodes.find((node) => node.id === 'leaf-1')?.position).toEqual({ x: 350, y: 450 })
-    expect(vm.rawNodes.find((node) => node.id === 'leaf-1')?.position).toEqual({ x: 350, y: 450 })
+    expect(vm.flowNodes.find((node) => node.id === 'leaf-1')?.position).toEqual({ x: 600, y: 700 })
+    expect(vm.rawNodes.find((node) => node.id === 'leaf-1')?.position).toEqual({ x: 600, y: 700 })
     wrapper.unmount()
   })
 
@@ -1359,7 +1396,8 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       await flush()
       const vm = wrapper.vm as unknown as {
         selectedNodeData: Record<string, unknown> | null
-        onNodeClick: (event: { node: { id: string } }) => void
+        onNodeClick: (event?: { node?: { id: string } | null }) => void
+        onSheetKeydown: (event: KeyboardEvent) => void
       }
       vm.onNodeClick({ node: { id: 'leaf-1' } })
       await nextTick()
@@ -1375,6 +1413,13 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       expect(panel.contains(document.activeElement as Node)).toBe(true)
       expect(document.activeElement).not.toBe(panel)
 
+      const activeControl = panel.querySelector<HTMLElement>(FOCUSABLE_SELECTOR)!
+      activeControl.focus()
+      vm.onNodeClick({ node: { id: 'comp-1' } })
+      await nextTick()
+      await flush()
+      expect(panel.contains(document.activeElement as Node)).toBe(true)
+
       const focusable = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))
       const first = focusable[0]
       const last = focusable[focusable.length - 1]
@@ -1386,12 +1431,113 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
       last.focus()
       panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
       expect(document.activeElement).toBe(first)
+      const otherKey = new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true })
+      panel.dispatchEvent(otherKey)
+      expect(otherKey.defaultPrevented).toBe(false)
 
-      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      const closeControl = panel.querySelector<HTMLElement>('[data-testid="composite-editor-node-close"]')!
+      closeControl.addEventListener('keydown', (event) => event.stopPropagation())
+      closeControl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
       await nextTick()
       await flush()
       expect(vm.selectedNodeData).toBeNull()
       expect(document.activeElement).toBe(trigger)
+      const tabWhenClosed = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true })
+      expect(() => vm.onSheetKeydown(tabWhenClosed)).not.toThrow()
+      expect(tabWhenClosed.defaultPrevented).toBe(false)
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+      document.body.removeChild(trigger)
+    }
+  })
+
+  it('falls back to canvas and panel focus when no trigger or focusable control exists', async () => {
+    setMatchMedia(false)
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    try {
+      const wrapper = mountView(true)
+      await flush()
+      await flush()
+      const vm = wrapper.vm as unknown as {
+        selectedNodeData: Record<string, unknown> | null
+        onNodeClick: (event?: { node?: { id: string } | null }) => void
+      }
+      vm.onNodeClick({ node: { id: 'leaf-1' } })
+      await nextTick()
+      await flush()
+      const panel = wrapper.find('[data-testid="composite-editor-node-panel"]').element as HTMLElement
+      const focusables = panel.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex]',
+      )
+      focusables.forEach((element) => {
+        element.setAttribute('disabled', 'disabled')
+        if (element.hasAttribute('href')) element.removeAttribute('href')
+        if (element.hasAttribute('tabindex')) element.setAttribute('tabindex', '-1')
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      expect(document.activeElement).toBe(document.body)
+
+      vm.onNodeClick({ node: { id: 'comp-1' } })
+      await nextTick()
+      await flush()
+      expect(document.activeElement).toBe(panel)
+
+      vm.onNodeClick()
+      await nextTick()
+      await flush()
+      expect(document.activeElement).toBe(wrapper.find('.relative.flex-1').element)
+      wrapper.unmount()
+    } finally {
+      window.matchMedia = originalMatchMedia
+    }
+  })
+
+  it('localizes every node type label and falls back to a generic label', async () => {
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as { nodeTypeLabel: (nodeType: string) => string }
+    expect(vm.nodeTypeLabel('manual')).toBe('Manual')
+    expect(vm.nodeTypeLabel('sandbox_agent')).toBe('Runner')
+    expect(vm.nodeTypeLabel('composite')).toBe('Composite')
+    expect(vm.nodeTypeLabel('router')).toBe('Router')
+    expect(vm.nodeTypeLabel('hitl')).toBe('Human-in-the-loop')
+    expect(vm.nodeTypeLabel('dispatch')).toBe('Dispatch')
+    expect(vm.nodeTypeLabel('connector')).toBe('Connector')
+    expect(vm.nodeTypeLabel('agent')).toBe('Inline Prompt')
+    expect(vm.nodeTypeLabel('mystery')).toBe('Node')
+    wrapper.unmount()
+  })
+
+  it('embeds dialog focus semantics when crossing into the mobile breakpoint with the panel open', async () => {
+    const media = setMatchMediaController(true)
+    routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
+    const trigger = document.createElement('button')
+    document.body.appendChild(trigger)
+    trigger.focus()
+    try {
+      const wrapper = mountView(true)
+      await flush()
+      await flush()
+      const vm = wrapper.vm as unknown as {
+        onNodeClick: (event: { node: { id: string } }) => void
+      }
+      vm.onNodeClick({ node: { id: 'leaf-1' } })
+      await nextTick()
+      await flush()
+      const panel = wrapper.find('[data-testid="composite-editor-node-panel"]').element as HTMLElement
+      expect(panel.getAttribute('role')).toBeNull()
+      expect(panel.contains(document.activeElement as Node)).toBe(false)
+
+      trigger.focus()
+      media.set(false)
+      await nextTick()
+      await flush()
+      expect(panel.getAttribute('role')).toBe('dialog')
+      expect(panel.contains(document.activeElement as Node)).toBe(true)
+      expect(document.activeElement).not.toBe(panel)
       wrapper.unmount()
     } finally {
       window.matchMedia = originalMatchMedia
@@ -1427,25 +1573,54 @@ describe('CompositeEditorView — template sub-node runner binding', () => {
     }
   })
 
-  it('shows a localized node-type label instead of the raw wire node_type', async () => {
+  it('localizes every node type label and falls back to a generic label', async () => {
+    const wrapper = mountView()
+    await flush()
+    await flush()
+    const vm = wrapper.vm as unknown as { nodeTypeLabel: (nodeType: string) => string }
+    expect(vm.nodeTypeLabel('manual')).toBe('Manual')
+    expect(vm.nodeTypeLabel('sandbox_agent')).toBe('Runner')
+    expect(vm.nodeTypeLabel('composite')).toBe('Composite')
+    expect(vm.nodeTypeLabel('router')).toBe('Router')
+    expect(vm.nodeTypeLabel('hitl')).toBe('Human-in-the-loop')
+    expect(vm.nodeTypeLabel('dispatch')).toBe('Dispatch')
+    expect(vm.nodeTypeLabel('connector')).toBe('Connector')
+    expect(vm.nodeTypeLabel('agent')).toBe('Inline Prompt')
+    expect(vm.nodeTypeLabel('mystery')).toBe('Node')
+    wrapper.unmount()
+  })
+
+  it('shows the localized node-type value in the type field and restores live positions on Save as composite', async () => {
     routeState.query = { composite_node_id: 'pipeline-composite-1', composite_profile_id: 'prof-docker' }
     const wrapper = mountView()
     await flush()
     await flush()
     const vm = wrapper.vm as unknown as {
+      flowNodes: FlowNode[]
+      saveAsName: string
       onNodeClick: (event: { node: { id: string } }) => void
+      handleSaveAs: () => Promise<void>
     }
     vm.onNodeClick({ node: { id: 'leaf-1' } })
     await nextTick()
-    await flush()
     const panel = wrapper.find('[data-testid="composite-editor-node-panel"]')
-    expect(panel.text()).toContain('Runner')
-    expect(panel.text()).not.toContain('sandbox_agent')
-
+    expect(panel.findAll('dd')[1].text()).toBe('Runner')
     vm.onNodeClick({ node: { id: 'comp-1' } })
     await nextTick()
-    expect(panel.text()).toContain('Composite')
-    expect(panel.text()).not.toContain('composite_ref')
+    expect(panel.findAll('dd')[1].text()).toBe('Composite')
+
+    const flowLeaf = vm.flowNodes.find((node) => node.id === 'leaf-1')!
+    flowLeaf.position = { x: 510, y: 620 }
+    await nextTick()
+    vm.saveAsName = 'Positioned'
+    await vm.handleSaveAs()
+    await flush()
+    expect(postMock).toHaveBeenCalled()
+    const [, postInit] = postMock.mock.calls[0]
+    const posted = (
+      postInit as { body?: { sub_pipeline_graph_json?: { nodes?: Array<Record<string, unknown>> } } }
+    ).body?.sub_pipeline_graph_json?.nodes?.find((node) => node.id === 'leaf-1')
+    expect(posted?.position).toEqual({ x: 510, y: 620 })
     wrapper.unmount()
   })
 })

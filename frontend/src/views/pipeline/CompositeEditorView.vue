@@ -93,7 +93,7 @@
         v-bind="sheetDialogAttrs(NODE_SHEET_TITLE_ID)"
         data-testid="composite-editor-node-panel"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
-        @keydown="onSheetKeydown"
+        @keydown.capture="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
           <h2 :id="NODE_SHEET_TITLE_ID" class="text-sm font-semibold">{{ $t('views.CompositeEditorView.node_properties') }}</h2>
@@ -510,7 +510,7 @@ function onSheetKeydown(event: KeyboardEvent) {
 }
 
 watch(
-  selectedNodeData,
+  [selectedNodeData, isMobileSheet],
   () => {
     if (!isMobileSheet.value) return
     const panel = nodePanelRef.value
@@ -594,9 +594,13 @@ async function updateSelectedNodeEnvironmentProfile(value: string | null) {
     const saved = data as { nodes?: Record<string, unknown>[]; edges?: Record<string, unknown>[] } | undefined
     if (saved?.nodes) rawNodes.value = saved.nodes
     if (saved?.edges) rawEdges.value = saved.edges
+    const currentPositions = new Map<string, { x: number; y: number }>()
+    for (const flowNode of flowNodes.value) {
+      currentPositions.set(flowNode.id, { x: flowNode.position.x, y: flowNode.position.y })
+    }
     for (const raw of rawNodes.value) {
       const id = typeof raw.id === 'string' ? raw.id : ''
-      const position = livePositions.get(id)
+      const position = currentPositions.get(id) ?? livePositions.get(id)
       if (position) raw.position = { ...position }
     }
     flowNodes.value = (rawNodes.value as CompositeBackendNode[]).map(convertBackendNode)
@@ -617,6 +621,7 @@ function onPortsUpdate(updatedPorts: ParameterPort[]) {
 
 async function handleSaveAs() {
   if (!saveAsName.value) return
+  syncRawNodePositionsFromFlow()
   saving.value = true
   saveAsError.value = null
   try {

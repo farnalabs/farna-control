@@ -378,7 +378,9 @@ describe('PipelineEditorView — mobile properties-sheet dialogs (FAR-1861)', ()
     await nextTick()
 
     const nodeSheet = sheetFor(wrapper, 'pipeline-editor-node-props-close')
-    nodeSheet.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    const closeControl = nodeSheet.querySelector<HTMLElement>('[data-testid="pipeline-editor-node-props-close"]')!
+    closeControl.addEventListener('keydown', (event) => event.stopPropagation())
+    closeControl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await nextTick()
     expect(vm.selectedNodeData).toBeNull()
     wrapper.unmount()

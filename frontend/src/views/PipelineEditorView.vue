@@ -1215,7 +1215,7 @@
         ref="nodePanelRef"
         v-bind="sheetDialogAttrs(NODE_SHEET_TITLE_ID)"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
-        @keydown="onSheetKeydown"
+        @keydown.capture="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
           <h2 :id="NODE_SHEET_TITLE_ID" class="text-base font-semibold">{{ $t('views.PipelineEditorView.node_properties') }}</h2>
@@ -1881,7 +1881,7 @@
         ref="edgePanelRef"
         v-bind="sheetDialogAttrs(EDGE_SHEET_TITLE_ID)"
         class="w-96 overflow-y-auto overscroll-contain border-l bg-card p-4 max-md:absolute max-md:inset-0 max-md:z-40 max-md:w-auto max-md:border-l-0"
-        @keydown="onSheetKeydown"
+        @keydown.capture="onSheetKeydown"
       >
         <div class="mb-4 flex items-center justify-between">
           <h2 :id="EDGE_SHEET_TITLE_ID" class="text-base font-semibold">{{ $t('views.PipelineEditorView.edge_properties') }}</h2>
