@@ -420,6 +420,7 @@ def _reference(
     reference_types: tuple[str, ...] = (),
     implemented: bool = True,
     note: str = "",
+    max_length: int | None = None,
 ) -> ScimAttribute:
     return ScimAttribute(
         name=name,
@@ -431,6 +432,7 @@ def _reference(
         reference_types=reference_types,
         implemented=implemented,
         note=note,
+        max_length=max_length,
     )
 
 
@@ -720,6 +722,7 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
                     "The URI of the SCIM resource representing the User's manager.",
                     reference_types=("User",),
                     note="Echoed as the URI of the manager User resource whenever manager.value is stored.",
+                    max_length=SCIM_STRING_MAX_LENGTH,
                 ),
                 _string(
                     "displayName",

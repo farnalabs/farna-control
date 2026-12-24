@@ -194,15 +194,17 @@ def test_canonicalize_helpers_keep_the_first_populated_duplicate_and_preserve_no
     assert canonicalize_resource_payload({1: "int-key"}, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,)) == {1: "int-key"}
 
 
-@pytest.mark.parametrize("value", [None, 7, "", "   ", "/", "///"])
-def test_manager_value_from_ref_rejects_values_without_a_trailing_segment(value: object) -> None:
+@pytest.mark.parametrize(
+    "value",
+    [None, 7, "", "   ", "/", "///", "https://control.example/scim/v2/Users/", "https://control.example/scim/v2/Users/" + "a" * (SCIM_STRING_MAX_LENGTH + 1)],
+)
+def test_manager_value_from_ref_rejects_values_without_a_valid_segment(value: object) -> None:
     assert manager_value_from_ref(value) is None
 
 
 def test_manager_value_from_ref_returns_the_trailing_segment() -> None:
     manager_id = "00000000-0000-0000-0000-000000000002"
     assert manager_value_from_ref(f"https://control.example/scim/v2/Users/{manager_id}") == manager_id
-    assert manager_value_from_ref(f"https://control.example/scim/v2/Users/{manager_id}/") == manager_id
 
 
 # ── Required attributes ──────────────────────────────────────────────
@@ -404,6 +406,15 @@ def test_resource_request_rejects_a_blank_members_value() -> None:
                 ENTERPRISE_USER_SCHEMA_URN: {"manager": {"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
             },
             id="manager-value",
+        ),
+        pytest.param(
+            USER_SCHEMA,
+            {
+                "schemas": [USER_SCHEMA_URN],
+                "userName": "jane@example.com",
+                ENTERPRISE_USER_SCHEMA_URN: {"manager": {"$ref": "https://control.example/scim/v2/Users/" + "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            },
+            id="manager-ref",
         ),
         pytest.param(
             GROUP_SCHEMA,

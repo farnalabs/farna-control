@@ -84,7 +84,6 @@ def test_asset_is_served_for_get(spa_client: TestClient) -> None:
 
 @pytest.mark.parametrize("path", ["/scim", "/scim/v2/Users", "/scim/v2/Users/unknown"])
 def test_scim_paths_are_not_served_the_spa_shell(spa_client: TestClient, path: str) -> None:
-    """FAR-3554: the SCIM path space is excluded from the SPA fallback."""
     response = spa_client.get(path)
 
     assert response.status_code == 404

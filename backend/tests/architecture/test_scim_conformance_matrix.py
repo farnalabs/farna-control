@@ -86,9 +86,6 @@ REQUIRED_NON_GOAL_IDS = frozenset(
         "per-tenant-tokens",
     }
 )
-#: FAR-3554 closed the four previously tracked SCIM supported-subset gaps
-#: (secondary stored email filtering, manager $ref, mixed-case write attribute
-#: keys and the native single-port SPA fallback), so no known gap is required.
 REQUIRED_KNOWN_GAP_IDS: frozenset[str] = frozenset()
 
 SCIM_TEST_ROOTS = (

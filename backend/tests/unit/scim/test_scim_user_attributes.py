@@ -1000,12 +1000,24 @@ def test_patch_no_path_mixed_case_value_object_is_canonicalised() -> None:
     assert account.scim_name_given == "No"  # type: ignore[attr-defined]
 
 
-def test_patch_manager_ref_invalid_value_is_rejected() -> None:
+@pytest.mark.parametrize("manager_ref", ["/", "https://control.example/scim/v2/Users/"])
+def test_patch_manager_ref_invalid_value_is_rejected(manager_ref: str) -> None:
     account = _Account()
     with pytest.raises(HTTPException) as exc_info:
         _apply(
             account,
-            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", "value": "/"})()],
+            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", "value": manager_ref})()],
+        )
+    assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
+
+
+def test_patch_manager_ref_overlong_value_is_rejected() -> None:
+    account = _Account()
+    overlong = "https://control.example/scim/v2/Users/" + "x" * (SCIM_STRING_MAX_LENGTH + 1)
+    with pytest.raises(HTTPException) as exc_info:
+        _apply(
+            account,
+            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", "value": overlong})()],
         )
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
 
@@ -1453,7 +1465,7 @@ def test_validate_resource_request_rejects_wrongly_typed_extension_values(extens
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_VALUE  # type: ignore[index]
 
 
-def test_validate_resource_request_accepts_case_varied_and_ignores_unimplemented_extension_sub_attributes() -> None:
+def test_validate_resource_request_accepts_case_varied_and_ignores_read_only_manager_display_name() -> None:
     assert (
         validate_resource_request(
             USER_SCHEMA,

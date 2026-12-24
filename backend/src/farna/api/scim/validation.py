@@ -42,24 +42,14 @@ from farna.scim.schema import (
     SCHEMAS,
     SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
+    TYPE_REFERENCE,
     USER_SCHEMA,
     ScimAttribute,
     ScimSchema,
 )
 
-# ── Case-insensitive write-key canonicalisation (RFC 7643 section 2.1) ──
-#
-# SCIM attribute names are case-insensitive, but the wire payload a client
-# sends may use any casing. Request models and the PATCH engine therefore
-# canonicalise KEYS to the registry's attribute-name case before the payload is
-# validated or persisted, while attribute VALUES and identity keys
-# (userName, email values, member ids, schema URN values, ...) are left exactly
-# as supplied. Unknown keys are preserved untouched so existing unknown-attribute
-# handling (ignore on create/replace, 400 invalidPath on PATCH) still applies.
-
 
 def _is_populated(value: Any) -> bool:
-    """Whether *value* carries content (mirrors :func:`find_attribute_value`)."""
     if value is None:
         return False
     if isinstance(value, (list, dict)):
@@ -68,7 +58,6 @@ def _is_populated(value: Any) -> bool:
 
 
 def _put_canonical(target: dict[Any, Any], key: Any, value: Any) -> None:
-    """Insert *key*, preferring a populated value over an empty duplicate."""
     if key not in target:
         target[key] = value
         return
@@ -87,12 +76,6 @@ def _canonicalise_complex_value(attribute: ScimAttribute, value: Any) -> Any:
 
 
 def canonicalize_object_keys(payload: Mapping[Any, Any], attributes: Sequence[ScimAttribute]) -> dict[Any, Any]:
-    """Return *payload* with every key matching *attributes* in canonical case.
-
-    Sub-attributes of complex attributes are canonicalised recursively (a list
-    of entries, a single complex object, or the multi-valued email/member
-    entries). Unknown keys keep their original spelling.
-    """
     by_lower = {attribute.name.lower(): attribute for attribute in attributes}
     result: dict[Any, Any] = {}
     for raw_key, raw_value in payload.items():
@@ -108,7 +91,6 @@ def canonicalize_object_keys(payload: Mapping[Any, Any], attributes: Sequence[Sc
 
 
 def canonicalize_named_keys(payload: Mapping[Any, Any], names: Mapping[str, str]) -> dict[Any, Any]:
-    """Return *payload* with keys remapped through a lower-case -> canonical map."""
     result: dict[Any, Any] = {}
     for raw_key, raw_value in payload.items():
         if not isinstance(raw_key, str):
@@ -124,13 +106,6 @@ def canonicalize_resource_payload(
     *,
     extensions: Sequence[ScimSchema] = (),
 ) -> dict[Any, Any]:
-    """Canonicalise a User/Group create or replace request body's attribute keys.
-
-    Handles the core attribute names, the ``schemas`` key, each declared
-    extension schema URN key and every nested complex object (``name``,
-    ``emails`` entries, ``members`` entries, the extension object and
-    ``manager``). Values are never rewritten.
-    """
     by_lower = {attribute.name.lower(): attribute for attribute in schema.attributes}
     extensions_by_urn = {extension.urn.lower(): extension for extension in extensions}
     result: dict[Any, Any] = {}
@@ -298,6 +273,8 @@ def _validate_attribute_values(
             _validate_attribute_values(attribute.sub_attributes, supplied, prefix=f"{path}.")
         elif not isinstance(supplied, str):
             raise _validation_error(f"Attribute '{path}' must be a string", SCIM_TYPE_INVALID_VALUE)
+        elif attribute.type == TYPE_REFERENCE and manager_value_from_ref(supplied) is None:
+            raise _validation_error(f"Attribute '{path}' must be a resource URI", SCIM_TYPE_INVALID_VALUE)
 
 
 def _find_key_case_insensitive(payload: Mapping[str, Any], name: str) -> Any:
@@ -435,16 +412,12 @@ def _is_blank(value: Any) -> bool:
 
 
 def manager_value_from_ref(value: Any) -> str | None:
-    """Derive a manager value from a SCIM ``$ref`` URI (its trailing path segment).
-
-    ``manager.$ref`` is the URI of the manager User resource; the stored manager
-    value is the id it addresses. A non-string or URI without a trailing segment
-    yields ``None``.
-    """
     if not isinstance(value, str):
         return None
-    stripped = value.strip().rstrip("/")
-    if not stripped:
+    stripped = value.strip()
+    if not stripped or stripped.endswith("/"):
         return None
     segment = stripped.rsplit("/", 1)[-1].strip()
-    return segment or None
+    if not segment or len(segment) > SCIM_STRING_MAX_LENGTH:
+        return None
+    return segment

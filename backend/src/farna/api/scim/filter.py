@@ -28,17 +28,6 @@ matter and are pinned by tests:
 * **Bounded work.** Input length and expression nesting depth are capped, so a
   hostile filter cannot produce a pathological parse or a huge query.
 
-``emails.value``
-----------------
-The User resource stores a multi-valued SCIM ``emails`` list on the membership
-(``scim_emails``) and, only when that list has never been stored, renders the
-account email as a single primary work entry. The ``emails.value`` filter
-matches EVERY stored email value (case-insensitively) and falls back to the
-account email only when no usable stored value exists. An explicitly unassigned
-``emails`` attribute matches nothing. The JSON list is expanded per dialect:
-``jsonb_array_elements`` on PostgreSQL (production) and ``json_each`` on SQLite
-(test-only), so no stored entry can be silently missed.
-
 A malformed filter, an unknown attribute or an unsupported operator raises
 :class:`ScimFilterError`; the route layer converts that to a ``400`` with
 ``scimType: invalidFilter`` (RFC 7644 section 3.12). A bad filter never reaches
@@ -512,16 +501,6 @@ def _column_text_predicate(column: SQLColumnExpression[Any], operator: str, valu
 
 
 def _emails_predicate(attribute: _Attribute, operator: str, value: str) -> ColumnElement[bool]:
-    """Match every stored SCIM email value, falling back only when none is stored.
-
-    ``scim_emails`` is the rendered source of truth when it carries at least one
-    usable entry (an object whose ``value`` is a non-blank string); a never
-    stored (or unusable) list falls back to the account email, exactly as the
-    User renderer does. Each comparison is over the set of rendered values, so
-    a multi-valued match is "any value satisfies the comparison" (RFC 7644
-    section 3.4.2.2), including ``ne`` (any value differs) and ``pr`` (any value
-    is present).
-    """
     stored = _StoredEmailsMatch(operator, value)
     has_stored = _StoredEmailsMatch("pr", "")
     fallback = _column_text_predicate(attribute.column, operator, value)
@@ -529,14 +508,6 @@ def _emails_predicate(attribute: _Attribute, operator: str, value: str) -> Colum
 
 
 class _StoredEmailsMatch(ColumnElement[bool]):
-    """SQL predicate over the JSON email list, compiled per dialect.
-
-    PostgreSQL reads the ``jsonb`` list with ``jsonb_array_elements`` and
-    ``->>``; SQLite (test-only) reads the generic JSON list with ``json_each``
-    and ``json_extract``. The two branches produce the same predicate so the
-    SQLite and real-Postgres suites exercise the same semantics.
-    """
-
     inherit_cache = False
     type = Boolean()
 
@@ -547,7 +518,6 @@ class _StoredEmailsMatch(ColumnElement[bool]):
 
 
 def _stored_emails_exists(operator: str, value: str, dialect: str) -> ColumnElement[bool]:
-    """Build the correlated EXISTS over the stored email list for *dialect*."""
     column = OrgMembership.scim_emails
     if dialect == "postgresql":
         refs: Any = func.jsonb_array_elements(column).table_valued("value")
@@ -588,8 +558,6 @@ def _compile_stored_emails_sqlite(element: _StoredEmailsMatch, compiler: SQLComp
 
 @compiles(_StoredEmailsMatch)
 def _compile_stored_emails_default(element: _StoredEmailsMatch, compiler: SQLCompiler, **kw: Any) -> str:
-    # The dialect-less compiler (``str(expression)``) renders the production
-    # PostgreSQL form; real execution always selects the bound dialect above.
     return compiler.process(_stored_emails_exists(element.operator, element.value, "postgresql"), **kw)
 
 

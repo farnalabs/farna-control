@@ -587,15 +587,6 @@ class TestUserFilterSemantics:
 
 
 class TestStoredEmailFilterSemantics:
-    """FAR-3554: ``emails.value`` matches every stored SCIM email value.
-
-    A stored membership email list is the rendered source of truth; a
-    never-stored list exposes the account-email fallback; an explicitly
-    unassigned ``emails`` attribute matches nothing. The SQL is exercised on
-    SQLite (this suite) and its PostgreSQL branch is pinned below and by the
-    real-Postgres integration suite.
-    """
-
     async def _mutate(
         self,
         session: AsyncSession,

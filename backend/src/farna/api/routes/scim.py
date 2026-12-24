@@ -598,14 +598,7 @@ def _render_name(context: _UserContext) -> object:
 
 
 def _render_emails(context: _UserContext) -> object:
-    """Render ``emails``: stored list, derived primary, or omitted when unassigned.
-
-    When the membership stores no email list, the single work/primary entry is
-    derived from the account email (the SCIM ``userName``), so the resource
-    carries a primary email unless PATCH explicitly removed ``emails``. Additional
-    stored emails are echoed but are not matched by the ``emails.value`` filter,
-    which matches the account ``userName`` email only.
-    """
+    """Render ``emails``: stored list, derived primary, or omitted when unassigned."""
     if _is_unassigned(context, UNASSIGNED_EMAILS):
         return _OMIT
     emails = context.schema.find("emails")
@@ -651,12 +644,7 @@ def _render_groups(context: _UserContext) -> list[dict[str, object]]:
 
 
 def _render_manager(context: _UserContext) -> object:
-    """Render the enterprise manager: ``value``, the manager User ``$ref`` and a resolved displayName.
-
-    The ``$ref`` is the URI of the manager User resource and is echoed whenever
-    a manager value is stored. ``displayName`` is included only when the stored
-    value resolves to a visible member of this organisation with a display name.
-    """
+    """Render the enterprise manager value, its User ``$ref`` and resolved displayName."""
     value = context.attributes.manager_value
     if value is None:
         return _OMIT

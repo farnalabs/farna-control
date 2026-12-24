@@ -1,13 +1,6 @@
-"""Real-session route coverage for the SCIM ``emails.value`` filter (FAR-3554).
-
-Runs the REAL ``GET /scim/v2/Users`` route over a real SQLite session so the
-stored-email JSON expansion, the fallback and the unassigned guard are executed
-through the route, not asserted against a mock. A separate real-Postgres suite
-covers the production JSONB branch.
-"""
-
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from pathlib import Path
@@ -125,6 +118,7 @@ def email_filter_client(tmp_path: Path) -> Generator[TestClient, None, None]:
     finally:
         for dependency in overrides:
             app.dependency_overrides.pop(dependency, None)
+        asyncio.run(engine.dispose())
 
 
 def _matched_user_names(client: TestClient, filter_text: str) -> set[str]:
@@ -157,10 +151,7 @@ def test_emails_value_filter_presence_and_negation(email_filter_client: TestClie
 
 
 def test_emails_value_filter_respects_stored_list_fallback_and_unassigned(email_filter_client: TestClient) -> None:
-    # Bob has a stored list, so the account email is not a rendered value.
     assert not _matched_user_names(email_filter_client, 'emails.value eq "bob@example.com"')
-    # Carol never stored emails, so the account email is the fallback value.
     assert _matched_user_names(email_filter_client, 'emails.value eq "carol@example.com"') == {"carol@example.com"}
-    # Dana's stored emails are explicitly unassigned, so nothing matches.
     assert not _matched_user_names(email_filter_client, 'emails.value eq "dana.stored@example.com"')
     assert _matched_user_names(email_filter_client, "emails.value pr") == {"alice@example.com", "bob@example.com", "carol@example.com"}

@@ -1251,8 +1251,6 @@ async def test_emails_filter_matches_every_stored_email_value(
         assert matching.status_code == 200, matching.text
         assert [resource["id"] for resource in matching.json()["Resources"]] == [user_id], filter_text
 
-    # The account email is a rendered value too; presence and negation work for
-    # the whole stored set (any stored value differs for ne).
     for filter_text in (
         "emails.value pr",
         f'emails.value ne "{user_name}"',
@@ -1265,7 +1263,6 @@ async def test_emails_filter_matches_every_stored_email_value(
         assert matching.status_code == 200, matching.text
         assert [resource["id"] for resource in matching.json()["Resources"]] == [user_id], filter_text
 
-    # Never-stored emails still expose the account-email fallback.
     fallback_name = _unique_email("emailfallback")
     fallback = await scim_client.post(
         "/scim/v2/Users",
@@ -1281,8 +1278,6 @@ async def test_emails_filter_matches_every_stored_email_value(
     assert fallback_match.status_code == 200, fallback_match.text
     assert [resource["id"] for resource in fallback_match.json()["Resources"]] == [fallback.json()["id"]]
 
-    # A stored list replaces the fallback: the account userName is not matched
-    # unless it is itself one of the stored email values.
     removed = await scim_client.patch(
         f"/scim/v2/Users/{user_id}",
         json={

@@ -156,12 +156,7 @@ _NAME_SUB_MARKERS: Mapping[str, str] = {
 
 
 def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
-    """Build one normalised email entry, or ``None`` when it has no usable value.
-
-    Entry keys are matched case-insensitively (RFC 7643 section 2.1) so a
-    mixed-case ``VALUE`` / ``Type`` / ``Primary`` entry is persisted under the
-    canonical keys rather than silently dropped.
-    """
+    """Build one normalised email entry, or ``None`` when it has no usable value."""
     if not isinstance(entry, Mapping):
         return None
     raw_value = find_attribute_value(entry, "value")

@@ -158,11 +158,7 @@ def test_unmatched_api_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path
 
 @pytest.mark.parametrize("path", ["/library", "/pipelines/unexisting-deep-link", "/apiary", "/scimfoo", "/scimulator/deep"])
 def test_non_api_paths_still_fall_back_to_the_spa_shell(tmp_path: Path, path: str) -> None:
-    """The guards are first-segment ``api``/``scim`` only: everything else is a SPA route.
-
-    ``/apiary`` and ``/scimfoo`` are the discriminators that pin exact-segment
-    matching - a bare ``startswith(...)`` would wrongly turn them into JSON 404s.
-    """
+    """Non-API, non-SCIM paths fall back to the SPA shell, including lookalikes."""
     dist = _dist(tmp_path)
     _, client = _spa_app(dist)
 
@@ -175,7 +171,6 @@ def test_non_api_paths_still_fall_back_to_the_spa_shell(tmp_path: Path, path: st
 
 @pytest.mark.parametrize("path", ["/scim", "/scim/", "/scim/v2/Users", "/scim/v2/Users/unknown", "/scim/other"])
 def test_unmatched_scim_path_is_a_json_404_not_the_spa_shell(tmp_path: Path, path: str) -> None:
-    """FAR-3554: an unmatched SCIM path is 404, never index.html (SCIM disabled here)."""
     dist = _dist(tmp_path)
     client = _problem_404_client(dist)
 
@@ -257,7 +252,6 @@ def test_unmatched_scim_path_when_scim_disabled_is_the_problem_404(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The native single-port installer default has SCIM disabled; still 404 JSON."""
     from types import SimpleNamespace
 
     from farna.api import exception_handlers

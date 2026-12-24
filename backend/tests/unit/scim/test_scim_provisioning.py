@@ -2537,9 +2537,29 @@ def test_request_models_reject_a_non_mapping_body(model: type) -> None:
         model.model_validate(["not", "a", "mapping"])
 
 
-class TestMixedCaseWritePayloads:
-    """FAR-3554: SCIM attribute names are case-insensitive on writes (RFC 7643 §2.1)."""
+@pytest.mark.parametrize("manager_ref", ["/", "https://control.example/scim/v2/Users/"])
+@pytest.mark.parametrize(("method", "url"), [("POST", "/scim/v2/Users"), ("PUT", f"/scim/v2/Users/{USER_ID}")])
+def test_user_write_rejects_malformed_manager_ref(client: TestClient, method: str, url: str, manager_ref: str) -> None:
+    body = {
+        "schemas": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        ENTERPRISE_USER_SCHEMA_URN: {"manager": {"$ref": manager_ref}},
+    }
+    resp = client.request(method, url, json=body, headers=AUTH_HEADERS)
+    assert_scim_error(resp, 400, scim_type="invalidValue")
 
+
+def test_user_write_rejects_overlong_manager_ref(client: TestClient) -> None:
+    body = {
+        "schemas": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+        "userName": "jane@example.com",
+        ENTERPRISE_USER_SCHEMA_URN: {"manager": {"$ref": "https://control.example/scim/v2/Users/" + "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+    }
+    resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+    assert_scim_error(resp, 400, scim_type="invalidValue")
+
+
+class TestMixedCaseWritePayloads:
     def test_create_user_mixed_case_payload_persists_canonical_attributes(self, client: TestClient) -> None:
         created = make_user(email="Mixed@Example.com", display_name="Mixed Case")
         membership = make_membership()
