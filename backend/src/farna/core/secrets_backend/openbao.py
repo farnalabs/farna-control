@@ -16,7 +16,7 @@ Configured via environment variables:
 - ``OPENBAO_TOKEN`` — token authentication.
 - ``OPENBAO_ROLE_ID`` + ``OPENBAO_SECRET_ID`` — alternative AppRole auth.
 - ``OPENBAO_MOUNT_POINT`` — KV v2 mount path (default ``"secret"``).
-- ``OPENBAO_PATH_PREFIX`` — path prefix (default ``"modulo/secrets"``).
+- ``OPENBAO_PATH_PREFIX`` — path prefix (default ``"farna-control/secrets"``).
 - ``OPENBAO_NAMESPACE`` — optional base namespace sent as the
   ``X-Vault-Namespace`` header (OpenBao namespaces).
 
@@ -75,6 +75,7 @@ class OpenBaoSecretsBackend(VaultCompatibleSecretsBackend):
     _mount_point_env_var: str = "OPENBAO_MOUNT_POINT"
     _path_prefix_env_var: str = "OPENBAO_PATH_PREFIX"
     _namespace_env_var: str | None = "OPENBAO_NAMESPACE"
+    _default_path_prefix: str = "farna-control/secrets"
 
     def __init__(self, session: AsyncSession | None = None) -> None:
         self._session = session

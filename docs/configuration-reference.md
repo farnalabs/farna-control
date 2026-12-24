@@ -1052,7 +1052,7 @@ Known gaps:
 | `OPENBAO_ROLE_ID` | For OpenBao | – | OpenBao AppRole role ID. Read directly by `OpenBaoSecretsBackend` |
 | `OPENBAO_SECRET_ID` | For OpenBao | – | OpenBao AppRole secret ID. Read directly by `OpenBaoSecretsBackend` |
 | `OPENBAO_MOUNT_POINT` | No | `secret` | KV v2 mount path the OpenBao backend reads and writes under. Read directly by `OpenBaoSecretsBackend` |
-| `OPENBAO_PATH_PREFIX` | No | `modulo/secrets` | Path prefix inside the KV mount; a stored key resolves as `<prefix>/<organisation_id>/<key>`. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_PATH_PREFIX` | No | `farna-control/secrets` | Path prefix inside the KV mount; a stored key resolves as `<prefix>/<organisation_id>/<key>`. Read directly by `OpenBaoSecretsBackend` |
 | `OPENBAO_NAMESPACE` | No | – | Optional base OpenBao namespace (`X-Vault-Namespace`). Read directly by `OpenBaoSecretsBackend` |
 | `VAULT_ADDR` | For Vault | – | HashiCorp Vault server address |
 | `VAULT_TOKEN` | For Vault | – | Vault authentication token |

@@ -7,7 +7,7 @@ Farna Control supports four backends for secret storage, configured via the `FAR
 | Backend | Env Value | Description |
 |---------|-----------|-------------|
 | Fernet (default) | `fernet` | Encrypted at rest in the database using `FERNET_KEY`. Fernet symmetric encryption (AES-128-CBC + HMAC-SHA256). The key must be base64 that decodes to exactly 32 bytes; a standard-alphabet value (`openssl rand -base64 32`, containing `+` or `/`) is canonicalised to urlsafe base64 at every Fernet-construction seam, so it is accepted alongside a `Fernet.generate_key()` value. |
-| OpenBao | `openbao` | Vault-API compatible KV v2 secrets engine via `hvac`, scoped per organisation. Configured via `OPENBAO_ADDR`, `OPENBAO_TOKEN` or `OPENBAO_ROLE_ID`+`OPENBAO_SECRET_ID`; optional `OPENBAO_MOUNT_POINT` (default `secret`), `OPENBAO_PATH_PREFIX` (default `modulo/secrets`) and `OPENBAO_NAMESPACE` (base `X-Vault-Namespace`). |
+| OpenBao | `openbao` | Vault-API compatible KV v2 secrets engine via `hvac`, scoped per organisation. Configured via `OPENBAO_ADDR`, `OPENBAO_TOKEN` or `OPENBAO_ROLE_ID`+`OPENBAO_SECRET_ID`; optional `OPENBAO_MOUNT_POINT` (default `secret`), `OPENBAO_PATH_PREFIX` (default `farna-control/secrets`) and `OPENBAO_NAMESPACE` (base `X-Vault-Namespace`). |
 | HashiCorp Vault | `vault` | KV v2 secrets engine via `hvac`. Configured via `VAULT_ADDR`, `VAULT_TOKEN` or `VAULT_ROLE_ID`+`VAULT_SECRET_ID`. Supported for existing Vault deployments; see the licensing note below. |
 | AWS Secrets Manager | `aws` | Managed via `boto3`. IAM role or access key determines access. |
 

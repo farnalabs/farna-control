@@ -311,7 +311,7 @@ class TestRuntimeConfigRoute:
         missing = openbao_keys - items.keys()
         assert not missing, f"OpenBao runtime-config keys missing: {sorted(missing)}"
         assert items["OPENBAO_MOUNT_POINT"]["default_value"] == "secret"
-        assert items["OPENBAO_PATH_PREFIX"]["default_value"] == "modulo/secrets"
+        assert items["OPENBAO_PATH_PREFIX"]["default_value"] == "farna-control/secrets"
 
     def test_openbao_secrets_are_masked_like_vault(
         self,

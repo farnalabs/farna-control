@@ -297,7 +297,7 @@ class TestOpenBaoOrgContext:
 
         assert value == "my-value"
         backend._client.secrets.kv.v2.read_secret_version.assert_called_once_with(
-            path=f"modulo/secrets/{_ORG_A}/my-key",
+            path=f"farna-control/secrets/{_ORG_A}/my-key",
             mount_point="secret",
         )
 
@@ -324,7 +324,7 @@ class TestOpenBaoOrgContext:
 
         assert value == "my-value"
         backend._client.secrets.kv.v2.read_secret_version.assert_called_once_with(
-            path=f"modulo/secrets/{_ORG_A}/my-key",
+            path=f"farna-control/secrets/{_ORG_A}/my-key",
             mount_point="secret",
         )
 
@@ -351,7 +351,7 @@ class TestOpenBaoOrgContext:
         await backend.get_secret("my-key")
 
         paths = [call.kwargs["path"] for call in backend._client.secrets.kv.v2.read_secret_version.call_args_list]
-        assert paths == [f"modulo/secrets/{_ORG_A}/my-key", f"modulo/secrets/{_ORG_B}/my-key"]
+        assert paths == [f"farna-control/secrets/{_ORG_A}/my-key", f"farna-control/secrets/{_ORG_B}/my-key"]
 
 
 class TestOpenBaoOperations:
@@ -394,7 +394,7 @@ class TestOpenBaoOperations:
 
         assert value == "my-value"
         backend._client.secrets.kv.v2.read_secret_version.assert_called_once_with(
-            path=f"modulo/secrets/{_ORG_A}/my-key",
+            path=f"farna-control/secrets/{_ORG_A}/my-key",
             mount_point="secret",
         )
 
@@ -433,7 +433,7 @@ class TestOpenBaoOperations:
         await backend.set_secret("my-key", "my-value")
 
         backend._client.secrets.kv.v2.create_or_update_secret.assert_called_once_with(
-            path=f"modulo/secrets/{_ORG_A}/my-key",
+            path=f"farna-control/secrets/{_ORG_A}/my-key",
             secret={"value": "my-value"},
             mount_point="secret",
         )
@@ -444,7 +444,7 @@ class TestOpenBaoOperations:
         await backend.delete_secret("my-key")
 
         backend._client.secrets.kv.v2.delete_metadata_and_all_versions.assert_called_once_with(
-            path=f"modulo/secrets/{_ORG_A}/my-key",
+            path=f"farna-control/secrets/{_ORG_A}/my-key",
             mount_point="secret",
         )
 
@@ -491,8 +491,8 @@ class TestOpenBaoOperations:
 
     def test_secret_path_normalizes_trailing_slash(self, openbao_env: None, mock_hvac: MagicMock) -> None:
         backend = _make_backend()
-        backend._path_prefix = "modulo/secrets/"
-        assert backend._org_secret_path("my-key", _ORG_A) == f"modulo/secrets/{_ORG_A}/my-key"
+        backend._path_prefix = "farna-control/secrets/"
+        assert backend._org_secret_path("my-key", _ORG_A) == f"farna-control/secrets/{_ORG_A}/my-key"
 
     @pytest.mark.parametrize(
         ("operation", "failure", "expected_exc", "expected_message"),
@@ -578,8 +578,8 @@ class TestOpenBaoNamespaceIsolation:
         backend.set_session(_make_session(_ORG_A))
         assert await backend.get_secret("shared-key") == "org-a-secret"
         assert sorted(store) == [
-            f"modulo/secrets/{_ORG_A}/shared-key",
-            f"modulo/secrets/{_ORG_B}/shared-key",
+            f"farna-control/secrets/{_ORG_A}/shared-key",
+            f"farna-control/secrets/{_ORG_B}/shared-key",
         ]
 
         await backend.delete_secret("shared-key")
@@ -587,4 +587,4 @@ class TestOpenBaoNamespaceIsolation:
             await backend.get_secret("shared-key")
         backend.set_session(_make_session(_ORG_B))
         assert await backend.get_secret("shared-key") == "org-b-secret"
-        assert sorted(store) == [f"modulo/secrets/{_ORG_B}/shared-key"]
+        assert sorted(store) == [f"farna-control/secrets/{_ORG_B}/shared-key"]

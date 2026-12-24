@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from collections.abc import Awaitable
 from typing import Any
 
 from farna.core.secrets_backend import SecretsBackend, logger, run_sync, validate_key
@@ -34,6 +35,12 @@ except ImportError:
 
 
 _VAULT_RATELIMIT_ERROR_CODES: set[int] = {429, 503}
+
+
+async def _resolve_prepared_path(prepared: str | Awaitable[str]) -> str:
+    if isinstance(prepared, Awaitable):
+        return await prepared
+    return prepared
 
 
 class VaultCompatibleSecretsBackend(SecretsBackend):
@@ -129,13 +136,13 @@ class VaultCompatibleSecretsBackend(SecretsBackend):
         prefix = self._path_prefix.rstrip("/")
         return f"{prefix}/{key}"
 
-    async def _prepare_path(self, key: str) -> str:
+    def _prepare_path(self, key: str) -> str | Awaitable[str]:
         return self._secret_path(key)
 
     async def get_secret(self, key: str) -> str:
         key = validate_key(key)
         self._validate_key_path(key)
-        path = await self._prepare_path(key)
+        path = await _resolve_prepared_path(self._prepare_path(key))
         client = await self._ensure_client()
         sdk = self._sdk()
 
@@ -178,7 +185,7 @@ class VaultCompatibleSecretsBackend(SecretsBackend):
     async def set_secret(self, key: str, value: str) -> None:
         key = validate_key(key)
         self._validate_key_path(key)
-        path = await self._prepare_path(key)
+        path = await _resolve_prepared_path(self._prepare_path(key))
         client = await self._ensure_client()
         sdk = self._sdk()
 
@@ -208,7 +215,7 @@ class VaultCompatibleSecretsBackend(SecretsBackend):
     async def delete_secret(self, key: str) -> None:
         key = validate_key(key)
         self._validate_key_path(key)
-        path = await self._prepare_path(key)
+        path = await _resolve_prepared_path(self._prepare_path(key))
         client = await self._ensure_client()
         sdk = self._sdk()
 

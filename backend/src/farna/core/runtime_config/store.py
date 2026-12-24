@@ -132,7 +132,7 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "OPENBAO_ROLE_ID": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "OPENBAO_SECRET_ID": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "OPENBAO_MOUNT_POINT": _KeyConfig(default="secret", boot_reason=_REASON_ENV_BOOT),
-    "OPENBAO_PATH_PREFIX": _KeyConfig(default="modulo/secrets", boot_reason=_REASON_ENV_BOOT),
+    "OPENBAO_PATH_PREFIX": _KeyConfig(default="farna-control/secrets", boot_reason=_REASON_ENV_BOOT),
     "OPENBAO_NAMESPACE": _KeyConfig(default="", boot_reason=_REASON_ENV_BOOT),
     "AWS_ACCESS_KEY_ID": _KeyConfig(default="", boot_reason=_REASON_SECRET),
     "AWS_SECRET_ACCESS_KEY": _KeyConfig(default="", boot_reason=_REASON_SECRET),
