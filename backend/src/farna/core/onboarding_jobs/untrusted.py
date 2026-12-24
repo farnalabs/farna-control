@@ -12,21 +12,90 @@ from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, m
 
 DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
-_KEY_VALUE_QUOTED = re.compile(r"""(?P<prefix>(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)\s*[:=]\s*)(?P<quote>["'])(?:[^"'\\]|\\.)*(?P=quote)""")
-_KEY_VALUE_UNQUOTED = re.compile(r"""(?P<prefix>(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)\s*[:=]\s*)(?P<value>[^\s"']+)""")
+_KEY_VALUE_PREFIX = re.compile(r"""(?P<prefix>(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)\s*[:=]\s*)""")
 
 
-def _replace_quoted_secret(match: re.Match[str]) -> str:
-    if not is_sensitive_key(match.group("key")):
-        return match.group(0)
-    quote = match.group("quote")
-    return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
+def _scan_quoted(text: str, start: int, quote: str) -> int:
+    index = start + 1
+    while index < len(text):
+        if text[index] == "\\":
+            index += 2
+        elif text[index] == quote:
+            return index + 1
+        else:
+            index += 1
+    return len(text)
 
 
-def _replace_unquoted_secret(match: re.Match[str]) -> str:
-    if not is_sensitive_key(match.group("key")):
-        return match.group(0)
-    return f"{match.group('prefix')}[REDACTED]"
+def _scan_container(text: str, start: int) -> int:
+    pairs = {"[": "]", "{": "}"}
+    stack = [pairs[text[start]]]
+    index = start + 1
+    while index < len(text) and stack:
+        char = text[index]
+        if char in "\"'":
+            index = _scan_quoted(text, index, char)
+            continue
+        if char in pairs:
+            stack.append(pairs[char])
+        elif char == stack[-1]:
+            stack.pop()
+        index += 1
+    return index
+
+
+def _scan_block_scalar(text: str, start: int) -> int:
+    newline = text.find("\n", start)
+    if newline == -1:
+        return len(text)
+    index = newline + 1
+    while index < len(text):
+        line_end = text.find("\n", index)
+        line = text[index:] if line_end == -1 else text[index:line_end]
+        if line.strip() and not line[:1].isspace():
+            break
+        index = len(text) if line_end == -1 else line_end + 1
+    return index
+
+
+def _scan_unquoted(text: str, start: int) -> int:
+    index = start
+    while index < len(text) and not text[index].isspace() and text[index] not in "\"'":
+        index += 1
+    return index
+
+
+def _redact_keyed_values(text: str) -> str:
+    pieces: list[str] = []
+    last = 0
+    for match in _KEY_VALUE_PREFIX.finditer(text):
+        if match.start() < last or not is_sensitive_key(match.group("key")):
+            continue
+        start = match.end()
+        if start >= len(text):
+            end = start
+            replacement = "[REDACTED]"
+        else:
+            char = text[start]
+            if char in "\"'":
+                end = _scan_quoted(text, start, char)
+                replacement = f"{char}[REDACTED]{char}"
+            elif char in "[{":
+                end = _scan_container(text, start)
+                replacement = '"[REDACTED]"'
+            elif char in "|>":
+                end = _scan_block_scalar(text, start)
+                replacement = "[REDACTED]"
+            else:
+                end = _scan_unquoted(text, start)
+                replacement = "[REDACTED]"
+        pieces.append(text[last:start])
+        pieces.append(replacement)
+        last = end
+    if last == 0:
+        return text
+    pieces.append(text[last:])
+    return "".join(pieces)
 
 
 def _neutralise_markers(value: str) -> str:
@@ -46,8 +115,7 @@ def data_boundary(value: str, *, label: str = "content") -> str:
 def redact_secrets(value: str) -> str:
     """Remove token-like credential values from text bound for audit."""
     result = mask_secret_values_in_text(value).replace(SENSITIVE_VALUE_MASK, "[REDACTED]")
-    result = _KEY_VALUE_QUOTED.sub(_replace_quoted_secret, result)
-    return _KEY_VALUE_UNQUOTED.sub(_replace_unquoted_secret, result)
+    return _redact_keyed_values(result)
 
 
 def _canonical_value(value: Any) -> Any:

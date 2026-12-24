@@ -96,6 +96,16 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "Zm9vOmJhcg==" not in redact_secrets("Authorization: Basic Zm9vOmJhcg==")
     assert '"Basic [REDACTED]"' in redact_secrets(json.dumps({"Authorization": "Basic Zm9vOmJhcg=="}))
     assert redact_secrets('Authorization: "Basic Zm9vOmJhcg=="') == 'Authorization: "Basic [REDACTED]"'
+    list_value = redact_secrets(json.dumps({"password": ["hunter2", "other"]}))
+    assert "hunter2" not in list_value
+    assert '"password": "[REDACTED]"' in list_value
+    object_value = redact_secrets(json.dumps({"tokens": {"a": "secretvalue"}}))
+    assert "secretvalue" not in object_value
+    assert '"tokens": "[REDACTED]"' in object_value
+    yaml_block = redact_secrets("password: |\n  hunter2\nnext: visible")
+    assert "hunter2" not in yaml_block
+    assert "password: [REDACTED]" in yaml_block
+    assert "next: visible" in yaml_block
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:

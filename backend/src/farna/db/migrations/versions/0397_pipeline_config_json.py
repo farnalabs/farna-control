@@ -1,6 +1,6 @@
 """FAR-3570 - add pipelines.config_json.
 
-Adds a non-null ``jsonb`` pipeline-configuration column holding optional
+Adds a nullable ``jsonb`` pipeline-configuration column holding optional
 pipeline-level declarations (currently the ``onboarding_job`` safety contract).
 The value is frozen verbatim onto ``pipeline_snapshots.config_json`` at
 snapshot creation and validated by ``GraphValidator`` on save and run.

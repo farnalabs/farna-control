@@ -64,7 +64,9 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.REFUSAL: frozenset({"refusal_reason"}),
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
-_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^"'<>()\[\]{},;\n]*""")
+_HOST_PATH = re.compile(
+    r"""(?:(?<![A-Za-z0-9._-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^"'<>()\[\]{},;\n]*"""
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +87,7 @@ def _scrub_value(value: Any) -> Any:
     if isinstance(value, bool | int):
         return value
     if isinstance(value, set | frozenset):
-        return tuple(sorted((_scrub_value(item) for item in value), key=str))
+        return tuple(sorted((_scrub_value(item) for item in value), key=lambda item: (type(item).__name__, str(item))))
     if isinstance(value, Sequence) and not isinstance(value, bytes):
         return tuple(_scrub_value(item) for item in value)
     raise AuditContractError(f"audit detail value must be a string, number, boolean or sequence: {type(value).__name__}")
@@ -118,7 +120,7 @@ def build_audit_event(
             if not normalized or normalized.startswith("/") or ".." in normalized.split("/") or ":" in normalized:
                 raise AuditContractError(f"changed path must be repository-relative: {path!r}")
     frozen = tuple(sorted((key, _scrub_value(value)) for key, value in details.items()))
-    timestamp = occurred_at or datetime.now(UTC)
+    timestamp = datetime.now(UTC) if occurred_at is None else occurred_at
     if not isinstance(timestamp, datetime) or timestamp.tzinfo is None:
         raise AuditContractError("audit timestamp must be timezone-aware")
     return AuditEvent(event_type=kind, job=selected_job, details=frozen, occurred_at=timestamp)

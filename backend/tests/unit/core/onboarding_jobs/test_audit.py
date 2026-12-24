@@ -120,28 +120,31 @@ def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
                 "/Volumes/External/backup",
                 "/home/dev/my repo/file.py",
                 "C:/Users/dev/My Documents/secret.txt",
+                "/proc/self/environ",
+                "/run/secrets/x",
+                "/dev/null",
+                "/bin/bash",
+                "/Library/Application Support/x",
+                "/Applications/Tool.app",
             ),
         },
         occurred_at=_AWARE,
     )
     details = dict(event.details)
     assert details["target"] == "src/home/app.py"
-    assert details["credential_scopes"] == (
-        "feature/Users/x",
-        "docs/root/guide.md",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "file://<host-path>",
-        "(<host-path>)",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
+    assert (
+        details["credential_scopes"]
+        == (
+            "feature/Users/x",
+            "docs/root/guide.md",
+            "<host-path>",
+            "<host-path>",
+            "<host-path>",
+            "<host-path>",
+            "file://<host-path>",
+            "(<host-path>)",
+        )
+        + ("<host-path>",) * 13
     )
 
 
