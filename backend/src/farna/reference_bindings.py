@@ -1,10 +1,10 @@
-"""Named Beta reference bindings for the tracker and source-host ports.
+"""Named Beta reference bindings for the tracker, source-host and rules-projection ports.
 
 Neutral leaf shared by the concrete adapters, the run-binding snapshot builder
-and the version-manifest consistency checks. It declares the one named tracker
-binding and one named source-host binding the Beta proof path uses, plus the
-closed capability-manifest payload builder both the adapters and the snapshot
-mint consume.
+and the version-manifest consistency checks. It declares the named Beta
+bindings for the tracker, source-host and rules-projection ports, plus the
+closed capability-manifest payload builder the adapters and composition-root
+manifest helpers consume.
 """
 
 from __future__ import annotations
@@ -15,6 +15,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
 from farna.port_contracts import CURRENT_CONTRACT_VERSION, Port, port_contract
+from farna.ports.rules_projection import (
+    RULES_PROJECTION_OPTIONAL_CAPABILITIES,
+    RULES_PROJECTION_REQUIRED_CAPABILITIES,
+)
 from farna.ports.source_host import (
     SOURCE_HOST_OPTIONAL_CAPABILITIES,
     SOURCE_HOST_REQUIRED_CAPABILITIES,
@@ -23,11 +27,13 @@ from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
 
 BETA_TRACKER_BINDING: Final[str] = "linear"
 BETA_SOURCE_HOST_BINDING: Final[str] = "github"
+BETA_RULES_PROJECTION_BINDING: Final[str] = "python-workspace-rules"
+RULES_PROJECTION_SUPPORTED_STACK_TUPLE: Final[str] = "python-uv-pytest"
 REFERENCE_ADAPTER_VERSION: Final[str] = "1"
 REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
 STRUCTURAL_PROBE_CREDENTIAL: Final[str] = "structural-probe-no-credentials"
 
-REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.TRACKER, Port.SOURCE_HOST)
+REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
 
 
 class ReferenceBindingError(ValueError):
@@ -40,6 +46,8 @@ def reference_adapter_identifier(port: Port) -> str:
         return BETA_TRACKER_BINDING
     if port is Port.SOURCE_HOST:
         return BETA_SOURCE_HOST_BINDING
+    if port is Port.RULES_PROJECTION:
+        return BETA_RULES_PROJECTION_BINDING
     raise ReferenceBindingError(f"Port {port.value!r} has no named Beta reference binding.")
 
 
@@ -51,6 +59,11 @@ def reference_capability_declarations(port: Port) -> tuple[tuple[str, ...], tupl
         return (
             tuple(sorted(SOURCE_HOST_REQUIRED_CAPABILITIES)),
             tuple(sorted(SOURCE_HOST_OPTIONAL_CAPABILITIES)),
+        )
+    if port is Port.RULES_PROJECTION:
+        return (
+            tuple(sorted(RULES_PROJECTION_REQUIRED_CAPABILITIES)),
+            tuple(sorted(RULES_PROJECTION_OPTIONAL_CAPABILITIES)),
         )
     raise ReferenceBindingError(f"Port {port.value!r} has no named Beta reference binding.")
 
@@ -87,10 +100,11 @@ def binding_manifest_payload(
     optional_capabilities: Iterable[str],
     contract_version: str = CURRENT_CONTRACT_VERSION,
     degraded_modes: Sequence[Mapping[str, Any]] = (),
-    credential_name: str = "token",
+    credential_name: str | None = "token",
 ) -> dict[str, Any]:
-    """Build a closed capability-manifest payload for a tracker/source-host binding."""
+    """Build a closed capability-manifest payload for a named Beta port binding."""
     contract = port_contract(port)
+    credential_requirements = [{"name": credential_name, "target": "authorization", "injection": "host_side_broker"}] if credential_name is not None else []
     return {
         "port": port.value,
         "contract_version": contract_version,
@@ -103,9 +117,7 @@ def binding_manifest_payload(
         "optional_capabilities": sorted(optional_capabilities),
         "degraded_modes": [dict(mode) for mode in degraded_modes],
         "configuration_schema": {"type": "object", "properties": {}},
-        "credential_requirements": [
-            {"name": credential_name, "target": "authorization", "injection": "host_side_broker"},
-        ],
+        "credential_requirements": credential_requirements,
         "observability_events": sorted(contract.governance_events),
         "adapter_private_events": [],
         "licence_metadata": {"licence": REFERENCE_LICENCE, "bundled_components": []},
@@ -154,15 +166,18 @@ def reference_binding_payload(port: Port) -> dict[str, Any]:
         required_capabilities=required,
         optional_capabilities=optional,
         degraded_modes=reference_degraded_modes(port),
+        credential_name=None if port is Port.RULES_PROJECTION else "token",
     )
 
 
 __all__ = [
+    "BETA_RULES_PROJECTION_BINDING",
     "BETA_SOURCE_HOST_BINDING",
     "BETA_TRACKER_BINDING",
     "REFERENCE_ADAPTER_VERSION",
     "REFERENCE_BINDING_PORTS",
     "REFERENCE_LICENCE",
+    "RULES_PROJECTION_SUPPORTED_STACK_TUPLE",
     "STRUCTURAL_PROBE_CREDENTIAL",
     "ReferenceBindingError",
     "binding_adapter_digest",

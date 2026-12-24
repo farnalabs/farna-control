@@ -28,12 +28,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
+from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
 from farna.core.graph_validator import (
     GraphValidator,
     check_sandbox_only_field_placement,
     validate_sandbox_command_overlay,
 )
 from farna.core.graph_validator._types import ValidationResult
+from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.runner_bindings import BindingValidationError, validate_binding_pair
@@ -56,7 +58,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.team import Team
@@ -587,6 +589,7 @@ async def export_pipeline_bundle(
         edges_list = await _fetch_and_project_edges(session, pipeline_id)
 
         stripped_nodes, redacted_credentials = strip_graph_node_credentials(pipeline.graph_nodes_json)
+        exported_config = read_pipeline_config(pipeline)
 
         bundle: dict[str, Any] = {
             "format_version": BUNDLE_FORMAT_VERSION,
@@ -595,6 +598,7 @@ async def export_pipeline_bundle(
                 "description": pipeline.description,
                 "graph_nodes_json": stripped_nodes,
                 "run_context_defaults": dict(pipeline.run_context_defaults or {}),
+                "config_json": copy.deepcopy(exported_config) if exported_config is not None else {},
                 "node_timeout_seconds": pipeline.node_timeout_seconds,
                 # FAR-1257: nullable override survives the round-trip (absent on
                 # bundles exported before this column existed -> import inherits
@@ -1459,6 +1463,16 @@ async def materialize_import(
     # ``strip_declared_policy_gates`` only pops ``policy_gate``.
     graph_nodes = _normalize_graph_nodes(sections.pipeline_info, ctx.warnings)
     _reject_sandbox_only_fields_off_sandbox(graph_nodes)
+    # FAR-3512: importer must apply the same per-node/composite environment
+    # profile validation as every other graph writer — flag, node type,
+    # same-org existence and team visibility against the import's owner team —
+    # BEFORE any schema/agent/pipeline row is written.
+    await validate_node_environment_profile_bindings(session, graph_nodes, org_id, owner_team_id)
+    imported_config = sections.pipeline_info.get("config_json")
+    try:
+        parse_onboarding_job_policy(imported_config)
+    except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
 
     existing_agent_names = await get_existing_agent_names(session, org_id)
     existing_pipeline_names = await get_existing_pipeline_names(session, org_id)
@@ -1822,7 +1836,10 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
         if not isinstance(node, dict):
             cleaned.append(node)
             continue
-        unknown = {key for key in node if not key.startswith("_") and key not in _GRAPH_NODE_FIELDS}
+        if "_resolved_environment_profile_id" in node:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+        unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:
             cleaned.append(node)
             continue
@@ -1990,7 +2007,7 @@ async def _materialize_schemas(
 
         definition = sd.get("definition_json")
         if not definition:
-            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agents referencing this schema may fail.")
+            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agent definitions referencing this schema may fail.")
             continue
 
         sname: str = sd.get("name", "Imported Schema")
@@ -2508,6 +2525,8 @@ async def _create_imported_pipeline(
     # collisions must not re-run resolution); unresolvable/ineligible owners
     # are stripped with a disclosed warning, never failing the import.
     business_owner_id, reliability_owner_id = await _resolve_owner_emails_for_import(ctx, pipeline_info)
+    imported_config = pipeline_info.get("config_json")
+    config_json = imported_config if imported_config is not None else {}
     attempt_p = 0
     while True:
         try:
@@ -2530,6 +2549,7 @@ async def _create_imported_pipeline(
                     # and an absent key on a pre-FAR-1883 bundle maps to NULL.
                     queue_timeout_seconds=pipeline_info.get("queue_timeout_seconds"),
                     run_context_defaults=pipeline_info.get("run_context_defaults"),
+                    config_json=config_json,
                     business_owner_id=business_owner_id,
                     reliability_owner_id=reliability_owner_id,
                 )

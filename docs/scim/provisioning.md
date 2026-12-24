@@ -125,7 +125,11 @@ With SCIM enabled, an unauthenticated request to `/scim/v2/...` is answered by
 the backend with a `401` SCIM error document, never the SPA. With SCIM disabled,
 the shipped reverse proxies still send the request to the backend, which answers
 `404` in the API error shape rather than `200 index.html`. The native
-single-port installer is the documented exception; see Known gaps.
+single-port installer applies the same rule at its SPA fallback: the `/scim`
+path space (a first path segment equal to `scim`, not lookalikes such as
+`/scimfoo`) is excluded from the SPA `index.html` fallback, so an unmatched
+SCIM path is a `404` JSON/SCIM error rather than the SPA shell whether SCIM is
+enabled or disabled.
 
 ## Backend rate limiting and failed-auth lockout
 
@@ -226,8 +230,12 @@ The filter parser implements the comparison and logical subset of RFC 7644:
   `400` with `scimType: invalidFilter`. A filter is never silently ignored.
 
 `active` in a filter is the effective active state: the global `accounts.active`
-flag AND a live membership (not deactivated, not SCIM-deleted). `emails.value`
-matches the primary account email only; see Known gaps.
+flag AND a live membership (not deactivated, not SCIM-deleted). Explicitly
+unassigned `displayName`, `emails.value` and `active` attributes do not match
+their former fallback values. `emails.value` matches every stored SCIM email
+value (case-insensitively, `eq`/`ne`/`co`/`sw`/`ew`/`pr`), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when `emails` is explicitly unassigned.
 
 ### Pagination
 
@@ -244,13 +252,23 @@ matches the primary account email only; see Known gaps.
 
 - Supported operations: `add`, `replace`, `remove`, matched case-insensitively.
 - Paths may name a top-level attribute, a sub-attribute (for example
-  `name.givenName`), or a multi-valued attribute with a value filter (for
-  example `members[value eq "<user-id>"]`). Schema URN prefixes are parsed.
+  `name.givenName`), a multi-valued attribute with a value filter (for example
+  `members[value eq "<user-id>"]`), or the exact enterprise extension schema
+  URN for the whole extension object. Schema URN prefixes are parsed.
 - An operation may omit `path` and carry a value object.
-- Unknown or read-only paths return `400` with `scimType: invalidPath` or
-  `mutability`. An unsupported operation verb returns `400` with
+- Unknown paths return `400` with `scimType: invalidPath`; read-only or required
+  attributes targeted by PATCH remove return `400` with `scimType: mutability`.
+  An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
   `scimType: invalidValue`. No path is silently ignored.
+- PATCH remove of a writable optional User attribute unassigns it: top-level
+  `displayName`, `name`, `emails` and `active` are omitted from the response and
+  later reads (a removed `name` sub-attribute renders as `null` within the
+  remaining name object) until a later add or replace restores it. Replacing
+  `name` with an empty object, a `name` sub-attribute with an empty string, or
+  `emails` with an empty list unassigns it the same way. Add on `emails` with
+  no stored list sets only the added values; replace or remove of the exact
+  extension URN sets or unassigns the extension attributes.
 - Group membership supports add, remove by value selector, and replace (the
   Entra form replaces the membership set to match the payload exactly).
 
@@ -260,10 +278,13 @@ Core User attributes that are stored and echoed:
 
 - `userName` (required, server-unique; maps to the account email).
 - `name`: `formatted`, `givenName`, `middleName`, `familyName`.
-- `displayName` (falls back to the account display name when unset).
-- `active` (effective active: global account flag AND live membership).
+- `displayName` (falls back to the account display name only when never stored;
+  an explicit PATCH remove leaves it unassigned and omitted until restored).
+- `active` (effective active: global account flag AND live membership; an
+  explicit PATCH remove leaves it unassigned without deactivating).
 - `emails` (multi-valued: `value`, `type`, `primary`; a primary work email is
-  derived from `userName` when none is stored).
+  derived from `userName` only when never stored; an explicit PATCH remove
+  leaves emails unassigned and omitted until restored).
 - `groups` (read-only, computed from team memberships).
 - `id`, `externalId`, `meta` (`resourceType`, `created`, `lastModified`,
   `location`; `meta.version` is omitted because ETags are not supported).
@@ -271,14 +292,23 @@ Core User attributes that are stored and echoed:
 Enterprise user extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):
 
 - `department`, `division`, `organization`, `employeeNumber`.
-- `manager`: `value` is stored and echoed; `displayName` is resolved read-only
-  when the manager is a member of the organisation; `$ref` is not echoed.
+- `manager`: `value` is stored and echoed together with `$ref` (the URI of the
+  manager User resource, `<public-base-url>/scim/v2/Users/<manager-id>`);
+  `displayName` is resolved read-only when the manager is a member of the
+  organisation and has not explicitly removed its own `displayName`.
 
 Declared but not stored or not returned, so discovery omits them or marks them
 unimplemented: `name.honorificPrefix`, `name.honorificSuffix`, `nickName`,
 `profileUrl`, `title`, `userType`, `preferredLanguage`, `locale`, `timezone`,
 `phoneNumbers`, and the `display` sub-attribute of emails. Read-only attributes
 provided on create or replace are ignored.
+
+Attribute names are case-insensitive on writes (RFC 7643 section 2.1): create,
+replace and PATCH accept mixed-case attribute keys - including nested `name`
+and `emails` entry keys, extension objects and their attribute keys, and
+`members` entry keys - and persist and render canonical attribute-name case.
+Attribute values (including `userName`, email addresses and member identifiers)
+keep their supplied case.
 
 Group attributes:
 
@@ -406,26 +436,21 @@ advertised as unsupported in `ServiceProviderConfig`:
 | Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false`. |
 | ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`. |
 | `/Me` authenticated-subject alias | Not implemented; SCIM authenticates as an organisation-scoped machine principal. |
-| `POST /.search` | Not implemented; filtering is available only through GET query parameters. |
+| `POST /.search` | Authenticated and returns `501 Not Implemented` in the SCIM error envelope; filtering remains available only through GET query parameters. |
 | Password change | Not implemented; `changePassword.supported` is `false` and SCIM never writes a local password. |
 | Per-tenant tokens | Not built in this single-organisation Beta scope; one shared boot-configured bearer targets one configured organisation. |
 
 ## Known gaps
 
-These are the gaps recorded in the conformance matrix:
-
-- **Secondary stored emails are not filterable.** Additional stored emails are
-  echoed on the User resource, but `emails.value` filters only the primary
-  account email.
-- **`manager.$ref` is not echoed.** The enterprise manager echoes `value` and a
-  resolved `displayName`, but not `$ref`.
-- **Mixed-case attribute keys are not remapped on write.** Mixed-case attribute
-  keys are honoured case-insensitively, but write payloads are not rewritten to
-  canonical attribute-name case.
-- **Native single-port installer SPA fallback.** On the native single-port
-  installer, an unmatched `/scim` path falls through to the SPA fallback
-  `index.html` when SCIM is disabled. The shipped reverse proxies route `/scim`
-  to the backend.
+The four supported-subset gaps previously recorded in the conformance matrix
+(secondary stored email filtering, `manager.$ref`, mixed-case write attribute
+keys, and the native single-port SPA fallback for `/scim`) are closed and their
+matrix rows are implemented. The conformance matrix still records deliberate
+non-goals (bulk, sorting, ETag, `/Me`, `/.search`, password change and
+per-tenant tokens) and the unimplemented RFC 7643 attributes listed above; this
+is a supported subset, not full protocol coverage. The surface remains disabled
+by default and is not offered until the pending live Okta and Microsoft Entra
+conformance runs pass.
 
 ## Conformance status
 

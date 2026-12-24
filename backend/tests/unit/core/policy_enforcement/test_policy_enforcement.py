@@ -141,3 +141,10 @@ def test_enforcement_point_rejects_invalid_outcome_and_non_baked_bundle() -> Non
     assert exc_info.value.reason == "invalid_outcome"
     with pytest.raises(TypeError):
         PolicyEnforcementPoint(object())  # type: ignore[arg-type]
+    authored = author_policy_bundle(
+        bundle_id="floor-bundle",
+        version="2026.12.1",
+        rules=(PolicyRule(rule_id="rule-dispatch", action="sandbox.dispatch", effect=PolicyOutcome.ALLOW),),
+    )
+    with pytest.raises(TypeError):
+        PolicyEnforcementPoint(authored)  # type: ignore[arg-type]

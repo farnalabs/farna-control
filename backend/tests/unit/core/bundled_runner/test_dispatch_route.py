@@ -158,16 +158,26 @@ def _default_e2b_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_no_bound_profile_resolves_none_route() -> None:
-    route = await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, _PROFILE_ID)
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, None)
     assert isinstance(route, RunnerDispatchRoute)
     assert route.provider_type == "none"
     assert route.profile is None
     assert route.provider is None
 
 
-async def test_missing_session_factory_resolves_none_route() -> None:
-    route = await resolve_sandbox_dispatch_route(None, _ORG, _PROFILE_ID)
+async def test_declared_missing_profile_fails_closed() -> None:
+    with pytest.raises(SandboxDispatchUnboundError, match="pipeline_environment_profile_invalid"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, _PROFILE_ID)
+
+
+async def test_missing_session_factory_resolves_none_route_for_null_binding() -> None:
+    route = await resolve_sandbox_dispatch_route(None, _ORG, None)
     assert route.provider_type == "none"
+
+
+async def test_missing_session_factory_fails_closed_for_declared_binding() -> None:
+    with pytest.raises(SandboxDispatchUnboundError, match="pipeline_environment_profile_invalid"):
+        await resolve_sandbox_dispatch_route(None, _ORG, _PROFILE_ID)
 
 
 async def test_e2b_profile_resolves_e2b_route() -> None:
@@ -396,7 +406,16 @@ async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_
     monkeypatch.setattr(
         selection,
         "select_execution_environment_provider",
-        lambda profile, *, hub, unbound_error_types: SimpleNamespace(provider_type="local"),
+        lambda profile, *, hub, unbound_error_types: SimpleNamespace(
+            provider_type="local",
+            create_workspace=AsyncMock(),
+            exec_command=AsyncMock(),
+            destroy_workspace=AsyncMock(),
+            read_file=AsyncMock(),
+            write_file=AsyncMock(),
+            list_files=AsyncMock(),
+            get_info=AsyncMock(),
+        ),
     )
     monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
     monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
@@ -932,6 +951,7 @@ async def test_run_dispatch_uses_the_profile_frozen_onto_the_snapshot() -> None:
     snapshot_session.execute.side_effect = [
         _scalar_result(pipeline),
         _scalars_result([edge]),
+        _scalars_result([_profile("e2b", id=bound_profile_id, organisation_id=org_id)]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),
         _scalars_result([]),
@@ -1063,6 +1083,7 @@ async def _freeze_snapshot_with_bound_profile(
     snapshot_session.execute.side_effect = [
         _scalar_result(pipeline),
         _scalars_result([edge]),
+        _scalars_result([_profile("e2b", id=bound_profile_id, organisation_id=org_id)]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),
         _scalars_result([]),

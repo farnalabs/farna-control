@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 856 of 1060 ticked behaviours (477 node, 152 feature, 227 module strength).
+Bound today: 881 of 1085 ticked behaviours (502 node, 152 feature, 227 module strength).
 Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -401,7 +401,7 @@ Derived status: `partial`
 
 Derived status: `partial`
 
-- `observability-09` - Frontend views behind the shipped routes render the settings and the admin
+- `observability-09` - Frontend views behind the shipped routes render the settings, monitor
   - why: behaviour text names no test; only code paths (or nothing) are cited
 
 ## docs/product-map/pipelines/lifecycle-maps.md
@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 477  Feature: 152  Module (weak): 227
+Node: 502  Feature: 152  Module (weak): 227
 
 ### Weak (module-only) bindings
 
@@ -658,8 +658,8 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/scripts/test_restore.py
 - `backup-restore-11` - `scripts/backup-prune.py` applies the documented retention policy (7 daily,
   - refs: backend/tests/unit/scripts/test_backup_prune.py, backend/tests/unit/scripts/test_backup_prune_classify_one.py
-- `backup-restore-13` - Both upgrade paths take a pre-upgrade snapshot immediately before the
-  - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py
+- `backup-restore-13` - The Compose, native and Helm upgrade paths take a pre-upgrade snapshot
+  - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py, backend/tests/unit/test_helm_snapshot.py
 - `backup-restore-14` - The snapshot refuses the upgrade before writing anything when the output
   - refs: backend/tests/unit/launcher/test_upgrade_snapshot.py
 - `backup-restore-15` - A dump is accepted only when it is PROVEN complete at dump time:

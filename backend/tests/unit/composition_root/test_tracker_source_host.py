@@ -80,6 +80,10 @@ class _FakeTrackerConnector:
     async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
         return {"issue_id": issue_ref, "comment_id": "cm-1", "body": body}
 
+    async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
+        del issue_ref
+        return []
+
     async def list_tickets(self) -> list[dict[str, Any]]:
         return [{"id": "1"}, {"id": "2"}, {"id": "3"}]
 
@@ -129,6 +133,10 @@ class _FakeSourceHostConnector:
     async def get_repository(self, repo: str) -> dict[str, Any]:
         self.calls.append(("get_repository", repo))
         return {"full_name": repo, "default_branch": "main"}
+
+    async def get_branch(self, repo: str, branch: str) -> dict[str, Any]:
+        self.calls.append(("get_branch", (repo, branch)))
+        return {"ref": f"refs/heads/{branch}"}
 
     async def _write_commit(self, payload: Any) -> dict[str, Any]:
         return await self.write(payload)
@@ -762,3 +770,133 @@ def test_source_host_probe_ignores_non_callable_create_branch_and_private_only_h
     with pytest.raises(BindingRefusedError) as exc_info:
         require_source_host_binding(_PrivateOnlyConnector())
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
+
+
+async def test_source_host_adapter_reads_a_branch_or_reports_absence() -> None:
+    class _BranchConnector(_FakeSourceHostConnector):
+        def __init__(self, result: Any) -> None:
+            super().__init__()
+            self._branch_result = result
+
+        async def get_branch(self, repo: str, branch: str) -> Any:
+            self.calls.append(("get_branch", (repo, branch)))
+            return self._branch_result
+
+    found = await build_source_host_adapter(_BranchConnector({"ref": "refs/heads/main"})).read_branch("farnalabs/farna-control", "main")
+    assert found == {"ref": "refs/heads/main"}
+    assert await build_source_host_adapter(_BranchConnector(None)).read_branch("farnalabs/farna-control", "missing") is None
+    with pytest.raises(SourceHostAdapterError) as malformed:
+        await build_source_host_adapter(_BranchConnector(["not-a-mapping"])).read_branch("farnalabs/farna-control", "main")
+    assert malformed.value.error_code == "source_host.empty_result"
+    with pytest.raises(SourceHostAdapterError) as missing_method:
+        await build_source_host_adapter(_EmptyConnector()).read_branch("farnalabs/farna-control", "main")
+    assert missing_method.value.error_code == "source_host.capability_unavailable"
+    with pytest.raises(SourceHostInputError):
+        await build_source_host_adapter(_BranchConnector({"ref": "x"})).read_branch("", "main")
+    with pytest.raises(SourceHostInputError):
+        await build_source_host_adapter(_BranchConnector({"ref": "x"})).read_branch("farnalabs/farna-control", " ")
+
+
+async def test_source_host_adapter_finds_an_open_pull_request_by_head_and_base() -> None:
+    records = [
+        "not-a-mapping",
+        {"head": "not-a-mapping", "base": {"ref": "main"}},
+        {"head": {"ref": "other"}, "base": {"ref": "main"}},
+        {"head": {"ref": "feature"}, "base": {"ref": "develop"}},
+        {
+            "number": 11,
+            "html_url": "https://example.test/pr/11",
+            "head": {"ref": "feature", "repo": {"full_name": "forker/farna-control"}},
+            "base": {"ref": "main", "repo": {"full_name": "farnalabs/farna-control"}},
+        },
+        {
+            "number": 12,
+            "html_url": "https://example.test/pr/12",
+            "head": {"ref": "feature", "repo": {"full_name": "farnalabs/farna-control"}},
+            "base": {"ref": "main", "repo": {"full_name": "farnalabs/farna-control"}},
+        },
+        {
+            "number": 13,
+            "html_url": "https://example.test/pr/13",
+            "head": {"ref": "feature", "repo": {"full_name": "farnalabs/farna-control"}},
+            "base": {"ref": "main", "repo": {"full_name": "other/farna-control"}},
+        },
+    ]
+    connector = _FakeSourceHostConnector(records=records)
+    adapter = build_source_host_adapter(connector)
+    found = await adapter.find_pull_request("farnalabs/farna-control", head="feature", base="main")
+    assert found is not None
+    assert found["number"] == 12
+    assert connector.calls[-1][0] == "query"
+    assert connector.calls[-1][1].filters == {
+        "repo": "farnalabs/farna-control",
+        "state": "open",
+        "base": "main",
+        "head": "farnalabs:feature",
+    }
+    assert (
+        await build_source_host_adapter(_FakeSourceHostConnector(records=[])).find_pull_request(
+            "farnalabs/farna-control",
+            head="feature",
+            base="main",
+        )
+        is None
+    )
+    with pytest.raises(SourceHostAdapterError) as no_query:
+        await build_source_host_adapter(_EmptyConnector()).find_pull_request("farnalabs/farna-control", head="feature")
+    assert no_query.value.error_code == "source_host.capability_unavailable"
+    with pytest.raises(SourceHostInputError):
+        await adapter.find_pull_request("", head="feature")
+    with pytest.raises(SourceHostInputError):
+        await adapter.find_pull_request("farnalabs/farna-control", head=" ")
+    with pytest.raises(SourceHostInputError):
+        await adapter.find_pull_request("farnalabs/farna-control", head="feature", base=" ")
+
+
+async def test_tracker_adapter_finds_an_existing_ticket_link_comment() -> None:
+    class _CommentsConnector(_FakeTrackerConnector):
+        def __init__(self, comments: Any) -> None:
+            self._comments = comments
+
+        async def get_comments(self, issue_ref: str) -> Any:
+            del issue_ref
+            return self._comments
+
+    url = "https://example.test/pr/7"
+    adapter = build_tracker_adapter(
+        _CommentsConnector(
+            [
+                "not-a-mapping",
+                {"id": "c0", "body": "unrelated"},
+                {"id": "c-prefix", "body": f"Linked pull request: {url}0"},
+                {"id": "c-suffix", "body": f"Linked pull request: {url}/files"},
+                {"id": "c1", "body": f"Linked pull request: {url}"},
+            ],
+        ),
+    )
+    found = await adapter.find_ticket_link("FAR-1", url)
+    assert found is not None
+    assert found["comment_id"] == "c1"
+    assert found["id"] == "c1"
+    assert found["pull_request_url"] == url
+
+    class _PrefixedCommentsConnector(_FakeTrackerConnector):
+        COMMENT_PREFIX = "[Farna Control] "
+
+        async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
+            del issue_ref
+            return [{"id": "c2", "body": f"[Farna Control] Linked pull request: {url}"}]
+
+    prefixed = await build_tracker_adapter(_PrefixedCommentsConnector()).find_ticket_link("FAR-1", url)
+    assert prefixed is not None
+    assert prefixed["comment_id"] == "c2"
+    assert await build_tracker_adapter(_CommentsConnector(None)).find_ticket_link("FAR-1", url) is None
+    with pytest.raises(TrackerAdapterError) as missing_method:
+        await build_tracker_adapter(_EmptyConnector()).find_ticket_link("FAR-1", url)
+    assert missing_method.value.error_code == "tracker.capability_unavailable"
+    with pytest.raises(TrackerInputError):
+        await adapter.find_ticket_link(" ", url)
+    with pytest.raises(TrackerInputError):
+        await adapter.find_ticket_link("FAR-1", " ")
+    with pytest.raises(TrackerConnectorUnboundError):
+        await build_tracker_adapter(None).find_ticket_link("FAR-1", url)

@@ -587,3 +587,5 @@ minimumReleaseAgeExclude:
   - '@rollup/rollup-win32-x64-msvc@5.2.0'
   - 'rollup@5.2.0'
   - 'eslint-plugin-vue@10.14.0'
+  - '@lucide/vue@1.95.0'
+  - '@lucide/vue@1.96.0'

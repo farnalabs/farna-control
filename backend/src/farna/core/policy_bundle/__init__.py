@@ -16,6 +16,20 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final
 
+from farna.policy_bundle_pin import (
+    BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+    CONTROL_PLANE_POLICY_BUNDLE_DIGEST,
+    CONTROL_PLANE_POLICY_BUNDLE_ID,
+    CONTROL_PLANE_POLICY_BUNDLE_VERSION,
+    POLICY_BUNDLE_PIN_SCHEMA,
+    POLICY_BUNDLE_READ_ONLY_ARTEFACTS,
+    PolicyBundleNotReadOnlyError,
+    PolicyBundlePin,
+    PolicyBundlePinError,
+    PolicyBundlePinFormatError,
+    control_plane_policy_bundle_pin,
+)
+
 POLICY_BUNDLE_SCHEMA: Final[str] = "farna.policy_bundle.v1"
 
 #: The control-plane floor policy bundle identity, version, dispatch action and
@@ -24,16 +38,9 @@ POLICY_BUNDLE_SCHEMA: Final[str] = "farna.policy_bundle.v1"
 #: ``farna.core.policy_decision.control_plane.control_plane_policy_bundle`` and a
 #: unit test pins its baked bytes to ``BAKED_CONTROL_PLANE_POLICY_BUNDLE`` so
 #: the shipped read-only artefact can never drift from the authored rules.
-CONTROL_PLANE_POLICY_BUNDLE_ID: Final[str] = "farna-control-floor"
-CONTROL_PLANE_POLICY_BUNDLE_VERSION: Final[str] = "2026.12.1"
 CONTROL_PLANE_DISPATCH_ACTION: Final[str] = "sandbox.dispatch"
 CONTROL_PLANE_POLICY_RULE_ID: Final[str] = "allow-sandbox-dispatch"
 CONTROL_PLANE_POLICY_RULE_DESCRIPTION: Final[str] = "Allow a governed run to dispatch sandbox work under the control-plane floor policy."
-BAKED_CONTROL_PLANE_POLICY_BUNDLE: Final[bytes] = (
-    b'{"bundle_id":"farna-control-floor","digest":"dbde40bba3e263ea85db8f1590a44e88070372d2a4082522c8d001bedef97d84",'
-    b'"rules":[{"action":"sandbox.dispatch","description":"Allow a governed run to dispatch sandbox work under the control-plane floor policy.","effect":"allow","rule_id":"allow-sandbox-dispatch"}],'
-    b'"schema":"farna.policy_bundle.v1","version":"2026.12.1"}'
-)
 
 
 def policy_subject_for_run(run_id: object) -> str:
@@ -202,18 +209,26 @@ def _parse_rules(raw_rules: object) -> tuple[PolicyRule, ...]:
 __all__ = [
     "BAKED_CONTROL_PLANE_POLICY_BUNDLE",
     "CONTROL_PLANE_DISPATCH_ACTION",
+    "CONTROL_PLANE_POLICY_BUNDLE_DIGEST",
     "CONTROL_PLANE_POLICY_BUNDLE_ID",
     "CONTROL_PLANE_POLICY_BUNDLE_VERSION",
     "CONTROL_PLANE_POLICY_RULE_DESCRIPTION",
     "CONTROL_PLANE_POLICY_RULE_ID",
+    "POLICY_BUNDLE_PIN_SCHEMA",
+    "POLICY_BUNDLE_READ_ONLY_ARTEFACTS",
     "POLICY_BUNDLE_SCHEMA",
     "BakedPolicyBundle",
     "PolicyBundleDigestMismatchError",
     "PolicyBundleError",
     "PolicyBundleFormatError",
+    "PolicyBundleNotReadOnlyError",
+    "PolicyBundlePin",
+    "PolicyBundlePinError",
+    "PolicyBundlePinFormatError",
     "PolicyOutcome",
     "PolicyRule",
     "compute_policy_bundle_digest",
+    "control_plane_policy_bundle_pin",
     "load_baked_bundle",
     "parse_baked_bundle",
     "policy_subject_for_run",

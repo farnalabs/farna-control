@@ -28,6 +28,33 @@
       </div>
 
       <form v-else class="space-y-5" novalidate @submit.prevent="submit">
+        <div
+          v-if="catalogueSource"
+          class="rounded-lg border border-border bg-muted/30 px-4 py-3"
+          data-testid="agent-editor-catalogue-source"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="text-sm font-semibold">
+              {{ $t('views.AgentEditorView.catalogue_provenance_label') }}
+            </h2>
+            <Badge
+              :variant="divergedFromSource ? 'warning' : 'success'"
+              data-testid="agent-editor-catalogue-source-status"
+            >
+              {{ divergedFromSource ? $t('views.AgentEditorView.catalogue_source_diverged') : $t('views.AgentEditorView.catalogue_source_matches') }}
+            </Badge>
+          </div>
+          <p
+            class="mt-1 break-all text-xs text-muted-foreground"
+            data-testid="agent-editor-catalogue-source-provenance"
+          >
+            {{ provenanceText(catalogueSource) }}
+          </p>
+          <p class="mt-1 text-xs text-muted-foreground">
+            {{ $t('views.AgentEditorView.catalogue_provenance_note') }}
+          </p>
+        </div>
+
         <Field
           id="agent-editor-name"
           :label="$t('views.AgentEditorView.name')"
@@ -80,7 +107,7 @@
 
         <div>
           <label for="agent-editor-model-backend" class="mb-1 block text-sm font-medium">
-            {{ $t('views.AgentEditorView.model_backend') }}<span class="text-destructive" aria-hidden="true"> *</span>
+            {{ $t('views.AgentEditorView.model_backend') }}<span v-if="isCreate" class="text-destructive" aria-hidden="true"> *</span>
           </label>
           <AppSelect
             v-model="form.model_backend_id"
@@ -275,6 +302,7 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
@@ -330,6 +358,16 @@ const schemas = ref<SchemaResponse[]>([])
 const submitted = ref(false)
 const saving = ref(false)
 const submitError = ref<string | null>(null)
+const catalogueSource = ref<AgentResponse['catalogue_source']>(null)
+const divergedFromSource = ref(false)
+
+function provenanceText(source: NonNullable<AgentResponse['catalogue_source']>): string {
+  return t('views.AgentEditorView.catalogue_provenance', {
+    identifier: source.identifier,
+    version: source.version,
+    digest: source.digest,
+  })
+}
 
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),
@@ -370,6 +408,8 @@ function applyAgent(agent: AgentResponse): void {
   form.is_executable = agent.is_executable
   originalSchemas.input_schema_id = agent.input_schema_id
   originalSchemas.output_schema_id = agent.output_schema_id
+  catalogueSource.value = agent.catalogue_source ?? null
+  divergedFromSource.value = agent.diverged_from_source ?? false
 }
 
 const { loading, error, fetched, load: reload } = useDataFetch<null>(
@@ -425,7 +465,8 @@ const fieldErrors = computed(() => {
     name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
     description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
     prompt_template: form.prompt_template.trim() ? '' : t('views.AgentEditorView.prompt_template_required'),
-    model_backend_id: form.model_backend_id ? '' : t('views.AgentEditorView.model_backend_required'),
+    model_backend_id:
+      isCreate.value && !form.model_backend_id ? t('views.AgentEditorView.model_backend_required') : '',
     input_schema_id:
       isCreate.value && !form.input_schema_id ? t('views.AgentEditorView.input_schema_required') : '',
     output_schema_id:

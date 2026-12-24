@@ -170,7 +170,7 @@ detection work.
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | **CLI-only**. Shared secret for `farna-control migrate` CLI auth bypass (not part of the Settings class; read directly by the CLI tool). `FARNA_CONTROL_ADMIN_SECRET` is the only spelling read; there is no legacy alias. |
 | `FARNA_CONTROL_ADMIN_TOKEN` | No | – | **CLI-only**. Admin JWT for `farna-control migrate` CLI (alternative to env; not part of the Settings class). The `--token` flag takes precedence. |
-| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `vault`, or `aws` |
+| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `openbao`, `vault`, or `aws` |
 | `GUARDRAIL_DESTROY_PEPPER` | For destroy-mode redaction | `""` | HMAC pepper used by guardrails in `destroy` redaction mode to key replacement tokens. Empty (the default) leaves it unset, and a guardrail that declares a destroy-mode redaction rule then fails closed - the rule is rejected at save time and the block is terminal at the edge. Never logged. Rotating it breaks cross-run linkage of already-destroyed tokens by design. |
 | `INVITATION_EXPIRY_HOURS` | No | `72` | How long an in-app invitation token stays consumable |
 
@@ -425,7 +425,7 @@ the configured policy), and `capacity_recovered` when it drops back. If the
 | `SAQ_NEVER_DISPATCHED_WINDOW` | No | `300` | Legacy never-dispatched sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_LOST_WINDOW` | No | `600` | Legacy worker-lost sweep window (non-SAQ rows only) |
 | `SAQ_WORKER_DB_POOL_SIZE` | No | `65` in Settings; `20` in the shipped native launcher (every SAQ worker) and Compose files (every SAQ worker) | SAQ worker Postgres pool size (per worker). The effective pool is floored at `SAQ_WORKER_CONCURRENCY * 3 + 5` (max() in `saq_worker._effective_db_pool_size`; each concurrent run draws multiple DB connections, +5 reserve for the watchdog terminalize writes and shared system-cron connections). Settings defaults to 65 (sized for Fly's 300-connection Postgres); the native launcher defaults EVERY native SAQ worker (the two runs workers plus the `saq-system` worker) to 20, and the root, local, prod and coexistence Compose files set every SAQ worker to 20 (the concurrency-5 floor). Both the native and the Compose/all-in-one stacks therefore give two runs workers + one system worker (3 × 20 = 60) plus the API's 30-connection pool ceiling (20 + 10 overflow) = 90 <= the bundled Postgres `max_connections=100`, leaving headroom for the system cron engine pool (30-connection ceiling, ~1 real connection). An operator value in `config.env` (native) or the environment overrides the native default. Operators on a small Postgres tier may lower it further; raise only with a matching `max_connections` override. |
-| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on one shared Docker endpoint are live-proven by `scripts/helm-runner-replicas-test.sh`, while separate-machine runners are not) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
+| `SAQ_RUNS_WORKER_COUNT` | No | `2` | Number of SAQ `runs` worker processes the native launcher starts (range 1-4; each child gets `SAQ_RUNS_WORKER_INDEX` 0..count-1). Root and local Compose read the same variable for the `saq-runner` replica count (`deploy.replicas: ${SAQ_RUNS_WORKER_COUNT:-2}`) and pass it to the worker; the all-in-one image's supervisord sets `SAQ_RUNS_WORKER_COUNT="2"` per `saq-runs`/`saq-runs-2` program. Not read by the Helm chart (`saqRunner.replicaCount` is the explicit Helm knob and defaults to 1; two Helm runner replicas on two distinct kind nodes are live-proven over one filtered Docker socket proxy and over one TLS-only remote Docker engine by `scripts/helm-runner-replicas-test.sh`, and two releases sharing Postgres/Redis/the runs queue/machine id with a `saqRunnerOnly` runner-only release are live-proven on two distinct nodes against distinct Docker engines by the same script's `--mode distinct-engines`; its `--mode separate-hosts` harness and unit tests exist for two explicit Linux SSH hosts at the same clean checkout revision and tree but have not been run live because no second independent Docker host is available, and distinct engines inside one release remain unsupported) or Fly (one machine). Raising it to 4 requires higher Postgres `max_connections` / pool sizing. |
 | `SAQ_RUNS_WORKER_INDEX` | No | `0` | Per-worker index (0-based) the native launcher sets on each `runs` worker child and the all-in-one supervisord sets on `saq-runs` (0) and `saq-runs-2` (1). Together with `SAQ_RUNS_WORKER_COUNT` it splits the deployment-wide `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` total across runs workers instead of multiplying it. Not an operator setting. |
 | `DB_POOL_RECYCLE_SECONDS` | No | `1500` | Recycle age (seconds) for pooled connections on the app's long-lived Postgres engines (the shared engine plus the system-role, reports, SAQ-hook and break-glass engines). MUST stay strictly below the HAProxy session window in front of Postgres (`timeout client/server 30m` = 1800 s in Fly's `/fly/haproxy.cfg`) - the field rejects values ≥ 1800 at load (fail-fast), so a pooled connection is always recycled by SQLAlchemy before the proxy can silently close it (FAR-1524; `pool_pre_ping` remains on as the checkout-time safety net). The 60 s floor exists because recycling more often than that buys nothing - connections already recirculate constantly under normal load - while adding needless reconnect churn; below ~60 s the churn cost dominates any benefit. |
 | `SAQ_REDIS_POOL_SIZE` | No | `20` | SAQ Redis client pool size (Upstash connection budget). The effective pool is floored at `SAQ_WORKER_CONCURRENCY + 5` (max() in `saq_worker._effective_redis_pool_size`; blocking dequeue holds one connection per concurrent slot, +5 reserve for upkeep ops). Prod pins `50` in `fly.toml`; staging pins `10` in `deploy/fly/fly.staging.toml` (2026-09 Redis-usage audit right-size). Operators on a small Redis tier may lower it further. |
@@ -465,7 +465,7 @@ Controls runner-slot reservation for sandbox-agent dispatches (FAR-594 D8).
 | `RUNNER_CAPACITY_LOCK_TIMEOUT_MS` | No | `2000` | Lock timeout in milliseconds for the runner capacity gate transaction. SQLSTATE 55P03 degrades to a retryable capacity denial. Min 100, max 30000. |
 | `RUNNER_MARKER_STALE_SECONDS` | No | `90000` | Stale threshold for runner dispatch markers (marker `written_at`, legacy tier-less fall back to `runs.updated_at`). Markers older than this are cleared by the reconciliation sweep. Min 3600, max 604800. |
 | `RUNNER_MARKER_SWEEP_LOCK_TIMEOUT_SECONDS` | No | `5` | Lock timeout in seconds for the runner marker sweep transaction. Min 1, max 30. |
-| `RUNNER_RECONCILER_DESTROY_ENABLED` | No | `false` | Enable the runner workspace orphan reconciler destroy path. When OFF (default), the reconciler runs in log-only soak mode and does not destroy orphaned workspace containers. |
+| `RUNNER_RECONCILER_DESTROY_ENABLED` | No | `false` | Enable the runner workspace orphan reconciler destroy path. When OFF (default), the reconciler runs in log-only soak mode and does not destroy orphaned workspace containers. The Helm runner replica proof enables it in test values and observes the deployed `saq-system` reconciler destroying a shared-machine-id orphan while a foreign-machine-id container survives. |
 | `FARNA_CONTROL_RUNNER_MACHINE_ID` | No | `""` | Deployment-identity label for the runner workspace reconciler. When empty, falls back to the machine hostname. Used to scope container orphan sweeps to a single deployment. On Helm with more than one `saq-runner` replica and a Docker engine, set the same value on the `backend`, `saqRunner` and `saqSystem` env maps so the orphan sweep sees workspaces created by every pod. |
 
 **Observed runner concurrency on a native Linux install (FAR-3494).** The native
@@ -630,20 +630,33 @@ Rate limits are hardcoded in `RateLimitMiddleware` (see [`backend/src/farna/api/
 | POST `/api/v1/auth/demo` | 10 | 3600s |
 | POST `/api/v1/runs/{run_id}/hitl/{review_id}/{action}` and POST `/api/v1/runs/{run_id}/manual/{review_id}/submit` (review actions, both surfaces share one aggregate budget) | 20 per user, aggregate across runs/gates/actions (FAR-611) | 60s |
 
-Additionally, the `AuthRateLimitMiddleware` enforces a separate login lockout:
+Additionally, the `AuthRateLimitMiddleware` enforces a separate per-IP login lockout:
 
 | Path | Limit | Window |
 |------|-------|--------|
 | Auth endpoints (all POST/PUT/PATCH) | `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` (default 10) | `FARNA_CONTROL_AUTH_WINDOW_SECONDS` (default 60s) |
 
+Password login also has a durable **per-account lockout** stored in PostgreSQL (`login_lockouts`), independent of the per-IP dimension:
+
+| Scope | Limit | Window | Cool-down |
+|-------|-------|--------|-----------|
+| Per normalised email address | `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` (default 5) | `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s) | `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s) |
+
+A locked account answers `429` with `Retry-After`; the key is a hash of the email address, so existing and non-existing addresses receive the same response. Each attempt is counted atomically under a row lock before password verification, so parallel guesses cannot exceed the threshold; a successful login resets the counter and strike count, and the lockout expires on its own. Live break-glass accounts are exempt from the per-account lockout (still subject to the per-IP dimension).
+
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` | No | `10` | Login attempts per sliding window |
-| `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED` | No | `true` | Enable auth-specific rate limiting |
-| `FARNA_CONTROL_AUTH_WINDOW_SECONDS` | No | `60` | Auth rate limit window in seconds |
+| `FARNA_CONTROL_AUTH_MAX_ATTEMPTS` | No | `10` | Login attempts per sliding window (per-IP) |
+| `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED` | No | `true` | Enable the per-IP auth rate limiter |
+| `FARNA_CONTROL_AUTH_WINDOW_SECONDS` | No | `60` | Per-IP auth rate limit window in seconds |
+| `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED` | No | `true` | Enable the durable per-account login lockout |
+| `FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` | No | `5` | Failed login attempts per account before cool-down |
+| `FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` | No | `900` | Per-account failure window in seconds |
+| `FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` | No | `900` | Base per-account cool-down in seconds (doubles per strike) |
+| `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` | No | `3600` | Maximum per-account cool-down in seconds (must be ≥ the base) |
 | `FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN` | No | – | Shared secret to bypass rate limiting (for CI/CD) |
 
-Rate limiting uses Redis sliding window (ZADD + ZREMRANGEBYSCORE). Falls back to in-memory no-op without Redis. Auth rate limiter requires Redis and is disabled without it.
+Route-level rate limiting uses a Redis sliding window (ZADD + ZREMRANGEBYSCORE) and falls back to an in-memory no-op without Redis; the per-IP auth limiter requires Redis and is disabled without it. The per-account login lockout is stored in PostgreSQL, so it survives a restart and continues to apply without Redis.
 
 ---
 
@@ -653,8 +666,8 @@ Rate limiting uses Redis sliding window (ZADD + ZREMRANGEBYSCORE). Falls back to
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_DOCKER_HOST` | No | unset (provider does not register) | Docker daemon endpoint for the `runner_docker` runtime provider (`docker` / `local_docker` aliases), the bundled-runner reconciler and its health probe. Setting it (or `DOCKER_HOST`) registers the provider; an unrelated `FARNA_CONTROL_RUNNER_*` variable does NOT (FAR-996). An explicitly constructed provider falls back to the local socket when unset. On a native launcher install the launcher sets this at boot from a discovered LOCAL endpoint (unix socket, loopback TCP, Windows named pipe, or a local Docker context) so the install itself is the opt-in and the API and SAQ children share one endpoint; a REMOTE endpoint or remote Docker context is never auto-established and still requires setting this explicitly with TLS (FAR-3070). |
 | `DOCKER_HOST` | No | unset | Fallback Docker endpoint consulted after `FARNA_CONTROL_DOCKER_HOST`; setting it also registers the `runner_docker` provider. |
-| `DOCKER_TLS_VERIFY` | No | unset | Set to `1` to use TLS for the Docker endpoint. A non-loopback `tcp://` endpoint is rejected at provider registration unless `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` is truthy, or the insecure escape hatch below is set (FAR-1038). |
-| `DOCKER_CERT_PATH` | No | unset | Directory holding `ca.pem` (server TLS) and optionally `cert.pem` / `key.pem` (mutual TLS). A truthy value also satisfies the remote-endpoint TLS gate. |
+| `DOCKER_TLS_VERIFY` | No | unset | Set to `1` to use TLS for the Docker endpoint. A non-loopback `tcp://` endpoint is rejected at provider registration unless `DOCKER_TLS_VERIFY` or `DOCKER_CERT_PATH` is truthy, or the insecure escape hatch below is set (FAR-1038). The Helm kind TLS proof exercises this path against a mutually-authenticated TLS-only Docker engine with no escape hatch (observed 2026-12-23). |
+| `DOCKER_CERT_PATH` | No | unset | Directory holding `ca.pem` (server TLS) and optionally `cert.pem` / `key.pem` (mutual TLS). A truthy value also satisfies the remote-endpoint TLS gate. The Helm chart can mount these files read-only from an operator-managed Secret with `docker.tls.enabled=true` and `docker.tls.existingSecret`; the live kind TLS proof verified chart delivery of all three files into `backend`, both `saq-runner` pods and `saq-system` and rejected a client without the mounted client certificate, an untrusted CA and cleartext HTTP (observed 2026-12-23). |
 | `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT` | No | unset | Escape hatch: set to a non-empty, non-false value to allow a remote `tcp://` Docker endpoint without TLS. Logs a prominent warning at provider construction; not for a public-IP endpoint. |
 | `FARNA_CONTROL_E2B_API_KEY` | For E2B | – | E2B sandbox API key for runtime provider (read directly from env, not via Settings, through the runtime-config bridge). Provider registration and `E2BRuntimeProvider` construction require this variable (or a runtime override); the upstream `E2B_API_KEY` spelling is honoured only as a fallback in the log-tail probe and node-runner enforcement, not for registration. |
 | `FARNA_CONTROL_KUBERNETES_ENABLED` | For Kubernetes | – | Registers the `kubernetes`/`k8s` runtime provider when set to any value except an explicit negative (`0`, `false`, `no`, `off`); unset/falsy leaves it unregistered. In-cluster auth is used when `KUBERNETES_SERVICE_HOST` is set, otherwise the standard kubeconfig chain (`KUBECONFIG` / default path). |
@@ -716,7 +729,7 @@ LOAD.
 | `FARNA_CONTROL_ARTIFACTS_DIR` | No | `""` | Base directory for artifact files. Empty defaults to `<backend>/.data/artifacts` resolved by the store factory. |
 | `FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED` | No | `false` | Managed workspace inputs (MWI) kill-switch. When OFF (default), a `sandbox_agent` node that declares `workspace_inputs` short-circuits with `sandbox.workspace_inputs_disabled` and provisions nothing; existing sandbox behavior is unchanged. Operators enable it explicitly once MWI is ready for production use |
 | `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` | No | unset | Optional containment root for the named-stack repository probe (`POST /api/v1/onboarding/repository-probe`, STACK-03). When set, the probe declines with `repository_path_not_allowed` for any repository path that resolves outside this directory; when unset, an operator-supplied path is probed as given. The probe reads only fixed root-level configuration file names and returns discovered commands and named decline reasons, never file contents |
-| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault) for credential references rather than risk a cross-org read |
+| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault or AWS Secrets Manager) for credential references rather than risk a cross-org read; the `openbao` backend is org-scoped by path prefix |
 | `FARNA_CONTROL_SCHEMA_VALIDATOR_MODE` | No | `lenient` | Schema-validator strictness, one of `lenient` or `strict`; any other value resolves to `lenient`. Read directly from the environment as a **first-boot seed only**: once the effective setting exists in the DB (per-org `settings_json`, then the instance-wide `system_config` row) that value wins. See [`docs/configuration-precedence.md`](./configuration-precedence.md) |
 
 > Minting a licence key that carries `product_analytics_required`, and why it only sets a default an operator can override (including OFF), is documented in [`docs/operations/product-analytics-licensing.md`](./operations/product-analytics-licensing.md).
@@ -890,17 +903,21 @@ now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
 with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
 answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
-still not offered in a normal deployment. It is planned for Beta; turning it on
-before then is an explicit opt-in for development and validation only. The
-`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
-without it answers HTTP `402` with the SCIM error envelope.
+still not offered in a normal deployment. On the native single-port installer
+the SPA fallback also excludes the `/scim` path space (a first path segment
+equal to `scim`, not lookalikes such as `/scimfoo`), so an unmatched `/scim`
+path answers `404` JSON/SCIM error rather than `index.html` whether SCIM is
+enabled or disabled. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only. The `scim` feature flag is
+granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
+`402` with the SCIM error envelope.
 
 The surface is self-hosted and single-organisation only: one shared bearer token
 targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,
-capability status and known gaps.
+capability status and deliberate non-goals.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -1024,41 +1041,48 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are
 `userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
-Group attributes are `displayName`, `externalId` and `id`. Malformed or
-unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
-`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
-and value filters, and rejects unknown or read-only paths with `400`
-(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
-Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
-with exact `totalResults`.
+Group attributes are `displayName`, `externalId` and `id`. `emails.value`
+matches every stored SCIM email value (case-insensitively), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when emails is explicitly unassigned. Malformed or unsupported filters return
+`400` with `scimType: invalidFilter`. PATCH accepts `add`, `replace` and
+`remove` case-insensitively, including sub-attribute paths and value filters,
+and rejects unknown or read-only paths with `400` (`invalidPath` or
+`mutability`) and unsupported verbs with `invalidSyntax`. Attribute names are
+case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
+accept mixed-case attribute keys — including nested `name` and `emails` entry
+keys, extension objects and their attributes, and `members` entry keys — and
+persist and render canonical attribute-name case while attribute values keep
+their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
+to 100 (default 20), with exact `totalResults`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
 `primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
 `created`, `lastModified`, `location`; no `version`). Enterprise extension
 attributes: `department`, `division`, `organization`, `employeeNumber` and
-`manager` (`value` plus a resolved `displayName` when the manager is a member;
-`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
-`$ref`, `type`), `externalId` and `meta`. Group member references must be live
-human users in the target organisation (never break-glass or service accounts);
-a new team membership is created with the role `viewer`.
+`manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
+a manager value is stored, and a resolved `displayName` only when the manager is
+a member of the organisation; `manager.$ref` is also accepted on write).
+Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
+`externalId` and `meta`. Group member references must be live human users in the
+target organisation (never break-glass or service accounts); a new team
+membership is created with the role `viewer`.
 
-### SCIM non-goals and known gaps
+### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
 (`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
-Known gaps:
-
-- Additional stored emails are echoed on the User resource, but `emails.value`
-  filters only the primary account email.
-- The enterprise manager echoes `value` and a resolved `displayName`, but
-  `manager.$ref` is not echoed.
-- Mixed-case attribute keys are honoured case-insensitively, but write payloads
-  are not rewritten to canonical attribute-name case.
-- On the native single-port installer, an unmatched `/scim` path falls through
-  to the SPA fallback when SCIM is disabled.
+The four supported-subset gaps previously recorded for SCIM are closed:
+`emails.value` filters every stored SCIM email value, `manager.$ref` is echoed
+as the URI of the manager User resource (and accepted on write), mixed-case
+write attribute keys are persisted and rendered in canonical attribute-name
+case, and the native single-port SPA fallback excludes `/scim` whether SCIM is
+enabled or disabled. The surface remains a supported subset, not full RFC 7643
+or RFC 7644 coverage; unimplemented RFC 7643 attributes and the non-goals above
+stay outside it.
 
 ---
 
@@ -1066,6 +1090,13 @@ Known gaps:
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
+| `OPENBAO_ADDR` | For OpenBao | – | OpenBao server address (Vault-API compatible). Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_TOKEN` | For OpenBao | – | OpenBao token authentication. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_ROLE_ID` | For OpenBao | – | OpenBao AppRole role ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_SECRET_ID` | For OpenBao | – | OpenBao AppRole secret ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_MOUNT_POINT` | No | `secret` | KV v2 mount path the OpenBao backend reads and writes under. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_PATH_PREFIX` | No | `farna-control/secrets` | Path prefix inside the KV mount; a stored key resolves as `<prefix>/<organisation_id>/<key>`. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_NAMESPACE` | No | – | Optional base OpenBao namespace (`X-Vault-Namespace`). Read directly by `OpenBaoSecretsBackend` |
 | `VAULT_ADDR` | For Vault | – | HashiCorp Vault server address |
 | `VAULT_TOKEN` | For Vault | – | Vault authentication token |
 | `VAULT_ROLE_ID` | For Vault | – | Vault AppRole role ID |
@@ -1077,9 +1108,9 @@ Known gaps:
 | `AWS_REGION` | No | `us-east-1` | AWS region for Secrets Manager |
 | `AWS_PROFILE` | No | – | AWS profile name for Secrets Manager |
 
-See [`docs/security/secret-management.md`](./security/secret-management.md) for Vault and AWS Secrets Manager configuration.
+See [`docs/security/secret-management.md`](./security/secret-management.md) for OpenBao, Vault and AWS Secrets Manager configuration and the OpenBao/Vault licensing note.
 
-Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `vault`, `aws`).
+Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `openbao`, `vault`, `aws`).
 
 ---
 

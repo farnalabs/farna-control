@@ -184,11 +184,6 @@
       "count": 1
     }
   },
-  "src/__tests__/RunDetailView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 45
-    }
-  },
   "src/__tests__/RunDetailViewBranch.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
@@ -204,16 +199,6 @@
       "count": 19
     }
   },
-  "src/__tests__/SchemaEditorView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 51
-    }
-  },
-  "src/__tests__/SchemaInferenceView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 48
-    }
-  },
   "src/__tests__/SchemaListView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -222,11 +207,6 @@
   "src/__tests__/SettingsErrorForwardersView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
-    }
-  },
-  "src/__tests__/SettingsGuardrailsView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 42
     }
   },
   "src/__tests__/SettingsLicenseView.spec.ts": {

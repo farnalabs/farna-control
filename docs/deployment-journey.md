@@ -194,7 +194,7 @@ These are not future plans – they are built and tested today:
   on all tables including LangGraph checkpoints
 - **Observability**: OpenTelemetry-native, pre-built Grafana dashboards
 - **Backup/DR**: `farna-control backup` / `farna-control restore` CLI, full DR procedure
-- **Secrets backends**: Fernet (default), Vault, AWS Secrets Manager
+- **Secrets backends**: Fernet (default), OpenBao, Vault, AWS Secrets Manager
 
 ### When you need a hosted SaaS (modulo-cloud)
 

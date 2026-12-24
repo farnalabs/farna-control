@@ -24,6 +24,7 @@ from farna.api.routes.runs import RunNotFoundError
 from farna.api.services.run_application import _validate_run_input_basics
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -489,6 +490,41 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
 
     assert resp.status_code == 409
     assert state in resp.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("node_environment_profile_invalid", "node_environment_profile_invalid: node 'n1' environment_profile_id 'x' does not resolve"),
+        ("environment_profile_team_mismatch", "environment_profile_team_mismatch: environment profile 'x' for sandbox node 'n1' is team-private"),
+        ("node_environment_profile_binding_disabled", "node_environment_profile_binding_disabled: feature flag required"),
+    ],
+)
+def test_trigger_run_environment_profile_binding_error_returns_typed_422(
+    client: TestClient,
+    code: str,
+    message: str,
+) -> None:
+    """FAR-3512 review MAJOR 2: a mint-time EnvironmentProfileBindingError is a
+    typed 422 validation response carrying the code, never a generic 500, and
+    no run row is created."""
+    pipeline = _make_pipeline()
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=EnvironmentProfileBindingError(message, error_code=code),
+        ),
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+    assert resp.status_code == 422
+    assert code in resp.json()["detail"]
+    create_run_mock.assert_not_called()
 
 
 def test_trigger_run_deployment_drain_returns_typed_409(client: TestClient) -> None:
@@ -1481,6 +1517,89 @@ def test_run_response_seam_coverage_runtime_loop_cannot_be_enforced(client: Test
     assert runtime_loop["state"] == "not_applicable"
     assert runtime_loop["provenance"] == "derived"
     assert runtime_loop["reason"] == "runtime does not expose a tool-event contract Farna Control can verify"
+
+
+def test_run_detail_not_proven_lists_uncovered_items_and_keeps_existing_fields(client: TestClient) -> None:
+    """FAR-2812: run detail exposes NOT PROVEN alongside unchanged fields."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("1.25"))
+    run.seam_coverage_json = [
+        {
+            "seam": "ingestion_edge",
+            "state": "enforced",
+            "provenance": "attested",
+            "reason": "2 ingestion-edge guardrail(s) evaluated at run creation",
+        },
+        {
+            "seam": "node_output_edge",
+            "state": "degraded",
+            "provenance": "attested",
+            "reason": "1 node-output guardrail bound but none evaluated",
+        },
+        {
+            "seam": "runtime_loop",
+            "state": "not_applicable",
+            "provenance": "derived",
+            "reason": "runtime does not expose a tool-event contract Farna Control can verify",
+        },
+    ]
+    run.run_classification = {
+        "value": "delivered",
+        "delivered_pr_urls": ["https://github.com/farnalabs/farna-control/pull/1"],
+    }
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["not_proven"] == [
+        "node_output_edge: 1 node-output guardrail bound but none evaluated",
+        "runtime_loop: runtime does not expose a tool-event contract Farna Control can verify",
+        "run_classification.delivered_pr_urls: reported by agent; not independently verified by Farna Control",
+    ]
+    assert body["run_id"] == str(_RUN_ID)
+    assert body["status"] == "complete"
+    assert body["gate_fired"] is False
+    assert body["error_code"] is None
+    assert body["run_classification"] == run.run_classification
+    assert body["seam_coverage"][0]["seam"] == "ingestion_edge"
+    assert body["seam_coverage"][1]["state"] == "degraded"
+    assert [entry["field"] for entry in body["field_provenance"]] == [
+        "status",
+        "run_classification.value",
+        "run_classification.delivered_pr_urls",
+        "total_cost_usd",
+    ]
+
+
+def test_run_detail_not_proven_reports_missing_coverage_for_legacy_run(client: TestClient) -> None:
+    """A legacy row without seam coverage is reported, never treated as covered."""
+    run = _make_run(status="complete")
+    run.seam_coverage_json = None
+    run.run_classification = None
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["seam_coverage"] is None
+    assert body["not_proven"] == [
+        "seam_coverage: guardrail seam coverage was not recorded for this run",
+        "run_classification.value: Run classification has not been recorded.",
+        "run_classification.delivered_pr_urls: Delivered PR URLs have not been recorded for this run.",
+        "total_cost_usd: Total cost has not been reported for this run.",
+    ]
+
+
+def test_run_response_not_proven_absence_is_not_collapsed_to_empty_list() -> None:
+    """An unset field stays None so absence cannot read as nothing uncovered."""
+    default = runs_module.RunResponse.model_fields["not_proven"].default
+    assert default is None
 
 
 def test_run_response_gate_fired_true_on_idempotency_gate_code(client: TestClient) -> None:

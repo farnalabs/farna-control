@@ -54,9 +54,11 @@ traffic-gating checks:
   merely because the keys have not been re-registered/rewritten yet. While
   the Redis server's own uptime is inside ``_REDIS_RESTART_GRACE_SECONDS``, a
   confirmed-empty queue or a missing dispatcher_reconcile stats key reports
-  ``degraded`` (non-gating, no counter advance); past the window it gates as
-  confirmed-empty / never-run exactly as before. A present-but-stale
-  dispatcher_reconcile reading is never graced (it is content).
+  ``degraded`` (non-gating, and the confirmed-empty probe streak resets so a
+  pre-restart streak cannot escalate the first post-grace probe); past the
+  window it gates as confirmed-empty / never-run exactly as before. A
+  present-but-stale dispatcher_reconcile reading is never graced (it is
+  content).
 - ``SAQ_HARD_GATE=false`` keeps the operator's explicit alert-only
   relaxation (``ok`` + warning).
 
@@ -1493,8 +1495,10 @@ def _undeterminable_store_result(problem: str, *, saq_hard_gate: bool) -> CheckR
     """
     global _undeterminable_store_since
     if _in_fleet_boot_grace():
+        _undeterminable_store_since = None
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
     if not saq_hard_gate:
+        _undeterminable_store_since = None
         return _saq_relaxed_result(problem)
     now = time.monotonic()
     if _undeterminable_store_since is None:
@@ -1533,8 +1537,9 @@ async def _check_fleet_saq_workers() -> CheckResult:
     queue's read failed; an undeterminable store read is degraded until the
     store outage has been sustained for
     ``_UNDETERMINABLE_STORE_OUTAGE_SECONDS``, then unavailable; boot grace
-    reports ok without advancing the counter; and ``SAQ_HARD_GATE=false`` is
-    the operator's alert-only relaxation.
+    reports ok without advancing the counter; the Redis store-restart grace
+    resets the confirmed-empty probe streak and never advances it; and
+    ``SAQ_HARD_GATE=false`` is the operator's alert-only relaxation.
 
     The ``system`` queue is background-plane liveness: a missing
     or unreadable system queue reports ``degraded`` (HTTP 200) and never
@@ -1580,6 +1585,7 @@ async def _check_fleet_saq_workers() -> CheckResult:
         return CheckResult(status="ok", detail=f"{problem} (within {_FLEET_BOOT_GRACE_SECONDS}s boot grace)")
 
     if _QUEUE_CONFIG_SENTINEL not in gating_failed and await _redis_within_restart_grace(settings):
+        _consecutive_stale_probes = 0
         return _redis_restart_grace_result(problem, saq_hard_gate=settings.saq_hard_gate)
 
     _consecutive_stale_probes += 1

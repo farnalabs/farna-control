@@ -72,7 +72,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ColumnElement, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -83,6 +83,7 @@ from farna.api.dependencies import get_db_session
 from farna.api.routes.admin import _raise_bg_pgcode
 from farna.api.scim.errors import (
     SCIM_TYPE_INVALID_FILTER,
+    SCIM_TYPE_INVALID_PATH,
     SCIM_TYPE_INVALID_VALUE,
     SCIM_TYPE_NO_TARGET,
     ScimJSONResponse,
@@ -100,7 +101,10 @@ from farna.api.scim.patch import (
     normalize_emails,
 )
 from farna.api.scim.validation import (
+    canonicalize_named_keys,
+    canonicalize_resource_payload,
     find_attribute_value,
+    manager_value_from_ref,
     validate_patch_schemas,
     validate_resource_request,
 )
@@ -169,11 +173,23 @@ from farna.scim.schema import (
     SCIM_PATH_PREFIX,
     SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_NAME,
+    UNASSIGNED_NAME_FAMILY,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
     USER_SCHEMA,
+    ScimAttribute,
     ScimSchema,
     assert_renderers,
+    attribute_is_unassigned,
     bound_display_name,
+    find_schema_by_urn,
     group_member_ref,
+    strip_schema_urn_prefix,
 )
 from farna.settings import Settings, get_settings
 
@@ -529,16 +545,63 @@ def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) ->
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
 
+def _is_unassigned(context: _UserContext, name: str) -> bool:
+    return attribute_is_unassigned(context.attributes.unassigned, name)
+
+
 def _render_display_name(context: _UserContext) -> object:
-    """Render ``displayName``: stored value, else the account display name."""
+    """Render ``displayName``: stored value, else account display name, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_DISPLAY_NAME):
+        return _OMIT
     if context.attributes.display_name is not None:
         return context.attributes.display_name
     display_name = context.account.display_name
     return display_name if display_name is not None else _OMIT
 
 
-def _render_name(context: _UserContext) -> dict[str, object]:
-    """Render ``name`` from stored SCIM name parts, falling back to the account display name."""
+def _name_part_or_none(context: _UserContext, marker: str, value: str | None) -> str | None:
+    if _is_unassigned(context, marker):
+        return None
+    return value
+
+
+def _stored_name_values(context: _UserContext) -> dict[str, object]:
+    attributes = context.attributes
+    given = _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, attributes.name_given or "")
+    middle = _name_part_or_none(context, UNASSIGNED_NAME_MIDDLE, attributes.name_middle)
+    family = _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, attributes.name_family or "")
+    derived = " ".join(part for part in (given, family) if part)
+    source = attributes.name_formatted if attributes.name_formatted is not None else derived
+    formatted = _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, source)
+    return {
+        "formatted": formatted,
+        "givenName": given,
+        "middleName": middle,
+        "familyName": family,
+    }
+
+
+def _account_name_values(context: _UserContext) -> dict[str, object]:
+    display_name = context.account.display_name
+    parts = (display_name or "").split(" ")
+    given_value = parts[0] if display_name else ""
+    family_value = " ".join(parts[1:]) if len(parts) > 1 else ""
+    return {
+        "formatted": _name_part_or_none(context, UNASSIGNED_NAME_FORMATTED, display_name),
+        "givenName": _name_part_or_none(context, UNASSIGNED_NAME_GIVEN, given_value),
+        "middleName": None,
+        "familyName": _name_part_or_none(context, UNASSIGNED_NAME_FAMILY, family_value),
+    }
+
+
+def _render_name(context: _UserContext) -> object:
+    """Render ``name`` from stored parts (falling back to account display name), or omit when unassigned.
+
+    An explicitly unassigned name sub-attribute renders as null within the
+    remaining name object.
+    """
+    if _is_unassigned(context, UNASSIGNED_NAME):
+        return _OMIT
     attributes = context.attributes
     stored = (
         attributes.name_given,
@@ -546,36 +609,14 @@ def _render_name(context: _UserContext) -> dict[str, object]:
         attributes.name_family,
         attributes.name_formatted,
     )
-    if any(value is not None for value in stored):
-        given = attributes.name_given or ""
-        middle = attributes.name_middle
-        family = attributes.name_family or ""
-        formatted = attributes.name_formatted if attributes.name_formatted is not None else " ".join(part for part in (given, family) if part)
-    else:
-        display_name = context.account.display_name
-        parts = (display_name or "").split(" ")
-        given = parts[0] if display_name else ""
-        middle = None
-        family = " ".join(parts[1:]) if len(parts) > 1 else ""
-        formatted = display_name
-    values: dict[str, object] = {
-        "formatted": formatted,
-        "givenName": given,
-        "middleName": middle,
-        "familyName": family,
-    }
+    values = _stored_name_values(context) if any(value is not None for value in stored) else _account_name_values(context)
     return {sub.name: values.get(sub.name) for sub in context.schema.find("name").sub_attributes if sub.implemented}
 
 
-def _render_emails(context: _UserContext) -> list[dict[str, object]]:
-    """Render ``emails``: the stored multi-valued list, else a primary work address from userName.
-
-    When the membership stores no email list, the single work/primary entry is
-    derived from the account email (the SCIM ``userName``), so the resource
-    always carries a primary email. Additional stored emails are echoed but are
-    not matched by the ``emails.value`` filter, which matches the account
-    ``userName`` email only.
-    """
+def _render_emails(context: _UserContext) -> object:
+    """Render ``emails``: stored list, derived primary, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_EMAILS):
+        return _OMIT
     emails = context.schema.find("emails")
     stored = context.attributes.emails
     if stored:
@@ -598,6 +639,12 @@ def _render_emails(context: _UserContext) -> list[dict[str, object]]:
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
 
 
+def _render_active(context: _UserContext) -> object:
+    if _is_unassigned(context, UNASSIGNED_ACTIVE):
+        return _OMIT
+    return context.active
+
+
 def _render_groups(context: _UserContext) -> list[dict[str, object]]:
     """Render the read-only ``groups`` entries computed from team memberships."""
     groups_attribute = context.schema.find("groups")
@@ -613,11 +660,14 @@ def _render_groups(context: _UserContext) -> list[dict[str, object]]:
 
 
 def _render_manager(context: _UserContext) -> object:
-    """Render the enterprise manager: ``{value}`` plus resolved displayName."""
+    """Render the enterprise manager value, its User ``$ref`` and resolved displayName."""
     value = context.attributes.manager_value
     if value is None:
         return _OMIT
-    manager: dict[str, object] = {"value": value}
+    manager: dict[str, object] = {
+        "value": value,
+        "$ref": f"{context.base_url}{USER_SCHEMA.endpoint}/{value}",
+    }
     if context.manager_display_name:
         manager["displayName"] = context.manager_display_name
     return manager
@@ -644,7 +694,7 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "name": _render_name,
         "emails": _render_emails,
         "groups": _render_groups,
-        "active": lambda context: context.active,
+        "active": _render_active,
     }
 )
 
@@ -712,6 +762,225 @@ def _render_attributes(schema: ScimSchema, context: Any, renderers: Mapping[str,
     return payload
 
 
+_ProjectionPath = tuple[str, ...]
+_PROJECTION_CORE_ATTRIBUTES: Final = frozenset({"id", "meta", "schemas"})
+_PROJECTION_DROP: Final = object()
+
+
+class _ScimProjectionError(ValueError):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class _ScimProjection:
+    schema: ScimSchema
+    extensions: tuple[ScimSchema, ...]
+    included: tuple[_ProjectionPath, ...] | None
+    excluded: tuple[_ProjectionPath, ...] | None
+
+    def apply(self, payload: Mapping[str, object]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        retained_extension_urns: set[str] = set()
+        for key, value in payload.items():
+            if key in _PROJECTION_CORE_ATTRIBUTES:
+                result[key] = value
+                continue
+            extension = find_schema_by_urn(self.extensions, key)
+            if extension is not None:
+                projected_extension = self._project_extension(extension, value)
+                if projected_extension is not None:
+                    result[extension.urn] = projected_extension
+                    retained_extension_urns.add(extension.urn)
+                continue
+            try:
+                attribute = self.schema.find(key)
+            except KeyError:
+                result[key] = value
+                continue
+            projected = self._project_value(attribute, value, (attribute.name,))
+            if projected is not _PROJECTION_DROP:
+                result[attribute.name] = projected
+        schemas = result.get("schemas")
+        if isinstance(schemas, list):
+            result["schemas"] = self._project_schemas(schemas, retained_extension_urns)
+        return result
+
+    def _project_schemas(self, schemas: list[object], retained_extension_urns: set[str]) -> list[object]:
+        extension_urns = {extension.urn.lower(): extension.urn for extension in self.extensions}
+        projected: list[object] = []
+        for entry in schemas:
+            if isinstance(entry, str):
+                matched = extension_urns.get(entry.lower())
+                if matched is not None and matched not in retained_extension_urns:
+                    continue
+            projected.append(entry)
+        return projected
+
+    def _project_extension(self, extension: ScimSchema, value: object) -> dict[str, object] | None:
+        if not isinstance(value, Mapping):
+            return None
+        projected: dict[str, object] = {}
+        for attribute in extension.attributes:
+            if attribute.name not in value:
+                continue
+            projected_value = self._project_value(attribute, value[attribute.name], (extension.urn, attribute.name))
+            if projected_value is not _PROJECTION_DROP:
+                projected[attribute.name] = projected_value
+        return projected or None
+
+    def _project_value(self, attribute: ScimAttribute, value: object, path: _ProjectionPath) -> object:
+        if self._is_excluded(path) or not self._is_included(path):
+            return _PROJECTION_DROP
+        if not attribute.sub_attributes:
+            return value
+        if attribute.multi_valued:
+            return self._project_multi_valued(attribute, value, path)
+        if not isinstance(value, Mapping):
+            return value
+        return self._project_mapping(attribute, value, path) or _PROJECTION_DROP
+
+    def _project_multi_valued(self, attribute: ScimAttribute, value: object, path: _ProjectionPath) -> object:
+        if not isinstance(value, list):
+            return value
+        entries: list[object] = []
+        for entry in value:
+            if not isinstance(entry, Mapping):
+                entries.append(entry)
+                continue
+            filtered = self._project_mapping(attribute, entry, path)
+            if filtered:
+                entries.append(filtered)
+        if entries:
+            return entries
+        return [] if self._is_directly_selected(path) else _PROJECTION_DROP
+
+    def _project_mapping(self, attribute: ScimAttribute, mapping: Mapping[str, object], path: _ProjectionPath) -> dict[str, object]:
+        projected: dict[str, object] = {}
+        for sub_attribute in attribute.sub_attributes:
+            if sub_attribute.name not in mapping:
+                continue
+            sub_path = (*path, sub_attribute.name)
+            value = self._project_value(sub_attribute, mapping[sub_attribute.name], sub_path)
+            if value is not _PROJECTION_DROP:
+                projected[sub_attribute.name] = value
+        return projected
+
+    def _is_included(self, path: _ProjectionPath) -> bool:
+        if self.included is None:
+            return True
+        return any(_path_is_prefix(requested, path) or _path_is_prefix(path, requested) for requested in self.included)
+
+    def _is_excluded(self, path: _ProjectionPath) -> bool:
+        if self.excluded is None:
+            return False
+        return any(_path_is_prefix(excluded_path, path) for excluded_path in self.excluded)
+
+    def _is_directly_selected(self, path: _ProjectionPath) -> bool:
+        if self.included is None:
+            return True
+        return any(_path_is_prefix(requested, path) for requested in self.included)
+
+
+def _path_is_prefix(prefix: _ProjectionPath, path: _ProjectionPath) -> bool:
+    return len(prefix) <= len(path) and path[: len(prefix)] == prefix
+
+
+def _parse_projection(
+    schema: ScimSchema,
+    *,
+    extensions: Sequence[ScimSchema] = (),
+    attributes: str | None = None,
+    excluded_attributes: str | None = None,
+) -> _ScimProjection | None:
+    if attributes is None and excluded_attributes is None:
+        return None
+    extension_schemas = tuple(extensions)
+    included = None if attributes is None else _parse_projection_list(attributes, "attributes", schema, extension_schemas)
+    excluded = None if excluded_attributes is None else _parse_projection_list(excluded_attributes, "excludedAttributes", schema, extension_schemas)
+    return _ScimProjection(
+        schema=schema,
+        extensions=extension_schemas,
+        included=included,
+        excluded=excluded,
+    )
+
+
+def _parse_projection_list(
+    raw: str,
+    parameter: str,
+    schema: ScimSchema,
+    extensions: tuple[ScimSchema, ...],
+) -> tuple[_ProjectionPath, ...]:
+    paths: list[_ProjectionPath] = []
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            raise _ScimProjectionError(f"{parameter} contains an empty attribute path")
+        paths.append(_resolve_projection_path(token, schema, extensions))
+    return tuple(paths)
+
+
+def _resolve_projection_path(
+    token: str,
+    schema: ScimSchema,
+    extensions: tuple[ScimSchema, ...],
+) -> _ProjectionPath:
+    schemas = (schema, *extensions)
+    exact = find_schema_by_urn(schemas, token)
+    if exact is not None:
+        if not exact.extension:
+            raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
+        return (exact.urn,)
+    stripped = strip_schema_urn_prefix(schemas, token)
+    if stripped is not None:
+        candidate, remainder = stripped
+        if not remainder:
+            raise _ScimProjectionError(f"Invalid SCIM attribute path {token!r}")
+        if candidate.extension:
+            return (candidate.urn, *_resolve_relative_path(candidate, remainder, token))
+        return _resolve_relative_path(candidate, remainder, token)
+    if token.lower() == "schemas":
+        return ("schemas",)
+    return _resolve_relative_path(schema, token, token)
+
+
+def _resolve_relative_path(schema: ScimSchema, relative: str, original: str) -> _ProjectionPath:
+    segments = relative.split(".")
+    if any(not segment for segment in segments):
+        raise _ScimProjectionError(f"Invalid SCIM attribute path {original!r}")
+    try:
+        attribute = schema.find(relative)
+    except KeyError:
+        raise _ScimProjectionError(f"Unknown SCIM attribute path {original!r}") from None
+    if not attribute.implemented:
+        raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+    path = [attribute.name]
+    if len(segments) > 1:
+        top = schema.find(segments[0])
+        if not top.implemented:
+            raise _ScimProjectionError(f"Unsupported SCIM attribute path {original!r}")
+        path.insert(0, top.name)
+    return tuple(path)
+
+
+def _scim_projection(
+    schema: ScimSchema,
+    *,
+    extensions: Sequence[ScimSchema] = (),
+    attributes: str | None,
+    excluded_attributes: str | None,
+) -> _ScimProjection | None:
+    try:
+        return _parse_projection(
+            schema,
+            extensions=extensions,
+            attributes=attributes,
+            excluded_attributes=excluded_attributes,
+        )
+    except _ScimProjectionError as exc:
+        raise _scim_error(status.HTTP_400_BAD_REQUEST, str(exc), SCIM_TYPE_INVALID_PATH) from None
+
+
 def _stored_external_id(resource: object) -> str | None:
     """Read a resource's stored SCIM externalId, tolerating a non-string test double."""
     value = getattr(resource, "scim_external_id", None)
@@ -727,6 +996,7 @@ def _user_to_scim(
     attributes: ScimUserAttributes | None = None,
     groups: list[ScimGroupRef] | None = None,
     manager_display_name: str | None = None,
+    projection: _ScimProjection | None = None,
 ) -> dict[str, object]:
     """Render a SCIM User resource from the schema registry.
 
@@ -758,7 +1028,7 @@ def _user_to_scim(
     if extension:
         payload[ENTERPRISE_USER_SCHEMA_URN] = extension
         payload["schemas"] = [context.schema.urn, ENTERPRISE_USER_SCHEMA_URN]
-    return payload
+    return payload if projection is None else projection.apply(payload)
 
 
 def _group_to_scim(
@@ -767,6 +1037,7 @@ def _group_to_scim(
     base_url: str,
     *,
     external_id: str | None = None,
+    projection: _ScimProjection | None = None,
 ) -> dict[str, object]:
     """Render a SCIM Group resource from the schema registry."""
     context = _GroupContext(
@@ -776,7 +1047,8 @@ def _group_to_scim(
         base_url=base_url,
         external_id=external_id,
     )
-    return _render_attributes(context.schema, context, _GROUP_VALUE_RENDERERS)
+    payload = _render_attributes(context.schema, context, _GROUP_VALUE_RENDERERS)
+    return payload if projection is None else projection.apply(payload)
 
 
 def _get_base_url(settings: Settings) -> str:
@@ -809,6 +1081,8 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     enterprise = _enterprise_payload(payload)
     manager = find_attribute_value(enterprise, "manager")
     manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    if manager_value is None and isinstance(manager, Mapping):
+        manager_value = manager_value_from_ref(find_attribute_value(manager, "$ref"))
     raw_emails = find_attribute_value(payload, "emails")
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
@@ -882,6 +1156,10 @@ async def _load_page_projection(
 # ── Request / Response models ────────────────────────────────────────
 
 
+_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({"schemas": "schemas", "operations": "Operations"})
+_PATCH_OPERATION_KEYS: Mapping[str, str] = MappingProxyType({"op": "op", "path": "path", "value": "value"})
+
+
 class ScimName(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -914,7 +1192,8 @@ class ScimUserRequest(BaseModel):
     registry validation can reject a client-supplied readOnly attribute and
     ignore an unknown/unimplemented one instead of losing them to Pydantic.
     ``userName`` is optional here because the registry validation enforces the
-    required attribute with the SCIM error envelope.
+    required attribute with the SCIM error envelope. Attribute keys are
+    canonicalised case-insensitively (RFC 7643 section 2.1) before validation.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -927,6 +1206,13 @@ class ScimUserRequest(BaseModel):
     active: bool = True
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+
 
 class ScimGroupRequest(BaseModel):
     """A SCIM Group create/replace body (see :class:`ScimUserRequest`)."""
@@ -937,6 +1223,13 @@ class ScimGroupRequest(BaseModel):
     displayName: str | None = None
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, GROUP_SCHEMA)
 
 
 class ScimPatchOperation(BaseModel):
@@ -950,6 +1243,17 @@ class ScimPatchRequest(BaseModel):
 
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        canonical = canonicalize_named_keys(data, _PATCH_REQUEST_KEYS)
+        operations = canonical.get("Operations")
+        if isinstance(operations, list):
+            canonical["Operations"] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
+        return canonical
 
 
 class ScimListResponse(BaseModel):
@@ -1126,6 +1430,30 @@ async def get_resource_type(
     return _resource_type_document(schema, _discovery_base_url(settings))
 
 
+@router.post(
+    "/.search",
+    dependencies=[
+        Depends(require_scim_feature),
+        Depends(
+            audited(
+                "scim_search_rejected",
+                "scim_resource",
+                principal_dep=get_scim_audit_principal,
+            ),
+        ),
+    ],
+    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+)
+async def search_resources(
+    _principal: ScimPrincipal = Depends(get_scim_principal),
+) -> None:
+    """Reject RFC 7644 POST search until the service advertises that operation."""
+    raise _scim_error(
+        status.HTTP_501_NOT_IMPLEMENTED,
+        "SCIM POST /.search is not implemented; use resource GET filters instead",
+    )
+
+
 # ── Users ────────────────────────────────────────────────────────────
 
 
@@ -1134,11 +1462,19 @@ async def list_users(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
     filter_expression = _filter_expression(filter, parse_user_filter)
+    projection = _scim_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1204,6 +1540,7 @@ async def list_users(
                 attributes=attributes,
                 groups=groups_by_account.get(account.id, []),
                 manager_display_name=_manager_display_from_map(attributes.manager_value, manager_display_by_id),
+                projection=projection,
             )
         )
     return ScimListResponse(
@@ -1463,10 +1800,18 @@ async def create_user(
 async def get_user(
     user_id: uuid.UUID,
     request: Request,
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    projection = _scim_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     external_id: str | None = None
     user_attributes: ScimUserAttributes | None = None
     groups: list[ScimGroupRef] = []
@@ -1528,6 +1873,7 @@ async def get_user(
         attributes=user_attributes,
         groups=groups,
         manager_display_name=manager_display_name,
+        projection=projection,
     )
 
 
@@ -1938,11 +2284,18 @@ async def list_groups(
     filter: str | None = Query(None),
     start_index: int = Query(1, ge=1, alias="startIndex"),
     count: int = Query(20, ge=1, le=100),
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
     filter_expression = _filter_expression(filter, parse_group_filter)
+    projection = _scim_projection(
+        GROUP_SCHEMA,
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1958,7 +2311,7 @@ async def list_groups(
             for g in groups:
                 memberships = await scim_list_group_members(session, g.id)
                 members = [group_member_ref(str(m.account_id), base_url) for m in memberships]
-                resources.append(_group_to_scim(g, members, base_url, external_id=_stored_external_id(g)))
+                resources.append(_group_to_scim(g, members, base_url, external_id=_stored_external_id(g), projection=projection))
     except HTTPException:
         _log.warning("SCIM list_groups: re-raising HTTPException")
         raise
@@ -2174,10 +2527,17 @@ async def create_group(
 @router.get("/Groups/{group_id}", dependencies=[Depends(require_scim_feature)])
 async def get_group(
     group_id: uuid.UUID,
+    attributes_query: str | None = Query(None, alias="attributes"),
+    excluded_attributes: str | None = Query(None, alias="excludedAttributes"),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, object]:
+    projection = _scim_projection(
+        GROUP_SCHEMA,
+        attributes=attributes_query,
+        excluded_attributes=excluded_attributes,
+    )
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -2217,7 +2577,7 @@ async def get_group(
             detail="SCIM get_group failed due to an unexpected error",
         ) from None
 
-    return _group_to_scim(group, members, base_url, external_id=_stored_external_id(group))
+    return _group_to_scim(group, members, base_url, external_id=_stored_external_id(group), projection=projection)
 
 
 @router.put(

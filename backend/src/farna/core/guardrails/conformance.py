@@ -542,6 +542,7 @@ def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step 
     environment_profile_id: uuid.UUID | None,
     agent_id: uuid.UUID | None,
     node_def: dict[str, Any] | None = None,
+    effective_profile: Any | None = None,
 ) -> dict[str, bool | None]:
     """Read the node's bound capability surfaces from the FROZEN binding snapshot.
 
@@ -586,19 +587,20 @@ def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step 
             )
             _register_connector_surface(registered, row, _capabilities_for_connector(row))
 
+    profile_for_node = effective_profile if effective_profile is not None else frozen_profile
     if environment_profile_id is not None:
-        if frozen_profile is None or frozen_profile.id != environment_profile_id:
+        if profile_for_node is None or profile_for_node.id != environment_profile_id:
             _log.warning(
                 "guardrail.conformance.frozen_profile_missing",
                 extra={"environment_profile_id": str(environment_profile_id)},
             )
-        elif frozen_profile.status != "active":
+        elif profile_for_node.status != "active":
             _log.warning(
                 "guardrail.conformance.frozen_profile_inactive",
                 extra={"environment_profile_id": str(environment_profile_id)},
             )
         else:
-            _add_true(registered, _capabilities_for_profile(frozen_profile))
+            _add_true(registered, _capabilities_for_profile(profile_for_node))
 
     if agent_id is not None:
         entry = _frozen_surface_entry(config.get("conformance_agents"), "agent_id", agent_id)
@@ -614,8 +616,8 @@ def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step 
     if node_def is not None:
         from farna.core.pipeline_engine.sandbox_mode import derive_sandbox_capabilities
 
-        profile_network_policy = frozen_profile.network_policy if frozen_profile is not None else None
-        provider_type = frozen_profile.provider_type if frozen_profile is not None else None
+        profile_network_policy = profile_for_node.network_policy if profile_for_node is not None else None
+        provider_type = profile_for_node.provider_type if profile_for_node is not None else None
         _add_sandbox_surface(
             registered,
             derive_sandbox_capabilities(
@@ -1154,6 +1156,24 @@ async def check_node_start(  # NOSONAR S3776 - one node-start conformance rechec
     else:
         frozen_snapshots = None
     if frozen_snapshots is not None:
+        effective_profile = None
+        if environment_profile_id is not None:
+            from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
+            from farna.db.models.environment_profile import EnvironmentProfile
+
+            slot = snapshot_by_slot(frozen_snapshots).get("execution_environment")
+            frozen_for_slot = frozen_environment_profile(slot) if slot is not None else None
+            if frozen_for_slot is None or frozen_for_slot.id != environment_profile_id:
+                async with background_session(org_id, session_factory=session_factory) as session:
+                    effective_profile = (
+                        await session.execute(
+                            select(EnvironmentProfile).where(
+                                EnvironmentProfile.id == environment_profile_id,
+                                EnvironmentProfile.organisation_id == org_id,
+                                EnvironmentProfile.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalar_one_or_none()
         try:
             registered = build_frozen_manifest(
                 frozen_snapshots,
@@ -1161,6 +1181,7 @@ async def check_node_start(  # NOSONAR S3776 - one node-start conformance rechec
                 environment_profile_id=environment_profile_id,
                 agent_id=agent_id,
                 node_def=node_def,
+                effective_profile=effective_profile,
             )
         except Exception:
             _log.exception("guardrail.conformance.frozen_manifest_failed", extra={"org_id": str(org_id), "run_id": str(run_id) if run_id else None})

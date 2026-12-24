@@ -411,7 +411,7 @@ async def test_create_run_summary_derive_failure_fails_open(session: AsyncSessio
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
     # The enforcement outcome is unaffected — the run is still blocked.
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert run.guardrail_summary_json is None
 
 
@@ -451,7 +451,7 @@ async def test_create_run_replay_fingerprint_mismatch_fails_closed(session: Asyn
 
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "fingerprint mismatch" in (run.error_detail or "")
     # Nothing evaluated and nothing skipped — the tampered set is not trusted.
     s = _summary(run)
@@ -473,7 +473,7 @@ async def test_create_run_replay_pins_zeroed_with_saved_fingerprint_fails_closed
 
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
     assert run.status == "check_failed"
-    assert run.error_code == "check_blocked"
+    assert run.error_code == "check.blocked"
     assert "fingerprint mismatch" in (run.error_detail or "")
     # Nothing evaluated and the live rows are NOT silently bound.
     s = _summary(run)

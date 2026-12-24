@@ -509,7 +509,7 @@ async def test_execute_retry_policy_never_redispatch_non_idempotent_graph():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 
@@ -590,7 +590,7 @@ async def test_execute_transient_retry_suppressed_on_non_idempotent_graph():
     # Terminal failure with a message that names the idempotency suppression.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "node_cancelled"
+    assert mock_finalize.await_args.kwargs["error_code"] == "node.cancelled"
     detail = mock_finalize.await_args.kwargs["error_detail"]
     assert "idempotent=false" in detail
     assert "retry suppressed" in detail
@@ -732,7 +732,7 @@ async def test_execute_retry_policy_suppressed_for_non_idempotent_graph():
     # dedicated error code.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
 
 
 class _GenericFailureError(Exception):
@@ -896,7 +896,7 @@ async def test_execute_retry_policy_exhausted_boundary_terminal_no_redispatch():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 
@@ -1020,7 +1020,7 @@ async def test_execute_retry_policy_check_failed_budget_exhaustion_terminalizes(
     assert not any("status='pending'" in s for s in statements2)
     mock_finalize2.assert_awaited_once()
     assert mock_finalize2.await_args.kwargs["status"] == "check_failed"
-    assert mock_finalize2.await_args.kwargs["error_code"] == "check_blocked"
+    assert mock_finalize2.await_args.kwargs["error_code"] == "check.blocked"
     assert result is not None
 
 
@@ -1065,7 +1065,7 @@ async def test_execute_retry_policy_node_deadline_exceeded_redispatches_under_ti
     assert kind2 == "terminal"
     assert not any("status='pending'" in s for s in statements2)
     mock_finalize2.assert_awaited_once()
-    assert mock_finalize2.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert mock_finalize2.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert result is not None
 
 
@@ -1263,7 +1263,7 @@ async def test_execute_retry_policy_hang_death_terminal_no_redispatch():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "node_cancelled"
+    assert mock_finalize.await_args.kwargs["error_code"] == "node.cancelled"
     # No fenced pending-reset was issued for a hang death.
     resets = [s for s in statements if "status='pending'" in s]
     assert resets == []
@@ -1311,7 +1311,7 @@ async def test_execute_retry_policy_never_redispatch_correction_run():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 

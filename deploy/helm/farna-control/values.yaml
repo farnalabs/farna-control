@@ -16,6 +16,8 @@
 nameOverride: ""
 fullnameOverride: ""
 
+saqRunnerOnly: false
+
 # -- Image Pull Secrets -----------------------------------------------------
 # Required for private GHCR images (ghcr.io/farnalabs/farna-control/*).
 # Example: imagePullSecrets: [{name: ghcr-secret}]
@@ -341,6 +343,15 @@ backend:
   affinity: {}
   podAnnotations: {}
 
+docker:
+  tls:
+    enabled: false
+    existingSecret: ""
+    caKey: ca.pem
+    certKey: cert.pem
+    keyKey: key.pem
+    mountPath: /etc/docker/certs
+
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
   replicaCount: 1
@@ -593,7 +604,9 @@ migration:
   # below activeDeadlineSeconds (below), otherwise Kubernetes kills the Job
   # before Postgres can fail the statement with a legible timeout error - the
   # guarantee would never fire. Both are generous enough for a real migration;
-  # tighten them if your migrations are small and fast.
+  # tighten them if your migrations are small and fast. The snapshot step clears
+  # PGOPTIONS for its own pg_dump so a large dump is not killed by these
+  # migration bounds; activeDeadlineSeconds still bounds the whole Job.
   lockTimeoutSeconds: 60
   statementTimeoutSeconds: 1500
   # Retries a transient connection failure at Job start without looping into a
@@ -602,6 +615,8 @@ migration:
   activeDeadlineSeconds: 1800
   # Optional command override (mainly for the chart's own kind lifecycle test,
   # which stubs the run for speed/hermeticity). Empty keeps the real runner.
+  # A command override replaces the whole default command, including its
+  # pre-upgrade snapshot step.
   command: []
   resources:
     requests:
@@ -610,6 +625,56 @@ migration:
     limits:
       cpu: "1"
       memory: 1Gi
+  # Pre-upgrade database snapshot (FAR-2675, reusing the FAR-2667 snapshot
+  # callable the compose entrypoint and native launcher use). The migration Job
+  # runs `python -m farna.launcher.upgrade --db-url "$DATABASE_ADMIN_URL"
+  # --output-dir "$FARNA_CONTROL_SNAPSHOT_DIR" --skip-if-pristine` AFTER the
+  # database-ahead check and BEFORE `alembic upgrade heads`, so a failed
+  # migration has a verified recovery point. It dumps as the OWNER role
+  # (DATABASE_ADMIN_URL), not the NOBYPASSRLS application role.
+  #
+  # The snapshot lands on its OWN PersistentVolumeClaim, never the database's
+  # volume: a rollback must not depend on the volume the restore is repairing,
+  # and the claim survives `helm uninstall` / `helm rollback` through
+  # `helm.sh/resource-policy: keep`. The chart-created claim is a pre-install /
+  # pre-upgrade hook only while it does not exist (lookup-gated, weight -20),
+  # so it exists before the migration Job on every install and upgrade -
+  # including a fresh install and the first upgrade of a release installed
+  # before this chart version - and once it exists Helm manages it as an
+  # ordinary resource and never recreates it. The Job mounts it on install too:
+  # `--skip-if-pristine` makes a pristine fresh database take no dump, while an
+  # install against an already-populated database still gets a snapshot.
+  #
+  # The snapshot volume cannot grow itself. Before dumping, the shared snapshot
+  # callable refuses unless the filesystem has at least
+  # max(2 GiB, 1.25 x pg_database_size(current_database())) free PLUS the bytes
+  # of the snapshots retention keeps; a refusal fails the Job before any
+  # migration is applied, naming the shortfall. Retention keeps the two newest
+  # verified snapshots plus the newest snapshot of the database's current
+  # schema (at most three), so the volume does not fill across upgrades. Size
+  # the claim for the database plus headroom and the retained snapshots.
+  snapshot:
+    enabled: true
+    # Existing claim to use instead of a chart-created one. When set, the chart
+    # renders no PVC and the Job mounts this claim on install and upgrade alike
+    # (the operator guarantees it exists and is writable by uid/fsGroup 1000).
+    # Use this for GitOps, or clusters without a default StorageClass.
+    existingClaim: ""
+    # Size of the chart-created claim. Must fit max(2 GiB, 1.25 x database) plus
+    # the retained snapshots; a too-small claim fails the Job at the disk guard
+    # (nothing is migrated). Size it for restore headroom too: `farna-control
+    # restore` needs about 2x the dump size free on the measured filesystem and
+    # writes a pre-restore safety dump. Increasing it later needs a StorageClass
+    # that allows volume expansion.
+    size: 10Gi
+    # StorageClass for the chart-created claim. Empty uses the cluster default.
+    # storageClass and accessModes are immutable after the claim exists: to
+    # change them, create a replacement claim and set existingClaim.
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    # Mount path inside the migration Job; FARNA_CONTROL_SNAPSHOT_DIR points here.
+    mountPath: /backups
 
 # -- PodDisruptionBudget (FAR-3132) -----------------------------------------
 # One PDB per workload is rendered ONLY when that workload's replicaCount is at

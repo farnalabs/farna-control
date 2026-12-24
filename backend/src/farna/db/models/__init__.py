@@ -61,6 +61,7 @@ from farna.db.models.licence_gate import (
 )
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
+from farna.db.models.login_lockout import LoginLockout
 from farna.db.models.mcp_server import McpServer
 from farna.db.models.mcp_setup_token import McpSetupToken
 from farna.db.models.metrics_staging import MetricsStaging
@@ -120,6 +121,7 @@ from farna.db.models.system_map import (
 )
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.models.ticket_to_pr import TicketToPrDelivery
 from farna.db.models.tier_catalog import FeatureFlagCatalog, TierCatalog
 from farna.db.models.token_family import TokenFamily
 from farna.db.models.trigger import Trigger
@@ -182,6 +184,7 @@ __all__ = [
     "LicenceGateWaiver",
     "LifecycleMap",
     "LifecycleMapStage",
+    "LoginLockout",
     "McpServer",
     "McpSetupToken",
     "MetricsStaging",
@@ -247,6 +250,7 @@ __all__ = [
     "SystemMapRevision",
     "Team",
     "TeamMembership",
+    "TicketToPrDelivery",
     "TierCatalog",
     "TimestampMixin",
     "TokenFamily",

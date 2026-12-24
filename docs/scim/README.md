@@ -148,3 +148,94 @@ uv run --no-build --no-sync pytest tests/e2e/scim_frontdoor -m e2e -q --tb=short
 
 See [the test README](../../backend/tests/e2e/scim_frontdoor/README.md) for what
 it boots and asserts. CI runs it in the dedicated `scim-frontdoor-e2e` job.
+
+## Automated conformance gate (FAR-3553)
+
+`scripts/scim_conformance/gate.py` is the CI-enforceable python-scim
+conformance gate. It reuses the shipped-front-door compose stack above and runs
+pinned `scim2-tester==0.6.6` discovery and CRUD/PATCH checks plus a
+`scim2-client==0.14.1` synthetic IdP full cycle through the published front
+door. The packages are ephemeral `uv run --with` pins and are deliberately not
+added to the backend lockfile. In compose mode the gate generates its own
+strong test SCIM token, raises the test stack's rate-limit ceiling so the cycle
+is bounded, applies request pacing with bounded `Retry-After` handling on 429,
+and tears down containers, volumes, network and the unique backend image in a
+`finally`.
+
+Run the compose-backed gate locally (Docker required; from `backend/`):
+
+```bash
+uv run --no-build --no-sync \
+  --with scim2-tester==0.6.6 \
+  --with "scim2-client[httpx2]==0.14.1" \
+  --with scim2-models==0.12.7 \
+  python ../scripts/scim_conformance/gate.py --compose
+```
+
+Run the hermetic classifier/helper self-test without Docker:
+
+```bash
+cd backend
+uv run --no-build --no-sync pytest tests/e2e/scim_conformance/test_gate_classifier.py -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings
+```
+
+The same gate can probe a live install with a token supplied only at runtime
+(never commit a token):
+
+```bash
+uv run --no-build --no-sync \
+  --with scim2-tester==0.6.6 \
+  --with "scim2-client[httpx2]==0.14.1" \
+  --with scim2-models==0.12.7 \
+  python ../scripts/scim_conformance/gate.py \
+  --base-url https://control.example.test \
+  --token-env FARNA_CONTROL_SCIM_TOKEN
+```
+
+Live mode defaults to production-safe pacing (1.0 second between requests, 55
+per 60-second window); override with `--min-interval`, `--window-seconds` and
+`--max-in-window`. Exit codes: `0` pass, `1` conformance failure, `2` usage
+error (including a missing token), `3` environment or stack failure.
+
+`ServiceProviderConfig` declares `bulk`, `sort`, `etag` and `changePassword`
+unsupported; the gate asserts those declarations, never counts them as
+failures, and excludes any matching tester tag if one ever appears. No whole
+tester tag is skipped.
+
+### Known gaps: per-ticket expected-failure markers
+
+The tester currently reports real gaps that are already ticketed. They are
+expected failures keyed per ticket in `KNOWN_FAILURE_MARKERS` in
+`scripts/scim_conformance/gate_core.py`; a failure is expected only when its
+check title, resource type, attribute and reason match a narrow marker. Any
+other `ERROR` or `DEVIATION` fails the gate. Do not add a blanket tag skip.
+The tester's own reference equality tolerates a server-filled read-only
+`displayName`; for an add/replace whose send value carries a nested manager
+reference, the gate applies the same RFC 7643 section 2.4 tolerance and
+accepts only a mismatch confined to that read-only `displayName` (any other
+difference still fails).
+
+| Ticket | Gap the marker covers |
+|---|---|
+| FAR-3549 | `active=false` lifecycle: deactivated resources must stay readable; deactivation is not DELETE |
+| FAR-3550 | `attributes` / `excludedAttributes` response projection on `/Users`, `/Users/{id}`, `/Groups`, `/Groups/{id}` |
+| FAR-3552 | POST `/.search` must answer 501 when unsupported and malformed-JSON / required-remove `scimType` codes |
+
+When a ticket lands, delete its marker entries from `KNOWN_FAILURE_MARKERS` (the
+comments name each ticket). Those checks must then pass; a still-failing check
+is unexpected and fails the gate. The self-test
+`backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that a
+known-ticket failure is expected and an unknown failure fails the gate,
+including a new failure on the same check title as a known marker.
+
+### What the compose harness seeds
+
+The reused SCIM front-door harness seeds the target organisation, the active
+`admin` account via `FARNA_CONTROL_USERS`, a throwaway team licence and a
+strong SCIM token. It does **not** seed a break-glass account; the break-glass
+and last-admin acceptance checks (AC8/AC9) remain for the live capture
+(`FAR-3239`) and need a small seed extension before they can move into the
+automated gate.
+
+CI runs this gate in the `scim-conformance-gate` job after the classifier
+self-test. The job is path-gated to the gate, SCIM surface and compose inputs.

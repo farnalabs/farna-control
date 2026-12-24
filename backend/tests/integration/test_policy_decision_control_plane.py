@@ -280,7 +280,12 @@ async def test_enforcement_fails_closed_on_bundle_version_and_digest_mismatch(
     try:
         app_factory = async_sessionmaker(app_engine, expire_on_commit=False, autobegin=False)
 
-        version_run_id = uuid.uuid4()
+        async def _delete_run_decision(run_id: uuid.UUID) -> None:
+            async with db_engine.begin() as conn:
+                await conn.execute(text("DELETE FROM policy_decisions WHERE subject = :subject"), {"subject": f"run:{run_id}"})
+
+        version_run_id = await _mint_run(db_engine, tenant, test_user)
+        await _delete_run_decision(version_run_id)
         await _record_decision(
             db_engine,
             org_id=tenant.org_id,
@@ -296,7 +301,8 @@ async def test_enforcement_fails_closed_on_bundle_version_and_digest_mismatch(
             )
         assert version_exc.value.reason == "outcome_bundle_mismatch"
 
-        digest_run_id = uuid.uuid4()
+        digest_run_id = await _mint_run(db_engine, tenant, test_user)
+        await _delete_run_decision(digest_run_id)
         await _record_decision(
             db_engine,
             org_id=tenant.org_id,

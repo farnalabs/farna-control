@@ -10,6 +10,7 @@ from farna.core.policy_bundle import (
     CONTROL_PLANE_POLICY_BUNDLE_ID,
     CONTROL_PLANE_POLICY_BUNDLE_VERSION,
     PolicyOutcome,
+    control_plane_policy_bundle_pin,
     parse_baked_bundle,
 )
 from farna.core.policy_decision import (
@@ -75,3 +76,14 @@ async def test_record_run_dispatch_policy_decision_records_bundle_identity_and_d
     evidence = dict(row.evidence_json)
     assert evidence["bundle_digest"] == asserted.digest
     assert evidence["matched_action"] == CONTROL_PLANE_DISPATCH_ACTION
+
+
+def test_control_plane_policy_pin_matches_authored_and_baked_bundle() -> None:
+    authored = control_plane_policy_bundle()
+    pin = control_plane_policy_bundle_pin()
+    assert pin.bundle_id == authored.bundle_id
+    assert pin.version == authored.version
+    assert pin.digest == authored.digest
+    assert pin.read_only is True
+    assert pin.artefact == "baked"
+    assert parse_baked_bundle(baked_control_plane_policy_bundle(), expected_digest=pin.digest).digest == pin.digest

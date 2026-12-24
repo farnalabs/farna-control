@@ -45,6 +45,7 @@ from pathlib import Path
 from typing import Any
 
 from farna.core.runtime_provider import (
+    WORKSPACE_DIR_PREFIX,
     ExecProcess,
     ExecResult,
     ExecStreamChunk,
@@ -69,7 +70,6 @@ _log = logging.getLogger(__name__)
 _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
-WORKSPACE_DIR_PREFIX = "modulo-workspace-"
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"

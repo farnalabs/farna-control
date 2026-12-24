@@ -75,6 +75,10 @@ class _FakeTrackerConnector:
     async def comment(self, issue_ref: str, body: str) -> dict[str, Any]:
         return {"issue_id": issue_ref, "comment_id": "cm-1", "body": body}
 
+    async def get_comments(self, issue_ref: str) -> list[dict[str, Any]]:
+        del issue_ref
+        return []
+
 
 class _NoListTrackerConnector(_FakeTrackerConnector):
     pass
@@ -92,6 +96,10 @@ class _FakeSourceHostConnector:
     async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
         del repo, branch, from_ref
         return {"ref": "refs/heads/feature/test"}
+
+    async def get_branch(self, repo: str, branch: str) -> dict[str, Any]:
+        del repo
+        return {"ref": f"refs/heads/{branch}"}
 
     async def get_repository(self, repo: str) -> dict[str, Any]:
         return {"full_name": repo}

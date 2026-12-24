@@ -265,8 +265,8 @@ async def test_a_confirmed_reset_records_the_mapped_code_not_the_class_name() ->
     assert executor._record_attempt_reset.await_args.kwargs["error_code"] == "sandbox.no_output_json"
 
 
-async def test_a_plain_node_cancellation_keeps_its_class_name() -> None:
-    """No canonical class code exists for a bare cancellation — unchanged."""
+async def test_a_plain_node_cancellation_uses_its_canonical_code() -> None:
+    """A bare NodeCancelledError canonicalizes to its registered alias code."""
     executor = _transient_executor(execution_attempt_count=1, verdict=True)
 
     with patch("farna.settings.get_settings", return_value=SimpleNamespace(saq_run_retries=5)):
@@ -284,7 +284,7 @@ async def test_a_plain_node_cancellation_keeps_its_class_name() -> None:
         )
 
     assert decision["decision"] == "requeue"
-    assert executor._record_attempt_reset.await_args.kwargs["error_code"] == "NodeCancelledError"
+    assert executor._record_attempt_reset.await_args.kwargs["error_code"] == "harness.sdk_task_cancelled"
 
 
 # ---------------------------------------------------------------------------
@@ -350,4 +350,4 @@ def test_attempt_reset_code_falls_back_to_the_class_code_then_the_class_name() -
     from farna.core.pipeline_engine.executor_parts.run_execute import _attempt_reset_error_code
 
     assert _attempt_reset_error_code(_no_output_failure(), None) == "sandbox.no_output_json"
-    assert _attempt_reset_error_code(ValueError("boom"), None) == "ValueError"
+    assert _attempt_reset_error_code(ValueError("boom"), None) == "harness.executor_failed"

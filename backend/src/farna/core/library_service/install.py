@@ -150,6 +150,7 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "composite_parameter_values",
         "composite_input_mapping",
         "composite_output_mapping",
+        "environment_profile_id",
         "parameter_set_id",
         "parameter_overrides",
         "template_id",
@@ -536,6 +537,37 @@ def _validate_trigger_work_selector(config_json: dict[str, Any], *, owner: str, 
         raise CollectionInstallError(f"trigger '{name}' of '{owner}' has an invalid work_selector: {exc}") from exc
 
 
+def _collect_trigger_connector_ids(config_json: dict[str, Any], selector: Any) -> list[Any]:
+    """Return every connector id a trigger declaration names."""
+    raw_ids: list[Any] = []
+    top_level = (config_json or {}).get("connector_instance_id")
+    if top_level:
+        raw_ids.append(top_level)
+    if selector is not None:
+        raw_ids.append(selector.connector_instance_id)
+    ticket_to_pr = (config_json or {}).get("ticket_to_pr")
+    if isinstance(ticket_to_pr, dict):
+        for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+            nested = ticket_to_pr.get(field)
+            if nested:
+                raw_ids.append(nested)
+    return raw_ids
+
+
+def _build_connector_bindings(raw_ids: list[Any]) -> list[dict[str, Any]]:
+    """Convert raw connector ids to bindings, skipping non-UUID values."""
+    bindings: list[dict[str, Any]] = []
+    for raw in raw_ids:
+        try:
+            connector_id = uuid.UUID(str(raw))
+        except (TypeError, ValueError):
+            # A non-UUID can never resolve to a connector row, so it can never
+            # read one's credentials; the fire path's own parse fails loudly.
+            continue
+        bindings.append({"node_id": None, "connector_instance_id": str(connector_id)})
+    return bindings
+
+
 async def _validate_trigger_connector_scope(
     session: AsyncSession,
     *,
@@ -555,21 +587,7 @@ async def _validate_trigger_connector_scope(
     """
     from farna.core.team_visibility import ConnectorBindingMissingError, connector_team_mismatch_detail, find_connector_team_mismatches
 
-    raw_ids: list[Any] = []
-    top_level = (config_json or {}).get("connector_instance_id")
-    if top_level:
-        raw_ids.append(top_level)
-    if selector is not None:
-        raw_ids.append(selector.connector_instance_id)
-    bindings: list[dict[str, Any]] = []
-    for raw in raw_ids:
-        try:
-            connector_id = uuid.UUID(str(raw))
-        except (TypeError, ValueError):
-            # A non-UUID can never resolve to a connector row, so it can never
-            # read one's credentials; the fire path's own parse fails loudly.
-            continue
-        bindings.append({"node_id": None, "connector_instance_id": str(connector_id)})
+    bindings = _build_connector_bindings(_collect_trigger_connector_ids(config_json, selector))
     if not bindings:
         return
     try:

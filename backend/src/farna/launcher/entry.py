@@ -185,6 +185,7 @@ __all__ = [
     "REQUIRED_BUNDLED_BINARIES",
     "WINDOWS_REQUIRED_BUNDLED_BINARIES",
     "BootError",
+    "SchemaPinRefusedError",
     "default_data_dir",
     "resolve_bin_dir",
     "run_start",
@@ -193,6 +194,10 @@ __all__ = [
 
 class BootError(RuntimeError):
     """Raised when the launcher boot cannot proceed safely."""
+
+
+class SchemaPinRefusedError(BootError):
+    """The boot would migrate the database schema above the restored pin."""
 
 
 def default_data_dir() -> Path:
@@ -286,11 +291,17 @@ def run_start(
     ``stop_event`` is set. ``clear_degraded`` removes a persisted
     terminal-degraded record before the boot (the resume path).
     ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
-    target release, which the marker gate must let through.
+    target release, which the marker gate must let through. Raises
+    :class:`SchemaPinRefusedError` when this release would migrate the database
+    schema above the post-restore schema pin.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(effective_data_dir):
+        _assert_schema_pin_allows_start(effective_data_dir)
     fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
     if fallback_launcher is not None:
         _reexec_previous_release(
@@ -647,6 +658,50 @@ def _perform_upgrade_fallback(
     return launcher
 
 
+def _assert_schema_pin_allows_start(data_dir: Path) -> None:
+    from farna.db import alignment
+    from farna.launcher import restore
+    from farna.util import sanitise_log_value
+
+    try:
+        pin = restore.load_schema_pin(data_dir)
+    except restore.SchemaPinError as exc:
+        _log.exception("entry.schema_pin_refused state=corrupt data_dir=%s", data_dir)
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin at {restore.schema_pin_path(data_dir)} is unreadable "
+            f"({exc}), so this boot cannot prove it would not migrate above the restored schema. Review the record, "
+            f"then clear it with the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}`."
+        ) from exc
+    if pin is None:
+        return
+    try:
+        report = alignment.evaluate_schema_pin(pin["pinned_revision"])
+    except alignment.AlignmentCheckError as exc:
+        _log.exception(
+            "entry.schema_pin_refused state=%s pinned_revision=%s data_dir=%s",
+            sanitise_log_value(pin["state"]),
+            sanitise_log_value(pin["pinned_revision"]),
+            data_dir,
+        )
+        raise SchemaPinRefusedError(
+            f"Refusing to start: the post-restore schema pin (state={pin['state']}, revision {pin['pinned_revision']}) "
+            f"cannot be checked against this release's migration tree ({exc}), so this boot cannot prove it would not "
+            f"migrate above the pin. Run the explicit forward upgrade `{alignment.FORWARD_UPGRADE_COMMAND}` to clear the "
+            "pin and migrate, or restore a matching snapshot."
+        ) from exc
+    if report.state != alignment.STATE_PIN_REFUSED:
+        return
+    _log.error(
+        "entry.schema_pin_refused state=%s pinned_revision=%s release_head=%s data_dir=%s",
+        sanitise_log_value(pin["state"]),
+        sanitise_log_value(pin["pinned_revision"]),
+        sanitise_log_value(report.release_head),
+        data_dir,
+    )
+    pin_path = restore.schema_pin_path(data_dir)
+    raise SchemaPinRefusedError(f"{report.message} Pin record: {pin_path} (state={pin['state']}, restored from {pin['backup_dir']}).")
+
+
 def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None, upgrade_boot: bool = False) -> Path | None:
     """Refuse or recover an interrupted upgrade before spawning children.
 
@@ -845,6 +900,12 @@ def _run_foreground(
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
+            # A restore whose CLI process died after the replay commit is
+            # finished here, BEFORE any launcher state is loaded or created, so
+            # the boot runs on the completed restore (a mixed-key database
+            # never serves).
+            _complete_pending_restore_before_boot(data_dir, effective_bin_dir)
+            _assert_schema_pin_allows_start(data_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
             # FAR-3070: establish the Docker endpoint BEFORE the API serves and
@@ -924,6 +985,34 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
     if isinstance(exc, FileNotFoundError):
         return f"{text} (bundled binaries not found at {bin_dir} - install the bundled runtime or pass --bin-dir)"
     return text
+
+
+def _complete_pending_restore_before_boot(data_dir: Path, bin_dir: Path) -> bool:
+    """Complete a data-dir restore the CLI committed but did not finish.
+
+    The producer is ``farna-control restore``: it writes a restore marker
+    before the replay commit and updates it after every post-commit step. A
+    crash between two steps leaves the marker pending; the next ``start``
+    finishes the remaining steps in protocol order (checkpoint re-insertion,
+    credential re-encryption, posture re-run, data-directory adoption) instead
+    of refusing, and a replay that never committed is discarded (the database
+    is unchanged). Called BEFORE any launcher state is loaded or created so the
+    whole boot sees the adopted data dir.
+
+    The marker read is the light ``farna.launcher.restore`` import; the heavy
+    restore implementation (psycopg, click) loads only when a marker says work
+    is pending, so a normal boot imports neither.
+    """
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(data_dir):
+        return False
+    from farna.cli.backup import complete_pending_restore
+
+    completed = complete_pending_restore(data_dir, bin_dir=bin_dir)
+    if completed:
+        _log.info("launcher.pending_restore_completed path=%s", data_dir)
+    return completed
 
 
 def _verify_bundled_binaries(bin_dir: Path) -> None:

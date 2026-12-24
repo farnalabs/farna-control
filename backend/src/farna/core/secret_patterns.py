@@ -31,6 +31,7 @@ that core redaction sites can use it without violating the
 so callers in the API layer keep importing from the documented location.
 """
 
+import base64
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -171,6 +172,19 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
     CONNECTION_STRING_PATTERN: ("://", "@", 40),
 }
 
+
+def _mask_basic_auth(match: re.Match[str]) -> str:
+    token = match.group(2)
+    padded = token + "=" * (-len(token) % 4)
+    try:
+        decoded = base64.b64decode(padded, validate=True).decode("utf-8")
+    except ValueError:
+        return match.group(0)
+    if ":" not in decoded or not decoded.isprintable():
+        return match.group(0)
+    return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
+
+
 # Canonical gitleaks-style secret-VALUE redaction patterns. Each entry is
 # ``(compiled_pattern, replacement)`` where ``replacement`` is either a fixed
 # string or a callable receiving the match and returning the masked text.
@@ -207,6 +221,10 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (
         re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+"),
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
+    ),
+    (
+        re.compile(r"(?i)(\bBasic[ \t]+)([a-z0-9+/]{2,}={0,2})"),
+        _mask_basic_auth,
     ),
 ]
 

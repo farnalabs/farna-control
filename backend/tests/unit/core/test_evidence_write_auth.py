@@ -38,7 +38,18 @@ from farna.db.models.evidence import PRODUCER_TYPES
         ("system_state", "sandbox_region"),
         ("system_state", "capability_reasoning"),
         ("run", "node_has_work"),
+        ("run", "ticket_to_pr_pull_request_evidence"),
         ("derived", "changed_set_evaluated"),
+    ],
+    ids=[
+        "check-passed",
+        "check-score",
+        "system-state-connector",
+        "system-state-sandbox",
+        "system-state-capability",
+        "run-node",
+        "run-ticket-to-pr",
+        "derived-changed-set",
     ],
 )
 def test_w1_authorised_write_accepted(producer_type: str, key: str) -> None:
@@ -153,7 +164,7 @@ def test_map_prefixes_follow_producer_type_namespace() -> None:
     """Each registered key prefix begins with its producer's own namespace stem
     (check -> check_, run -> node_ etc.), keeping cross-producer confusion out."""
     assert KEY_NAMESPACE_OWNERSHIP["check"] == {"check_"}
-    assert KEY_NAMESPACE_OWNERSHIP["run"] == {"node_"}
+    assert KEY_NAMESPACE_OWNERSHIP["run"] == {"node_", "ticket_to_pr_"}
     assert KEY_NAMESPACE_OWNERSHIP["system_state"] == {
         "connector_",
         "sandbox_",

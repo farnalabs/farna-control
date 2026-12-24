@@ -14,7 +14,8 @@ import logging
 import re
 import uuid
 from collections import defaultdict, deque
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import Any, NamedTuple, TypeGuard
@@ -59,8 +60,10 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.db.models.pipeline import read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 _SKIPPED_EDGE_TYPES = frozenset({"reject", "kickback", "loop"})
@@ -572,6 +575,8 @@ def _check_agent_capabilities(
     profile: EnvironmentProfile,
     profile_caps: set[str],
     result: ValidationResult,
+    *,
+    node_id: str | None = None,
 ) -> None:
     """Flag an agent whose required capabilities are not declared by the profile."""
     required: list[str] = agent.required_environment_capabilities or []
@@ -582,6 +587,7 @@ def _check_agent_capabilities(
         result.error(
             "ENV_MISSING_CAPABILITIES",
             f"Agent '{agent.name}' requires capabilities {missing} not declared by EnvironmentProfile '{profile.name}'",
+            node_id,
         )
 
 
@@ -1810,6 +1816,23 @@ def _parallel_fanout_normal_edges(
     return normal
 
 
+@asynccontextmanager
+async def _maybe_team_blind_org_scope(session: Any, org_id: uuid.UUID | None) -> AsyncIterator[None]:
+    """Widen the team clause for profile reads when an org-scoped session is real.
+
+    Production callers pass the authenticated org id; the widen keeps the org
+    gate intact and lets the explicit team-match check judge the row. Test
+    doubles without a SQLAlchemy bind are left untouched.
+    """
+    if isinstance(org_id, uuid.UUID) and callable(getattr(session, "get_bind", None)):
+        from farna.db.crud.team_scope import team_blind_org_scope
+
+        async with team_blind_org_scope(session, org_id):
+            yield
+        return
+    yield
+
+
 class GraphValidator:
     """Validates a PipelineSnapshot's graph before save or execution."""
 
@@ -1826,6 +1849,10 @@ class GraphValidator:
             connector_bindings=snapshot.connector_bindings_json,
             model_backend_pins=snapshot.model_backend_pins_json,
             environment_profile_id=snapshot.environment_profile_id,
+            environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
+            pipeline_id=getattr(snapshot, "pipeline_id", None),
+            org_id=getattr(snapshot, "organisation_id", None),
+            pipeline_config=read_pipeline_config(snapshot),
         )
 
     async def validate_definition(
@@ -1836,8 +1863,13 @@ class GraphValidator:
         connector_bindings: list[dict[str, Any]] | None = None,
         model_backend_pins: list[dict[str, Any]] | None = None,
         environment_profile_id: uuid.UUID | None = None,
+        environment_profile_pins_json: dict[str, Any] | None = None,
+        pipeline_id: uuid.UUID | None = None,
+        pipeline_owner_team_id: uuid.UUID | None = None,
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
+        org_id: uuid.UUID | None = None,
+        pipeline_config: Any = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -1847,10 +1879,17 @@ class GraphValidator:
         per-node guardrail cap check (FAR-223 item 7). *pipeline_name*, when
         provided, lets the ``{{ model }}`` check consult the live model-class
         registry's pipeline map with real per-pipeline facts (FAR-1743).
+        *pipeline_config*, when provided, is the persisted pipeline config (the
+        snapshot's ``config_json`` at run time, the live pipeline's
+        ``config_json`` at save time); an optional ``onboarding_job``
+        declaration in it is validated and a config without one behaves exactly
+        as before.
         Returns warnings and errors. Errors block execution; warnings are
         advisory.
         """
         result = ValidationResult()
+
+        self._check_onboarding_job_policy(pipeline_config, result)
 
         # FAR-613: gate-description requirement (save-time only — see the
         # method docstring for the blast-radius scoping).
@@ -1909,6 +1948,10 @@ class GraphValidator:
             graph_json,
             session,
             result,
+            environment_profile_pins_json=environment_profile_pins_json,
+            pipeline_id=pipeline_id,
+            pipeline_owner_team_id=pipeline_owner_team_id,
+            org_id=org_id,
         )
 
         await self._check_composite_nodes(graph_json, session, result)
@@ -2032,6 +2075,9 @@ class GraphValidator:
             snapshot.graph_json,
             session,
             result,
+            environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
+            pipeline_id=getattr(snapshot, "pipeline_id", None),
+            org_id=getattr(snapshot, "organisation_id", None),
         )
 
         # Composite node validation.
@@ -2040,6 +2086,8 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
+        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
+
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
         # graph) so a snapshot restored/imported with a stale field fails here
@@ -2047,6 +2095,19 @@ class GraphValidator:
         self._check_unknown_graph_fields(snapshot.graph_json, result)
 
         return self._strip_warnings(result)
+
+    @staticmethod
+    def _check_onboarding_job_policy(pipeline_config: Any, result: ValidationResult) -> None:
+        from farna.core.onboarding_jobs import (
+            ONBOARDING_JOB_POLICY_ERROR_CODE,
+            OnboardingJobPolicyError,
+            parse_onboarding_job_policy,
+        )
+
+        try:
+            parse_onboarding_job_policy(pipeline_config)
+        except OnboardingJobPolicyError as exc:
+            result.error(ONBOARDING_JOB_POLICY_ERROR_CODE, str(exc))
 
     def _strip_warnings(self, result: ValidationResult) -> ValidationResult:
         """Return a copy containing only error-severity issues."""
@@ -2091,7 +2152,7 @@ class GraphValidator:
             result,
             kind="node",
             key="nodes",
-            allowed=_GRAPH_NODE_FIELDS,
+            allowed=_GRAPH_NODE_FIELDS | {"environment_profile_id"},
             code=GRAPH_UNKNOWN_NODE_FIELD,
         )
         GraphValidator._check_unknown_entries(
@@ -3289,21 +3350,261 @@ class GraphValidator:
     # Environment capabilities
     # ------------------------------------------------------------------
 
-    async def _check_environment_capabilities(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
+    async def _check_environment_capabilities(  # NOSONAR S3776 - legacy single-profile and per-node pin validation are one documented contract
         self,
         environment_profile_id: uuid.UUID | None,
         graph_json: dict[str, Any],
         session: AsyncSession,
         result: ValidationResult,
+        *,
+        environment_profile_pins_json: dict[str, Any] | None = None,
+        pipeline_id: uuid.UUID | None = None,
+        pipeline_owner_team_id: uuid.UUID | None = None,
+        org_id: uuid.UUID | None = None,
     ) -> None:
-        """Check that the bound EnvironmentProfile covers all agent capabilities.
+        """Check that each sandbox leaf's effective EnvironmentProfile covers its capabilities."""
+        from farna.core.environment_profile_pinning import parse_environment_profile_pins
 
-        Hard-block if any agent requires a capability the profile does not declare.
-        Skipped if no environment_profile_id is set on the snapshot.
-        """
-        if environment_profile_id is None:
+        pins = parse_environment_profile_pins(environment_profile_pins_json)
+        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, dict) else None
+        nodes = raw_nodes if isinstance(raw_nodes, list) else []
+        has_node_bindings = any(isinstance(n, dict) and n.get("environment_profile_id") is not None for n in nodes)
+        if pins is None and environment_profile_id is None and not has_node_bindings:
+            return
+        if pins is None and environment_profile_id is not None and not has_node_bindings:
+            await self._check_legacy_single_environment_profile(
+                environment_profile_id,
+                graph_json,
+                session,
+                result,
+                pipeline_id=pipeline_id,
+                pipeline_owner_team_id=pipeline_owner_team_id,
+                org_id=org_id,
+            )
+            return
+        await self._check_effective_environment_profiles(
+            environment_profile_id=environment_profile_id,
+            nodes=nodes,
+            pins=pins,
+            session=session,
+            result=result,
+            pipeline_id=pipeline_id,
+            pipeline_owner_team_id=pipeline_owner_team_id,
+            org_id=org_id,
+        )
+
+    async def _resolve_pipeline_owner_team(
+        self,
+        session: AsyncSession,
+        pipeline_id: uuid.UUID | None,
+        *,
+        org_id: uuid.UUID | None = None,
+    ) -> uuid.UUID | None:
+        if pipeline_id is None:
+            return None
+        from farna.db.models.pipeline import Pipeline
+
+        try:
+            stmt = select(Pipeline.owner_team_id).where(Pipeline.id == pipeline_id)
+            if isinstance(org_id, uuid.UUID):
+                stmt = stmt.where(Pipeline.organisation_id == org_id)
+            async with _maybe_team_blind_org_scope(session, org_id):
+                row = await session.execute(include_soft_deleted(stmt))
+                owner_team = row.scalar_one_or_none()
+        except Exception:
+            return None
+        return owner_team if isinstance(owner_team, uuid.UUID) else None
+
+    async def _check_effective_environment_profiles(  # NOSONAR S3776 - one per-leaf effective profile validation contract
+        self,
+        *,
+        environment_profile_id: uuid.UUID | None,
+        nodes: list[Any],
+        pins: dict[str, Any] | None,
+        session: AsyncSession,
+        result: ValidationResult,
+        pipeline_id: uuid.UUID | None,
+        pipeline_owner_team_id: uuid.UUID | None,
+        org_id: uuid.UUID | None = None,
+    ) -> None:
+        from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
+        from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch
+
+        nodes_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id") is not None}
+        node_bindings = {str(n.get("id")): n.get("environment_profile_id") for n in nodes if isinstance(n, dict) and n.get("environment_profile_id") is not None}
+        targets: list[dict[str, Any]] = []
+        if pins is not None:
+            raw_leaves = pins.get("leaves")
+            pin_leaves: dict[str, Any] = raw_leaves if isinstance(raw_leaves, dict) else {}
+            for node_id, entry in pin_leaves.items():
+                if not isinstance(entry, dict):
+                    continue
+                effective = entry.get("effective_profile_id")
+                if effective is None:
+                    continue
+                leaf = nodes_by_id.get(str(node_id))
+                targets.append(
+                    {
+                        "node_id": str(node_id),
+                        "profile_id": str(effective),
+                        "scope_source": entry.get("scope_source"),
+                        "capability_nodes": [leaf] if leaf is not None else [],
+                        "timeout_nodes": [leaf] if leaf is not None and leaf.get("node_type") == "sandbox_agent" else [],
+                    }
+                )
+            if environment_profile_id is not None:
+                targets.append(
+                    {
+                        "node_id": None,
+                        "profile_id": str(environment_profile_id),
+                        "scope_source": "pipeline_default",
+                        "capability_nodes": [],
+                        "timeout_nodes": [],
+                    }
+                )
+        else:
+            for node_id, raw_profile in sorted(node_bindings.items()):
+                node = nodes_by_id.get(node_id, {})
+                node_type = node.get("node_type")
+                if node_type not in ("sandbox_agent", "composite"):
+                    result.error(
+                        "NODE_ENV_PROFILE_INVALID",
+                        f"Node '{node_id}' declares environment_profile_id, which is only allowed on sandbox_agent and composite nodes",
+                        node_id,
+                    )
+                    continue
+                scope_source = f"composite:{node_id}" if node_type == "composite" else "node"
+                targets.append(
+                    {
+                        "node_id": node_id,
+                        "profile_id": str(raw_profile),
+                        "scope_source": scope_source,
+                        "capability_nodes": [node] if node_type == "sandbox_agent" else [],
+                        "timeout_nodes": [node] if node_type == "sandbox_agent" else [],
+                    }
+                )
+            if environment_profile_id is not None:
+                default_text = str(environment_profile_id)
+                default_nodes = [n for n in nodes if isinstance(n, dict) and n.get("node_type") == "sandbox_agent" and str(n.get("id")) not in node_bindings]
+                targets.append(
+                    {
+                        "node_id": None,
+                        "profile_id": default_text,
+                        "scope_source": "pipeline_default",
+                        "capability_nodes": default_nodes,
+                        "timeout_nodes": default_nodes,
+                    }
+                )
+
+        if not targets:
             return
 
+        active_snapshots = get_run_binding_snapshot()
+        frozen_by_id: dict[str, Any] = {}
+        if active_snapshots is not None:
+            environment_slot = snapshot_by_slot(active_snapshots).get("execution_environment")
+            frozen_profile = frozen_environment_profile(environment_slot) if environment_slot is not None else None
+            if frozen_profile is not None and getattr(frozen_profile, "id", None) is not None:
+                frozen_by_id[str(frozen_profile.id)] = frozen_profile
+
+        profiles: dict[str, Any] = {}
+        async with _maybe_team_blind_org_scope(session, org_id):
+            for target in targets:
+                profile_id = target["profile_id"]
+                if profile_id in profiles:
+                    continue
+                if profile_id in frozen_by_id:
+                    profiles[profile_id] = frozen_by_id[profile_id]
+                    continue
+                parsed = try_parse_uuid(profile_id)
+                if parsed is None:
+                    profiles[profile_id] = None
+                    continue
+                profiles[profile_id] = await session.get(EnvironmentProfile, parsed)
+
+        owner_team_id = pipeline_owner_team_id
+        owner_team_lookup_done = owner_team_id is not None or pipeline_id is None
+        capability_agent_ids: set[uuid.UUID] = set()
+        for target in targets:
+            if profiles.get(target["profile_id"]) is None:
+                continue
+            for node in target["capability_nodes"]:
+                parsed_agent = try_parse_uuid(node.get("agent_id"))
+                if parsed_agent is not None:
+                    capability_agent_ids.add(parsed_agent)
+        agent_rows: list[Any] = []
+        if capability_agent_ids:
+            agent_rows = list((await session.execute(select(Agent).where(Agent.id.in_(capability_agent_ids)))).scalars().all())
+        agents_by_id: dict[uuid.UUID, Agent] = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
+
+        transport_cap = settings.get_settings().saq_run_timeout
+        for target in targets:
+            profile_id = target["profile_id"]
+            node_id = target["node_id"]
+            scope_source = target["scope_source"]
+            profile = profiles.get(profile_id)
+            if profile is None:
+                if node_id is None:
+                    result.error("ENV_PROFILE_NOT_FOUND", f"EnvironmentProfile {profile_id} not found")
+                else:
+                    result.error(
+                        "ENV_PROFILE_NOT_FOUND",
+                        f"EnvironmentProfile {profile_id} not found for node '{node_id}' (scope {scope_source or 'node'})",
+                        node_id,
+                    )
+                continue
+            visibility = getattr(profile, "visibility", None)
+            if isinstance(visibility, str) and visibility == "team":
+                if not owner_team_lookup_done:
+                    owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
+                    owner_team_lookup_done = True
+                if is_environment_profile_team_mismatch(profile, owner_team_id):
+                    result.error(
+                        "ENVIRONMENT_PROFILE_TEAM_MISMATCH",
+                        f"Environment profile {profile_id} for {'node ' + repr(node_id) if node_id is not None else 'pipeline default'} (scope {scope_source or 'node'}) is team-private and not owned by this pipeline's owner team",
+                        node_id,
+                    )
+            raw_max = getattr(profile, "max_node_seconds", None)
+            max_node_seconds: int | None = None
+            if raw_max is not None:
+                try:
+                    max_node_seconds = int(raw_max)
+                except (TypeError, ValueError):
+                    max_node_seconds = None
+            if max_node_seconds is not None:
+                if max_node_seconds > transport_cap:
+                    result.error(
+                        "ENV_PROFILE_WALL_CLOCK_EXCEEDS_RUN_CEILING",
+                        f"Environment profile {profile_id} max_node_seconds={max_node_seconds} exceeds the run transport ceiling of {transport_cap}s",
+                        node_id,
+                    )
+                effective_cap = min(max_node_seconds, transport_cap)
+                for node in target["timeout_nodes"]:
+                    nid = _string_or_default(node.get("id"))
+                    _check_sandbox_timeout_cap(node, nid, result, effective_cap)
+            profile_caps: set[str] = set(getattr(profile, "capabilities_json", None) or [])
+            seen_agent_ids: set[uuid.UUID] = set()
+            for node in target["capability_nodes"]:
+                parsed_agent = try_parse_uuid(node.get("agent_id"))
+                if parsed_agent is None or parsed_agent in seen_agent_ids:
+                    continue
+                seen_agent_ids.add(parsed_agent)
+                agent = agents_by_id.get(parsed_agent)
+                if agent is not None:
+                    _check_agent_capabilities(agent, profile, profile_caps, result, node_id=str(node.get("id")) if node_id is not None else None)
+
+    async def _check_legacy_single_environment_profile(  # NOSONAR S3776 - frozen and live environment capability checks are one documented validation contract
+        self,
+        environment_profile_id: uuid.UUID,
+        graph_json: dict[str, Any],
+        session: AsyncSession,
+        result: ValidationResult,
+        *,
+        pipeline_id: uuid.UUID | None = None,
+        pipeline_owner_team_id: uuid.UUID | None = None,
+        org_id: uuid.UUID | None = None,
+    ) -> None:
+        """Legacy single pipeline-profile check (pre-P0 snapshots and save path without node bindings)."""
         from farna.binding_snapshot import frozen_environment_profile, get_run_binding_snapshot, snapshot_by_slot
 
         active_snapshots = get_run_binding_snapshot()
@@ -3349,13 +3650,27 @@ class GraphValidator:
                     )
             return
 
-        profile = await session.get(EnvironmentProfile, environment_profile_id)
+        async with _maybe_team_blind_org_scope(session, org_id):
+            profile = await session.get(EnvironmentProfile, environment_profile_id)
         if profile is None:
             result.error(
                 "ENV_PROFILE_NOT_FOUND",
                 f"EnvironmentProfile {environment_profile_id} not found",
             )
             return
+
+        visibility = getattr(profile, "visibility", None)
+        if isinstance(visibility, str) and visibility == "team":
+            from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch
+
+            owner_team = pipeline_owner_team_id
+            if owner_team is None and pipeline_id is not None:
+                owner_team = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
+            if is_environment_profile_team_mismatch(profile, owner_team):
+                result.error(
+                    "ENVIRONMENT_PROFILE_TEAM_MISMATCH",
+                    f"Environment profile {environment_profile_id} (pipeline default) is team-private and not owned by this pipeline's owner team",
+                )
 
         agent_ids: set[uuid.UUID] = set()
         for node in graph_json.get("nodes", []):
@@ -3777,7 +4092,7 @@ class GraphValidator:
             )
             _check_sandbox_template(node, nid, result)
             _check_sandbox_timeout(node, nid, result)
-            if environment_profile_id is None:
+            if environment_profile_id is None and node.get("environment_profile_id") is None and node.get("_resolved_environment_profile_id") is None:
                 _check_sandbox_timeout_e2b_cap(node, nid, result)
             _check_sandbox_heredoc_list_item(node, nid, result)
             _check_sandbox_stall_timeout(node, nid, result)
