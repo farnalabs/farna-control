@@ -162,12 +162,7 @@ def build_workspace_rules_view(
         stored_compiled_digest=compiled_artefact_digest,
     )
     compiled = _serialise_compiled_artefact(compiled_mapping)
-    compiled_payload: dict[str, Any] | None = None
-    if compiled is not None:
-        try:
-            compiled_payload = compiled_artefact_to_dict(compiled)
-        except _RULES_PROJECTION_ERRORS:
-            compiled_payload = None
+    compiled_payload: dict[str, Any] | None = compiled_artefact_to_dict(compiled) if compiled is not None else None
     if compiled_payload is not None:
         compiled_payload["read_only"] = True
         compiled_payload["provenance_class"] = ProvenanceClass.REPORTED.value

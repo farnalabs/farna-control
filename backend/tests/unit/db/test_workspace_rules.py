@@ -135,3 +135,25 @@ def test_compiled_fields_change_predicate_compares_each_field() -> None:
     assert not workspace_rules_compiled_fields_changed(_state(), _state())
     assert workspace_rules_compiled_fields_changed(_state(), _state(pinned_digest="sha256:" + "c" * 64))
     assert not workspace_rules_compiled_fields_changed(None, _state())
+
+
+async def test_updating_other_organisation_fields_does_not_trigger_the_workspace_rules_guard(maker: async_sessionmaker[AsyncSession]) -> None:
+    await _seed(maker)
+    async with maker() as session, session.begin():
+        org = (await session.execute(select(Organisation).where(Organisation.id == _ORG))).scalar_one()
+        org.name = "Renamed Rules Org"
+    async with maker() as session:
+        org = (await session.execute(select(Organisation).where(Organisation.id == _ORG))).scalar_one()
+    assert org.name == "Renamed Rules Org"
+
+
+async def test_first_recorded_compiled_artefact_may_be_set_once(maker: async_sessionmaker[AsyncSession]) -> None:
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=_ORG, name="Rules Org", slug="rules-org", workspace_rules_json={}))
+    async with maker() as session, session.begin():
+        org = (await session.execute(select(Organisation).where(Organisation.id == _ORG))).scalar_one()
+        org.workspace_rules_json = _state()
+    async with maker() as session:
+        record = await load_workspace_rules(session, organisation_id=_ORG)
+    assert record is not None
+    assert record.compiled_artefact_digest == "sha256:" + "a" * 64

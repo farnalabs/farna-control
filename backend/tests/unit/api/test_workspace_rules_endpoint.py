@@ -210,6 +210,90 @@ def test_missing_rule_state_reports_source_missing_and_no_artefact(client: TestC
     assert not body["projected_files"]
 
 
+def test_invalid_rule_source_reports_compiled_stale_without_leaking_credentials(client: TestClient) -> None:
+    _source, compiled = _compiled()
+    credential = "ghp_" + "A" * 36
+    row = _state(
+        source_files={".farna/resources/rules/bad.md": f"---\nkind: rule\nid: bad\napi_key: {credential}\n---\n\nBody.\n"},
+        compiled=compiled,
+        pinned_digest=compiled["digest"],
+        compiled_artefact_digest=compiled["digest"],
+    )
+    resp = _get(client, row)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["drift"]["state"] == "compiled_stale"
+    assert "RulesProjectionCredentialError" in body["drift"]["detail"]
+    assert credential not in json.dumps(body)
+    assert body["repository_source"]["files"] == []
+
+
+def test_invalid_compiled_artefact_reports_compiled_stale_and_missing_artefact(client: TestClient) -> None:
+    source, _ = _compiled()
+    row = _state(source_files=source, compiled={"not": "a compiled artefact"}, pinned_digest=None, compiled_artefact_digest=None)
+    resp = _get(client, row)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["drift"]["state"] == "compiled_stale"
+    assert body["compiled_artefact"] is None
+    assert not body["projected_files"]
+
+
+def test_source_without_compiled_artefact_reports_the_stored_digest(client: TestClient) -> None:
+    source, _ = _compiled()
+    stored_digest = "sha256:" + "f" * 64
+    row = _state(source_files=source, compiled=None, pinned_digest=None, compiled_artefact_digest=stored_digest)
+    resp = _get(client, row)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["drift"]["state"] == "compiled_stale"
+    assert body["drift"]["compiled_digest"] == stored_digest
+
+
+def test_unsafe_compiled_target_path_is_not_projected(client: TestClient) -> None:
+    source, compiled = _compiled()
+    compiled["documents"][0]["target_path"] = "../escape.md"
+    row = _state(source_files=source, compiled=compiled, pinned_digest=compiled["digest"], compiled_artefact_digest=compiled["digest"])
+    resp = _get(client, row)
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["compiled_artefact"] is not None
+    assert not body["projected_files"]
+
+
+def test_non_mapping_rule_state_reports_source_missing() -> None:
+    from farna.composition_root.workspace_rules import build_workspace_rules_view
+
+    view = build_workspace_rules_view(
+        repository_url=None,
+        repository_ref=None,
+        source_files="not-a-mapping",
+        compiled_artefact="not-a-mapping",
+        compiled_artefact_digest=None,
+        pinned_digest=None,
+        compiled_at=None,
+    )
+    assert view["drift"]["state"] == "source_missing"
+    assert view["repository_source"] is None
+    assert view["compiled_artefact"] is None
+
+    empty_source = build_workspace_rules_view(
+        repository_url="https://github.com/farnalabs/farna-control",
+        repository_ref=None,
+        source_files={"only-non-string": 7},
+        compiled_artefact=None,
+        compiled_artefact_digest=None,
+        pinned_digest=None,
+        compiled_at=None,
+    )
+    assert empty_source["drift"]["state"] == "source_missing"
+    assert empty_source["repository_source"]["files"] == []
+
+
 def test_edit_attempts_to_the_compiled_artefact_are_rejected(client: TestClient) -> None:
     source, compiled = _compiled()
     row = _state(source_files=source, compiled=compiled, pinned_digest=compiled["digest"], compiled_artefact_digest=compiled["digest"])
@@ -301,6 +385,35 @@ def test_run_workspace_rules_resolves_digest_from_snapshot_after_live_change(cli
     assert body["detection_only"] is True
     assert body["label"] == DETECTION_ONLY_LABEL
     assert body["disclosure"] == DETECTION_ONLY_DISCLOSURE
+
+
+def test_run_workspace_rules_skips_other_slots_and_handles_missing_digest(client: TestClient) -> None:
+    other_slot = SimpleNamespace(slot="model_endpoint", binding_config={"compiled_artefact_digest": "ignored"})
+    rules_slot = SimpleNamespace(slot="rules_projection", binding_config={})
+    with (
+        patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=SimpleNamespace(id=_RUN_ID))),
+        patch(f"{_MODULE}.load_run_binding_snapshot_in_session", new=AsyncMock(return_value=(other_slot, rules_slot))),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}/workspace-rules")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["compiled_artefact_digest"] is None
+    assert body["digest_provenance"] == "unavailable"
+
+
+def test_run_workspace_rules_empty_snapshot_set_reports_no_digest(client: TestClient) -> None:
+    with (
+        patch(f"{_MODULE}.load_run_in_scope", new=AsyncMock(return_value=SimpleNamespace(id=_RUN_ID))),
+        patch(f"{_MODULE}.load_run_binding_snapshot_in_session", new=AsyncMock(return_value=())),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}/workspace-rules")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["snapshot_available"] is True
+    assert body["compiled_artefact_digest"] is None
+    assert body["digest_provenance"] == "unavailable"
 
 
 def test_run_workspace_rules_missing_snapshot_never_falls_back_to_live_state(client: TestClient) -> None:
