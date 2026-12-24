@@ -135,6 +135,24 @@ def test_redact_without_env_token(monkeypatch: pytest.MonkeyPatch) -> None:
     assert rw._redact("plain") == "plain"
 
 
+def test_error_path_defaults_and_clear_error_removes_stale_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_BOOTSTRAP_ERROR_PATH", raising=False)
+    assert rw._error_path() == Path(rw.ERROR_FILE)
+
+    error_path = tmp_path / "bootstrap-error.json"
+    error_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("FARNA_BOOTSTRAP_ERROR_PATH", str(error_path))
+    rw._clear_error()
+    assert not error_path.exists()
+    rw._clear_error()
+
+    directory_path = tmp_path / "as-dir"
+    directory_path.mkdir()
+    monkeypatch.setenv("FARNA_BOOTSTRAP_ERROR_PATH", str(directory_path))
+    with pytest.raises(WrapperError, match="could not clear stale error envelope"):
+        rw._clear_error()
+
+
 def test_write_error_writes_envelope_and_reports_write_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     error_path = tmp_path / "errors" / "bootstrap-error.json"
     monkeypatch.setenv("FARNA_BOOTSTRAP_ERROR_PATH", str(error_path))
@@ -478,6 +496,8 @@ def test_write_provenance_with_and_without_lock_and_write_error(tmp_path: Path, 
 
 
 def test_harness_env_includes_opencode_paths_only_when_present(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("OPENCODE_CONFIG", raising=False)
+    monkeypatch.delenv("OPENCODE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("FARNA_CONTROL_URL", "https://control")
     monkeypatch.setenv("KEEP", "yes")
     manifest = _manifest()
@@ -498,6 +518,7 @@ def test_harness_env_includes_opencode_paths_only_when_present(tmp_path: Path, m
 
 
 def test_run_branches_in_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_BOOTSTRAP_ERROR_PATH", str(tmp_path / "bootstrap-error.json"))
     manifest_path = _write_manifest(tmp_path, source="local")
     missing = tmp_path / "missing.sh"
     with pytest.raises(WrapperError, match=r"bootstrap\.command_missing"):

@@ -617,6 +617,49 @@ def test_bootstrap_fetch_script_wrong_token_maps_auth_failed_without_bundle(tmp_
     assert not target.exists()
 
 
+def test_bootstrap_fetch_script_clears_stale_error_envelope_on_successful_retry(tmp_path) -> None:
+    body = json.dumps({"schemaVersion": 1, "agentVersionId": "v1"}).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    server, port = _serve_bundle(body)
+    target = tmp_path / "retry" / "agent-bundle.json"
+    error_path = tmp_path / "retry" / "bootstrap-error.json"
+    base_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
+        CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
+        AGENT_BUNDLE_VERSION_ENV: "v1",
+        AGENT_BUNDLE_DIGEST_ENV: digest,
+        AGENT_BUNDLE_PATH_ENV: str(target),
+    }
+    try:
+        failed = subprocess.run(  # noqa: S603 - fixed test script and local fixture server
+            [sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT],
+            env={**base_env, AGENT_BUNDLE_TOKEN_ENV: "bad-token"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert failed.returncode == 78
+        assert json.loads(error_path.read_text(encoding="utf-8"))["error_code"] == "agent_bundle.auth_failed"
+        assert not target.exists()
+
+        succeeded = subprocess.run(  # noqa: S603 - fixed test script and local fixture server
+            [sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT],
+            env={**base_env, AGENT_BUNDLE_TOKEN_ENV: "good-token"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert succeeded.returncode == 0, succeeded.stderr
+    assert target.read_bytes() == body
+    assert not error_path.exists()
+
+
 class TestDispatchMarkerTeardown:
     async def test_dispatch_marker_clear_revokes_attempt_grant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from farna.core.pipeline_engine import node_sandbox_commands as commands

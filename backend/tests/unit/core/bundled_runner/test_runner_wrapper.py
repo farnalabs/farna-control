@@ -316,6 +316,28 @@ def test_wrapper_unsafe_bundle_path_is_rejected(tmp_path: Path) -> None:
     assert not (tmp_path / "escape.yaml").exists()
 
 
+def test_wrapper_failure_then_success_clears_stale_error_in_same_workspace(tmp_path: Path) -> None:
+    bindir = _fake_bootstrapper(tmp_path)
+    manifest, bundle_path, raw = _remote_setup(tmp_path, digest="0" * 64)
+    error_path = tmp_path / "bootstrap-error.json"
+    marker = tmp_path / "harness-ran.txt"
+    env = _env(tmp_path, bindir, FARNA_CONTROL_AGENT_BUNDLE_PATH=str(bundle_path))
+    command = f"echo ran > {marker}"
+
+    failed = _run_wrapper(tmp_path, manifest, command, env=env)
+
+    assert failed.returncode == 78
+    assert json.loads(error_path.read_text(encoding="utf-8"))["error_code"] == "bootstrap.digest_mismatch"
+    assert not marker.exists()
+
+    _manifest(tmp_path, expected_bundle_digest=hashlib.sha256(raw).hexdigest(), source="farna-control")
+    succeeded = _run_wrapper(tmp_path, manifest, command, env=env)
+
+    assert succeeded.returncode == 0, succeeded.stderr
+    assert marker.read_text(encoding="utf-8").strip() == "ran"
+    assert not error_path.exists()
+
+
 def test_wrapper_missing_runtime_and_missing_staged_bundle_fail_closed(tmp_path: Path) -> None:
     bindir = _fake_bootstrapper(tmp_path)
     manifest, bundle_path, _raw = _remote_setup(tmp_path)

@@ -201,8 +201,23 @@ def _redact(text: str) -> str:
     return redacted
 
 
+def _error_path() -> Path:
+    return Path(os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH") or ERROR_FILE)
+
+
+def _clear_error() -> None:
+    """Remove any error envelope left behind by a previous attempt in this workspace."""
+    path = _error_path()
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise WrapperError("bootstrap.wrapper_failed", f"could not clear stale error envelope ({type(exc).__name__})") from exc
+
+
 def _write_error(error: WrapperError) -> None:
-    path = Path(os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH", ERROR_FILE))
+    path = _error_path()
     payload = {"schema_version": 1, "stage": "bootstrap", "error_code": error.code, "detail": _redact(error.detail)[:1000]}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -515,6 +530,7 @@ def _harness_env(output_dir: Path, manifest: RunnerManifest) -> dict[str, str]:
 
 
 def run(manifest_path: Path, command_path: Path) -> int:
+    _clear_error()
     manifest = RunnerManifest.load(manifest_path)
     if not command_path.is_file():
         raise WrapperError("bootstrap.command_missing", "harness command file is missing")

@@ -85,6 +85,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH", "/home/user/.farna/agent-bundle.json")
 
 
+def _error_path():
+    return Path(
+        os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH")
+        or str(Path(bundle_path).with_name("bootstrap-error.json"))
+    )
+
+
 def _fail(kind, detail="", error_code=None):
     payload = {
         "schema_version": 1,
@@ -92,10 +99,7 @@ def _fail(kind, detail="", error_code=None):
         "error_code": error_code or ("bootstrap." + kind),
         "detail": detail,
     }
-    error_path = Path(
-        os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH")
-        or str(Path(bundle_path).with_name("bootstrap-error.json"))
-    )
+    error_path = _error_path()
     try:
         error_path.parent.mkdir(parents=True, exist_ok=True)
         error_path.write_text(json.dumps(payload, sort_keys=True) + "\\n", encoding="utf-8")
@@ -103,6 +107,14 @@ def _fail(kind, detail="", error_code=None):
         sys.stderr.write("agent_bundle_bootstrap: error file write failed: " + type(exc).__name__ + "\\n")
     sys.stderr.write("agent_bundle_bootstrap: " + kind + "\\n")
     sys.exit(78)
+
+
+try:
+    _error_path().unlink()
+except FileNotFoundError:
+    pass
+except OSError as exc:
+    _fail("clear_failed", type(exc).__name__, "bootstrap.wrapper_failed")
 
 
 base = os.environ.get("FARNA_CONTROL_URL", "").rstrip("/")
