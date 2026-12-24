@@ -148,9 +148,21 @@ def _model_id_matches(requested: str, listed: str) -> bool:
     listed_tail = listed_name.rsplit("/", 1)[-1]
     if requested_tail == listed_tail:
         return True
-    requested_base = _strip_model_version_suffix(requested_tail.removesuffix("-latest"))
-    listed_base = _strip_model_version_suffix(listed_tail.removesuffix("-latest"))
-    return bool(requested_base) and requested_base == listed_base
+    requested_effective = requested_tail.removesuffix("-latest")
+    listed_effective = listed_tail.removesuffix("-latest")
+    if requested_effective == listed_effective:
+        return True
+    requested_base = _strip_model_version_suffix(requested_effective)
+    listed_base = _strip_model_version_suffix(listed_effective)
+    requested_versioned = requested_base != requested_effective
+    listed_versioned = listed_base != listed_effective
+    if requested_versioned and listed_versioned:
+        return False
+    if requested_versioned:
+        return bool(requested_base) and requested_base == listed_effective
+    if listed_versioned:
+        return bool(listed_base) and requested_effective == listed_base
+    return False
 
 
 def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None, dict[str, str] | None, bool] | None:
@@ -192,10 +204,10 @@ def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None,
                 next_url = candidate_url
     next_params: dict[str, str] | None = None
     if next_url is None:
-        for key in ("next_page_token", "nextPageToken"):
+        for key, param_name in (("next_page_token", "page_token"), ("nextPageToken", "pageToken")):
             token = body.get(key)
             if isinstance(token, str) and token:
-                next_params = {"pageToken": token}
+                next_params = {param_name: token}
                 break
     if next_url is None and next_params is None and has_more:
         last_id = body.get("last_id") or body.get("lastId")
@@ -215,25 +227,29 @@ async def _collect_model_ids(
         return None
     model_ids: set[str] = set()
     page = parsed
-    for _ in range(_MODEL_LIST_MAX_PAGES - 1):
+    pages_loaded = 0
+    while True:
         page_ids, next_url, next_params, has_more = page
         model_ids.update(page_ids)
+        pages_loaded += 1
+        if next_url is None and next_params is None:
+            return model_ids, not has_more
+        if pages_loaded >= _MODEL_LIST_MAX_PAGES:
+            return model_ids, False
         if next_url is not None:
             target = next_url if "://" in next_url else urljoin(url, next_url)
             if urlparse(target)[:2] != urlparse(url)[:2]:
                 return model_ids, False
             response = await client.get(target, headers=headers)
-        elif next_params is not None:
-            response = await client.get(url, params=next_params, headers=headers)
         else:
-            return model_ids, not has_more
+            assert next_params is not None
+            response = await client.get(url, params=next_params, headers=headers)
         if not response.is_success:
             return model_ids, False
         parsed_next = _model_listing_page(response)
         if parsed_next is None:
             return model_ids, False
         page = parsed_next
-    return model_ids, False
 
 
 async def openai_compatible_health_check(

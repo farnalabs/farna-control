@@ -2490,6 +2490,31 @@ def _enforce_selected_model_backend_team(
     )
 
 
+def _model_backend_eligibility_error(
+    backend: ModelBackend,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+) -> HTTPException | None:
+    team_hidden = team_boundary_blocked(caller_team_id, backend.owner_team_id)
+    if backend.organisation_id != org_id or team_hidden:
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_NOT_FOUND,
+            "The selected model backend was not found in this organisation; choose an active model backend.",
+        )
+    if backend.status != "active":
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_INACTIVE,
+            "The selected model backend is not active; choose an active model backend.",
+        )
+    if backend.tier == "in_dev" or not backend.credentials_ciphertext:
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_UNUSABLE,
+            "The selected model backend is not usable; choose an active model backend with credentials.",
+        )
+    return None
+
+
 async def _validate_selected_model_backend(
     session: AsyncSession,
     *,
@@ -2500,22 +2525,14 @@ async def _validate_selected_model_backend(
     target_pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> ModelBackend:
     backend = await get_model_backend(session, model_backend_id)
-    team_hidden = backend is not None and team_boundary_blocked(caller_team_id, backend.owner_team_id)
-    if backend is None or backend.organisation_id != org_id or team_hidden:
+    if backend is None:
         raise _model_backend_selection_error(
             _CODE_MODEL_BACKEND_NOT_FOUND,
             "The selected model backend was not found in this organisation; choose an active model backend.",
         )
-    if backend.status != "active":
-        raise _model_backend_selection_error(
-            _CODE_MODEL_BACKEND_INACTIVE,
-            "The selected model backend is not active; choose an active model backend.",
-        )
-    if backend.tier == "in_dev" or not backend.credentials_ciphertext:
-        raise _model_backend_selection_error(
-            _CODE_MODEL_BACKEND_UNUSABLE,
-            "The selected model backend is not usable; choose an active model backend with credentials.",
-        )
+    refusal = _model_backend_eligibility_error(backend, org_id=org_id, caller_team_id=caller_team_id)
+    if refusal is not None:
+        raise refusal
     if enforce_pipeline_team:
         _enforce_selected_model_backend_team(backend, target_pipeline_owner_team_id)
     return backend
@@ -2575,8 +2592,11 @@ async def _select_template_agent_model_backend(
         return preferred.id
     if declared_model_backend_id is not None:
         declared = await get_model_backend(session, declared_model_backend_id)
-        if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
-            return declared.id
+        if declared is not None:
+            refusal = _model_backend_eligibility_error(declared, org_id=org_id, caller_team_id=caller_team_id)
+            team_mismatch = enforce_pipeline_team and model_backend_team_mismatch(declared.visibility, declared.owner_team_id, target_pipeline_owner_team_id)
+            if refusal is None and not team_mismatch:
+                return declared.id
     backends = await list_model_backends(session, org_id=org_id, page=1, page_size=2)
     if backends.total == 0:
         raise HTTPException(
@@ -2599,7 +2619,13 @@ async def _select_template_agent_model_backend(
                 ),
             },
         )
-    return backends.items[0].id
+    candidate = backends.items[0]
+    refusal = _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id)
+    if refusal is not None:
+        raise refusal
+    if enforce_pipeline_team:
+        _enforce_selected_model_backend_team(candidate, target_pipeline_owner_team_id)
+    return candidate.id
 
 
 def _template_agent_schema_uuid(
@@ -2758,7 +2784,7 @@ async def _materialise_template_agent(
         declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
         preferred_model_backend_id=model_backend_id,
         caller_team_id=caller_team_id,
-        enforce_pipeline_team=model_backend_id is not None,
+        enforce_pipeline_team=True,
         target_pipeline_owner_team_id=None,
     )
     description = entry.get("description")
@@ -4082,6 +4108,7 @@ class _OnboardingInstall:
     pipeline_name: str
     installed_entities: list[dict[str, Any]]
     readiness: Readiness
+    model_backend_bound: bool = False
 
 
 def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UUID:
@@ -4109,12 +4136,15 @@ async def _bind_installed_agents_model_backend(
     install: CollectionInstall,
     installed_entities: list[dict[str, Any]],
     model_backend_id: uuid.UUID,
-) -> None:
+) -> bool:
     manifest = dict(install.resolved_manifest or {})
     prior_binding = manifest.get("onboarding_model_backend")
     prior = prior_binding if isinstance(prior_binding, dict) else {}
     raw_bound = prior.get("bound_agent_ids")
     prior_bound = {value for value in raw_bound if isinstance(value, str)} if isinstance(raw_bound, list) else set()
+    prior_backend_raw = prior.get("model_backend_id")
+    prior_backend_id = str(prior_backend_raw) if prior_backend_raw is not None else None
+    target_backend_key = str(model_backend_id)
     bound_ids: set[str] = set()
     for entity in installed_entities:
         if entity.get("entity_type") != "agent":
@@ -4127,15 +4157,20 @@ async def _bind_installed_agents_model_backend(
         if agent is None or agent.organisation_id != org_id:
             continue
         agent_key = str(agent_id)
-        if agent.model_backend_id is None or agent_key in prior_bound:
+        current_backend_id = str(agent.model_backend_id) if agent.model_backend_id is not None else None
+        eligible = current_backend_id is None or (agent_key in prior_bound and current_backend_id == prior_backend_id)
+        if eligible and current_backend_id != target_backend_key:
             agent.model_backend_id = model_backend_id
             bound_ids.add(agent_key)
+    if not bound_ids:
+        return False
     manifest["onboarding_model_backend"] = {
-        "model_backend_id": str(model_backend_id),
+        "model_backend_id": target_backend_key,
         "bound_agent_ids": sorted(prior_bound | bound_ids),
     }
     install.resolved_manifest = manifest
     await session.flush()
+    return True
 
 
 async def _install_onboarding_pipeline_in_transaction(
@@ -4183,8 +4218,9 @@ async def _install_onboarding_pipeline_in_transaction(
         if selected_backend is not None:
             _enforce_selected_model_backend_team(selected_backend, install.owner_team_id)
         installed_entities = await _load_installed_entities(session, install.install_id)
+        model_backend_bound = False
         if req.model_backend_id is not None:
-            await _bind_installed_agents_model_backend(
+            model_backend_bound = await _bind_installed_agents_model_backend(
                 session,
                 org_id=org_id,
                 install=install,
@@ -4218,6 +4254,7 @@ async def _install_onboarding_pipeline_in_transaction(
         pipeline_name=pipeline.name,
         installed_entities=installed_entities,
         readiness=readiness,
+        model_backend_bound=model_backend_bound,
     )
 
 
@@ -4318,10 +4355,8 @@ async def onboarding_pipeline_endpoint(
         raise _unavailable_error() from None
 
     if result.already_installed:
-        # MINOR 3: this request wrote nothing (the same version is already
-        # installed), so do not record a "created" success event. The audited
-        # dependency still records the attempt on a failure path.
-        request.state.audit_no_change = True
+        if not result.model_backend_bound:
+            request.state.audit_no_change = True
         response.status_code = status.HTTP_200_OK
 
     return OnboardingPipelineResponse(

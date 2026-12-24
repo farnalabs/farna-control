@@ -194,6 +194,16 @@ describe('OnboardingModelStep', () => {
     expect(reactiveForm.api_key).toBe('')
   })
 
+  it('does not reuse a team-private backend and shows the add form', async () => {
+    mockApi({ backends: [backend({ visibility: 'team', owner_team_id: 'team-1' })] })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
   it('does not reuse a backend without credentials and shows the add form', async () => {
     mockApi({ backends: [backend({ has_credentials: false })] })
     const wrapper = mountStep()

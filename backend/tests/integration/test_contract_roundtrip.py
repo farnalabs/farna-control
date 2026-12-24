@@ -69,6 +69,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -84,6 +85,12 @@ from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_clai
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+_SAMPLE_MODEL_BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _write_org_backend_id(org_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"contract-write-org-backend/{org_id}")
+
 
 #: Sentinel returned by ``_ts_operation_response_type`` when a route's success
 #: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
@@ -270,7 +277,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
         "method": "post",
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
-        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "request_json": {
+            "name": "Contract Roundtrip Pipeline",
+            "description": "Created from the library template",
+            "model_backend_id": str(_SAMPLE_MODEL_BACKEND_ID),
+        },
         "expected_status": 201,
     },
     {
@@ -3530,7 +3541,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
                 "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
                 "'{}'::json, 'enabled', 'org', 'native')",
             ),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+            {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
 
@@ -5224,6 +5235,8 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     request_json = sample.get("request_json")
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
+        request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -5306,6 +5319,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline":
+        agent_ids = [entity["entity_id"] for entity in body["installed_entities"] if entity["entity_type"] == "agent"]
+        assert agent_ids, "onboarding install returned no agent entities"
+        async with db_engine.connect() as conn:
+            for agent_id in agent_ids:
+                bound_backend = (await conn.execute(sqlalchemy.text("SELECT model_backend_id FROM agents WHERE id = :id"), {"id": agent_id})).scalar_one()
+                assert str(bound_backend) == str(_write_org_backend_id(org_id))
 
     if sample["path"] == "/api/v1/admin/audit/evidence-pack":
         # A real run now backs the sample, so the pack must carry that run's

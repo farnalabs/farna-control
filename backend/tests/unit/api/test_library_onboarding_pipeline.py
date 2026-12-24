@@ -456,6 +456,53 @@ class TestOnboardingPipelineAudit:
         # skipped the success event entirely (a failure would still be recorded).
         emit.assert_not_awaited()
 
+    def test_replay_with_backend_binding_records_the_write_audit_event(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+        agent_id = uuid.uuid4()
+        install = _install_record()
+        installed_entities = [
+            {"entity_type": "agent", "entity_id": str(agent_id)},
+            {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
+        ]
+        bound_agent = MagicMock()
+        bound_agent.organisation_id = _ORG_ID
+        bound_agent.model_backend_id = None
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=True,
+            installed_entities=installed_entities,
+            pipeline=_pipeline_row("Existing Pipeline"),
+        )
+        with (
+            patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(backend_id=backend_id),
+            ),
+            patch(
+                "farna.api.routes.library.get_agent",
+                new_callable=AsyncMock,
+                return_value=bound_agent,
+            ),
+            install_patch,
+            entities_patch,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Existing Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 200, resp.text
+        assert bound_agent.model_backend_id == backend_id
+        emit.assert_awaited_once()
+        assert emit.await_args.kwargs["payload"]["outcome"] == "success"
+
 
 class TestOnboardingPipelineFailureMapping:
     @pytest.mark.parametrize(
@@ -616,7 +663,7 @@ class TestOnboardingPipelineModelBackendSelection:
         assert resp.status_code == 201, resp.text
         assert get_agent_mock.await_count == 2
         assert foreign_agent.model_backend_id is None
-        assert not install.resolved_manifest["onboarding_model_backend"]["bound_agent_ids"]
+        assert "onboarding_model_backend" not in install.resolved_manifest
 
     def test_explicit_agent_backend_binding_is_not_overwritten(self, client: TestClient) -> None:
         primitive_id = uuid.uuid4()
@@ -735,6 +782,79 @@ class TestOnboardingPipelineModelBackendSelection:
         assert second.status_code == 200, second.text
         assert second.json()["already_installed"] is True
         assert bound_agent.model_backend_id == second_backend_id
+
+    def test_repeat_onboarding_preserves_an_operator_changed_agent_backend(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        first_backend_id = uuid.uuid4()
+        second_backend_id = uuid.uuid4()
+        operator_backend_id = uuid.uuid4()
+        agent_id = uuid.uuid4()
+        install = _install_record()
+        installed_entities = [
+            {"entity_type": "agent", "entity_id": str(agent_id)},
+            {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
+        ]
+        bound_agent = MagicMock()
+        bound_agent.organisation_id = _ORG_ID
+        bound_agent.model_backend_id = None
+
+        with (
+            patch(
+                "farna.api.routes.library.install_library_item",
+                new_callable=AsyncMock,
+                side_effect=[
+                    LibraryItemInstallResult(install=install, already_installed=False, primitive_type="workflow"),
+                    LibraryItemInstallResult(install=install, already_installed=True, primitive_type="workflow"),
+                ],
+            ),
+            patch(
+                "farna.api.routes.library._load_installed_entities",
+                new_callable=AsyncMock,
+                return_value=installed_entities,
+            ),
+            patch(
+                "farna.api.routes.library.compute_readiness",
+                new_callable=AsyncMock,
+                return_value=Readiness(runnable=True, unmet=[]),
+            ),
+            patch(
+                "farna.api.routes.library.get_pipeline",
+                new_callable=AsyncMock,
+                return_value=_pipeline_row("Onboarding Pipeline"),
+            ),
+            patch(
+                "farna.api.routes.library._enforce_imported_connector_team_gate",
+                new_callable=AsyncMock,
+            ),
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                side_effect=[
+                    _backend_row(backend_id=first_backend_id),
+                    _backend_row(backend_id=second_backend_id),
+                ],
+            ),
+            patch(
+                "farna.api.routes.library.get_agent",
+                new_callable=AsyncMock,
+                return_value=bound_agent,
+            ),
+        ):
+            first = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(first_backend_id)},
+            )
+            assert first.status_code == 201, first.text
+            assert bound_agent.model_backend_id == first_backend_id
+            bound_agent.model_backend_id = operator_backend_id
+            second = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(second_backend_id)},
+            )
+
+        assert second.status_code == 200, second.text
+        assert bound_agent.model_backend_id == operator_backend_id
 
     def test_omitted_backend_skips_validation_and_binding(self, client: TestClient) -> None:
         primitive_id = uuid.uuid4()

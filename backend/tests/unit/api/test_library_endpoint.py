@@ -759,7 +759,13 @@ def test_create_pipeline_from_workflow_refuses_a_script_node_bound_to_agent_comm
 def _one_backend_page(*, org_id: uuid.UUID, backend_id: uuid.UUID) -> PageResult:
     backend = MagicMock()
     backend.id = backend_id
+    backend.name = "one-backend"
     backend.organisation_id = org_id
+    backend.status = "active"
+    backend.tier = "native"
+    backend.credentials_ciphertext = b"ciphertext"
+    backend.visibility = "org"
+    backend.owner_team_id = None
     return PageResult(items=[backend], total=1, page=1, page_size=2)
 
 
@@ -1226,19 +1232,20 @@ async def test_materialise_template_agent_pins_schema_slug_divergence() -> None:
         "checks": [{"name": "quality"}],
     }
     created = MagicMock(id=uuid.uuid4())
+    org_id = uuid.uuid4()
 
     with (
         patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=primitive)),
         patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
         patch(
             "farna.api.routes.library.list_model_backends",
-            new=AsyncMock(return_value=_one_backend_page(org_id=uuid.uuid4(), backend_id=uuid.uuid4())),
+            new=AsyncMock(return_value=_one_backend_page(org_id=org_id, backend_id=uuid.uuid4())),
         ),
         patch("farna.api.routes.library.get_library_primitive", new=AsyncMock(return_value=None)),
         patch("farna.api.routes.library.create_agent", new=AsyncMock(return_value=created)) as create_agent_mock,
         patch("farna.api.routes.library.append_audit_event", new=AsyncMock()),
     ):
-        await _materialise_template_agent(AsyncMock(), org_id=uuid.uuid4(), account_id=uuid.uuid4(), slug="requirements-writer")
+        await _materialise_template_agent(AsyncMock(), org_id=org_id, account_id=uuid.uuid4(), slug="requirements-writer")
 
     kwargs = create_agent_mock.await_args.kwargs
     assert kwargs["input_schema_id"] is None
@@ -1611,8 +1618,13 @@ async def test_select_template_agent_model_backend_honours_a_declared_backend() 
     org_id = uuid.uuid4()
     declared = MagicMock()
     declared.id = uuid.uuid4()
+    declared.name = "declared-backend"
     declared.organisation_id = org_id
+    declared.status = "active"
     declared.tier = "native"
+    declared.credentials_ciphertext = b"ciphertext"
+    declared.visibility = "org"
+    declared.owner_team_id = None
 
     with (
         patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=declared)),
@@ -1622,6 +1634,73 @@ async def test_select_template_agent_model_backend_honours_a_declared_backend() 
 
     assert chosen == declared.id
     list_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_falls_back_when_declared_backend_is_missing() -> None:
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    empty = PageResult(items=[], total=0, page=1, page_size=2)
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=empty)),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _select_template_agent_model_backend(AsyncMock(), org_id=_ORG_ID, primitive_name="Spec Implementer", declared_model_backend_id=_ORG_ID)
+
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, dict)
+    assert excinfo.value.detail["error"] == "model_backend_required"
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_refuses_an_inactive_single_backend() -> None:
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    backend_id = uuid.uuid4()
+    inactive = MagicMock()
+    inactive.id = backend_id
+    inactive.name = "inactive-backend"
+    inactive.organisation_id = _ORG_ID
+    inactive.status = "disabled"
+    inactive.tier = "native"
+    inactive.credentials_ciphertext = b"ciphertext"
+    inactive.visibility = "org"
+    inactive.owner_team_id = None
+    page = PageResult(items=[inactive], total=1, page=1, page_size=2)
+    with (
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=page)),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _select_template_agent_model_backend(AsyncMock(), org_id=_ORG_ID, primitive_name="Spec Implementer")
+
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, dict)
+    assert excinfo.value.detail["error"] == "model_backend_inactive"
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_refuses_a_team_private_single_backend() -> None:
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    team_backend = MagicMock()
+    team_backend.id = uuid.uuid4()
+    team_backend.name = "team-backend"
+    team_backend.organisation_id = _ORG_ID
+    team_backend.status = "active"
+    team_backend.tier = "native"
+    team_backend.credentials_ciphertext = b"ciphertext"
+    team_backend.visibility = "team"
+    team_backend.owner_team_id = uuid.uuid4()
+    page = PageResult(items=[team_backend], total=1, page=1, page_size=2)
+    with (
+        patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=page)),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _select_template_agent_model_backend(AsyncMock(), org_id=_ORG_ID, primitive_name="Spec Implementer", enforce_pipeline_team=True)
+
+    assert excinfo.value.status_code == 409
+    assert "model_backend_team_mismatch" in str(excinfo.value.detail)
 
 
 @pytest.mark.asyncio

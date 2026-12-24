@@ -21,6 +21,9 @@ _CREDENTIAL_MARKERS = (
     "authentication",
     "unauthorized",
     "credential",
+    "api key not valid",
+    "valid api key",
+    "api key is invalid",
 )
 
 _RATE_LIMIT_MARKERS = (

@@ -10,6 +10,7 @@ from farna.model_backends.health import classify_health_failure
     [
         ("401 Incorrect API key provided", "invalid_credentials"),
         ('{"error": {"code": "invalid_api_key"}}', "invalid_credentials"),
+        ("API key not valid. Please pass a valid API key", "invalid_credentials"),
         ("Error code: 403 - forbidden", "invalid_credentials"),
         ("429 rate limit exceeded", "rate_limited"),
         ("rate_limit_exceeded: too many requests", "rate_limited"),
@@ -23,6 +24,7 @@ from farna.model_backends.health import classify_health_failure
     ids=[
         "401-detail",
         "invalid-api-key-json",
+        "google-invalid-api-key-400",
         "403-forbidden",
         "429-rate-limit",
         "rate-limit-exceeded",
