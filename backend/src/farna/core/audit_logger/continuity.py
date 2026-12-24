@@ -24,7 +24,9 @@ Status vocabulary (deterministic, testable):
   not been verified is NEVER reported as ``verified``, and an inconclusive
   verification is never reported as ``broken_chain``. A head/count mismatch
   that is IDENTICAL across every fresh retry is a persistent integrity failure
-  and remains ``broken_chain``.
+  and remains ``broken_chain`` only when the checked event window is
+  untruncated; a truncated chain reports ``unverified`` (the window itself is
+  incomplete, so a break cannot be attributed).
 
 Honesty rules:
 

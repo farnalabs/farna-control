@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.orm.attributes import set_committed_value
 
 from farna.compliance import evidence_index as evidence_index_module
 from farna.compliance.artifacts import (
@@ -1350,6 +1351,48 @@ class TestAuditChainContinuityMarker:
 
         assert marker["continuity_status"] == "unverified"
         assert marker["continuity_gap"] is False
+
+    async def test_a_head_refresh_during_continuity_evaluation_keeps_the_preloaded_artifact_head(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        org_id = await self._seed_verified_chain(session, "head-snapshot-chain")
+        await session.commit()
+        original_head = (await session.execute(select(AuditChainHead).where(AuditChainHead.organisation_id == org_id))).scalar_one()
+        original_hash = original_head.last_event_hash
+        original_event_id = original_head.last_event_id
+
+        async def refreshing_continuity(db_session: AsyncSession, organisation_id: uuid.UUID) -> dict[str, object]:
+            # verify_chain re-reads the head with populate_existing=True, which
+            # refreshes the SAME identity-mapped AuditChainHead in place. Simulate
+            # that refresh after _collect_audit_chain captured its preload.
+            refreshed = await evidence_index_module.get_chain_head(db_session, organisation_id)
+            assert refreshed is not None
+            set_committed_value(refreshed, "last_event_hash", "f" * 64)
+            set_committed_value(refreshed, "last_event_id", uuid.uuid4())
+            set_committed_value(refreshed, "event_count", 99)
+            return {
+                "status": STATUS_VERIFIED,
+                "reason": None,
+                "last_verified_at": _BASE_TIME.isoformat(),
+                "last_event_at": _BASE_TIME.isoformat(),
+                "continuous_since": _BASE_TIME.isoformat(),
+                "gap": None,
+                "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+            }
+
+        monkeypatch.setattr(evidence_index_module, "evaluate_chain_continuity", refreshing_continuity)
+
+        index = await build_evidence_index(session, org_id)
+        entry = _by_type(index)[ARTIFACT_AUDIT_CHAIN]
+
+        assert entry.status == STATUS_PRESENT
+        assert entry.detail["chain_head_hash"] == original_hash
+        assert entry.detail["chain_head_event_count"] == 2
+        assert entry.detail["event_count"] == 2
+        assert f"audit-chain-head:{original_hash}" in entry.identifiers
+        assert f"audit-chain-last-event:{original_event_id}" in entry.identifiers
 
     async def test_a_concurrent_append_between_preload_and_verify_stays_verified_with_no_gap(
         self,

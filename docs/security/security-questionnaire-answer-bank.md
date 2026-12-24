@@ -285,7 +285,7 @@ block showing `verified` / `lapse_detected` / `broken_chain` / `unverified`
 with last-verified and continuous-since timestamps; `last_verified_at` is null
 while `unverified` and an inconclusive verification (changing snapshots across
 retries) is `unverified`, never `broken_chain`, while a persistent head/count
-mismatch remains `broken_chain`) and a single run's
+mismatch remains `broken_chain` only for an untruncated chain) and a single run's
 offline-verifiable, Ed25519-signed evidence pack need only `audit.manage` and
 are available on Community. Chain continuity is also alarmed: a broken chain or
 a silence longer than the expected-activity threshold while runs are active

@@ -102,7 +102,8 @@ guarded against tampering at both the ORM and the database layer.
       integrity with an event count, marks a verification whose retries saw
       changing snapshots from concurrent appends as `inconclusive` (never a
       chain break; an identical mismatch across fresh retries stays a real
-      failure), and carries an additive `continuity` block (status /
+      failure for an untruncated chain, while a truncated chain is
+      `unverified`), and carries an additive `continuity` block (status /
       last_verified_at / last_event_at / continuous_since / gap /
       expected_activity; `last_verified_at` is null while `unverified`) produced
       by the single server-side continuity evaluator
@@ -312,7 +313,8 @@ guarded against tampering at both the ORM and the database layer.
       default 60 minutes) while runs are active, and never reporting an
       unverified chain as verified (retry exhaustion over changing snapshots is
       `unverified`, never `broken_chain`, a persistent identical mismatch stays
-      `broken_chain`, and `last_verified_at` is null while `unverified`); the
+      `broken_chain` only for an untruncated chain, and `last_verified_at` is
+      null while `unverified`); the
       same evaluator feeds the `/admin/audit` persistent chain-health block and
       verify-chain result notice, the `dispatcher_reconcile` alert sweep
       (discovering orgs with chain heads or audit events; one

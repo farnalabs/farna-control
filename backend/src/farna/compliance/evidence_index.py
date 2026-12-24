@@ -327,7 +327,12 @@ async def _collect_audit_chain(
         "and the single-run evidence pack need only audit.manage and are available on Community; "
         "the events themselves are recorded on every tier"
     )
-    head = await get_chain_head(session, organisation_id)
+    loaded_head = await get_chain_head(session, organisation_id)
+    # Snapshot the head's scalar fields BEFORE evaluate_chain_continuity runs:
+    # verify_chain refreshes the identity-mapped AuditChainHead in place
+    # (populate_existing=True), so reading the ORM attributes afterwards would
+    # report a post-append head alongside the earlier windowed event_count.
+    head_snapshot = (loaded_head.last_event_hash, loaded_head.last_event_id, int(loaded_head.event_count)) if loaded_head is not None else None
     # Served by ix_audit_events_org_created_at (migration 0155): the count and
     # both min/max bounds are answered from one (organisation_id, created_at)
     # btree, with the period a range on its second column.
@@ -350,7 +355,7 @@ async def _collect_audit_chain(
             reason=("this instance holds no audit events for the organisation" + (_window_suffix(period_from, period_to) or " yet")),
             detail={"event_count": event_count, **_continuity_marker(continuity)},
         )
-    if head is None:
+    if head_snapshot is None:
         # Events exist but no chain head does. That is NOT "no events yet" -
         # saying so next to a positive event_count would be a provably false
         # reason, and it is a materially different finding: the trail exists but
@@ -367,9 +372,10 @@ async def _collect_audit_chain(
             },
         )
 
-    identifiers = [f"audit-chain-head:{head.last_event_hash}"]
-    if head.last_event_id is not None:
-        identifiers.append(f"audit-chain-last-event:{head.last_event_id}")
+    head_last_event_hash, head_last_event_id, head_event_count = head_snapshot
+    identifiers = [f"audit-chain-head:{head_last_event_hash}"]
+    if head_last_event_id is not None:
+        identifiers.append(f"audit-chain-last-event:{head_last_event_id}")
     return _present(
         pack=pack,
         artifact_type=ARTIFACT_AUDIT_CHAIN,
@@ -377,12 +383,12 @@ async def _collect_audit_chain(
         identifiers=identifiers,
         record_count=event_count,
         detail={
-            "chain_head_hash": head.last_event_hash,
+            "chain_head_hash": head_last_event_hash,
             # The chain head is organisation-wide by definition; it is not
             # period-scoped. event_count IS the windowed count, so the two
             # numbers can legitimately differ on a scoped index and
             # event_count_scope states which is which.
-            "chain_head_event_count": int(head.event_count),
+            "chain_head_event_count": head_event_count,
             "event_count": event_count,
             "event_count_scope": ("organisation-wide full history" if period_from is None and period_to is None else "organisation-wide, limited to the requested audit period"),
             "first_event_at": _iso(stats[1]),

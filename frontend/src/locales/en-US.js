@@ -1103,6 +1103,9 @@ export default {
         "error": "Error"
       },
       "categories": {
+        "audit": {
+          "chain_lapse": "Audit chain continuity lapse"
+        },
         "capacity": {
           "backpressure": "Capacity backpressure",
           "queue_critical": "Queue critical",

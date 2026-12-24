@@ -233,7 +233,8 @@ deployed at the time.
    no verdict was produced - and retry exhaustion over changing concurrent
    snapshot observations is `unverified`, never `broken_chain`, while an
    identical head/count mismatch across fresh retries is a persistent failure
-   reported as `broken_chain`. The `/admin/audit` page renders this persistently
+   reported as `broken_chain` only for an untruncated chain (a truncated
+   chain is `unverified`). The `/admin/audit` page renders this persistently
    and distinguishes an inconclusive verify result from a broken chain, and a
    detected lapse or broken chain pages admins once per incident through the
    `audit_chain_lapse` notification; open alert state is cleared only when the
