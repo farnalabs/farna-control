@@ -289,6 +289,7 @@ routes:
         type: list_page
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /agents/snippets:
@@ -301,6 +302,7 @@ routes:
         type: list_page
         <<: *admin_viewer
         required_permissions: [snippet.list]
+        visibility: unreleased
         deprecated: false
 
     /agents/new:
@@ -328,6 +330,7 @@ routes:
           - id
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /agents/:id/edit:
@@ -358,6 +361,7 @@ routes:
           - id
         <<: *admin_viewer
         required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /runs/:id:
@@ -8775,7 +8779,7 @@ features:
         description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
         status: partial
         behaviours:
-            - "[x] Agents and Snippets are reachable at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents"
+            - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes and the existing agent create and edit routes re-parented under /agents. The four placeholder routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation until FAR-3526/FAR-3527 deliver the UIs); /agents/new and /agents/:id/edit stay live"
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[ ] Agent list, detail, create, edit, publish and version history management UI"
             - "[ ] Snippet library list, search, folder navigation, editor and delete flows"

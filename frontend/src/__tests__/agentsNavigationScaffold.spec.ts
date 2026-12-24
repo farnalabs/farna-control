@@ -27,6 +27,7 @@ interface ManifestRouteEntry {
   required_roles?: string[] | null
   required_permissions?: string[] | null
   product_map?: string[] | null
+  visibility?: string
 }
 
 interface Manifest {
@@ -85,6 +86,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['agent.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
       '/agents/snippets': {
         name: 'agent-snippets',
@@ -92,6 +94,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['snippet.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
       '/agents/new': {
         name: 'agent-create',
@@ -105,6 +108,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['agent.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
       '/agents/:id/edit': {
         name: 'agent-edit',
@@ -118,6 +122,7 @@ describe('Agents navigation and route scaffolding', () => {
         required_roles: ['viewer', 'operator', 'admin'],
         required_permissions: ['agent.list'],
         product_map: ['feat-agents'],
+        visibility: 'unreleased',
       },
     }
 
@@ -138,7 +143,7 @@ describe('Agents navigation and route scaffolding', () => {
     expect(feature.deferrals?.length).toBeGreaterThan(0)
   })
 
-  it('places Agents in CONFIGURATION between Runners and MCP, visible to viewers and operators', () => {
+  it('places Agents in CONFIGURATION between Runners and MCP, gated to dev mode and permissions', () => {
     const configuration = getNavGroups().find(group => group.id === 'configuration')
     expect(configuration).toBeDefined()
     const paths = configuration!.items.map(item => item.to)
@@ -150,9 +155,10 @@ describe('Agents navigation and route scaffolding', () => {
     expect(agentsItem).toBeDefined()
     expect(agentsItem!.systemAdminOnly).toBeUndefined()
     expect(agentsItem!.requiredRoles).toEqual(['viewer', 'operator', 'admin'])
-    expect(isNavItemVisible(agentsItem!, visibilityContext())).toBe(true)
-    expect(isNavItemVisible(agentsItem!, visibilityContext({ userRole: 'operator' }))).toBe(true)
-    expect(isNavItemVisible(agentsItem!, visibilityContext({ userPermissions: [] }))).toBe(false)
+    expect(isNavItemVisible(agentsItem!, visibilityContext())).toBe(false)
+    expect(isNavItemVisible(agentsItem!, visibilityContext({ devMode: true }))).toBe(true)
+    expect(isNavItemVisible(agentsItem!, visibilityContext({ devMode: true, userRole: 'operator' }))).toBe(true)
+    expect(isNavItemVisible(agentsItem!, visibilityContext({ devMode: true, userPermissions: [] }))).toBe(false)
   })
 
   it('resolves every agents route to its manifest name and hydrates breadcrumbs', () => {
