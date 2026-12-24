@@ -687,6 +687,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 agent_id=agent.id,
                 version_id=draft.id,
                 payload={"secret_refs": [{"env_var": "NEW_KEY", "secret_key": "\u2022" * 6}]},
+                secret_use_allowed=True,
             )
         with pytest.raises(AgentNotFoundError):
             await update_draft_version_service(
@@ -971,6 +972,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "BAD ENV", "secret_key": "secretref://KEY"}]),
+                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -979,6 +981,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "literal"}]),
+                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -987,6 +990,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "\u2022" * 6}]),
+                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -995,6 +999,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://KEY", "purpose": "p" * 256}]),
+                secret_use_allowed=True,
             )
         with pytest.raises(AgentValidationError):
             await create_draft_version_service(
@@ -1003,6 +1008,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
                 account_id=ACCOUNT_ID,
                 agent_id=harness.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://A"}, {"env_var": "API_KEY", "secret_key": "secretref://B"}]),
+                secret_use_allowed=True,
             )
         # Valid create with schema/backend/parameter schema plus list/get pagination.
         schema2 = await seed_schema(session, name="out")
@@ -1362,6 +1368,7 @@ async def test_service_validation_branches(engine: AsyncEngine, registry: None) 
                     account_id=ACCOUNT_ID,
                     agent_id=agent.id,
                     payload=_version_payload(secret_refs=bad_secret),
+                    secret_use_allowed=True,
                 )
 
 
@@ -1719,6 +1726,7 @@ async def test_parent_validation_and_inherited_snippet_targets(engine: AsyncEngi
                 account_id=ACCOUNT_ID,
                 agent_id=agent.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": 123}]),
+                secret_use_allowed=True,
             )
         # Parent that is still a draft fails at draft creation.
         with pytest.raises(AgentValidationError):
@@ -2106,6 +2114,7 @@ async def test_remove_mode_validation_errors(engine: AsyncEngine, registry: None
                 account_id=ACCOUNT_ID,
                 agent_id=agent.id,
                 payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "mode": "bogus", "secret_key": "secretref://KEY"}]),
+                secret_use_allowed=True,
             )
 
 
@@ -2181,6 +2190,7 @@ async def test_malformed_child_collections_raise_validation_errors(engine: Async
                     account_id=ACCOUNT_ID,
                     agent_id=agent.id,
                     payload=payload,
+                    secret_use_allowed=True,
                 )
         draft, _ = await create_draft_version_service(
             session,
@@ -2198,6 +2208,7 @@ async def test_malformed_child_collections_raise_validation_errors(engine: Async
                     agent_id=agent.id,
                     version_id=draft.id,
                     payload=payload,
+                    secret_use_allowed=True,
                 )
 
 

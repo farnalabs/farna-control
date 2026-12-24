@@ -618,11 +618,11 @@ async def _prepare_children(
 
 
 def _enforce_secret_use_permission(
-    prepared: Mapping[str, list[dict[str, Any]]],
+    payload: Mapping[str, Any],
     secret_use_allowed: bool,
 ) -> None:
     """Fail closed when secret references are written without effective ``secret.use``."""
-    if "secret_refs" in prepared and not secret_use_allowed:
+    if "secret_refs" in payload and not secret_use_allowed:
         raise PermissionDenied(
             permission=SECRET_USE_PERMISSION,
             required_role=resolve_required(SECRET_USE_PERMISSION),
@@ -808,8 +808,8 @@ async def create_draft_version_service(
         raise _validation("source is invalid")
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
+    _enforce_secret_use_permission(payload, secret_use_allowed)
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
-    _enforce_secret_use_permission(prepared, secret_use_allowed)
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
     created = await create_agent_version(
         session,
@@ -869,6 +869,7 @@ async def update_draft_version_service(
     existing_children = await children_for_version(session, org_id=org_id, version_id=version.id)
     cleaned = await _clean_scalar_payload(session, org_id=org_id, agent=agent, payload=payload, existing=version)
     parent_id = cleaned.get("parent_version_id", version.parent_version_id)
+    _enforce_secret_use_permission(payload, secret_use_allowed)
     prepared = await _prepare_children(
         session,
         org_id=org_id,
@@ -876,7 +877,6 @@ async def update_draft_version_service(
         payload=payload,
         existing_children=existing_children,
     )
-    _enforce_secret_use_permission(prepared, secret_use_allowed)
     if cleaned:
         updates = {key: value for key, value in cleaned.items() if key != "kind"}
         await update_agent_version_fields(version, updates)
