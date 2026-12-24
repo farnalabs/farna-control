@@ -105,6 +105,28 @@ After the rollout the boot seed creates the **Bundled Runner (Docker)** profile
 once the configured endpoint passes the TLS gate. Bind it to a pipeline, then
 trigger the run.
 
+For a remote TLS endpoint, create an operator-managed Secret containing `ca.pem`,
+`cert.pem` and `key.pem`, then enable the chart mount. The chart does not generate
+or store certificate material:
+
+```yaml
+docker:
+  tls:
+    enabled: true
+    existingSecret: farna-control-docker-client
+```
+
+The chart mounts that Secret read-only at `/etc/docker/certs` into `backend`,
+`saq-runner` and `saq-system`, and sets `DOCKER_TLS_VERIFY=1` and
+`DOCKER_CERT_PATH=/etc/docker/certs` in all three workloads. The default is
+`docker.tls.enabled: false`. The live kind proof exercises this path in TLS mode
+(`--mode tls`) against a TLS-only Docker engine on port 2376 with a real proof
+CA, server certificate and client certificate: all three workloads receive the
+chart Secret mount and TLS environment, a verified TLS client reaches
+`/version` (HTTP 200), and clients without the client certificate, without the
+proof CA, or using cleartext HTTP are rejected; see [Runner replica
+proof](#runner-replica-proof-kind).
+
 #### Running multiple `saq-runner` replicas
 
 `saqRunner.replicaCount` stays **1** by default because the chart ships no
@@ -141,6 +163,9 @@ Requirements and tradeoffs:
   compose allowlist (containers, exec, images, ping/version/info) plus
   `EVENTS=1` for the proof's container-create observer, with no other widening.
   The raw engine listens only on a Unix socket shared with that proxy.
+  Alternatively the TLS mode of the same proof uses chart `docker.tls` with a
+  mutually-authenticated TLS-only engine on port 2376 and no cleartext or
+  insecure-endpoint escape hatch.
   `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT=1`
   exists only for a trusted test bridge and must not be used on an exposed
   endpoint.
@@ -1029,23 +1054,32 @@ bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 `deploy/kind/verify_helm_runner_replicas.py`, wired into
 `.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
 replicas on the chart against one runs queue and one Docker engine in a
-throwaway three-node kind cluster (one control-plane and two workers). It
-builds the backend and frontend images from the checkout, installs real
-Postgres and Redis in the cluster plus a test-only privileged
-Docker-in-Docker engine (`docker:28-dind`, digest-pinned) paired with the
-digest-pinned filtered `docker-socket-proxy` image in the same pod. The engine
-listens only on a Unix socket shared with that proxy; the proxy is exposed to
-the release namespace under the supported `docker-socket-proxy:2375` name.
-Creates the dedicated workspace bridge and loads `bash:5.2` into the engine,
-then installs the chart with `saqRunner.replicaCount: 2`, a required pod
-anti-affinity on `kubernetes.io/hostname`, and the Bundled Runner environment
-without any insecure-endpoint allowance. It seeds a real organisation,
-environment profile, pipeline and four runs behind an org cap of two, queues
-them on the runs queue, and lets the deployed `saq-system` dispatcher cron
-recover the capacity-parked rows. It then injects an old orphan workspace
-container from one runner pod and a foreign-machine-id container, waits for the
-deployed `saq-system` reconciler to run, and cleans up any injected container
-that remains.
+throwaway three-node kind cluster (one control-plane and two workers). It has
+two modes:
+
+- **`socket-proxy` (default):** builds the backend and frontend images from the
+  checkout, installs real Postgres and Redis in the cluster plus a test-only
+  privileged Docker-in-Docker engine (`docker:28-dind`, digest-pinned) paired
+  with the digest-pinned filtered `docker-socket-proxy` image in the same pod.
+  The engine listens only on a Unix socket shared with that proxy; the proxy is
+  exposed to the release namespace under the supported
+  `docker-socket-proxy:2375` name. This mode also runs the crash-induced
+  workspace-orphan proof.
+- **`tls`:** runs a TLS-only Docker engine (`--tlsverify` on port 2376, with a
+  generated CA, server certificate and client certificate, no socket proxy and
+  no cleartext TCP listener), creates the chart's `docker.tls.existingSecret`,
+  and installs the chart with `docker.tls.enabled=true` and
+  `FARNA_CONTROL_DOCKER_HOST=tcp://docker-tls-engine:2376` on all three
+  workloads, with no `FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT`.
+
+Both modes create the dedicated workspace bridge and load `bash:5.2` into the
+engine, then install the chart with `saqRunner.replicaCount: 2`, a required pod
+anti-affinity on `kubernetes.io/hostname`, and a real organisation,
+environment profile, pipeline and four runs behind an org cap of two. They
+queue the runs, let the deployed `saq-system` dispatcher cron recover the
+capacity-parked rows, inject an old orphan workspace container from a runner
+pod and a foreign-machine-id container, wait for the deployed `saq-system`
+reconciler to run, and clean up any injected container that remains.
 
 The proof asserts from observed state:
 
@@ -1062,44 +1096,90 @@ The proof asserts from observed state:
   `helm-replica-proof`, and none remain after completion;
 - no dispatch marker remains once the runs are terminal;
 - a denied Docker API call (`GET /networks`) through the proof proxy returns
-  HTTP 403 and is recorded in the evidence, proving the proxy filter is active;
+  HTTP 403 in socket-proxy mode and is recorded in the evidence, proving the
+  proxy filter is active;
 - the injected orphan carrying the deployment machine-id label and an expired
   creation marker is destroyed by the deployed `saq-system` reconciler (the
   Redis reconciler stats record the sweep and its destroyed orphan), the
   foreign-machine-id container survives, and zero injected containers remain
   after cleanup.
 
-The engine is never exposed over cleartext TCP; the filtered
-`docker-socket-proxy` container runs the compose allowlist (containers, exec,
-images, ping/version/info) plus `EVENTS=1` for the proof's container-create
-observer, with no other widening; archive/change/export/logs/top are denied
-(`ALLOW_*` = 0) and a denied `GET /networks` probe through the proof proxy
-returns HTTP 403. The test fixture is a throwaway kind cluster and this is a test
-topology, never a chart default; production operators must use a TLS-protected
-remote engine or the same private filtered socket proxy pattern.
+TLS mode additionally asserts:
 
-Run it locally (multi-node; allow for the five-minute reconciler tick):
+- the chart renders and mounts the TLS Secret into `backend`, both `saq-runner`
+  pods and `saq-system` at `/etc/docker/certs` with `DOCKER_TLS_VERIFY=1` and
+  `DOCKER_CERT_PATH=/etc/docker/certs`, and no insecure-endpoint escape hatch;
+- a verified TLS request to the engine's `/version` returns HTTP 200 with the
+  Docker version; a request without the chart-mounted client certificate, a
+  request that does not trust the proof CA, and a cleartext HTTP request are all
+  rejected;
+- the same capacity, at-most-once workspace creation, workspace network/label,
+  cleanup and injected orphan reclamation assertions hold over the TLS endpoint.
+
+Crash proof (socket-proxy mode) additionally:
+
+- seeds a real single-run pipeline whose node runs long enough to observe its
+  workspace container, confirms the container's run and machine-id labels and
+  that its SAQ job is hosted by one of the two runner pods, then force-deletes
+  that runner pod (`--grace-period=0 --force`) mid-run;
+- confirms the workspace container survives the runner pod deletion as an
+  abandoned container; the harness terminalizes the run row and revokes its
+  per-run API keys so the separate run-seal sweep cannot race the orphan
+  reconciler;
+- records a foreign-machine-id container and waits for the deployed
+  `saq-system` reconciler to destroy the crash-abandoned workspace only after
+  the configured 300s grace age (observed reclamation age 513.8s on the next
+  five-minute reconciler tick; reconciler stats `scanned: 1`,
+  `orphans_destroyed: 1`); the foreign-machine-id container survives and zero
+  proof containers remain after cleanup.
+
+The engine is never exposed over cleartext TCP in either mode (TLS mode uses
+port 2376 only; socket-proxy mode's engine listens only on a Unix socket behind
+the filtered proxy). In socket-proxy mode the filtered `docker-socket-proxy`
+container runs the compose allowlist (containers, exec, images,
+ping/version/info) plus `EVENTS=1` for the proof's container-create observer,
+with no other widening; archive/change/export/logs/top are denied (`ALLOW_*` =
+0) and a denied `GET /networks` probe through the proof proxy returns HTTP 403.
+The test fixture is a throwaway kind cluster and this is a test topology, never
+a chart default; production operators must use a TLS-protected remote engine or
+the same private filtered socket proxy pattern.
+
+Run it locally (multi-node; allow for the five-minute reconciler tick and, in
+socket-proxy mode, the 300s orphan grace age for the crash proof):
 
 ```bash
 scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence
+scripts/helm-runner-replicas-test.sh --mode tls --evidence-dir /tmp/helm-runner-tls-evidence
 ```
+
+CI runs the two modes as separate jobs (`runner-replicas` and `runner-tls`) in
+`.github/workflows/helm-runner-replicas.yml`. Observed locally on dev-1
+2026-12-23 (including image builds): socket-proxy mode 905s (15m) and TLS mode
+488s (8m).
 
 What this proof does and does not establish:
 
 - **Proved:** two Helm-managed runner pod replicas on two distinct kind nodes,
-  one shared filtered Docker socket proxy in front of one engine, an active
-  proxy filter (a denied `GET /networks` returns HTTP 403), one `runs`
-  queue, the org capacity cap holding across both replicas, at-most-once
+  one shared filtered Docker socket proxy in front of one engine (default
+  mode), a TLS-only mutually-authenticated engine with chart `docker.tls`
+  certificate delivery and endpoint verification (TLS mode), an active proxy
+  filter in socket-proxy mode (a denied `GET /networks` returns HTTP 403), one
+  `runs` queue, the org capacity cap holding across both replicas, at-most-once
   workspace provisioning, workspace network isolation and cleanup, the
-  capacity-retry path recovering all runs to `complete`, and the deployed
+  capacity-retry path recovering all runs to `complete`, the deployed
   `saq-system` orphan reconciler destroying a controlled orphan while leaving a
-  foreign-machine-id workspace untouched.
-- **Not proved:** runner replicas on separate machines (distinct kind nodes on
-  one host are proved), a TLS remote Docker engine inside this kind topology
-  (the filtered socket proxy path is proved instead; the TLS gate itself is
-  covered by the product unit tests), and reclamation of a workspace that a
-  runner pod left behind by crashing mid-run (the orphan is injected rather
-  than produced by a crash).
+  foreign-machine-id workspace untouched, and the reconciler reclaiming a real
+  workspace abandoned by force-deleting the runner pod mid-run after its
+  configured grace age while a foreign-machine-id workspace survives.
+- **Not proved:** runner replicas on separate physical machines, or replicas
+  spanning distinct Docker engines behind one deployment. Both kind nodes in
+  this proof are containers sharing one host Docker daemon, and the chart
+  exposes one `FARNA_CONTROL_DOCKER_HOST` for all `saqRunner` replicas (the
+  deployment's capacity count and orphan sweep are intentionally scoped to one
+  Docker endpoint; two independent engines are not a supported single-deployment
+  topology). The proof environment has no second physical host or reachable
+  second Docker engine to run that topology, so it is recorded as an
+  infrastructure blocker rather than claimed.
 
 ## Uninstall
 
@@ -1313,10 +1393,41 @@ kubectl delete namespace farna-control  # If namespace.create=true
   `scanned: 1`, `orphans_destroyed: 1`); a foreign-machine-id container
   survived, and zero injected containers remained after cleanup. The chart
   default stays `saqRunner.replicaCount: 1` (see "Running multiple
-  `saq-runner` replicas"). Not covered by this proof: replicas on separate
-  machines, a TLS remote engine inside this kind topology (the filtered socket
-  proxy path is proved; the TLS gate is covered by unit tests), and a
-  crash-induced workspace leak (the orphan is injected).
+  `saq-runner` replicas"). Not covered by that 2026-12-22 run: replicas on
+  separate machines, a TLS remote engine inside this kind topology (the filtered
+  socket proxy path is proved; the TLS gate is covered by unit tests), and a
+  crash-induced workspace leak (the orphan is injected). TLS endpoint proof and
+  crash-induced orphan proof were added by the FAR-3559 runs below.
+- [x] **FAR-3559 proof extensions in kind (2026-12-23):** green local runs on
+  dev-1 of both `verify_helm_runner_replicas.py --mode tls` and default
+  `--mode socket-proxy`. TLS mode ran a 3-node kind cluster with two
+  `saq-runner` pods on distinct worker nodes against a TLS-only Docker engine on
+  port 2376 (generated proof CA, server cert and client cert; no socket proxy
+  and no plaintext TCP listener), chart-installed with `docker.tls.enabled=true`
+  and `docker.tls.existingSecret=docker-tls-client`; all three Docker workloads
+  carried `DOCKER_TLS_VERIFY=1`, `DOCKER_CERT_PATH=/etc/docker/certs`, the
+  read-only Secret mount and no insecure-endpoint allowance. Verified TLS
+  `/version` returned HTTP 200 (Docker 28.5.2); missing client certificate,
+  untrusted CA and cleartext HTTP were rejected. Capacity cap (peak markers 2,
+  peak concurrent workspaces 2), one `capacity.org` reset, one workspace create
+  per run, all four runs `complete`, dedicated bridge and shared machine-id
+  labels all held over TLS; the injected orphan was destroyed by the deployed
+  reconciler (`scanned: 1`, `orphans_destroyed: 1`) and the foreign machine-id
+  container survived with zero containers left after cleanup. The socket-proxy
+  run additionally created a real in-flight workspace, force-deleted the runner
+  pod hosting it mid-run, confirmed the workspace was abandoned with the shared
+  machine-id label, then observed the deployed `saq-system` reconciler destroy
+  it at age 513.831s (configured 300s grace, five-minute cron tick;
+  `scanned: 1`, `orphans_destroyed: 1`) while a foreign machine-id container
+  survived and cleanup left zero proof containers. The harness terminalized the
+  crashed run and revoked its per-run API key after observing the abandoned
+  workspace, so the separate run-seal sweep could not race the orphan
+  reconciler. Still NOT proved: runner replicas on separate physical machines
+  or distinct Docker engines behind one deployment. Blocker recorded: the proof
+  environment (dev-1 and GitHub-hosted CI) is one host, kind node containers
+  share its Docker daemon, and the chart intentionally exposes one
+  `FARNA_CONTROL_DOCKER_HOST` for all replicas with capacity and the orphan
+  sweep scoped to one engine.
 - [ ] Live kind validation (FAR-1053)
 
 ## Follow-ups

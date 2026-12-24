@@ -144,11 +144,16 @@ spec:
             {{- if and (ne $key "DATABASE_URL") (ne $key "DATABASE_ADMIN_URL") (ne $key "FARNA_CONTROL_SYSTEM_DATABASE_URL") (ne $key "REDIS_URL") (ne $key "SECRET_KEY") (ne $key "FERNET_KEY") (ne $key "FARNA_CONTROL_USERS") (ne $key "FARNA_CONTROL_FIRST_RUN_SETUP") (ne $key "SAQ_AUTH_PASSWORD") (ne $key "FARNA_CONTROL_SKIP_BOOT_MIGRATION") }}
             - name: {{ $key }}
               value: {{ $value | quote }}
-            {{- end }}
-            {{- end }}
+             {{- end }}
+             {{- end }}
+             {{- if .Values.docker.tls.enabled }}
+             {{- include "farna-control.dockerTlsEnv" . | nindent 12 }}
+             {{- end }}
           envFrom:
             - configMapRef:
                 name: {{ include "farna-control.fullname" . }}-config
+
+
           {{- with .Values.backend.startupProbe }}
           startupProbe:
             {{- toYaml . | nindent 12 }}
@@ -179,16 +184,10 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.evidenceSigningKey.mint }}
-            # FAR-3133: the Ed25519 evidence signing key, shared through a
-            # Kubernetes Secret (NOT a per-node RWO PVC). A Secret is readable by
-            # every backend pod through the API server, so a maxSurge 1 rollout
-            # can start a second pod - possibly on another node - reading the SAME
-            # identity while the first still serves. Mounted read-only: the pod
-            # never writes the key. defaultMode 0440 denies "other" access; the
-            # pod's fsGroup 1000 makes it readable to the non-root process. The
-            # entrypoint's --key-dir default is /var/lib/farna/evidence, so it
-            # finds the file and validates it through farna.launcher.evidence_key.
+             {{- if .Values.docker.tls.enabled }}
+             {{- include "farna-control.dockerTlsMount" . | nindent 12 }}
+             {{- end }}
+             {{- if .Values.evidenceSigningKey.mint }}
             - name: evidence-key
               mountPath: /var/lib/farna/evidence
               readOnly: true
@@ -196,9 +195,16 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- if .Values.evidenceSigningKey.mint }}
+
+         {{- if .Values.docker.tls.enabled }}
+         {{- include "farna-control.dockerTlsVolume" . | nindent 8 }}
+         {{- end }}
+         {{- if .Values.evidenceSigningKey.mint }}
+
+
         - name: evidence-key
           secret:
+
             secretName: {{ .Values.evidenceSigningKey.existingSecret | default (printf "%s-evidence-signing-key" (include "farna-control.fullname" .)) }}
             defaultMode: 0440
             items:

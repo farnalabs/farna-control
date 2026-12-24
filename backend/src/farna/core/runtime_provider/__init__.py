@@ -33,6 +33,13 @@ from farna.util import WorkspaceNetworkValidationError, validate_workspace_netwo
 
 _log = logging.getLogger(__name__)
 
+#: Prefix shared by every runtime provider's workspace identity (Docker
+#: container names and local host workspace directories), so both tiers
+#: agree on workspace naming without concrete providers importing each
+#: other.
+#
+# Re-exported from ``workspace_naming`` so both tiers share one definition.
+
 # Re-export for callers that import from this module.
 __all__ = [
     "WORKSPACE_DIR_PREFIX",
