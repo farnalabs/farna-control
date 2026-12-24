@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
-  "batch_head_sha": "1bfa1127e865a2df97e2ee685829add4d84001de",
+  "batch_head_sha": "a4bfc509374a7affde03e8d194926b4b392567a9",
   "batch_id": "1798095808-75a7938c",
   "branch": "batch/1798095808-75a7938c",
   "checkpointed_at": "2026-12-24T07:03:47Z",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "85949cef-6929-402d-af9f-630affaac9a2",
   "created_at": "2026-12-24T07:03:28Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-24T07:31:38Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -219,13 +219,7 @@
       ],
       "number": 4688,
       "title": "fix(db): repair login_lockouts migration chain for staging E2E"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-schema-inference-spec",
       "head_sha": "c822c12ba9277a1f4090c9b982590b25d7fc0fec",
@@ -273,8 +267,14 @@
       "title": "feat(FAR-3266): add the digest-pinned verifier container image workflow"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-24T07:30:09Z",
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51536657694,
+  "updated_at": "2026-12-24T07:32:09Z",
+  "validation_pr_number": 4697,
   "version": 1
 }
