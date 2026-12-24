@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
   "batch_head_sha": "5ab326a2d1f40e7479be9265955499b99d47e21e",
   "batch_id": "1798076909-e04a0844",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-24T01:48:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "3056f0be-5713-4d44-8573-ab02f3541fff",
   "created_at": "2026-12-24T01:48:29Z",
-  "dispatched_at": "2026-12-24T02:56:35Z",
+  "dispatched_at": "2026-12-24T03:26:55Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -108,57 +107,6 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
-  "failed_at": "2026-12-24T03:15:58Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159142642391,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159142898774,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159142898788,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159151663791,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159142642391,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159142898774,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159142898788,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159151663791,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51495906221
-  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -260,8 +208,10 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51495906221
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -293,43 +243,8 @@
     }
   ],
   "repair_commit": "5ab326a2d1f40e7479be9265955499b99d47e21e",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: integration shard 2/4"
-    ],
-    "run_id": 51495906221
-  },
-  "run_id": 51495906221,
-  "updated_at": "2026-12-24T03:26:52Z",
-  "validation_conclusion": "failure",
+  "run_id": 51500435489,
+  "updated_at": "2026-12-24T03:27:26Z",
   "validation_pr_number": 4689,
   "version": 1
 }
