@@ -94,7 +94,7 @@ def _result(*, first: Any = None, scalar_one_or_none: Any = None) -> MagicMock:
     return result
 
 
-def _make_team_session(*, is_member: bool) -> AsyncMock:
+def _make_team_session(*, is_member: bool, config_json: dict[str, Any] | None = None) -> AsyncMock:
     """Session double whose queries answer the two-layer team gate.
 
     Dialect reports ``sqlite`` (so the Postgres-only ``set_config`` lock-timeout
@@ -120,6 +120,7 @@ def _make_team_session(*, is_member: bool) -> AsyncMock:
     pipeline_row.owner_team_id = _TEAM_ID
     pipeline_row.deleted_at = None
     pipeline_row.graph_nodes_json = [_agent_node()]
+    pipeline_row.config_json = config_json if config_json is not None else {}
 
     agent = MagicMock()
     agent.id = uuid.uuid4()
@@ -277,6 +278,39 @@ def test_revert_member_succeeds() -> None:
             params={"snapshot_id": str(uuid.uuid4())},
         )
     assert resp.status_code == 200, resp.text
+
+
+def test_convert_passes_stored_policy_config_to_save() -> None:
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    session = _make_team_session(is_member=True, config_json=policy)
+    nodes = [_convert_ready_manual_node()]
+    save = AsyncMock(return_value=(nodes, [], []))
+    patches = _convert_patches(nodes, (nodes, [], []))
+    patches[-1] = patch(f"{_PREFIX}_save_locked_graph", new=save)
+    with _client_for(session, role="operator") as http, _patched(patches):
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/nodes/{_NODE_ID}/convert-to-agent",
+            json=_convert_body(),
+        )
+    assert resp.status_code == 200, resp.text
+    assert save.await_args.kwargs["pipeline_config"] == policy
+
+
+def test_revert_passes_stored_policy_config_to_save() -> None:
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    session = _make_team_session(is_member=True, config_json=policy)
+    nodes = [_agent_node()]
+    saved = ([_manual_node()], [], [])
+    save = AsyncMock(return_value=saved)
+    patches = _revert_patches(nodes, _snapshot_with_manual_node(), saved)
+    patches[-1] = patch(f"{_PREFIX}_save_locked_graph", new=save)
+    with _client_for(session, role="operator") as http, _patched(patches):
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/nodes/{_NODE_ID}/revert-to-manual",
+            params={"snapshot_id": str(uuid.uuid4())},
+        )
+    assert resp.status_code == 200, resp.text
+    assert save.await_args.kwargs["pipeline_config"] == policy
 
 
 def test_convert_org_admin_bypasses_the_membership_gate() -> None:

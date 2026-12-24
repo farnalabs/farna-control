@@ -170,7 +170,7 @@ detection work.
 | `FARNA_CONTROL_ADMIN_PASSWORD` | No | – | Admin password for single-admin alpha auth (at least one of `FARNA_CONTROL_ADMIN_PASSWORD` or `FARNA_CONTROL_USERS` must be set) |
 | `FARNA_CONTROL_ADMIN_SECRET` | No | – | **CLI-only**. Shared secret for `farna-control migrate` CLI auth bypass (not part of the Settings class; read directly by the CLI tool). `FARNA_CONTROL_ADMIN_SECRET` is the only spelling read; there is no legacy alias. |
 | `FARNA_CONTROL_ADMIN_TOKEN` | No | – | **CLI-only**. Admin JWT for `farna-control migrate` CLI (alternative to env; not part of the Settings class). The `--token` flag takes precedence. |
-| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `vault`, or `aws` |
+| `FARNA_CONTROL_SECRETS_BACKEND` | No | `fernet` | Secrets backend: `fernet`, `openbao`, `vault`, or `aws` |
 | `GUARDRAIL_DESTROY_PEPPER` | For destroy-mode redaction | `""` | HMAC pepper used by guardrails in `destroy` redaction mode to key replacement tokens. Empty (the default) leaves it unset, and a guardrail that declares a destroy-mode redaction rule then fails closed - the rule is rejected at save time and the block is terminal at the edge. Never logged. Rotating it breaks cross-run linkage of already-destroyed tokens by design. |
 | `INVITATION_EXPIRY_HOURS` | No | `72` | How long an in-app invitation token stays consumable |
 
@@ -697,7 +697,7 @@ LOAD.
 | `FARNA_CONTROL_ARTIFACTS_DIR` | No | `""` | Base directory for artifact files. Empty defaults to `<backend>/.data/artifacts` resolved by the store factory. |
 | `FARNA_CONTROL_WORKSPACE_INPUTS_ENABLED` | No | `false` | Managed workspace inputs (MWI) kill-switch. When OFF (default), a `sandbox_agent` node that declares `workspace_inputs` short-circuits with `sandbox.workspace_inputs_disabled` and provisions nothing; existing sandbox behavior is unchanged. Operators enable it explicitly once MWI is ready for production use |
 | `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` | No | unset | Optional containment root for the named-stack repository probe (`POST /api/v1/onboarding/repository-probe`, STACK-03). When set, the probe declines with `repository_path_not_allowed` for any repository path that resolves outside this directory; when unset, an operator-supplied path is probed as given. The probe reads only fixed root-level configuration file names and returns discovered commands and named decline reasons, never file contents |
-| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault) for credential references rather than risk a cross-org read |
+| `FARNA_CONTROL_MULTI_ORG_ENABLED` | No | `false` | Multi-organization mode. OFF (the single-org default for self-hosted, ADR 005) blocks org creation, rejects org-slug login and makes the login-context endpoint always report single-org. ON enables multi-org behavior and the org-slug login path. A multi-org deployment also refuses a globally scoped secrets backend (e.g. Vault or AWS Secrets Manager) for credential references rather than risk a cross-org read; the `openbao` backend is org-scoped by path prefix |
 | `FARNA_CONTROL_SCHEMA_VALIDATOR_MODE` | No | `lenient` | Schema-validator strictness, one of `lenient` or `strict`; any other value resolves to `lenient`. Read directly from the environment as a **first-boot seed only**: once the effective setting exists in the DB (per-org `settings_json`, then the instance-wide `system_config` row) that value wins. See [`docs/configuration-precedence.md`](./configuration-precedence.md) |
 
 > Minting a licence key that carries `product_analytics_required`, and why it only sets a default an operator can override (including OFF), is documented in [`docs/operations/product-analytics-licensing.md`](./operations/product-analytics-licensing.md).
@@ -871,17 +871,21 @@ now routes both the bare `/scim` path and the `/scim/` subtree to the backend,
 with a dedicated SCIM rate-limit zone and a 2 MB body cap (the nginx family
 answers the bare `/scim` with a relative `308` redirect to `/scim/`), but the
 router stays unmounted until `FARNA_CONTROL_SCIM_ENABLED=true`, so the feature is
-still not offered in a normal deployment. It is planned for Beta; turning it on
-before then is an explicit opt-in for development and validation only. The
-`scim` feature flag is granted by the Team-tier `identity` entitlement; a plan
-without it answers HTTP `402` with the SCIM error envelope.
+still not offered in a normal deployment. On the native single-port installer
+the SPA fallback also excludes the `/scim` path space (a first path segment
+equal to `scim`, not lookalikes such as `/scimfoo`), so an unmatched `/scim`
+path answers `404` JSON/SCIM error rather than `index.html` whether SCIM is
+enabled or disabled. It is planned for Beta; turning it on before then is an
+explicit opt-in for development and validation only. The `scim` feature flag is
+granted by the Team-tier `identity` entitlement; a plan without it answers HTTP
+`402` with the SCIM error envelope.
 
 The surface is self-hosted and single-organisation only: one shared bearer token
 targets one explicitly configured organisation, there is no multi-tenant or
 shared deployment, and per-tenant tokens are not built. See the DRAFT
 [SCIM operator guide](./scim/provisioning.md) and
 [conformance matrix](./scim/conformance-matrix.md) for the operator guide,
-capability status and known gaps.
+capability status and deliberate non-goals.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
@@ -1005,41 +1009,48 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 Filters accept `eq`, `ne`, `co`, `sw`, `ew` and `pr` combined with `and`, `or`,
 `not` and parentheses, case-insensitively. Filterable User attributes are
 `userName`, `displayName`, `emails.value`, `active`, `externalId` and `id`;
-Group attributes are `displayName`, `externalId` and `id`. Malformed or
-unsupported filters return `400` with `scimType: invalidFilter`. PATCH accepts
-`add`, `replace` and `remove` case-insensitively, including sub-attribute paths
-and value filters, and rejects unknown or read-only paths with `400`
-(`invalidPath` or `mutability`) and unsupported verbs with `invalidSyntax`.
-Pagination uses 1-based `startIndex` and `count` bounded 1 to 100 (default 20),
-with exact `totalResults`.
+Group attributes are `displayName`, `externalId` and `id`. `emails.value`
+matches every stored SCIM email value (case-insensitively), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when emails is explicitly unassigned. Malformed or unsupported filters return
+`400` with `scimType: invalidFilter`. PATCH accepts `add`, `replace` and
+`remove` case-insensitively, including sub-attribute paths and value filters,
+and rejects unknown or read-only paths with `400` (`invalidPath` or
+`mutability`) and unsupported verbs with `invalidSyntax`. Attribute names are
+case-insensitive on writes (RFC 7643 section 2.1): create, replace and PATCH
+accept mixed-case attribute keys — including nested `name` and `emails` entry
+keys, extension objects and their attributes, and `members` entry keys — and
+persist and render canonical attribute-name case while attribute values keep
+their supplied case. Pagination uses 1-based `startIndex` and `count` bounded 1
+to 100 (default 20), with exact `totalResults`.
 
 Supported User attributes: `userName`, `name` (`formatted`, `givenName`,
 `middleName`, `familyName`), `displayName`, `active`, `emails` (`value`, `type`,
 `primary`), read-only `groups`, `id`, `externalId`, and `meta` (`resourceType`,
 `created`, `lastModified`, `location`; no `version`). Enterprise extension
 attributes: `department`, `division`, `organization`, `employeeNumber` and
-`manager` (`value` plus a resolved `displayName` when the manager is a member;
-`$ref` is not echoed). Group attributes: `displayName`, `members` (`value`,
-`$ref`, `type`), `externalId` and `meta`. Group member references must be live
-human users in the target organisation (never break-glass or service accounts);
-a new team membership is created with the role `viewer`.
+`manager` (`value`, its echoed `$ref` URI of the manager User resource whenever
+a manager value is stored, and a resolved `displayName` only when the manager is
+a member of the organisation; `manager.$ref` is also accepted on write).
+Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
+`externalId` and `meta`. Group member references must be live human users in the
+target organisation (never break-glass or service accounts); a new team
+membership is created with the role `viewer`.
 
-### SCIM non-goals and known gaps
+### SCIM non-goals and supported-subset boundary
 
 Not supported and advertised as such in `ServiceProviderConfig`: bulk
 (`/Bulk`), sorting, ETag and conditional requests (`If-Match`/`If-None-Match`,
 `meta.version`), `/Me`, `POST /.search`, password change, and per-tenant tokens.
 
-Known gaps:
-
-- Additional stored emails are echoed on the User resource, but `emails.value`
-  filters only the primary account email.
-- The enterprise manager echoes `value` and a resolved `displayName`, but
-  `manager.$ref` is not echoed.
-- Mixed-case attribute keys are honoured case-insensitively, but write payloads
-  are not rewritten to canonical attribute-name case.
-- On the native single-port installer, an unmatched `/scim` path falls through
-  to the SPA fallback when SCIM is disabled.
+The four supported-subset gaps previously recorded for SCIM are closed:
+`emails.value` filters every stored SCIM email value, `manager.$ref` is echoed
+as the URI of the manager User resource (and accepted on write), mixed-case
+write attribute keys are persisted and rendered in canonical attribute-name
+case, and the native single-port SPA fallback excludes `/scim` whether SCIM is
+enabled or disabled. The surface remains a supported subset, not full RFC 7643
+or RFC 7644 coverage; unimplemented RFC 7643 attributes and the non-goals above
+stay outside it.
 
 ---
 
@@ -1047,6 +1058,13 @@ Known gaps:
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
+| `OPENBAO_ADDR` | For OpenBao | – | OpenBao server address (Vault-API compatible). Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_TOKEN` | For OpenBao | – | OpenBao token authentication. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_ROLE_ID` | For OpenBao | – | OpenBao AppRole role ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_SECRET_ID` | For OpenBao | – | OpenBao AppRole secret ID. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_MOUNT_POINT` | No | `secret` | KV v2 mount path the OpenBao backend reads and writes under. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_PATH_PREFIX` | No | `farna-control/secrets` | Path prefix inside the KV mount; a stored key resolves as `<prefix>/<organisation_id>/<key>`. Read directly by `OpenBaoSecretsBackend` |
+| `OPENBAO_NAMESPACE` | No | – | Optional base OpenBao namespace (`X-Vault-Namespace`). Read directly by `OpenBaoSecretsBackend` |
 | `VAULT_ADDR` | For Vault | – | HashiCorp Vault server address |
 | `VAULT_TOKEN` | For Vault | – | Vault authentication token |
 | `VAULT_ROLE_ID` | For Vault | – | Vault AppRole role ID |
@@ -1058,9 +1076,9 @@ Known gaps:
 | `AWS_REGION` | No | `us-east-1` | AWS region for Secrets Manager |
 | `AWS_PROFILE` | No | – | AWS profile name for Secrets Manager |
 
-See [`docs/security/secret-management.md`](./security/secret-management.md) for Vault and AWS Secrets Manager configuration.
+See [`docs/security/secret-management.md`](./security/secret-management.md) for OpenBao, Vault and AWS Secrets Manager configuration and the OpenBao/Vault licensing note.
 
-Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `vault`, `aws`).
+Secrets backend selection: `FARNA_CONTROL_SECRETS_BACKEND` (default: `fernet`, options: `fernet`, `openbao`, `vault`, `aws`).
 
 ---
 

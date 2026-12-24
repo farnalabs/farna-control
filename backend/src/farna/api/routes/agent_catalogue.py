@@ -40,6 +40,7 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.pipeline_engine.git_content import GitContentRefError
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
+from farna.db.models.pipeline import read_pipeline_config
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 _CODE_AGENT_CATALOGUE_COPY = "agent_catalogue.copy_bundle_endpoint"
@@ -236,6 +237,7 @@ async def add_catalogue_agent_to_pipeline_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=read_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,

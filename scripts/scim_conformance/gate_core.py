@@ -54,6 +54,65 @@ class CheckOutcome:
         return not self.passed and not self.skipped
 
 
+_REFERENCE_PATCH_TITLES = frozenset({"check_add_attribute", "check_replace_attribute"})
+_REFERENCE_DISPLAY_KEY = "displayName"
+_REFERENCE_ANCHOR_KEYS = frozenset({"value", "$ref"})
+
+
+def _dump_model_value(value: Any) -> Any:
+    """Serialise a scim2-models value to plain data when it supports model_dump."""
+    dump = getattr(value, "model_dump", None)
+    return dump() if callable(dump) else value
+
+
+def _only_extra_reference_display(expected: Any, actual: Any) -> bool:
+    """True when *actual* equals *expected* except for a reference's displayName.
+
+    scim2-models parses an embedded reference (for example ``manager`` with
+    ``value`` and ``$ref``) into a model whose server-resolved read-only
+    ``displayName`` appears in the actual value but not in the sent patch
+    value. RFC 7643 section 2.4 lets the server fill ``display``, and
+    scim2-tester's ``fields_equality`` tolerates that on references - but only
+    when the reference is the top-level value, not nested inside a resource
+    object. This comparison applies the same tolerance one level deeper without
+    accepting any other difference.
+    """
+    expected = _dump_model_value(expected)
+    actual = _dump_model_value(actual)
+    if isinstance(expected, list) or isinstance(actual, list):
+        return isinstance(expected, list) and isinstance(actual, list) and len(expected) == len(actual) and all(_only_extra_reference_display(e, a) for e, a in zip(expected, actual, strict=True))
+    if isinstance(expected, Mapping) or isinstance(actual, Mapping):
+        if not (isinstance(expected, Mapping) and isinstance(actual, Mapping)):
+            return False
+        if set(expected) - set(actual):
+            return False
+        extra = set(actual) - set(expected)
+        if extra == {_REFERENCE_DISPLAY_KEY} and any(key in expected for key in _REFERENCE_ANCHOR_KEYS):
+            return all(_only_extra_reference_display(value, actual[key]) for key, value in expected.items())
+        if extra:
+            return False
+        return all(_only_extra_reference_display(value, actual[key]) for key, value in expected.items())
+    return expected == actual
+
+
+def is_reference_display_only_mismatch(title: str | None, data: Any) -> bool:
+    """Whether a PATCH add/replace error is only a server-filled displayName.
+
+    Requires the tester result's ``expected`` and ``modify_actual`` (or
+    ``actual``) payloads and a mismatch confined to a reference's read-only
+    ``displayName``; any other raw value difference returns False.
+    """
+    if title not in _REFERENCE_PATCH_TITLES or not isinstance(data, Mapping):
+        return False
+    expected = data.get("expected")
+    actual = data.get("modify_actual")
+    if actual is None:
+        actual = data.get("actual")
+    if expected is None or actual is None:
+        return False
+    return _only_extra_reference_display(expected, actual)
+
+
 @dataclass(frozen=True)
 class ExpectedFailureMarker:
     """A narrow, ticket-keyed expectation for a known failing check."""

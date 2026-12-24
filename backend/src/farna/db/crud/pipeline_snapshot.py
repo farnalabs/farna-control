@@ -39,7 +39,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
@@ -1252,6 +1252,7 @@ async def _insert_snapshot_once(
     # Only live, enabled gates are pinned (criterion 14);
     # disabled gates are excluded from the pin set at creation.
     policy_gate_pins, policy_gate_pins_fingerprint = await _policy_gate_pin_set(session, pipeline)
+    pipeline_config = read_pipeline_config(pipeline)
 
     snapshot = PipelineSnapshot(
         organisation_id=pipeline.organisation_id,
@@ -1269,6 +1270,7 @@ async def _insert_snapshot_once(
         guardrail_pins_fingerprint=guardrail_pins_fingerprint,
         policy_gate_pins_json=policy_gate_pins,
         policy_gate_pins_fingerprint=policy_gate_pins_fingerprint,
+        config_json=copy.deepcopy(pipeline_config) if pipeline_config is not None else {},
         run_context_defaults=copy.deepcopy(pipeline.run_context_defaults),
         default_autonomy_level=pipeline.default_autonomy_level,
         max_autonomy_level=pipeline.max_autonomy_level,
