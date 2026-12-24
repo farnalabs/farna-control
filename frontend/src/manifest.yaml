@@ -6636,6 +6636,21 @@ elements:
       - testid: run-detail-seam-coverage-row
         type: element
         dynamic_testid: false
+      - testid: run-detail-not-proven
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-item
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-empty
+        type: element
+        dynamic_testid: false
+      - testid: run-not-proven-unavailable
+        type: element
+        dynamic_testid: false
       - testid: run-detail-field-provenance
         type: element
         dynamic_testid: false
