@@ -226,8 +226,6 @@ class BackendUnreachableError(RuntimeProviderError):
 # derive from these constants so the documented behaviour and the implemented
 # behaviour can never drift apart.
 
-WORKSPACE_DIR_PREFIX = "modulo-workspace-"
-
 #: The explicit Docker endpoint env chain. Owned by
 #: :mod:`farna.core.runtime_provider.docker_endpoint` (FAR-3070) so the launcher,
 #: the status probe and this factory share one definition; kept as a local alias
