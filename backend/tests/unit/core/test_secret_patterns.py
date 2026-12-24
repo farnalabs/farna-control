@@ -136,6 +136,24 @@ class TestPrivateKeys:
             assert "PRIVATE KEY-----" not in masked
             assert MASK in masked
 
+    def test_masks_encrypted_private_key_and_real_pgp_armor(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD"
+        for label in ("ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            block = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            masked = mask_secret_values_in_text(f"key: {block} tail")
+            assert body not in masked, label
+            assert f"-----END {label}-----" not in masked, label
+            assert MASK in masked, label
+
+    def test_masks_long_encrypted_and_pgp_private_key_blocks(self) -> None:
+        long_body = "MIIBOgIBAAJBAKj34GkxFhD" * 300
+        for label in ("ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            block = f"-----BEGIN {label}-----\n{long_body}\n-----END {label}-----"
+            masked = mask_secret_values_in_text(f"prefix {block} suffix")
+            assert "MIIBOgIBAAJBAKj34GkxFhD" not in masked, label
+            assert f"-----END {label}-----" not in masked, label
+            assert masked.endswith("suffix"), label
+
     def test_does_not_mask_plain_text_mentioning_key(self) -> None:
         text = "the private key is stored in a vault, not inline"
         assert mask_secret_values_in_text(text) == text
@@ -281,6 +299,12 @@ class TestWindowHelpers:
         # Private keys close on the full ``-----END ... PRIVATE KEY-----`` tail,
         # not the short ``-----END `` anchor — otherwise the tail leaks.
         tail = "-----END RSA PRIVATE KEY-----"
+        text = "z" + tail
+        off = text.find("-----END ", 1)
+        assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == len(text)
+
+    def test_close_marker_end_private_key_extends_past_block_suffix(self) -> None:
+        tail = "-----END PGP PRIVATE KEY BLOCK-----"
         text = "z" + tail
         off = text.find("-----END ", 1)
         assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == len(text)

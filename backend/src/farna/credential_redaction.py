@@ -20,9 +20,13 @@ SECRET_VALUE_REDACT_CHAR_CAP = 5000
 GITHUB_PAT_PATTERN = re.compile(r"github_pat_\w{50,}", re.ASCII)
 AWS_ACCESS_KEY_PATTERN = re.compile(r"(?:AKIA|ASIA)[\dA-Z]{16}", re.ASCII)
 CONNECTION_STRING_PATTERN = re.compile(r"(?i)([a-z][a-z0-9+.\-]*://[^\s:/@]*:)(\S+)(@)")
+#: A private-key armor label: an optional flavour prefix (RSA, EC, OPENSSH,
+#: DSA, ENCRYPTED, PGP, ...) + ``PRIVATE KEY`` and the optional ``BLOCK``
+#: suffix real OpenPGP armor uses (``PGP PRIVATE KEY BLOCK``).
+_PRIVATE_KEY_LABEL = r"(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?"
 PRIVATE_KEY_PATTERN = re.compile(
-    r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |)PRIVATE KEY-----[^-]*"
-    r"(?:-[^-]*)*-----END (?:RSA |EC |OPENSSH |DSA |PGP |)PRIVATE KEY-----",
+    rf"-----BEGIN {_PRIVATE_KEY_LABEL}-----[^-]*"
+    rf"(?:-[^-]*)*-----END {_PRIVATE_KEY_LABEL}-----",
     re.DOTALL,
 )
 
@@ -210,9 +214,12 @@ _DURABLE_CREDENTIAL_KEY_SUFFIXES: tuple[str, ...] = (
 def _close_marker_end(text: str, pattern: re.Pattern[str], close_off: int, close: str) -> int:
     if pattern is CONNECTION_STRING_PATTERN:
         return close_off + len(close)
-    idx = text.find("PRIVATE KEY-----", close_off)
-    if idx != -1:
-        return idx + len("PRIVATE KEY-----")
+    # The END marker runs from the ``-----END `` anchor through the trailing
+    # ``-----`` (covering flavours and the optional ``BLOCK`` suffix). Find the
+    # first closing dashes after the anchor label.
+    tail = text.find("-----", close_off + len(close))
+    if tail != -1:
+        return tail + len("-----")
     return close_off + len(close)
 
 
@@ -255,7 +262,7 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     return _resolve_overlaps(text, matches)
 
 
-_PRIVATE_KEY_HEADER_PATTERN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")
+_PRIVATE_KEY_HEADER_PATTERN = re.compile(rf"-----BEGIN {_PRIVATE_KEY_LABEL}-----")
 
 
 def mask_secret_values_in_text(text: str) -> str:

@@ -433,29 +433,40 @@ def test_sanitize_redacts_full_private_key_block_body():
     the base64 body and END marker in place; the HITL briefing/condition paths
     delegated value masking to this sanitizer (``mask_values=False``), so the
     key body became durable. The canonical full-block pattern must run first
-    and remove the whole block.
+    and remove the whole block for every real armor label.
     """
     body = "MIIBWVB" * 16
-    for flavour in ("", "RSA ", "EC ", "OPENSSH "):
-        block = f"-----BEGIN {flavour}PRIVATE KEY-----\n{body}\n-----END {flavour}PRIVATE KEY-----"
+    for label in (
+        "PRIVATE KEY",
+        "RSA PRIVATE KEY",
+        "EC PRIVATE KEY",
+        "OPENSSH PRIVATE KEY",
+        "DSA PRIVATE KEY",
+        "ENCRYPTED PRIVATE KEY",
+        "PGP PRIVATE KEY BLOCK",
+    ):
+        block = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
         sanitized = sanitize_error_text(f"key: {block} tail")
-        assert body not in sanitized, flavour
-        assert "PRIVATE KEY-----" not in sanitized, flavour
-        assert "<redacted>" in sanitized, flavour
+        assert body not in sanitized, label
+        assert "PRIVATE KEY" not in sanitized, label
+        assert "BLOCK-----" not in sanitized, label
+        assert "<redacted>" in sanitized, label
 
 
 def test_sanitize_redacts_truncated_and_over_cap_private_key_blocks():
     """FAR-3421: a key with no END marker, or one cut by the input cap, must
     not leave its body behind either — a bare BEGIN masks through end of text."""
     body = "MIIBWVB" * 16
-    truncated = f"-----BEGIN PRIVATE KEY-----\n{body}"
-    assert body not in sanitize_error_text(truncated)
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        truncated = f"-----BEGIN {label}-----\n{body}"
+        assert body not in sanitize_error_text(truncated), label
 
     long_body = "MIIBWVB" * 1000
-    long_block = f"-----BEGIN PRIVATE KEY-----\n{long_body}\n-----END PRIVATE KEY-----"
-    sanitized = sanitize_error_text(f"prefix {long_block}")
-    assert "MIIBWVB" not in sanitized
-    assert "-----END PRIVATE KEY-----" not in sanitized
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        long_block = f"-----BEGIN {label}-----\n{long_body}\n-----END {label}-----"
+        sanitized = sanitize_error_text(f"prefix {long_block}")
+        assert "MIIBWVB" not in sanitized, label
+        assert f"-----END {label}-----" not in sanitized, label
 
 
 def test_sanitize_is_idempotent():

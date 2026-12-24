@@ -1698,7 +1698,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # A remaining header (truncated fragment, or a block cut by the input cap)
     # masks through end of text so no body survives.
     PRIVATE_KEY_PATTERN,
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*", re.DOTALL),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*", re.DOTALL),
     re.compile(r"://[^:\s@]+:[^@\s]+@"),
     re.compile(r"secret_[A-Za-z0-9]{16,}"),
     re.compile(r"npm_[A-Za-z0-9]{20,}"),

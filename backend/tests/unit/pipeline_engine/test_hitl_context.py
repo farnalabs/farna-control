@@ -613,24 +613,25 @@ class TestStructuredCredentialRedaction:
         PEM private-key body behind — neither in the briefing nor after the
         durable write-boundary scrub (``create_gate._scrub_durable_json``)."""
         body = "MIIBWVB" * 16
-        pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
         config = {"description": "Approve the deploy.", "condition": f"node_id=='{_UUID_OTHER}'"}
-        context = await _build(
-            _edge_graph(config),
-            completed_node_outputs={_UUID_OTHER: {"pem": pem}},
-            subject=pem,
-            subject_parent={"pem": pem, "note": "keep"},
-            subject_leaf_key="pem",
-        )
-        assert context is not None
-        rendered = json.dumps(context)
-        assert body not in rendered
-        assert "-----END PRIVATE KEY-----" not in rendered
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            context = await _build(
+                _edge_graph(config),
+                completed_node_outputs={_UUID_OTHER: {"pem": pem}},
+                subject=pem,
+                subject_parent={"pem": pem, "note": "keep"},
+                subject_leaf_key="pem",
+            )
+            assert context is not None, label
+            rendered = json.dumps(context)
+            assert body not in rendered, label
+            assert f"-----END {label}-----" not in rendered, label
 
-        durable = hitl_manager.HITLManager._scrub_durable_json(context)
-        durable_rendered = json.dumps(durable)
-        assert body not in durable_rendered
-        assert "-----END PRIVATE KEY-----" not in durable_rendered
+            durable = hitl_manager.HITLManager._scrub_durable_json(context)
+            durable_rendered = json.dumps(durable)
+            assert body not in durable_rendered, label
+            assert f"-----END {label}-----" not in durable_rendered, label
 
 
 class TestRedactionAndTextBounds:

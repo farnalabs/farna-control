@@ -1517,12 +1517,13 @@ class TestHitlReviewConditionEvaluate:
         payload; a full PEM private key must lose its body and END footer too,
         not only the BEGIN marker."""
         body = "MIIBWVB" * 16
-        pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
-        _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem}}})
-        assert result is not None
-        assert body not in result["value"]
-        assert "-----END PRIVATE KEY-----" not in result["value"]
-        assert "<redacted>" in result["value"]
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem}}})
+            assert result is not None, label
+            assert body not in result["value"], label
+            assert f"-----END {label}-----" not in result["value"], label
+            assert "<redacted>" in result["value"], label
 
     def test_expression_is_bounded_in_the_payload(self) -> None:
         """FAR-688: an MCP-authored graph bypasses the REST 500-char condition
@@ -2059,12 +2060,13 @@ def test_resolve_hitl_subject_scrubs_full_private_key_block() -> None:
     """FAR-3421: a full PEM private key in the subject/parent must lose its
     body before the checkpointed interrupt payload is produced."""
     body = "MIIBWVB" * 16
-    pem = f"-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----"
-    state = {"node": {"output": {"pem": pem}}}
-    subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
-    assert subject is not None
-    assert body not in subject
-    assert "-----END PRIVATE KEY-----" not in subject
-    assert parent is not None
-    assert body not in str(parent)
-    assert leaf_key == "output"
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+        state = {"node": {"output": {"pem": pem}}}
+        subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
+        assert subject is not None, label
+        assert body not in subject, label
+        assert f"-----END {label}-----" not in subject, label
+        assert parent is not None, label
+        assert body not in str(parent), label
+        assert leaf_key == "output", label
