@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import base64
-import contextlib
 import json
 import os
 import platform
@@ -60,11 +59,16 @@ PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 SECONDARY_DEPLOYMENT = f"{SECONDARY_RELEASE}-saq-runner"
 
 
-def _cleanup_engine_containers(harness: RunnerReplicaHarness, dind_namespace: str, dind_pod: str, container_ids: list[str]) -> None:
+def _cleanup_engine_containers(
+    harness: RunnerReplicaHarness,
+    dind_namespace: str,
+    dind_pod: str,
+    container_ids: list[str],
+) -> str | None:
     ids = [container_id for container_id in container_ids if container_id]
     if not ids or not dind_pod:
-        return
-    with contextlib.suppress(Exception):
+        return None
+    try:
         harness.kube(
             "cleanup-engine-containers",
             "-n",
@@ -81,6 +85,11 @@ def _cleanup_engine_containers(harness: RunnerReplicaHarness, dind_namespace: st
             timeout=60,
             expected=(0, 1),
         )
+    except Exception as exc:
+        message = harness._redact(f"cleanup engine containers on {dind_namespace}/{dind_pod} failed: {type(exc).__name__}: {exc}")
+        print(f"warning: {message}", file=sys.stderr)
+        return message
+    return None
 
 
 def _dind_pod(harness: RunnerReplicaHarness, dind_namespace: str, suffix: str) -> str:
@@ -612,8 +621,17 @@ def _finalize_distinct(
     cleanup_targets: list[tuple[str, str, list[str]]],
     started: float,
 ) -> None:
+    cleanup_errors: list[str] = []
     for dind_namespace, dind_pod, container_ids in cleanup_targets:
-        _cleanup_engine_containers(harness, dind_namespace, dind_pod, container_ids)
+        cleanup_error = _cleanup_engine_containers(harness, dind_namespace, dind_pod, container_ids)
+        if cleanup_error:
+            cleanup_errors.append(cleanup_error)
+    if cleanup_errors:
+        matrix["cleanup_errors"] = cleanup_errors
+        matrix["passed"] = False
+        combined_cleanup_error = "; ".join(cleanup_errors)
+        existing_cleanup_error = matrix.get("error")
+        matrix["error"] = f"{existing_cleanup_error}; {combined_cleanup_error}" if existing_cleanup_error else combined_cleanup_error
     teardown_status = "not-created"
     try:
         teardown_status = harness.teardown()

@@ -239,6 +239,14 @@ runner replicas in two releases, each on its own node and its own Docker
 engine, sharing one runs queue, are live-proven by the distinct-engine mode of
 the runner replica proof below.
 
+A runner-only release renders a Secret with only the keys its `saq-runner`
+Deployment references (`SECRET_KEY`, `FERNET_KEY`, `DATABASE_URL`,
+`FARNA_CONTROL_SYSTEM_DATABASE_URL`, `REDIS_URL`); it omits `DATABASE_ADMIN_URL`,
+`SAQ_AUTH_USERNAME`, `SAQ_AUTH_PASSWORD`, `REDIS_PASSWORD` and
+`FARNA_CONTROL_USERS`. It also renders no workspace NetworkPolicy, so
+`workspaceNetworkPolicy.enabled: true` with `saqRunnerOnly: true` fails at
+render.
+
 ### E2B
 
 Set `FARNA_CONTROL_E2B_API_KEY` under `backend.env`, `saqRunner.env` and
@@ -321,7 +329,7 @@ The chart **fails at `helm install`** if these values are not supplied (Helm's `
 | `backend.env.SAQ_AUTH_USERNAME` / `SAQ_AUTH_PASSWORD` | SAQ system worker web-UI auth. **The saq-system worker fail-closes without them** — it crash-loops, `dispatcher_reconcile` never runs, and backend `/healthz/ready` becomes 503 after the post-start warm-up grace (the backend pod can become Ready only during that grace). | **Non-empty strings.** Generate with: `openssl rand -hex 16`. The fail-closed check (`saq_worker._assert_system_auth_configured`) is truthiness-only, so an **empty string is rejected too** and crash-loops saq-system at boot. |
 | `backend.admin.existingSecret` (preferred) or `backend.admin.users` | First admin credential (`FARNA_CONTROL_USERS`). The chart fails at render if both are empty. Kubernetes is the automated path: the credential comes from your Secret, and browser first-run setup is closed (`FARNA_CONTROL_FIRST_RUN_SETUP=false`). | `existingSecret`: name of a Secret holding `FARNA_CONTROL_USERS`. `users`: `email:password` (strong plaintext, bcrypt-hashed at seed) or `email:$2b$12$hash`. See [First Admin](#first-admin). |
 
-The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_KEY_LEN = 32` in `settings.py`); the SAQ auth pair is enforced by the worker's fail-closed boot check, not Pydantic. The chart renders all of them into the Kubernetes Secret and all workloads (`backend`, `saq-runner`, `saq-system`) consume them from there.
+The two keys in the first two rows are validated at runtime by Pydantic (`_MIN_KEY_LEN = 32` in `settings.py`); the SAQ auth pair is enforced by the worker's fail-closed boot check, not Pydantic. In a full release the chart renders all of them into the Kubernetes Secret and all workloads (`backend`, `saq-runner`, `saq-system`) consume them from there. A runner-only release renders only the keys its `saq-runner` Deployment references and omits the SAQ auth pair and the first-admin key.
 
 **Optional but recommended:**
 
@@ -499,12 +507,17 @@ reference (`repository@digest`) — a tag is only used when no digest is set.
 
 ### Connection URLs and Secret keys
 
-`DATABASE_URL`, `DATABASE_ADMIN_URL`, and `REDIS_URL` are always present in the
-chart Secret, even when empty, because the workloads consume them via
-non-optional `secretKeyRef` entries. A missing key would leave pods in
+A full chart release renders `SECRET_KEY`, `FERNET_KEY`, `DATABASE_URL`,
+`DATABASE_ADMIN_URL`, `FARNA_CONTROL_SYSTEM_DATABASE_URL` and `REDIS_URL` in the
+chart Secret, even when the URL values are empty, because its workloads consume
+them via non-optional `secretKeyRef` entries. A missing key would leave pods in
 `CreateContainerConfigError`; an empty value surfaces as a normal application
-startup error instead. `REDIS_PASSWORD` is rendered only when
-`redis.password` (or `redis.existingSecret`) is set.
+startup error instead. `REDIS_PASSWORD` is rendered when `redis.password` (or
+`redis.existingSecret`) is set. A runner-only release (`saqRunnerOnly: true`)
+renders only the keys its single `saq-runner` Deployment references:
+`SECRET_KEY`, `FERNET_KEY`, `DATABASE_URL`, `FARNA_CONTROL_SYSTEM_DATABASE_URL`
+and `REDIS_URL`; it omits `DATABASE_ADMIN_URL`, `SAQ_AUTH_USERNAME`,
+`SAQ_AUTH_PASSWORD`, `REDIS_PASSWORD` and `FARNA_CONTROL_USERS`.
 
 ### Image Pull Secrets (Private GHCR Images)
 
@@ -575,7 +588,10 @@ an observation — Farna Control does not see network traffic).
 `workspaceNetworkPolicy.enabled=false` is the default and the prerequisite in
 the other direction: with it off the manifest does not exist, so the chart
 injects no enforcement signal and a Kubernetes `deny_all` claim stays
-fail-closed (**refused**), never declared but unenforced. Enabling the value
+fail-closed (**refused**), never declared but unenforced. A runner-only release
+(`saqRunnerOnly: true`) renders no workspace NetworkPolicy and runs no workspace
+pods, so `workspaceNetworkPolicy.enabled: true` with `saqRunnerOnly: true` fails
+at render. Enabling the value
 also sets `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY=enabled` in the control-plane
 ConfigMap, which is the signal the backend gates the `declared` resolution and
 the provider's acceptance of an egress `none` workspace on. A `selected`-mode
@@ -602,7 +618,7 @@ workspaceNetworkPolicy:
 
 | Value | Default | Meaning |
 |---|---|---|
-| `workspaceNetworkPolicy.enabled` | `false` | Render the workspace egress NetworkPolicy and inject the `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY=enabled` enforcement signal; when off, Kubernetes `deny_all` is refused |
+| `workspaceNetworkPolicy.enabled` | `false` | Render the workspace egress NetworkPolicy and inject the `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY=enabled` enforcement signal; when off, Kubernetes `deny_all` is refused; cannot be enabled with `saqRunnerOnly` |
 | `workspaceNetworkPolicy.allowDns` | `true` | Permit UDP/TCP 53 so deny-by-default does not break DNS |
 | `workspaceNetworkPolicy.dnsNamespace` | `""` | Namespace holding cluster DNS; when set the DNS rule's `namespaceSelector` is narrowed to it, otherwise left cluster-wide (`{}`) |
 | `workspaceNetworkPolicy.egressAllowlist` | `[]` | Exact-target egress entries: `{cidr, ports: [{protocol, port}]}` |
@@ -1271,7 +1287,7 @@ What this proof does and does not establish:
   at-most-once workspace creation split across both engines, cleanup on both
   engines, the filtered proxy active on both endpoints, the primary reconciler
   destroying an orphan on its own engine while leaving a foreign-machine-id
-  container alive, and the primary reconciler not deleting the expanded
+  container alive, and the primary reconciler not deleting the expired
   shared-machine-id container on the second engine.
 - **Not proved:** runner replicas on **separate physical machines** (all kind
   nodes and both DinD engines are containers on one host Docker daemon);
@@ -1536,8 +1552,8 @@ kubectl delete namespace farna-control  # If namespace.create=true
 - [x] **Distinct Docker engines proof in kind (FAR-3571, 2026-12-24):** green
   local run on dev-1 of
   `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines
-  --evidence-dir /tmp/helm-runner-distinct-engines-evidence
-  --cluster-name helm-runner-distinct-engines-proof` (exit 0, 736.078s,
+  --evidence-dir /tmp/helm-runner-distinct-engines-evidence2
+  --cluster-name helm-runner-distinct-engines-proof2` (exit 0, 736.078s,
   teardown deleted). A three-node kind cluster ran two privileged
   Docker-in-Docker engines in separate namespaces, each behind its own
   filtered `docker-socket-proxy`; the primary `farna-control` release (backend,

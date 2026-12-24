@@ -261,8 +261,9 @@ def validate_distinct_engines_evidence(evidence: dict[str, Any]) -> None:
     b_runs = set(engine_runs["b"])
     _require(not (a_runs & b_runs), f"engines a and b both created runs {sorted(a_runs & b_runs)}")
     _require(a_runs | b_runs == set(run_ids), f"engine run ownership was {sorted(a_runs | b_runs)}, expected {sorted(run_ids)}")
-    _require(bool(a_runs), "engine a observed no workspace creates")
-    _require(bool(b_runs), "engine b observed no workspace creates")
+    expected_engine_runs = RUN_COUNT // 2
+    _require(len(a_runs) == expected_engine_runs, f"engine a observed {len(a_runs)} runs, expected {expected_engine_runs}")
+    _require(len(b_runs) == expected_engine_runs, f"engine b observed {len(b_runs)} runs, expected {expected_engine_runs}")
     engine_machine_ids = evidence.get("engine_machine_ids")
     _require(isinstance(engine_machine_ids, dict) and set(engine_machine_ids) == {"a", "b"}, f"engine_machine_ids is invalid: {engine_machine_ids!r}")
     expected_machine_id = str(evidence.get("expected_machine_id") or "")

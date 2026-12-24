@@ -1641,6 +1641,7 @@ def test_valid_distinct_engines_evidence_passes() -> None:
         ("engine_creates", {"a": {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 0, RUN_IDS[3]: 0}, "b": {RUN_IDS[0]: 1, RUN_IDS[1]: 0, RUN_IDS[2]: 1, RUN_IDS[3]: 1}}),
         ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1]], "b": [RUN_IDS[0], RUN_IDS[2], RUN_IDS[3]]}),
         ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1], RUN_IDS[2], RUN_IDS[3]], "b": []}),
+        ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1], RUN_IDS[2]], "b": [RUN_IDS[3]]}),
         ("workspace_engine_by_run", {RUN_IDS[0]: ["a", "b"], RUN_IDS[1]: ["a"], RUN_IDS[2]: ["b"], RUN_IDS[3]: ["b"]}),
         ("workspace_engine_by_run", {RUN_IDS[0]: ["a"], RUN_IDS[1]: ["a"], RUN_IDS[2]: ["b"]}),
         ("engine_machine_ids", {"a": [EXPECTED_MACHINE_ID], "b": ["other-engine"]}),
@@ -1661,6 +1662,7 @@ def test_valid_distinct_engines_evidence_passes() -> None:
         "engine-creates-shared-run",
         "engine-runs-overlap",
         "engine-runs-peer-empty",
+        "engine-runs-uneven-split",
         "workspace-engine-by-run-multiple-owners",
         "workspace-engine-by-run-missing-run",
         "engine-machine-ids-mismatch",
@@ -1917,10 +1919,50 @@ def test_distinct_cleanup_runs_docker_rm_on_the_engine_pod(monkeypatch: pytest.M
         return subprocess.CompletedProcess(["kubectl", *args], 0, b"", b"")
 
     monkeypatch.setattr(harness, "kube", fake_kube)
-    distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1", "", "cid-2"])
+    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1", "", "cid-2"])
+    assert error is None
     assert len(calls) == 1
     assert calls[0][0] == "cleanup-engine-containers"
     assert calls[0][1][1] == distinct.DIND_NAMESPACE_B
     assert "engine-b-pod" in calls[0][1]
     assert calls[0][1][-5:] == ["docker", "rm", "-f", "cid-1", "cid-2"]
     assert "cid-2" in calls[0][1]
+
+
+def test_distinct_cleanup_failure_is_logged_and_returned(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    harness = RunnerReplicaHarness(cluster="cleanup-fail-cluster", context="kind-cleanup-fail-cluster")
+    harness._redactions.add("top-secret")
+
+    def failing_kube(name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise HarnessError(f"docker rm failed for top-secret on {name}")
+
+    monkeypatch.setattr(harness, "kube", failing_kube)
+    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])
+    assert error is not None
+    assert "docker rm failed" in error
+    assert "top-secret" not in error
+    assert "docker rm failed" in capsys.readouterr().err
+
+
+def test_distinct_finalize_records_cleanup_failure_and_fails_proof(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    harness = RunnerReplicaHarness(cluster="cleanup-finalize-cluster", context="kind-cleanup-finalize-cluster")
+
+    def failing_kube(name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise HarnessError("docker rm failed")
+
+    monkeypatch.setattr(harness, "kube", failing_kube)
+    matrix: dict[str, Any] = {"passed": True}
+    distinct._finalize_distinct(
+        harness,
+        matrix,
+        tmp_path / "evidence",
+        temp_dir=tmp_path / "temp",
+        cleanup_targets=[(distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])],
+        started=0.0,
+    )
+    assert matrix["passed"] is False
+    assert "docker rm failed" in matrix["error"]
+    assert len(matrix["cleanup_errors"]) == 1
+    written = json.loads((tmp_path / "evidence" / "matrix.json").read_text(encoding="utf-8"))
+    assert written["passed"] is False
+    assert len(written["cleanup_errors"]) == 1

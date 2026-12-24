@@ -65,6 +65,20 @@ def _runner_env(deployment: dict[str, Any]) -> dict[str, str]:
     return {entry["name"]: str(entry.get("value", "")) for entry in containers[0]["env"]}
 
 
+def _named_document(docs: list[dict[str, Any]], kind: str, name_suffix: str) -> dict[str, Any]:
+    matches = [doc for doc in docs if doc.get("kind") == kind and str((doc.get("metadata") or {}).get("name", "")).endswith(name_suffix)]
+    assert len(matches) == 1
+    return matches[0]
+
+
+def _chart_secret(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    return _named_document(docs, "Secret", "-secrets")
+
+
+def _app_config_map(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    return _named_document(docs, "ConfigMap", "-config")
+
+
 def test_default_render_keeps_one_saq_runner_replica() -> None:
     deployment = _runner_deployment(_render())
     assert deployment["spec"]["replicas"] == 1
@@ -168,18 +182,97 @@ def test_runner_only_render_keeps_only_runner_resources_without_admin() -> None:
         "saqRunner.env.FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy-b:2375",
         "--set",
         "saqRunner.env.FARNA_CONTROL_RUNNER_MACHINE_ID=shared-deployment",
+        "--set",
+        "backend.admin.users=admin@example.com:test-password",
+        "--set",
+        "backend.env.SAQ_AUTH_USERNAME=saq-user",
+        "--set",
+        "backend.env.SAQ_AUTH_PASSWORD=saq-password",
+        "--set",
+        "backend.env.DATABASE_ADMIN_URL=postgresql://admin:secret@db:5432/modulo",
+        "--set",
+        "redis.password=redis-password",
     )
     kinds = [doc["kind"] for doc in docs]
     assert sorted(kinds) == ["ConfigMap", "Deployment", "Secret", "ServiceAccount"]
-    deployments = [doc for doc in docs if doc["kind"] == "Deployment"]
-    assert len(deployments) == 1
-    deployment = deployments[0]
+    deployment = _runner_deployment(docs)
     assert deployment["metadata"]["labels"]["app.kubernetes.io/component"] == "saq-runner"
     assert deployment["spec"]["replicas"] == 1
     env = _runner_env(deployment)
     assert env["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy-b:2375"
     assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == "shared-deployment"
     assert env["FARNA_CONTROL_SKIP_BOOT_MIGRATION"] == "1"
+    secret = _chart_secret(docs)
+    assert set(secret["data"]) == {
+        "SECRET_KEY",
+        "FERNET_KEY",
+        "DATABASE_URL",
+        "FARNA_CONTROL_SYSTEM_DATABASE_URL",
+        "REDIS_URL",
+    }
+    assert "FARNA_CONTROL_USERS" not in secret["data"]
+    assert "DATABASE_ADMIN_URL" not in secret["data"]
+    assert "SAQ_AUTH_USERNAME" not in secret["data"]
+    assert "SAQ_AUTH_PASSWORD" not in secret["data"]
+    assert "REDIS_PASSWORD" not in secret["data"]
+
+
+def test_default_render_secret_includes_all_expected_keys() -> None:
+    docs = _render(
+        "--set",
+        "backend.env.SAQ_AUTH_USERNAME=saq-user",
+        "--set",
+        "backend.env.SAQ_AUTH_PASSWORD=saq-password",
+        "--set",
+        "redis.password=redis-password",
+    )
+    secret = _chart_secret(docs)
+    assert set(secret["data"]) == {
+        "SECRET_KEY",
+        "FERNET_KEY",
+        "DATABASE_URL",
+        "DATABASE_ADMIN_URL",
+        "FARNA_CONTROL_SYSTEM_DATABASE_URL",
+        "REDIS_URL",
+        "SAQ_AUTH_USERNAME",
+        "SAQ_AUTH_PASSWORD",
+        "REDIS_PASSWORD",
+        "FARNA_CONTROL_USERS",
+    }
+
+
+def test_runner_only_render_rejects_workspace_network_policy() -> None:
+    result = _render_raw(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "workspaceNetworkPolicy.enabled=true",
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "workspaceNetworkPolicy.enabled" in combined
+    assert "saqRunnerOnly" in combined
+
+
+def test_runner_only_render_without_workspace_network_policy_omits_signal_and_manifest() -> None:
+    docs = _render_raw_docs(
+        "--set",
+        "saqRunnerOnly=true",
+        "--set",
+        "workspaceNetworkPolicy.enabled=false",
+    )
+    configmap = _app_config_map(docs)
+    assert "FARNA_CONTROL_WORKSPACE_NETWORK_POLICY" not in configmap["data"]
+    assert all(doc["kind"] != "NetworkPolicy" for doc in docs)
+
+
+def test_default_render_with_workspace_network_policy_renders_manifest_and_signal() -> None:
+    docs = _render("--set", "workspaceNetworkPolicy.enabled=true")
+    policies = [doc for doc in docs if doc["kind"] == "NetworkPolicy"]
+    assert len(policies) == 1
+    assert policies[0]["metadata"]["name"].endswith("-workspace-egress")
+    configmap = _app_config_map(docs)
+    assert configmap["data"]["FARNA_CONTROL_WORKSPACE_NETWORK_POLICY"] == "enabled"
 
 
 def test_runner_only_render_skips_migration_job_even_when_migration_values_remain_true() -> None:

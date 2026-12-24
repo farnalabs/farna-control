@@ -665,7 +665,7 @@ least 1, so a total below the worker count yields one per worker — lower
   container injected on engine B before the same sweep both survived it (the
   single reconciler is scoped to engine A) and were cleaned by the harness with
   zero peer containers left. Run locally with
-  `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines --evidence-dir /tmp/helm-runner-distinct-engines-evidence`
+  `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines --evidence-dir /tmp/helm-runner-distinct-engines-evidence2 --cluster-name helm-runner-distinct-engines-proof2`
   (allow ~13 minutes including image builds).
 
 **What is not yet proved (deferred).**
