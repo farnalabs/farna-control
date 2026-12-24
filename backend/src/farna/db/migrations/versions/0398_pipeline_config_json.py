@@ -20,11 +20,11 @@ adding a column needs no new grant or policy.
 
 Downgrade
 ---------
-Drops the column, restoring the pre-0397 shape. **DATA LOSS** for any stored
+Drops the column, restoring the pre-0398 shape. **DATA LOSS** for any stored
 ``config_json`` declarations.
 
-Revision ID: 0397_pipeline_config_json
-Revises: 0393_login_lockouts
+Revision ID: 0398_pipeline_config_json
+Revises: 0396_scim_unassigned
 Create Date: 2026-12-24
 """
 
@@ -34,8 +34,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0397_pipeline_config_json"
-down_revision: str | None = "0393_login_lockouts"
+revision: str = "0398_pipeline_config_json"
+down_revision: str | None = "0396_scim_unassigned"
 branch_labels = None
 depends_on = None
 

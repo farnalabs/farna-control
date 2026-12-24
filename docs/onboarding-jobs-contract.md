@@ -53,7 +53,7 @@ paths, commits, PRs, reviews, refusals and recovery. Details are limited to
 ## Pipeline policy declaration hook
 
 The persisted source is `pipelines.config_json` (optional pipeline config,
-empty object by default; migration `0397_pipeline_config_json`). A pipeline
+empty object by default; migration `0398_pipeline_config_json`). A pipeline
 with an `onboarding_job` object is validated fail-closed when created or
 updated, and `create_snapshot_from_live_graph` freezes `pipelines.config_json`
 verbatim onto `PipelineSnapshot.config_json` so runs evaluate the snapshot's
