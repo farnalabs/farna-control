@@ -892,7 +892,7 @@ class ConnectorHub:
                 return await adapter.read_file(path or "", ref=source.ref, owner=source.owner, repository=source.repository)
             case "list_files":
                 return _code_source_list_payload(
-                    await adapter.list_files(ref=source.ref, subfolder=source.subfolder, owner=source.owner, repository=source.repository, limit=limit),
+                    await adapter.list_files(ref=source.ref, subfolder=source.subfolder, owner=source.owner, repository=source.repository, limit=limit, cursor=cursor),
                 )
             case "get_pull_request":
                 return await adapter.get_pull_request(number or "", owner=source.owner, repository=source.repository)

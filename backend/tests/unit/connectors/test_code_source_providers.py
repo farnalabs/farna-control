@@ -12,7 +12,7 @@ import respx
 from farna.connectors.azure_repos import AzureReposConnector
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.connectors.bitbucket import BitbucketConnector
-from farna.connectors.code_source import CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider, CodeSourceValidationError
+from farna.connectors.code_source import CodeSourceAccessDeniedError, CodeSourceAdapter, CodeSourceError, CodeSourceNotFoundError, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
@@ -416,6 +416,20 @@ async def test_bitbucket_operations_and_bounded_listing() -> None:
     files = await adapter.list_files(ref="main")
     assert files.items[0]["path"] == "src/app.py"
 
+    respx.get(f"{_BB}/repositories/team/repo/refs/branches/feature%2Ftopic").mock(
+        return_value=httpx.Response(200, json={"name": "feature/topic", "target": {"hash": "topic-sha"}}),
+    )
+    topic = await adapter.resolve_ref("feature/topic")
+    assert topic["commit_sha"] == "topic-sha"
+
+    respx.get(f"{_BB}/repositories/team/repo/src/feature%2Ftopic/src%2Fapp.py").mock(return_value=httpx.Response(200, text="topic file"))
+    topic_read = await adapter.read_file("src/app.py", ref="feature/topic")
+    assert topic_read["content"] == "topic file"
+
+    respx.get(f"{_BB}/repositories/team/repo/src/feature%2Ftopic/").mock(return_value=httpx.Response(200, json={"values": ["src/app.py"], "size": 1}))
+    topic_files = await adapter.list_files(ref="feature/topic")
+    assert topic_files.items[0]["path"] == "src/app.py"
+
     respx.get(f"{_BB}/repositories/team/repo/pullrequests/9").mock(
         return_value=httpx.Response(200, json={"id": 9, "title": "PR", "state": "OPEN", "source": {"branch": {"name": "feature"}}, "destination": {"branch": {"name": "main"}}}),
     )
@@ -482,10 +496,11 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
 
     repo_route = respx.get(f"{_AZ}/myproject/_apis/git/repositories", params={"api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"value": [{"id": "1", "name": "myrepo", "defaultBranch": "refs/heads/main", "remoteUrl": "https://dev.azure.com/myorg/myproject/_git/myrepo"}], "count": 1}),
+        return_value=httpx.Response(200, json={"value": [{"id": "1", "name": "myrepo", "defaultBranch": "refs/heads/main", "webUrl": "https://dev.azure.com/myorg/myproject/_git/myrepo", "remoteUrl": "https://dev.azure.com/myorg/myproject/_git/remote"}], "count": 1}),
     )
     repos = await adapter.list_repositories(limit=2)
     assert repos.items[0]["name"] == "myrepo"
+    assert repos.items[0]["url"] == "https://dev.azure.com/myorg/myproject/_git/myrepo"
     assert repo_route.called
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/", "api-version": "7.0"}).mock(
@@ -530,11 +545,12 @@ async def test_azure_repos_operations_and_bounded_listing() -> None:
     assert files.items[0]["path"] == "/src/app.py"
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/3", params={"api-version": "7.0"}).mock(
-        return_value=httpx.Response(200, json={"pullRequestId": 3, "title": "PR", "status": "active", "sourceRefName": "refs/heads/feature", "targetRefName": "refs/heads/main"}),
+        return_value=httpx.Response(200, json={"pullRequestId": 3, "title": "PR", "status": "active", "url": "https://dev.azure.com/api/pr/3", "_links": {"html": {"href": "https://dev.azure.com/web/pr/3"}}, "sourceRefName": "refs/heads/feature", "targetRefName": "refs/heads/main"}),
     )
     pr = await adapter.get_pull_request("3")
     assert pr["number"] == 3
     assert pr["source_branch"] == "feature"
+    assert pr["url"] == "https://dev.azure.com/web/pr/3"
 
     respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/refs", params={"filter": "heads/main", "api-version": "7.0"}).mock(
         return_value=httpx.Response(200, json={"value": [{"name": "refs/heads/main", "objectId": "base-object"}]}),
@@ -731,6 +747,18 @@ async def test_gitea_listing_cursors() -> None:
     next_issues = await adapter.tracker_read(limit=2, cursor="2")
     assert next_issues.items[0]["id"] == 4
 
+    respx.get(f"{_GT}/repos/owner/repo/branches/feature%2Ftopic").mock(
+        return_value=httpx.Response(200, json={"name": "feature/topic", "commit": {"id": "topic-sha"}}),
+    )
+    topic = await adapter.resolve_ref("feature/topic")
+    assert topic["commit_sha"] == "topic-sha"
+
+    respx.get(f"{_GT}/repos/owner/repo/git/trees/feature%2Ftopic", params={"ref": "feature/topic", "recursive": "true"}).mock(
+        return_value=httpx.Response(200, json={"tree": [{"path": "topic.py"}]}),
+    )
+    topic_files = await adapter.list_files(ref="feature/topic")
+    assert topic_files.items[0]["path"] == "topic.py"
+
     respx.get(f"{_GT}/repos/owner/repo/branches/v1.0.0").mock(return_value=httpx.Response(404, text="not found"))
     with pytest.raises(CodeSourceNotFoundError):
         await adapter.resolve_ref("v1.0.0")
@@ -751,6 +779,27 @@ async def test_bitbucket_cursor_edges_and_filter_guard() -> None:
         await connector.query(ConnectorQuery(resource="branches", filters={"repo": "repo"}))
 
 
+@respx.mock
+async def test_gitlab_tree_cursor_requests_next_page() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    project = "group%2Frepo"
+
+    def _tree_page(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("page") == "2":
+            return httpx.Response(200, json=[{"path": "two.py"}])
+        return httpx.Response(200, json=[{"path": "one.py"}], headers={"X-Next-Page": "2"})
+
+    route = respx.get(f"{_GL}/projects/{project}/repository/tree").mock(side_effect=_tree_page)
+    first_page = await adapter.list_files(ref="main", limit=1)
+    assert first_page.items[0]["path"] == "one.py"
+    assert first_page.next_cursor == "2"
+    second_page = await adapter.list_files(ref="main", limit=1, cursor=first_page.next_cursor)
+    assert second_page.items[0]["path"] == "two.py"
+    assert route.calls[0].request.url.params["per_page"] == "1"
+    assert route.calls[1].request.url.params["page"] == "2"
+
+
 async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "app.py").write_text("print('hi')", encoding="utf-8")
@@ -765,3 +814,10 @@ async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None
 
     with pytest.raises(CodeSourceValidationError):
         await adapter.read_file("../outside.txt")
+
+    outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    (tmp_path / "escape").symlink_to(outside)
+    with pytest.raises(CodeSourceAccessDeniedError):
+        await adapter.read_file("escape")
+    outside.unlink()

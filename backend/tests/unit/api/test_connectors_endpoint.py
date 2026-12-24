@@ -33,6 +33,7 @@ from farna.auth.jwt import AuthenticatedPrincipal
 from farna.connectors.base import ConnectorACL, ConnectorPermissionError, HealthResult
 from farna.connectors.ci_runner import GitHubActionsCIRunner
 from farna.connectors.code_source import (
+    CodeSourceAccessDeniedError,
     CodeSourceCapability,
     CodeSourceError,
     CodeSourceList,
@@ -2820,6 +2821,7 @@ def test_code_source_route_maps_typical_errors(client: TestClient) -> None:
     cases = [
         (UnsupportedCodeSourceCapabilityError(CodeSourceProvider.AZURE_REPOS, CodeSourceCapability.POST_PULL_REQUEST_REVIEW), 422),
         (CodeSourceNotFoundError("missing"), 404),
+        (CodeSourceAccessDeniedError("denied"), 403),
         (CodeSourceMissingScopeError("missing scope"), 403),
         (CodeSourceRateLimitError("slow down"), 429),
         (CodeSourceProviderError("upstream failed"), 502),
@@ -2878,7 +2880,7 @@ def test_code_source_operation_endpoint_dispatches_payload(client: TestClient) -
         hub_patch,
         rls_patch,
         user_patch,
-        patch("farna.api.routes.connectors.audited", return_value=lambda: None),
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new_callable=AsyncMock) as audit,
     ):
         resp = client.post(
             f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
@@ -2888,6 +2890,28 @@ def test_code_source_operation_endpoint_dispatches_payload(client: TestClient) -
     body = resp.json()
     assert body["operation"] == "get_repository"
     assert body["result"]["name"] == "repo"
+    audit.assert_awaited_once()
+    assert audit.await_args.kwargs["event_type"] == "connector_code_source_operated"
+    assert audit.await_args.kwargs["payload"]["outcome"] == "success"
+
+
+def test_code_source_operation_endpoint_audits_mapped_error(client: TestClient) -> None:
+    secret_patch, hub_patch, rls_patch, user_patch = _patch_code_source_hub(CodeSourceNotFoundError("missing"))
+    with (
+        secret_patch,
+        hub_patch,
+        rls_patch,
+        user_patch,
+        patch("farna.core.audit_coverage.append_audit_event_isolated", new_callable=AsyncMock) as audit,
+    ):
+        resp = client.post(
+            f"/api/v1/connectors/{_CONNECTOR_ID}/code-source/operations",
+            json={"operation": "get_repository", "owner": "owner", "repository": "repo"},
+        )
+    assert resp.status_code == 404, resp.text
+    audit.assert_awaited_once()
+    assert audit.await_args.kwargs["event_type"] == "connector_code_source_operated"
+    assert audit.await_args.kwargs["payload"]["outcome"] == "error"
 
 
 def test_code_source_operation_endpoint_rejects_unknown_operation(client: TestClient) -> None:

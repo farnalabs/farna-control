@@ -511,17 +511,17 @@ class CodeSourceAdapter:
         result = await self._query("read_file", "file", filters, 1)
         return _single_record(self.provider, result.records, "file")
 
-    async def list_files(self, *, ref: str | None = None, subfolder: str | None = None, repository: str | None = None, owner: str | None = None, limit: int = 100) -> CodeSourceList:
+    async def list_files(self, *, ref: str | None = None, subfolder: str | None = None, repository: str | None = None, owner: str | None = None, limit: int = 100, cursor: str | None = None) -> CodeSourceList:
         if self.provider is CodeSourceProvider.LOCAL:
             local_path = _validated_ref(subfolder, "subfolder") if subfolder else "."
-            result = await self._query("list_files", "directory", {"path": local_path}, limit)
+            result = await self._query("list_files", "directory", {"path": local_path}, limit, cursor)
             return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
         filters = self._repository_filters(repository, owner)
         filters["ref"] = _validated_ref(ref or "main")
         if subfolder:
             filters["path"] = _validated_ref(subfolder, "subfolder")
         filters["recursive"] = True
-        result = await self._query("list_files", "tree", filters, limit)
+        result = await self._query("list_files", "tree", filters, limit, cursor)
         return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
 
     async def get_pull_request(self, number: str, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
@@ -624,7 +624,7 @@ def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str
         return {
             "id": _scalar(_first(record, "id", "uuid", "numId", "repo_id", "name")),
             "name": _scalar(name),
-            "url": _scalar(_first(record, "html_url", "web_url", "clone_url", "remoteUrl", "link") or _nested(record.get("links"), "html", "href")),
+            "url": _scalar(_first(record, "html_url", "web_url", "clone_url", "webUrl", "remoteUrl", "link") or _nested(record.get("links"), "html", "href")),
             "default_branch": _scalar(default_branch),
         }
     if kind == "branches":
@@ -655,7 +655,7 @@ def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str
             "state": _scalar(record.get("state", record.get("status"))),
             "source_branch": _scalar(source_branch),
             "target_branch": _scalar(target_branch),
-            "url": _scalar(_first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
+            "url": _scalar(_nested(record.get("_links"), "html", "href") or _first(record, "html_url", "web_url", "url") or _nested(record.get("links"), "html", "href")),
         }
     return dict(record)
 

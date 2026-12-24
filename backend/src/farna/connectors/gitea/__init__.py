@@ -167,7 +167,7 @@ class GiteaConnector(ConnectorBase):
                 case "ref" | "branch":
                     owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
                     ref = validate_code_source_ref(q.filters.get("ref") or q.filters.get("name") or "")
-                    r = await client.get(f"/repos/{owner_repo}/branches/{quote(ref, safe='/')}")
+                    r = await client.get(f"/repos/{owner_repo}/branches/{quote(ref, safe='')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
@@ -186,7 +186,7 @@ class GiteaConnector(ConnectorBase):
                     params = {"ref": ref}
                     if q.filters.get("recursive"):
                         params["recursive"] = "true"
-                    r = await client.get(f"/repos/{owner_repo}/git/trees/{quote(ref, safe='/')}", params=params)
+                    r = await client.get(f"/repos/{owner_repo}/git/trees/{quote(ref, safe='')}", params=params)
                     r.raise_for_status()
                     body = r.json()
                     entries = _safe_records_list(body.get("tree", []) if isinstance(body, dict) else [])

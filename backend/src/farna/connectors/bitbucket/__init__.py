@@ -161,7 +161,7 @@ class BitbucketConnector(ConnectorBase):
                     workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "ref"), "workspace"), safe="")
                     repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "ref"), "repo"), safe="")
                     ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
-                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(ref, safe='/')}")
+                    r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(ref, safe='')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
@@ -177,7 +177,7 @@ class BitbucketConnector(ConnectorBase):
                     ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     path = q.filters.get("path", "")
                     r = await client.get(
-                        f"/repositories/{workspace}/{repo}/src/{ref}/{path}",
+                        f"/repositories/{workspace}/{repo}/src/{quote(ref, safe='')}/{quote(path, safe='/')}",
                         headers={**self._headers(), "Accept": "application/json"},
                     )
                     r.raise_for_status()
@@ -233,7 +233,7 @@ class BitbucketConnector(ConnectorBase):
         path = self._require_filter(q, "path", "file")
         ref = q.filters.get("ref", "main")
         r = await client.get(
-            f"/repositories/{workspace}/{repo}/src/{ref}/{path}",
+            f"/repositories/{workspace}/{repo}/src/{quote(ref, safe='')}/{quote(path, safe='/')}",
             headers={**self._headers(), "Accept": "*/*"},
         )
         r.raise_for_status()

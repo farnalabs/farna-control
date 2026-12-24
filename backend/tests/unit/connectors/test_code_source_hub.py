@@ -220,6 +220,31 @@ async def test_code_source_operation_dispatches_every_operation() -> None:
             assert result == expected
 
 
+async def test_code_source_operation_list_files_forwards_cursor() -> None:
+    from farna.connectors.code_source import CodeSourceList, CodeSourceProvider
+
+    ci = _FakeCI(
+        id=uuid.uuid4(),
+        connector_type_id="github",
+        credentials_ciphertext=encrypt_credentials({"token": "ghp_test"}),
+    )
+    hub = await _hub_for(ci, {"token": "ghp_test"})
+    seen: list[str] = []
+
+    class _RecordingAdapter:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            pass
+
+        async def list_files(self, **kwargs: object) -> CodeSourceList:
+            seen.append(str(kwargs.get("cursor")))
+            return CodeSourceList(provider=CodeSourceProvider.GITHUB, items=[{"path": "page-two.py"}], next_cursor="3", limit=50)
+
+    with patch("farna.core.connector_hub.CodeSourceAdapter", _RecordingAdapter):
+        result = await hub.code_source_operation(ci.id, "list_files", owner="owner", repository="repo", limit=50, cursor="2")
+    assert seen == ["2"]
+    assert result["next_cursor"] == "3"
+
+
 async def test_code_source_operation_rejects_unknown_operation_and_unsupported_capability(tmp_path) -> None:
     github_ci = _FakeCI(
         id=uuid.uuid4(),
