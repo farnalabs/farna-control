@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "ce306a7954c0b65a46449480d300597352f29b54",
-  "batch_head_sha": "9e2e56c8292ec46e0686b52aa568caaa618a9c57",
+  "batch_head_sha": "53c65529d7846df74f25215b418055e7832523a9",
   "batch_id": "1798125263-670bf53a",
   "branch": "batch/1798125263-670bf53a",
   "checkpointed_at": "2026-12-24T15:14:36Z",
@@ -173,26 +173,37 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
-  "repair_retries": {
-    "51613549990::job:Validation: backend non-unit suites": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
       "group_key": "job:Validation: backend non-unit suites",
-      "last_failure_at": "2026-12-24T15:51:08Z",
-      "last_reason": "repair_failed_agent_exit",
-      "run_id": 51613549990,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
+      "group_total": 1,
+      "partial": false,
+      "sha": "53c65529d7846df74f25215b418055e7832523a9"
     }
+  ],
+  "repair_commit": "53c65529d7846df74f25215b418055e7832523a9",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 51613549990
   },
   "run_id": 51613549990,
-  "updated_at": "2026-12-24T15:51:10Z",
+  "updated_at": "2026-12-24T15:56:58Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4713,
   "version": 1
