@@ -126,6 +126,9 @@ BEGIN
         RAISE EXCEPTION 'agent_versions are immutable once published: DELETE is not permitted for status %', OLD.status;
     END IF;
     IF OLD.status = 'draft' THEN
+        IF NEW.status = 'archived' THEN
+            RAISE EXCEPTION 'draft agent version cannot be archived directly';
+        END IF;
         RETURN NEW;
     END IF;
     IF (to_jsonb(NEW) - 'status' - 'updated_at' - 'created_by' - 'published_by')
@@ -276,7 +279,7 @@ _AGENT_VERSION_SECRET_REFS_GUARD_FUNCTION_SQL = """
 CREATE FUNCTION public.agent_version_secret_refs_reference_syntax_guard() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
-    IF NEW.secret_key !~ '^secretref://[A-Za-z0-9][A-Za-z0-9._-]{0,243}$' THEN
+    IF NEW.secret_key !~ '^secretref://[A-Za-z0-9][A-Za-z0-9._-]{0,242}$' THEN
         RAISE EXCEPTION 'agent_version_secret_refs.secret_key must be a secretref://KEY reference' USING ERRCODE = '23514';
     END IF;
     RETURN NEW;
@@ -628,7 +631,7 @@ def _create_agent_version_tables() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
         sa.Column("agent_version_id", sa.Uuid(), nullable=False),
         sa.Column("env_var", sa.String(length=255), nullable=False),
-        sa.Column("secret_key", sa.String(length=255), nullable=False),
+        sa.Column("secret_key", sa.String(length=512), nullable=False),
         sa.Column("purpose", sa.String(length=255), nullable=True),
         sa.PrimaryKeyConstraint("id", name="pk_agent_version_secret_refs"),
         _org_fk("agent_version_secret_refs"),
@@ -641,7 +644,7 @@ def _create_agent_version_tables() -> None:
         sa.UniqueConstraint("agent_version_id", "env_var", name="uq_agent_version_secret_refs_version_env_var"),
         sa.CheckConstraint("env_var <> ''", name="ck_agent_version_secret_refs_env_var_not_empty"),
         sa.CheckConstraint(
-            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND secret_key NOT LIKE '% %'",
+            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND length(secret_key) <= 255 AND secret_key NOT LIKE '% %'",
             name="ck_agent_version_secret_refs_reference_only",
         ),
     )

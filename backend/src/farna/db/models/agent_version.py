@@ -263,12 +263,12 @@ class AgentVersionSecretRef(OrgScoped):
         UniqueConstraint("agent_version_id", "env_var", name="uq_agent_version_secret_refs_version_env_var"),
         CheckConstraint("env_var <> ''", name="ck_agent_version_secret_refs_env_var_not_empty"),
         CheckConstraint(
-            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND secret_key NOT LIKE '% %'",
+            f"substr(secret_key, 1, {len(_SECRET_REF_PREFIX)}) = '{_SECRET_REF_PREFIX}' AND length(secret_key) > {len(_SECRET_REF_PREFIX)} AND length(secret_key) <= 255 AND secret_key NOT LIKE '% %'",
             name="ck_agent_version_secret_refs_reference_only",
         ),
     )
 
     agent_version_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
     env_var: Mapped[str] = mapped_column(String(255), nullable=False)
-    secret_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    secret_key: Mapped[str] = mapped_column(String(512), nullable=False)
     purpose: Mapped[str | None] = mapped_column(String(255), nullable=True, default=None)

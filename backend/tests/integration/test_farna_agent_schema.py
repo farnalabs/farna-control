@@ -889,3 +889,36 @@ async def test_cross_org_schema_pin_fks_reject_foreign_schema_version(db_engine:
                 ),
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(local_schema_id), "sver": local_version},
             )
+
+
+async def test_draft_agent_version_cannot_archive_directly(db_engine: AsyncEngine) -> None:
+    async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
+        async with db_engine.begin() as conn:
+            agent_id = await _agent(conn, org_a, account_id, "agent-a")
+            version_id = await _agent_version(conn, org_a, agent_id, 1)
+        with pytest.raises(DBAPIError):
+            async with db_engine.begin() as conn:
+                await conn.execute(
+                    text("UPDATE agent_versions SET status = 'archived', resolved_json = '{}'::jsonb, resolved_digest = :rd, bundle_text = '{}', bundle_digest = :bd, published_at = CURRENT_TIMESTAMP WHERE id = :id"),
+                    {"id": str(version_id), "rd": "b" * 64, "bd": "c" * 64},
+                )
+        async with db_engine.connect() as conn:
+            status = (await conn.execute(text("SELECT status FROM agent_versions WHERE id = :id"), {"id": str(version_id)})).scalar_one()
+        assert status == "draft"
+
+
+async def test_secret_ref_length_boundary(db_engine: AsyncEngine) -> None:
+    async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
+        async with db_engine.begin() as conn:
+            agent_id = await _agent(conn, org_a, account_id, "agent-a")
+            version_id = await _agent_version(conn, org_a, agent_id, 1)
+            await conn.execute(
+                text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'MAX_KEY', :key)"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "key": "secretref://" + "a" * 243},
+            )
+        with pytest.raises(IntegrityError):
+            async with db_engine.begin() as conn:
+                await conn.execute(
+                    text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'TOO_LONG_KEY', :key)"),
+                    {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "key": "secretref://" + "a" * 244},
+                )
