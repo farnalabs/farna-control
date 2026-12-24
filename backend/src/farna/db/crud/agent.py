@@ -52,6 +52,7 @@ class CreateAgentOptions(TypedDict, total=False):
     required_environment_capabilities: list[str] | None
     schema_profile: str | None
     parameter_schema_id: uuid.UUID | None
+    catalogue_source: dict[str, Any] | None
 
 
 async def create_agent(
@@ -83,6 +84,7 @@ async def create_agent(
     required_environment_capabilities = options.get("required_environment_capabilities")
     schema_profile = options.get("schema_profile")
     parameter_schema_id = options.get("parameter_schema_id")
+    catalogue_source = options.get("catalogue_source")
     unknown_options = set(options) - set(CreateAgentOptions.__annotations__)
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
@@ -111,6 +113,7 @@ async def create_agent(
         required_environment_capabilities=required_environment_capabilities or [],
         schema_profile=schema_profile,
         parameter_schema_id=parameter_schema_id,
+        catalogue_source=catalogue_source,
     )
     session.add(agent)
     await session.flush()
@@ -129,6 +132,7 @@ async def list_agents(
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
+    catalogue_only: bool = False,
 ) -> PageResult[Agent]:
     # FAR-2686: carry an explicit organisation predicate so the agent list is
     # never scoped by row-level security alone. ``organisation_id`` is NOT NULL
@@ -136,7 +140,10 @@ async def list_agents(
     # shared/sentinel-org agent), so the clamp hides nothing it should show and
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
-    base = select(Agent).where(Agent.organisation_id == org_id)
+    predicates = [Agent.organisation_id == org_id]
+    if catalogue_only:
+        predicates.append(Agent.catalogue_source.is_not(None))
+    base = select(Agent).where(*predicates)
     if cursor is not None:
         paginator = CursorPaginator()
         cp = await paginator.paginate(
@@ -157,10 +164,10 @@ async def list_agents(
         )
     offset = (page - 1) * page_size
     try:
-        total = (await session.execute(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id))).scalar_one()
+        total = (await session.execute(select(func.count()).select_from(Agent).where(*predicates))).scalar_one()
     except ProgrammingError:
         return PageResult(items=[], total=0, page=page, page_size=page_size)
-    items = list((await session.execute(select(Agent).where(Agent.organisation_id == org_id).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
+    items = list((await session.execute(select(Agent).where(*predicates).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 

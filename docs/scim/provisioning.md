@@ -247,8 +247,9 @@ matches the primary account email only; see Known gaps.
   `name.givenName`), or a multi-valued attribute with a value filter (for
   example `members[value eq "<user-id>"]`). Schema URN prefixes are parsed.
 - An operation may omit `path` and carry a value object.
-- Unknown or read-only paths return `400` with `scimType: invalidPath` or
-  `mutability`. An unsupported operation verb returns `400` with
+- Unknown paths return `400` with `scimType: invalidPath`; read-only or required
+  attributes targeted by PATCH remove return `400` with `scimType: mutability`.
+  An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
   `scimType: invalidValue`. No path is silently ignored.
 - Group membership supports add, remove by value selector, and replace (the
@@ -406,7 +407,7 @@ advertised as unsupported in `ServiceProviderConfig`:
 | Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false`. |
 | ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`. |
 | `/Me` authenticated-subject alias | Not implemented; SCIM authenticates as an organisation-scoped machine principal. |
-| `POST /.search` | Not implemented; filtering is available only through GET query parameters. |
+| `POST /.search` | Authenticated and returns `501 Not Implemented` in the SCIM error envelope; filtering remains available only through GET query parameters. |
 | Password change | Not implemented; `changePassword.supported` is `false` and SCIM never writes a local password. |
 | Per-tenant tokens | Not built in this single-organisation Beta scope; one shared boot-configured bearer targets one configured organisation. |
 

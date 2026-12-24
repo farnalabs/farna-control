@@ -2571,14 +2571,24 @@ import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as Dow
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
+  type EditableConnectorBinding, type EditorEdge, type EditorNode, type ModelBackendRecord, type ParameterDefinition,
   type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
+import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
-defineExpose({ convertBackendNode, convertBackendEdge, buildNodePayload, buildEdgePayload, nodeCommandFields })
+defineExpose({
+  convertBackendNode,
+  convertBackendEdge,
+  buildNodePayload,
+  buildEdgePayload,
+  nodeCommandFields,
+  populateEdgeForm: (edge: EditorEdge) => populateEdgeForm(edgeForm, edge),
+  buildHitlReviewConfig: () =>
+    buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
+})
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -4490,7 +4500,7 @@ function onEdgeClick(event: CanvasEdgeClickEvent) {
   const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
   if (backendEdge) {
     selectedEdgeData.value = backendEdge
-    populateEdgeForm(backendEdge)
+    populateEdgeForm(edgeForm, backendEdge)
     const labelFor = (id: string): string =>
       inspectSourceNodes.value.find((node) => node.id === id)?.label || id
     connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
@@ -4499,77 +4509,6 @@ function onEdgeClick(event: CanvasEdgeClickEvent) {
       type: backendEdge.edge_type || 'normal',
     })
   }
-}
-
-function populateEdgeForm(edge: EditorEdge) {
-  // Reset to defaults FIRST, then apply the edge's own values. Resetting in
-  // the gate-less branch instead would wipe edge_type / condition_expression /
-  // max_iterations / routing_label with defaults: a loop/llm edge without a
-  // HITL gate would open as type "normal" and saving the panel would
-  // overwrite the graph edge's type.
-  Object.assign(edgeForm, { ...defaultEdgeForm })
-  edgeForm.edge_type = edge.edge_type || 'normal'
-  edgeForm.condition_expression = edge.condition_expression || ''
-  edgeForm.max_iterations = edge.max_iterations || 0
-  edgeForm.routing_label = edge.routing_label || ''
-  const hc = edge.hitl_review_config
-  if (hc) {
-    edgeForm.hitl_enabled = true
-    edgeForm.label = hc.label || ''
-    edgeForm.description = hc.description || ''
-    edgeForm.claim_expiry_minutes = hc.claim_expiry_minutes || 15
-    // FAR-609: an existing config without the key is human-only now —
-    // only an explicit `false` loads the checkbox unticked.
-    edgeForm.human_only = hc.human_only !== false
-    if (hc.condition) {
-      edgeForm.condition_type = 'jmespath'
-      edgeForm.condition = hc.condition
-      edgeForm.check_name = ''
-      edgeForm.check_threshold = 0.8
-      edgeForm.check_operator = 'lt'
-    } else if (hc.check_condition) {
-      edgeForm.condition_type = 'check'
-      edgeForm.check_name = hc.check_condition.check_name || ''
-      edgeForm.check_threshold = hc.check_condition.threshold ?? 0.8
-      edgeForm.check_operator = hc.check_condition.operator || 'lt'
-      edgeForm.condition = ''
-    } else {
-      edgeForm.condition_type = 'none'
-      edgeForm.condition = ''
-      edgeForm.check_name = ''
-      edgeForm.check_threshold = 0.8
-      edgeForm.check_operator = 'lt'
-    }
-  }
-}
-
-function buildHitlReviewConfig(): HitlReviewConfigWire | null {
-  if (!edgeForm.hitl_enabled) return null
-  const config: HitlReviewConfigWire = {
-    label: edgeForm.label || t('views.PipelineEditorView.review_gate'),
-    description: edgeForm.description || '',
-    reject_target: selectedEdgeData.value?.hitl_review_config?.reject_target || null,
-    claim_expiry_minutes: edgeForm.claim_expiry_minutes || 15,
-    human_only: edgeForm.human_only || false,
-    required_team_id: selectedEdgeData.value?.hitl_review_config?.required_team_id || null,
-  }
-  // FAR-1487: carry over the reject-disposition fields this form has no control
-  // for - dropping them on a save would silently flip an explicit
-  // `on_reject: proceed` (or a correction_target) back to the terminate default.
-  const existingGate = selectedEdgeData.value?.hitl_review_config
-  if (existingGate?.on_reject) config.on_reject = existingGate.on_reject
-  if (existingGate?.correction_target) config.correction_target = existingGate.correction_target
-  if (edgeForm.condition_type === 'jmespath' && edgeForm.condition) {
-    config.condition = edgeForm.condition
-  }
-  if (edgeForm.condition_type === 'check' && edgeForm.check_name) {
-    config.check_condition = {
-      check_name: edgeForm.check_name,
-      threshold: edgeForm.check_threshold,
-      operator: edgeForm.check_operator,
-    }
-  }
-  return config
 }
 
 async function saveEdgeConfig() {
@@ -4599,7 +4538,7 @@ async function saveEdgeConfig() {
         // an llm edge's routing_label) would silently save the stale value.
         max_iterations: edgeForm.edge_type === 'loop' ? (edgeForm.max_iterations || 0) : undefined,
         routing_label: edgeForm.edge_type === 'llm' ? (edgeForm.routing_label || undefined) : undefined,
-        hitl_review_config: buildHitlReviewConfig(),
+        hitl_review_config: buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
       }
     }
     return buildEdgePayload(e)
@@ -4619,7 +4558,7 @@ async function saveEdgeConfig() {
     const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
     if (updatedEdge) {
       selectedEdgeData.value = updatedEdge
-      populateEdgeForm(updatedEdge)
+      populateEdgeForm(edgeForm, updatedEdge)
     }
   } catch (e: unknown) {
     edgeSaveError.value = formatApiError(e)
