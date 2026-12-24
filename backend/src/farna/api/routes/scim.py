@@ -170,10 +170,19 @@ from farna.scim.schema import (
     SCIM_PATH_PREFIX,
     SERVICE_PROVIDER_CONFIG_ENDPOINT,
     SERVICE_PROVIDER_CONFIG_SCHEMA_URN,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_NAME,
+    UNASSIGNED_NAME_FAMILY,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
     USER_SCHEMA,
     ScimAttribute,
     ScimSchema,
     assert_renderers,
+    attribute_is_unassigned,
     bound_display_name,
     find_schema_by_urn,
     group_member_ref,
@@ -533,16 +542,28 @@ def _render_meta(schema: ScimSchema, base_url: str, resource: Account | Team) ->
     return {sub.name: values[sub.name] for sub in schema.find("meta").sub_attributes if sub.implemented}
 
 
+def _is_unassigned(context: _UserContext, name: str) -> bool:
+    return attribute_is_unassigned(context.attributes.unassigned, name)
+
+
 def _render_display_name(context: _UserContext) -> object:
-    """Render ``displayName``: stored value, else the account display name."""
+    """Render ``displayName``: stored value, else account display name, or omitted when unassigned."""
+    if _is_unassigned(context, UNASSIGNED_DISPLAY_NAME):
+        return _OMIT
     if context.attributes.display_name is not None:
         return context.attributes.display_name
     display_name = context.account.display_name
     return display_name if display_name is not None else _OMIT
 
 
-def _render_name(context: _UserContext) -> dict[str, object]:
-    """Render ``name`` from stored SCIM name parts, falling back to the account display name."""
+def _render_name(context: _UserContext) -> object:
+    """Render ``name`` from stored parts (falling back to account display name), or omit when unassigned.
+
+    An explicitly unassigned name sub-attribute renders as null within the
+    remaining name object.
+    """
+    if _is_unassigned(context, UNASSIGNED_NAME):
+        return _OMIT
     attributes = context.attributes
     stored = (
         attributes.name_given,
@@ -551,17 +572,18 @@ def _render_name(context: _UserContext) -> dict[str, object]:
         attributes.name_formatted,
     )
     if any(value is not None for value in stored):
-        given = attributes.name_given or ""
-        middle = attributes.name_middle
-        family = attributes.name_family or ""
-        formatted = attributes.name_formatted if attributes.name_formatted is not None else " ".join(part for part in (given, family) if part)
+        given = None if _is_unassigned(context, UNASSIGNED_NAME_GIVEN) else attributes.name_given or ""
+        middle = None if _is_unassigned(context, UNASSIGNED_NAME_MIDDLE) else attributes.name_middle
+        family = None if _is_unassigned(context, UNASSIGNED_NAME_FAMILY) else attributes.name_family or ""
+        derived = " ".join(part for part in (given, family) if part)
+        formatted = None if _is_unassigned(context, UNASSIGNED_NAME_FORMATTED) else (attributes.name_formatted if attributes.name_formatted is not None else derived)
     else:
         display_name = context.account.display_name
         parts = (display_name or "").split(" ")
-        given = parts[0] if display_name else ""
+        given = None if _is_unassigned(context, UNASSIGNED_NAME_GIVEN) else (parts[0] if display_name else "")
         middle = None
-        family = " ".join(parts[1:]) if len(parts) > 1 else ""
-        formatted = display_name
+        family = None if _is_unassigned(context, UNASSIGNED_NAME_FAMILY) else (" ".join(parts[1:]) if len(parts) > 1 else "")
+        formatted = None if _is_unassigned(context, UNASSIGNED_NAME_FORMATTED) else display_name
     values: dict[str, object] = {
         "formatted": formatted,
         "givenName": given,
@@ -571,15 +593,17 @@ def _render_name(context: _UserContext) -> dict[str, object]:
     return {sub.name: values.get(sub.name) for sub in context.schema.find("name").sub_attributes if sub.implemented}
 
 
-def _render_emails(context: _UserContext) -> list[dict[str, object]]:
-    """Render ``emails``: the stored multi-valued list, else a primary work address from userName.
+def _render_emails(context: _UserContext) -> object:
+    """Render ``emails``: stored list, derived primary, or omitted when unassigned.
 
     When the membership stores no email list, the single work/primary entry is
     derived from the account email (the SCIM ``userName``), so the resource
-    always carries a primary email. Additional stored emails are echoed but are
-    not matched by the ``emails.value`` filter, which matches the account
-    ``userName`` email only.
+    carries a primary email unless PATCH explicitly removed ``emails``. Additional
+    stored emails are echoed but are not matched by the ``emails.value`` filter,
+    which matches the account ``userName`` email only.
     """
+    if _is_unassigned(context, UNASSIGNED_EMAILS):
+        return _OMIT
     emails = context.schema.find("emails")
     stored = context.attributes.emails
     if stored:
@@ -600,6 +624,12 @@ def _render_emails(context: _UserContext) -> list[dict[str, object]]:
             return rendered
     fallback: dict[str, object] = {"value": context.account.email, "type": "work", "primary": True}
     return [{sub.name: fallback.get(sub.name) for sub in emails.sub_attributes if sub.implemented}]
+
+
+def _render_active(context: _UserContext) -> object:
+    if _is_unassigned(context, UNASSIGNED_ACTIVE):
+        return _OMIT
+    return context.active
 
 
 def _render_groups(context: _UserContext) -> list[dict[str, object]]:
@@ -648,7 +678,7 @@ _USER_VALUE_RENDERERS: Mapping[str, Callable[[Any], object]] = MappingProxyType(
         "name": _render_name,
         "emails": _render_emails,
         "groups": _render_groups,
-        "active": lambda context: context.active,
+        "active": _render_active,
     }
 )
 

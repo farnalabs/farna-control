@@ -44,10 +44,20 @@ from farna.scim.schema import (
     SCIM_STRING_MAX_LENGTH,
     TYPE_BOOLEAN,
     TYPE_COMPLEX,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_NAME,
+    UNASSIGNED_NAME_FAMILY,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
     ScimAttribute,
     ScimSchema,
+    attribute_is_unassigned,
     bound_display_name,
     find_schema_by_urn,
+    normalize_unassigned_markers,
     strip_schema_urn_prefix,
 )
 
@@ -136,6 +146,13 @@ _ENTERPRISE_SCALAR_FIELDS: Mapping[str, str] = {
     "employeeNumber": "scim_employee_number",
 }
 
+_NAME_SUB_MARKERS: Mapping[str, str] = {
+    "formatted": UNASSIGNED_NAME_FORMATTED,
+    "givenName": UNASSIGNED_NAME_GIVEN,
+    "middleName": UNASSIGNED_NAME_MIDDLE,
+    "familyName": UNASSIGNED_NAME_FAMILY,
+}
+
 
 def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
     """Build one normalised email entry, or ``None`` when it has no usable value."""
@@ -221,10 +238,92 @@ def parse_patch_operations(
         if operation.path is None:
             parsed.extend(_parse_no_path_operation(schema, verb, operation.value, extensions))
             continue
+        extension_operations = _parse_extension_root_operations(schema, verb, operation.path, operation.value, extensions)
+        if extension_operations is not None:
+            parsed.extend(extension_operations)
+            continue
         path = _parse_path(schema, operation.path, extensions)
         value = _validate_operation_value(path, verb, operation.value)
         parsed.append(ParsedOperation(op=verb, path=path, value=value))
     return parsed
+
+
+def _extension_root_schema(schema: ScimSchema, extensions: Sequence[ScimSchema], raw_path: str) -> ScimSchema | None:
+    candidate = find_schema_by_urn((schema, *extensions), raw_path.strip())
+    if candidate is None or not candidate.extension or candidate.schema_extension_for != schema.resource_type:
+        return None
+    return candidate
+
+
+def _parse_extension_root_operations(
+    schema: ScimSchema,
+    verb: str,
+    raw_path: str,
+    raw_value: Any,
+    extensions: Sequence[ScimSchema],
+) -> list[ParsedOperation] | None:
+    extension = _extension_root_schema(schema, extensions, raw_path)
+    if extension is None:
+        return None
+    if verb == "remove":
+        if raw_value is not None:
+            raise patch_error(f"Removing '{raw_path}' must not carry a value", SCIM_TYPE_INVALID_VALUE)
+        return [
+            ParsedOperation(
+                op="remove",
+                path=_parse_path(schema, f"{extension.urn}:{attribute.name}", extensions),
+                value=None,
+            )
+            for attribute in extension.attributes
+            if attribute.implemented
+        ]
+    if not isinstance(raw_value, Mapping):
+        raise patch_error(f"A {verb} operation for '{raw_path}' requires an object value", SCIM_TYPE_INVALID_VALUE)
+    if verb == "add" and not raw_value:
+        raise patch_error(f"A {verb} operation for '{raw_path}' requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
+    operations: list[ParsedOperation] = []
+    if verb == "replace":
+        operations.extend(
+            ParsedOperation(
+                op="remove",
+                path=_parse_path(schema, f"{extension.urn}:{attribute.name}", extensions),
+                value=None,
+            )
+            for attribute in extension.attributes
+            if attribute.implemented
+        )
+    for raw_name, attribute_value in raw_value.items():
+        if not isinstance(raw_name, str):
+            raise patch_error("PATCH attribute paths must be strings", SCIM_TYPE_INVALID_VALUE)
+        if raw_name.lower() == "schemas":
+            _validate_extension_root_schemas(extension, attribute_value)
+            continue
+        path = _parse_path(schema, f"{extension.urn}:{raw_name}", extensions)
+        operations.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, attribute_value)))
+    if verb == "add" and not operations:
+        raise patch_error(f"A {verb} operation for '{raw_path}' requires an extension attribute", SCIM_TYPE_INVALID_VALUE)
+    return operations
+
+
+def _validate_extension_root_schemas(extension: ScimSchema, raw_value: Any) -> None:
+    if not isinstance(raw_value, Sequence) or isinstance(raw_value, (str, bytes, bytearray)) or not raw_value:
+        raise patch_error(
+            f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+    entries: list[str] = []
+    for entry in raw_value:
+        if not isinstance(entry, str):
+            raise patch_error(
+                f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
+                SCIM_TYPE_INVALID_VALUE,
+            )
+        entries.append(entry.lower())
+    if extension.urn.lower() not in entries:
+        raise patch_error(
+            f"A PATCH value for '{extension.urn}' carries an invalid schemas attribute",
+            SCIM_TYPE_INVALID_VALUE,
+        )
 
 
 @dataclass(slots=True)
@@ -270,7 +369,7 @@ def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, oper
     if attribute_name == "userName":
         account.email = str(operation.value)
     elif attribute_name == "active":
-        _apply_active_operation(state, operation)
+        _apply_active_operation(account, state, operation)
     elif attribute_name == "displayName":
         _apply_display_name(account, operation)
         state.attributes_changed = True
@@ -295,10 +394,14 @@ def _apply_user_operation(account: UserPatchTarget, state: _UserPatchState, oper
         )
 
 
-def _apply_active_operation(state: _UserPatchState, operation: ParsedOperation) -> None:
-    if operation.value is None:
-        state.deactivate_requested = True
-    elif operation.value:
+def _apply_active_operation(target: Any, state: _UserPatchState, operation: ParsedOperation) -> None:
+    if operation.op == "remove":
+        _mark_unassigned(target, UNASSIGNED_ACTIVE)
+        state.attributes_changed = True
+        return
+    if _clear_unassigned(target, UNASSIGNED_ACTIVE):
+        state.attributes_changed = True
+    if operation.value:
         state.activate_requested = True
     else:
         state.deactivate_requested = True
@@ -616,32 +719,39 @@ def _target_str(target: Any, name: str) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _unassigned_markers(target: Any) -> set[str]:
+    return set(normalize_unassigned_markers(getattr(target, "scim_unassigned", None)))
+
+
+def _write_unassigned_markers(target: Any, markers: set[str]) -> None:
+    normalized = normalize_unassigned_markers(markers)
+    _set_transient(target, "scim_unassigned", normalized or None)
+
+
+def _mark_unassigned(target: Any, name: str) -> None:
+    markers = _unassigned_markers(target)
+    markers.add(name)
+    _write_unassigned_markers(target, markers)
+
+
+def _clear_unassigned(target: Any, *names: str) -> bool:
+    markers = _unassigned_markers(target)
+    updated = markers - set(names)
+    if updated == markers:
+        return False
+    _write_unassigned_markers(target, updated)
+    return True
+
+
 def _apply_display_name(target: Any, operation: ParsedOperation) -> None:
     if operation.op == "remove":
         target.scim_display_name = None
-        target.display_name = _derived_display_name(target)
+        _mark_unassigned(target, UNASSIGNED_DISPLAY_NAME)
         return
+    _clear_unassigned(target, UNASSIGNED_DISPLAY_NAME)
     value = str(operation.value)
     target.scim_display_name = value
     target.display_name = value
-
-
-def _derived_display_name(target: Any) -> str:
-    """Re-derive the account display name after a SCIM displayName removal.
-
-    The account-global ``display_name`` is NOT NULL and the renderer falls back
-    to it when the membership has no stored SCIM displayName. Re-deriving from
-    the remaining SCIM name parts (then the userName/email) makes the removal
-    observable instead of echoing the stale value. The derived value is bounded
-    to the account column width.
-    """
-    formatted = _target_str(target, "scim_name_formatted")
-    if formatted:
-        return bound_display_name(formatted)
-    joined = _join_name(_target_str(target, "scim_name_given") or "", _target_str(target, "scim_name_family") or "")
-    if joined:
-        return bound_display_name(joined)
-    return bound_display_name(_target_str(target, "email") or "")
 
 
 def _split_name(display_name: str | None) -> tuple[str, str]:
@@ -673,8 +783,11 @@ def _read_name_state(target: Any) -> tuple[str, str | None, str, str | None]:
 
     When the membership has no stored SCIM name field yet, the account display
     name is split on spaces (the legacy projection) so an existing account keeps
-    a sensible given/family projection.
+    a sensible given/family projection. An explicitly unassigned ``name`` starts
+    empty instead of re-deriving from the account.
     """
+    if attribute_is_unassigned(getattr(target, "scim_unassigned", None), UNASSIGNED_NAME):
+        return "", None, "", None
     given = _target_str(target, "scim_name_given")
     middle = _target_str(target, "scim_name_middle")
     family = _target_str(target, "scim_name_family")
@@ -706,24 +819,29 @@ def _apply_name(target: Any, operation: ParsedOperation) -> None:
 
 def _apply_name_sub_attribute(target: Any, operation: ParsedOperation, name: str) -> None:
     given, middle, family, formatted = _read_name_state(target)
-    formatted_changed = False
-    if operation.op == "remove":
+    marker = _NAME_SUB_MARKERS[name]
+    if operation.op == "remove" or operation.value == "":
         given, middle, family, formatted = _remove_name_sub_attribute(name, given, middle, family)
-    else:
-        given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
-            name,
-            str(operation.value),
-            given,
-            middle,
-            family,
-        )
+        _write_name_state(target, given, middle, family, formatted)
+        _mark_unassigned(target, marker)
+        if not any((given, middle, family, formatted)):
+            _mark_unassigned(target, UNASSIGNED_NAME)
+        return
+    given, middle, family, formatted, formatted_changed = _set_name_sub_attribute(
+        name,
+        str(operation.value),
+        given,
+        middle,
+        family,
+    )
     if formatted_changed and formatted is not None:
         display_name = bound_display_name(formatted)
-    elif operation.op != "remove" and name in ("givenName", "familyName"):
+    elif name in ("givenName", "familyName"):
         display_name = _checked_joined_display_name(given, family, operation.path.raw)
     else:
         display_name = bound_display_name(_join_name(given, family))
     _write_name_state(target, given, middle, family, formatted)
+    _clear_unassigned(target, UNASSIGNED_NAME, marker)
     target.display_name = display_name
 
 
@@ -758,15 +876,22 @@ def _set_name_sub_attribute(
     return given, middle, family, value, True
 
 
+def _unassign_name(target: Any) -> None:
+    _clear_unassigned(target, UNASSIGNED_NAME, *_NAME_SUB_MARKERS.values())
+    _write_name_state(target, "", None, "", None)
+    _mark_unassigned(target, UNASSIGNED_NAME)
+
+
 def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     given, middle, family, formatted = _read_name_state(target)
     if operation.op == "remove":
-        _write_name_state(target, "", None, "", None)
-        target.display_name = ""
+        _unassign_name(target)
+        return
+    value = operation.value
+    if operation.op == "add" and not value:
         return
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
-    value = operation.value
     supplied_name_part = "givenName" in value or "familyName" in value
     if "givenName" in value:
         given = str(value["givenName"])
@@ -774,14 +899,25 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
         middle = str(value["middleName"])
     if "familyName" in value:
         family = str(value["familyName"])
-    joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
+    formatted_text: str | None = None
     if "formatted" in value:
-        formatted = str(value["formatted"])
-        target.display_name = bound_display_name(formatted)
+        formatted_text = str(value["formatted"])
+        formatted = formatted_text
+    if operation.op != "add" and not any((given, middle, family, formatted)):
+        _unassign_name(target)
+        return
+    joined = _checked_joined_display_name(given, family, operation.path.raw) if supplied_name_part else bound_display_name(_join_name(given, family))
+    if formatted_text is not None:
+        target.display_name = bound_display_name(formatted_text)
     else:
         formatted = None
         target.display_name = joined
     _write_name_state(target, given, middle, family, formatted)
+    if operation.op == "add":
+        markers_to_clear = [marker for name, marker in _NAME_SUB_MARKERS.items() if name in value]
+        _clear_unassigned(target, UNASSIGNED_NAME, *markers_to_clear)
+    else:
+        _clear_unassigned(target, UNASSIGNED_NAME, *_NAME_SUB_MARKERS.values())
 
 
 def _stored_email_entries(target: Any) -> list[dict[str, object]]:
@@ -792,6 +928,8 @@ def _stored_email_entries(target: Any) -> list[dict[str, object]]:
 
 
 def _current_emails(target: Any) -> list[dict[str, object]]:
+    if attribute_is_unassigned(getattr(target, "scim_unassigned", None), UNASSIGNED_EMAILS):
+        return []
     stored = _stored_email_entries(target)
     if stored:
         return stored
@@ -805,14 +943,22 @@ def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     value_filter = operation.path.value_filter
     if value_filter is not None:
         remaining = [entry for entry in _current_emails(target) if not _entry_matches_filter(value_filter, entry)]
-        target.scim_emails = normalize_emails(remaining) or None
+        normalized = normalize_emails(remaining)
+        target.scim_emails = normalized or None
+        if normalized:
+            _clear_unassigned(target, UNASSIGNED_EMAILS)
+        else:
+            _mark_unassigned(target, UNASSIGNED_EMAILS)
         return
     if operation.op == "remove":
         target.scim_emails = None
+        _mark_unassigned(target, UNASSIGNED_EMAILS)
         return
     incoming = normalize_emails(operation.value)
     if operation.op == "add":
-        current = _current_emails(target)
+        if not incoming:
+            return
+        current = _stored_email_entries(target)
         seen = {str(entry["value"]).lower() for entry in current}
         merged = list(current)
         for entry in incoming:
@@ -821,8 +967,14 @@ def _apply_emails(target: Any, operation: ParsedOperation) -> None:
                 merged.append(entry)
                 seen.add(key)
         target.scim_emails = normalize_emails(merged) or None
+        _clear_unassigned(target, UNASSIGNED_EMAILS)
         return
-    target.scim_emails = incoming or None
+    if not incoming:
+        target.scim_emails = None
+        _mark_unassigned(target, UNASSIGNED_EMAILS)
+        return
+    target.scim_emails = incoming
+    _clear_unassigned(target, UNASSIGNED_EMAILS)
 
 
 def _apply_enterprise_scalar(target: Any, operation: ParsedOperation, field: str) -> None:

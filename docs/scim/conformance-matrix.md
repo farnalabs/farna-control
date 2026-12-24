@@ -15,9 +15,9 @@ checks that the matrix, its cited tests and this companion agree.
 | Standard | implemented | partial | not_supported | total |
 |---|---:|---:|---:|---:|
 | RFC 7643 | 2 | 2 | 0 | 4 |
-| RFC 7644 | 11 | 1 | 7 | 19 |
+| RFC 7644 | 13 | 1 | 7 | 21 |
 | Deployment | 1 | 1 | 0 | 2 |
-| **Total** | 14 | 4 | 7 | 25 |
+| **Total** | 16 | 4 | 7 | 27 |
 
 ## Non-goals
 
@@ -59,7 +59,9 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_create_persists_and_echoes_every_user_attribute`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestInputValidation::test_create_user_read_only_attribute_is_ignored`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace`
-- **Note:** Core attributes, readOnly handling and case-insensitive attribute lookup are implemented; known gap: mixed-case attribute keys are not remapped to canonical keys on write.
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_every_registry_attribute_remove_obeys_required_and_mutability`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_omits_explicitly_unassigned_attributes`
+- **Note:** Core attributes, readOnly handling, case-insensitive attribute lookup and PATCH remove-to-unassigned semantics (required/readOnly attributes return 400 mutability) are implemented; known gap: mixed-case attribute keys are not remapped to canonical keys on write.
 
 ### rfc7643-extension (partial)
 
@@ -70,7 +72,13 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_omits_display_name_when_unresolved_and_never_echoes_ref`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths`
-- **Note:** department, division, organization, employeeNumber, manager.value and a resolved manager.displayName are stored and echoed; known gap: manager.$ref is not echoed.
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_expands_the_extension_root_schema_urn`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_extension_root_rejects_invalid_embedded_schemas`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_extension_root_add_merges_replace_replaces_and_remove_unassigns`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_extension_root_patch_add_replace_remove_renders_consistently`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_add_replace_remove_round_trips`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_after_manager_removes_display_name`
+- **Note:** department, division, organization, employeeNumber, manager.value and a resolved manager.displayName are stored and echoed; the exact extension schema URN is accepted as a PATCH path for add/replace/remove (remove unassigns the extension and its URN leaves schemas); known gap: manager.$ref is not echoed.
 
 ### rfc7643-meta (implemented)
 
@@ -120,7 +128,9 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_filter.py::TestUserFilterSemantics::test_user_filter_matches`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestFilterValidation::test_bad_user_filter_is_invalid_filter`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_the_primary_account_email`
-- **Note:** eq, ne, co, sw, ew and pr combined with and, or, not and parentheses are evaluated on the allowed attributes, and unsupported grammar is 400 invalidFilter; known gap: emails.value filters only the primary account email although additional stored emails are echoed.
+  - `backend/tests/unit/scim/test_scim_filter.py::TestUserFilterSemantics::test_unassigned_attributes_do_not_match_derived_or_lifecycle_fallbacks`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_removed_attributes_do_not_match_filters`
+- **Note:** eq, ne, co, sw, ew and pr combined with and, or, not and parentheses are evaluated on the allowed attributes, explicitly unassigned attributes do not match their former fallback values, and unsupported grammar is 400 invalidFilter; known gap: emails.value filters only the primary account email although additional stored emails are echoed.
 
 ### rfc7644-sorting (not_supported)
 
@@ -211,7 +221,50 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_unknown_path_is_400_invalid_path`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths`
   - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_valid_members_persist_viewer_and_echo_only_persisted`
-- **Note:** add, replace and remove are case-insensitive, value filters and schema URN prefixes are parsed, and unknown or read-only paths return 400 invalidPath or mutability.
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_expands_the_extension_root_schema_urn`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_extension_root_rejects_invalid_values`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_emails_add_without_stored_list_uses_incoming_values`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_emails_add_without_stored_list_returns_only_the_added_emails`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_emails_add_without_stored_list_uses_only_added_values`
+- **Note:** add, replace and remove are case-insensitive, value filters, schema URN prefixes and the exact extension-root URN are parsed, and unknown or read-only paths return 400 invalidPath or mutability. PATCH add on emails appends only to the stored email list: the primary work address derived from userName is a rendering fallback, so an add against no stored list returns exactly the added values.
+
+### rfc7644-patch-extension-root (implemented)
+
+- **Section:** RFC 7644 §3.5.2, RFC 7643 §4.3
+- **Requirement:** The exact enterprise extension schema URN is a valid PATCH target for add, replace and remove.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_expands_the_extension_root_schema_urn`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_extension_root_rejects_invalid_embedded_schemas`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_extension_root_add_merges_replace_replaces_and_remove_unassigns`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_extension_root_patch_add_replace_remove_renders_consistently`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_add_replace_remove_round_trips`
+- **Note:** add merges supplied extension attributes, replace replaces the whole extension object, and remove unassigns every enterprise attribute; the extension object is rendered only when stored attributes remain and its URN appears in schemas only when the extension is present.
+
+### rfc7644-patch-remove (implemented)
+
+- **Section:** RFC 7644 §3.5.2.2
+- **Requirement:** PATCH remove unassigns writable optional attributes and rejects required or readOnly attributes with 400 mutability.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_every_registry_attribute_remove_obeys_required_and_mutability`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_remove_active_marks_unassigned_without_deactivating`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_remove_optional_attributes_marks_each_unassigned_and_restores`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_remove_emails_value_filter_removing_last_entry_marks_unassigned`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_remove_name_sub_attribute_marks_sub_unassigned_until_remaining_cleared`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_remove_formatted_then_replace_other_name_sub_attribute_keeps_formatted_unassigned`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_add_name_object_after_removed_sub_attribute_keeps_other_sub_marker`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_add_empty_name_object_after_remove_keeps_name_unassigned`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_add_empty_emails_after_remove_keeps_emails_unassigned`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_restore_name_sub_attribute_clears_its_unassigned_marker`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_user_restore_name_sub_attribute_with_add_object_clears_its_unassigned_marker`
+  - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_remove_optional_attributes_omits_them_from_the_patch_response`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_omits_explicitly_unassigned_attributes`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_unassigned_name_sub_attribute_renders_as_unassigned`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_each_unassigned_name_sub_attribute_renders_as_null`
+  - `backend/tests/unit/scim/test_scim_unassigned_migration.py::test_scim_unassigned_migration_adds_and_drops_the_nullable_jsonb_column`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_remove_unassigns_optional_user_attributes_and_restores_them`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_remove_name_sub_attribute_keeps_it_unassigned_after_other_part_change`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_removed_attributes_do_not_match_filters`
+- **Note:** required (userName, Group displayName) and readOnly (id, meta, groups) attributes answer 400 mutability; writable optional attributes (displayName, name and the name parts, active, emails) become explicitly unassigned without fallback re-derivation on remove (or an empty replace of name, a name part or emails) — top-level displayName/name/emails/active are omitted on the PATCH response and subsequent GET/list; a removed name sub-attribute renders as null within the remaining name object — are recorded in org_memberships.scim_unassigned, and are restored by a later add or replace.
 
 ### rfc7644-delete (implemented)
 
