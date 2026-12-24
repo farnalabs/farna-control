@@ -101,15 +101,16 @@ describe('canonical pipeline graph schema', () => {
   })
 
   it('accepts a node with a per-node environment_profile_id binding', () => {
-    // FAR-3512: the backend allows environment_profile_id on every node and
-    // emits the key (even null), so the strict schema must accept it or the
-    // editor refuses to load the graph.
     const parsed = validateCanonicalGraph({
-      nodes: [{ ...node, node_type: 'sandbox_agent', environment_profile_id: 'prof-e2b' }],
+      nodes: [
+        { ...node, node_type: 'sandbox_agent', environment_profile_id: 'prof-e2b' },
+        { ...node, id: TARGET_ID, node_type: 'manual', environment_profile_id: null },
+      ],
       edges: [],
     })
 
     expect(parsed.nodes[0].environment_profile_id).toBe('prof-e2b')
+    expect(parsed.nodes[1].environment_profile_id).toBeNull()
   })
 
   it('accepts loop and conditional routing edge fields', () => {

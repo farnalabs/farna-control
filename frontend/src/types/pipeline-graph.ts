@@ -19,8 +19,6 @@ const NODE_FIELDS = new Set([
   'watch_log_path', 'stdout_percentage_delta', 'watch_globs', 'router_config', 'hitl_config', 'policy_gate',
   // FAR-2935: licence_gate node run-input key overrides (engine defaults them).
   'manifest_input_key', 'licence_inventory_input_key',
-  // FAR-3512: per-node EnvironmentProfile binding; the backend emits the key
-  // on nodes even when null, so rejecting it breaks every editor load/save.
   'environment_profile_id',
   'fan_out', 'collect', 'aggregate', 'join_partial_policy', 'inputs', 'outputs', 'stdout_retention_mode',
   'stdout_max_bytes', 'workspace_inputs', 'await_completion', 'wait_timeout',
