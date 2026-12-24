@@ -5537,6 +5537,9 @@ elements:
       - testid: pipeline-editor-node-runner-error
         type: element
         dynamic_testid: false
+      - testid: pipeline-editor-node-agent-summary
+        type: element
+        dynamic_testid: false
       - testid: composite-save-as-name
         type: input
         dynamic_testid: false
@@ -5689,6 +5692,33 @@ elements:
         type: element
         dynamic_testid: false
       - testid: pipeline-editor-node-runner-profiles-retry
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-summary
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-section
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-empty
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-version
+        type: select
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-loading
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-empty
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-error
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-node-agent-versions-retry
         type: button
         dynamic_testid: false
       - testid: pipeline-editor-edit-composite-template
@@ -9111,7 +9141,7 @@ features:
             - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Agent list, detail, create, edit, publish and version history management UI (FAR-3527 part A): /agents lists name, description, kind badge, harness, current version, based-on parent and used-by count from non-archived pipeline references in GET /api/v1/agents metadata, with text/kind search filters, Load more pagination through remaining pages, and an empty state offering Start from blank/existing and New agent, all permission-gated with a read-only notice for callers without agent.create; /agents/:id shows the current published version, status, digest, based-on parent, used-by count, harness, resolved prompt preview (safe escaped text), version-history link and an Edit action gated on agent.update with an explicit read-only explanation otherwise; /agents/new and /agents/:id/edit expose basics (name, description, slug, kind defaulting to harness), Start from blank/existing-agent-exact-published-version/seeded-library-example (copies the base config, pins parent_version_id and shows 'Based on <Agent> vN'; switching mode clears selections/provenance, blank resets the form and a seeded example resets config defaults), harness + model_class fields, exact parent-version selection on edit, draft save (agent row plus harness draft version) and a publish action gated on agent.publish that publishes the draft and announces the version and digest; /agents/:id/versions lists versions with localized status/source, harness, digest and based-on parent version number, Load more pagination, and publishes drafts through the agent.publish gate with validation errors surfaced in an assertive error region and a digest-bearing success notice"
             - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
-            - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
+            - "[x] The pipeline editor's sandbox_agent inspector pins an exact published agent version UUID (agent + exact version selectors, no latest fallback, save sends agent_version_id, legacy inline prompt/commands remain supported when no version is pinned, a newly chosen agent without a pinned version blocks save until an exact version is chosen or the explicit legacy no-pinned-version option is selected) and shows 'Runs <Agent> vN on <effective runner> (<source>)' beside the existing runner selector/effective-runner/source controls (no duplicate runner control); server-owned validation issues and save errors render beside the node for node-kind, published-state, harness/capability, model-class and environment-profile mismatches with no client-fabricated mismatch badges; composite nodes keep their scope display and leaf inheritance, and separate child pipeline runs resolve their own runner"
             - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
         deferrals:
             - "Agent management UI part B (inheritance inherited/changed display, preview/diff and skills/MCP/secret/permission editors) is delivered by FAR-3528"
