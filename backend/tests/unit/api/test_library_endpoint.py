@@ -769,6 +769,19 @@ def _one_backend_page(*, org_id: uuid.UUID, backend_id: uuid.UUID) -> PageResult
     return PageResult(items=[backend], total=1, page=1, page_size=2)
 
 
+def _eligible_backend_mock(*, org_id: uuid.UUID = _ORG_ID, backend_id: uuid.UUID | None = None) -> MagicMock:
+    backend = MagicMock()
+    backend.id = backend_id or uuid.uuid4()
+    backend.name = "eligible-backend"
+    backend.organisation_id = org_id
+    backend.status = "active"
+    backend.tier = "native"
+    backend.credentials_ciphertext = b"ciphertext"
+    backend.visibility = "org"
+    backend.owner_team_id = None
+    return backend
+
+
 def test_create_pipeline_from_simplest_workflow_materialises_the_agent_in_a_fresh_org(client: TestClient) -> None:
     """FAR-2891: a fresh org with one model backend gets the agent created.
 
@@ -830,7 +843,7 @@ def test_create_pipeline_from_simplest_workflow_materialises_the_agent_in_a_fres
     assert slug_mock.await_args.kwargs["explicit_org_filter"] == _ORG_ID
     assert backends_mock.await_args.kwargs["org_id"] == _ORG_ID
     # Exactly one backend is used, never guessed between several.
-    assert backends_mock.await_args.kwargs["page_size"] == 2
+    assert backends_mock.await_args.kwargs["page_size"] == 100
     # The side-effect creation is audited with its library provenance.
     assert audit_mock.await_args.kwargs["resource_id"] == created_agent.id
     assert audit_mock.await_args.kwargs["payload_json"] == {"source": "library_workflow", "library_slug": "spec-implementer"}
@@ -882,7 +895,7 @@ def test_create_pipeline_from_simplest_workflow_asks_which_backend_when_several_
     workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
     agent_primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
     several = PageResult(
-        items=[MagicMock(id=uuid.uuid4()), MagicMock(id=uuid.uuid4())],
+        items=[_eligible_backend_mock(), _eligible_backend_mock()],
         total=2,
         page=1,
         page_size=2,
@@ -930,7 +943,7 @@ def test_create_pipeline_with_selected_backend_skips_the_multi_backend_choice_re
     selected.visibility = "org"
     selected.owner_team_id = None
     several = PageResult(
-        items=[MagicMock(id=selected_id), MagicMock(id=uuid.uuid4())],
+        items=[_eligible_backend_mock(backend_id=selected_id), _eligible_backend_mock()],
         total=2,
         page=1,
         page_size=2,
@@ -1637,6 +1650,36 @@ async def test_select_template_agent_model_backend_honours_a_declared_backend() 
 
 
 @pytest.mark.asyncio
+async def test_select_template_agent_model_backend_ignores_ineligible_backends_when_counting() -> None:
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    eligible = _eligible_backend_mock()
+    inactive = _eligible_backend_mock()
+    inactive.status = "disabled"
+    page = PageResult(items=[inactive, eligible], total=2, page=1, page_size=100)
+    with patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=page)):
+        chosen = await _select_template_agent_model_backend(AsyncMock(), org_id=_ORG_ID, primitive_name="Spec Implementer")
+
+    assert chosen == eligible.id
+
+
+@pytest.mark.asyncio
+async def test_select_template_agent_model_backend_follows_pages_until_two_suitable_exist() -> None:
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    first = _eligible_backend_mock()
+    second = _eligible_backend_mock()
+    page1 = PageResult(items=[first], total=2, page=1, page_size=1, has_more=True)
+    page2 = PageResult(items=[second], total=2, page=2, page_size=1, has_more=False)
+    with patch("farna.api.routes.library.list_model_backends", new=AsyncMock(side_effect=[page1, page2])), pytest.raises(HTTPException) as excinfo:
+        await _select_template_agent_model_backend(AsyncMock(), org_id=_ORG_ID, primitive_name="Spec Implementer")
+
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, dict)
+    assert excinfo.value.detail["error"] == "model_backend_choice_required"
+
+
+@pytest.mark.asyncio
 async def test_select_template_agent_model_backend_falls_back_when_declared_backend_is_missing() -> None:
     from farna.api.routes.library import _select_template_agent_model_backend
 
@@ -1738,14 +1781,15 @@ async def test_select_template_agent_model_backend_ignores_unusable_declared_bac
     declared = MagicMock()
     declared.organisation_id = uuid.uuid4()
     declared.tier = "native"
-    several = PageResult(items=[MagicMock(id=uuid.uuid4()), MagicMock(id=uuid.uuid4())], total=2, page=1, page_size=2)
+    org_id = uuid.uuid4()
+    several = PageResult(items=[_eligible_backend_mock(org_id=org_id), _eligible_backend_mock(org_id=org_id)], total=2, page=1, page_size=2)
 
     with (
         patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=declared)),
         patch("farna.api.routes.library.list_model_backends", new=AsyncMock(return_value=several)),
         pytest.raises(HTTPException) as excinfo,
     ):
-        await _select_template_agent_model_backend(AsyncMock(), org_id=uuid.uuid4(), primitive_name="Spec Implementer", declared_model_backend_id=declared.id)
+        await _select_template_agent_model_backend(AsyncMock(), org_id=org_id, primitive_name="Spec Implementer", declared_model_backend_id=declared.id)
 
     assert excinfo.value.status_code == 422
     assert isinstance(excinfo.value.detail, dict)

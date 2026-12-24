@@ -2597,8 +2597,31 @@ async def _select_template_agent_model_backend(
             team_mismatch = enforce_pipeline_team and model_backend_team_mismatch(declared.visibility, declared.owner_team_id, target_pipeline_owner_team_id)
             if refusal is None and not team_mismatch:
                 return declared.id
-    backends = await list_model_backends(session, org_id=org_id, page=1, page_size=2)
-    if backends.total == 0:
+    suitable: list[ModelBackend] = []
+    first_candidate: ModelBackend | None = None
+    page = 1
+    while True:
+        backends = await list_model_backends(session, org_id=org_id, page=page, page_size=100, team_id=caller_team_id)
+        for candidate in backends.items:
+            if first_candidate is None:
+                first_candidate = candidate
+            if _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id) is not None:
+                continue
+            if enforce_pipeline_team and model_backend_team_mismatch(candidate.visibility, candidate.owner_team_id, target_pipeline_owner_team_id):
+                continue
+            suitable.append(candidate)
+            if len(suitable) > 1:
+                break
+        if len(suitable) > 1 or not backends.has_more or not backends.items:
+            break
+        page += 1
+    if not suitable:
+        if first_candidate is not None:
+            refusal = _model_backend_eligibility_error(first_candidate, org_id=org_id, caller_team_id=caller_team_id)
+            if refusal is not None:
+                raise refusal
+            if enforce_pipeline_team:
+                _enforce_selected_model_backend_team(first_candidate, target_pipeline_owner_team_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
@@ -2606,26 +2629,20 @@ async def _select_template_agent_model_backend(
                 "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
             },
         )
-    if backends.total > 1:
+    if len(suitable) > 1:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": _CODE_MODEL_BACKEND_CHOICE_REQUIRED,
                 "detail": (
-                    f"This organisation has {backends.total} model backends, so the new agent's backend cannot be chosen "
+                    f"This organisation has {len(suitable)} model backends, so the new agent's backend cannot be chosen "
                     f"automatically. Choose the one the agent should use at {_TEMPLATE_MODEL_BACKENDS_PATH}, then either keep "
                     f"only that backend configured or create the '{primitive_name}' agent yourself with it and create the "
                     "pipeline again (an existing same-name agent is bound automatically)."
                 ),
             },
         )
-    candidate = backends.items[0]
-    refusal = _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id)
-    if refusal is not None:
-        raise refusal
-    if enforce_pipeline_team:
-        _enforce_selected_model_backend_team(candidate, target_pipeline_owner_team_id)
-    return candidate.id
+    return suitable[0].id
 
 
 def _template_agent_schema_uuid(
