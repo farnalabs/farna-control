@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from farna.adapters.source_host import GitLabSourceHostAdapter, SourceHostAdapterError, SourceHostConnectorUnboundError, SourceHostInputError
-from farna.adapters.tracker import JIRA_COMMENT_PREFIX, JiraTrackerAdapter, TrackerAdapterError, TrackerConnectorUnboundError, TrackerInputError
+from farna.adapters.tracker import JiraTrackerAdapter, TrackerAdapterError, TrackerConnectorUnboundError, TrackerInputError
 from farna.composition_root import (
     build_gitlab_source_host_adapter,
     build_jira_tracker_adapter,
@@ -21,6 +21,7 @@ from farna.composition_root import (
     tracker_capability_manifest,
 )
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorResult, ConnectorType
+from farna.connectors.ticket_tracker.base import TicketTrackerBase
 from farna.core.capability_manifest import Port
 from farna.core.conformance_kit import ConformanceKitRegistry
 from farna.core.conformance_kit.errors import AdapterRegistrationBlockedError
@@ -147,6 +148,51 @@ class _WrongTypeConnector:
         return {}
 
 
+class _PagedJiraConnector:
+    connector_type = ConnectorType.JIRA
+
+    def __init__(self, pages: dict[str | None, ConnectorResult]) -> None:
+        self._pages = pages
+        self.queries: list[ConnectorQuery] = []
+
+    async def query(self, query: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(query)
+        return self._pages[query.cursor]
+
+
+class _PagedGitLabConnector:
+    connector_type = ConnectorType.GITLAB
+
+    def __init__(self, pages: dict[str | None, ConnectorResult]) -> None:
+        self._pages = pages
+        self.queries: list[ConnectorQuery] = []
+
+    async def query(self, query: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(query)
+        return self._pages[query.cursor]
+
+
+class _ResourceScriptedGitLabConnector:
+    connector_type = ConnectorType.GITLAB
+
+    def __init__(
+        self,
+        *,
+        branch_outcome: ConnectorResult | BaseException,
+        project_outcome: ConnectorResult | BaseException | None = None,
+    ) -> None:
+        self.branch_outcome = branch_outcome
+        self.project_outcome = project_outcome if project_outcome is not None else ConnectorResult(records=[{"id": 1}])
+        self.queries: list[ConnectorQuery] = []
+
+    async def query(self, query: ConnectorQuery) -> ConnectorResult:
+        self.queries.append(query)
+        outcome = self.branch_outcome if query.resource == "branch" else self.project_outcome
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
 def test_jira_adapter_manifest_probe_and_configuration_identity() -> None:
     connector = _FakeJiraConnector()
     adapter = build_jira_tracker_adapter(connector)
@@ -240,18 +286,19 @@ async def test_jira_adapter_write_status_transition_selection_and_errors() -> No
 
 
 async def test_jira_adapter_comment_link_find_and_non_mapping_write_results() -> None:
+    marker = TicketTrackerBase.COMMENT_PREFIX
     connector = _FakeJiraConnector(write_result=["raw-result"])
     adapter = build_jira_tracker_adapter(connector)
     commented = await adapter.write_ticket("PROJ-1", comment="Note")
     assert commented["comment"] == {"result": ["raw-result"]}
-    assert connector.writes[0].data["body"] == f"{JIRA_COMMENT_PREFIX}Note"
+    assert connector.writes[0].data["body"] == f"{marker}Note"
     linked = await adapter.link_ticket("PROJ-1", "https://example.test/pr/1")
     assert linked["result"] == ["raw-result"]
     assert linked["pull_request_url"] == "https://example.test/pr/1"
-    assert connector.writes[1].data["body"] == f"{JIRA_COMMENT_PREFIX}Linked pull request: https://example.test/pr/1"
+    assert connector.writes[1].data["body"] == f"{marker}Linked pull request: https://example.test/pr/1"
 
     comments = [
-        {"id": "c-1", "body": "[Farna Control] Linked pull request: https://example.test/pr/1"},
+        {"id": "c-1", "body": f"{marker}Linked pull request: https://example.test/pr/1"},
     ]
     found = await build_jira_tracker_adapter(_FakeJiraConnector(records=comments)).find_ticket_link(
         "PROJ-1",
@@ -264,6 +311,59 @@ async def test_jira_adapter_comment_link_find_and_non_mapping_write_results() ->
         "https://example.test/pr/1",
     )
     assert none_found is None
+
+
+async def test_jira_adapter_uses_the_canonical_ticket_tracker_comment_marker() -> None:
+    marker = TicketTrackerBase.COMMENT_PREFIX
+    connector = _FakeJiraConnector()
+    adapter = build_jira_tracker_adapter(connector)
+    await adapter.write_ticket("PROJ-1", comment=f"{marker}Already prefixed")
+    assert connector.writes[0].data["body"] == f"{marker}Already prefixed"
+    await adapter.link_ticket("PROJ-1", "https://example.test/pr/2")
+    assert connector.writes[1].data["body"] == f"{marker}Linked pull request: https://example.test/pr/2"
+    link_body = connector.writes[1].data["body"]
+    found = await build_jira_tracker_adapter(_FakeJiraConnector(records=[{"id": "c-7", "body": link_body}])).find_ticket_link(
+        "PROJ-1",
+        "https://example.test/pr/2",
+    )
+    assert found is not None
+    assert found["comment_id"] == "c-7"
+
+
+async def test_jira_find_ticket_link_paginates_all_comment_pages() -> None:
+    link_url = "https://example.test/pr/7"
+    link_body = f"{TicketTrackerBase.COMMENT_PREFIX}Linked pull request: {link_url}"
+    paged = _PagedJiraConnector(
+        {
+            None: ConnectorResult(records=[{"id": "c-1", "body": "first"}], next_cursor="50", total=120),
+            "50": ConnectorResult(records=[{"id": "c-2", "body": "second"}], next_cursor="100", total=120),
+            "100": ConnectorResult(records=[{"id": "c-3", "body": link_body}], next_cursor=None, total=120),
+        },
+    )
+    found = await build_jira_tracker_adapter(paged).find_ticket_link("PROJ-1", link_url)
+    assert found is not None
+    assert found["comment_id"] == "c-3"
+    assert [query.cursor for query in paged.queries] == [None, "50", "100"]
+    assert [query.filters for query in paged.queries] == [{"issue_key": "PROJ-1"}] * 3
+
+    exhausted = _PagedJiraConnector(
+        {
+            None: ConnectorResult(records=[], next_cursor="50"),
+            "50": ConnectorResult(records=[], next_cursor=None),
+        },
+    )
+    assert await build_jira_tracker_adapter(exhausted).find_ticket_link("PROJ-1", link_url) is None
+    assert [query.cursor for query in exhausted.queries] == [None, "50"]
+
+    stalled = _PagedJiraConnector(
+        {
+            None: ConnectorResult(records=[], next_cursor="50"),
+            "50": ConnectorResult(records=[], next_cursor="50"),
+        },
+    )
+    with pytest.raises(TrackerAdapterError) as stalled_error:
+        await build_jira_tracker_adapter(stalled).find_ticket_link("PROJ-1", link_url)
+    assert stalled_error.value.error_code == "tracker.pagination_stalled"
 
 
 async def test_jira_adapter_input_and_unbound_refusals_are_named() -> None:
@@ -371,14 +471,48 @@ async def test_gitlab_adapter_reads_repository_pull_request_branch_and_detects_a
     branch_connector = _FakeGitLabConnector(records=[{"name": "feature/test"}])
     branch = await build_gitlab_source_host_adapter(branch_connector).read_branch("group/project", "feature/test")
     assert branch == {"name": "feature/test"}
-    missing_branch = build_gitlab_source_host_adapter(_FakeGitLabConnector(query_error=ValueError("GitLab API HTTP 404: missing")))
+    missing_branch_connector = _ResourceScriptedGitLabConnector(
+        branch_outcome=ValueError("GitLab API HTTP 404: 404 Branch Not Found"),
+    )
+    missing_branch = build_gitlab_source_host_adapter(missing_branch_connector)
     assert await missing_branch.read_branch("group/project", "feature/test") is None
+    assert [query.resource for query in missing_branch_connector.queries] == ["branch", "project"]
     failed_branch = build_gitlab_source_host_adapter(_FakeGitLabConnector(query_error=ValueError("GitLab API HTTP 500: bad")))
     with pytest.raises(SourceHostAdapterError) as branch_error:
         await failed_branch.read_branch("group/project", "feature/test")
     assert branch_error.value.error_code == "source_host.adapter_exception"
     empty_branch = build_gitlab_source_host_adapter(_FakeGitLabConnector(records=[]))
     assert await empty_branch.read_branch("group/project", "feature/test") is None
+
+
+async def test_gitlab_read_branch_verifies_project_access_and_fails_closed() -> None:
+    project_missing = _ResourceScriptedGitLabConnector(
+        branch_outcome=ValueError("GitLab API HTTP 404: 404 Branch Not Found"),
+        project_outcome=ValueError("GitLab API HTTP 404: 404 Project Not Found"),
+    )
+    with pytest.raises(SourceHostAdapterError) as missing_error:
+        await build_gitlab_source_host_adapter(project_missing).read_branch("group/project", "feature/test")
+    assert missing_error.value.error_code == "source_host.adapter_exception"
+    assert "404 Project Not Found" in str(missing_error.value)
+    assert [query.resource for query in project_missing.queries] == ["branch", "project"]
+
+    project_unauthorised = _ResourceScriptedGitLabConnector(
+        branch_outcome=ValueError("GitLab API HTTP 404: 404 Branch Not Found"),
+        project_outcome=ValueError("GitLab API HTTP 401: Invalid token"),
+    )
+    with pytest.raises(SourceHostAdapterError) as unauthorised_error:
+        await build_gitlab_source_host_adapter(project_unauthorised).read_branch("group/project", "feature/test")
+    assert unauthorised_error.value.error_code == "source_host.adapter_exception"
+    assert "HTTP 401" in str(unauthorised_error.value)
+    assert [query.resource for query in project_unauthorised.queries] == ["branch", "project"]
+
+    non_404_body = _ResourceScriptedGitLabConnector(
+        branch_outcome=ValueError("GitLab API HTTP 500: upstream replied HTTP 404"),
+    )
+    with pytest.raises(SourceHostAdapterError) as body_error:
+        await build_gitlab_source_host_adapter(non_404_body).read_branch("group/project", "feature/test")
+    assert body_error.value.error_code == "source_host.adapter_exception"
+    assert [query.resource for query in non_404_body.queries] == ["branch"]
 
 
 async def test_gitlab_adapter_finds_pull_request_and_reports_empty_records() -> None:
@@ -393,7 +527,12 @@ async def test_gitlab_adapter_finds_pull_request_and_reports_empty_records() -> 
     assert found is not None
     assert found["iid"] == 12
     assert connector.queries[0].resource == "merge_requests"
-    assert connector.queries[0].filters == {"project": "group/project", "state": "opened"}
+    assert connector.queries[0].filters == {
+        "project": "group/project",
+        "state": "opened",
+        "source_branch": "feature/test",
+        "target_branch": "main",
+    }
     none_found = await build_gitlab_source_host_adapter(_FakeGitLabConnector(records=[])).find_pull_request(
         "group/project",
         head="feature/test",
@@ -411,6 +550,71 @@ async def test_gitlab_adapter_finds_pull_request_and_reports_empty_records() -> 
     with pytest.raises(SourceHostAdapterError) as non_mapping_error:
         await non_mapping.read_repository("group/project")
     assert non_mapping_error.value.error_code == "source_host.empty_result"
+
+
+async def test_gitlab_find_pull_request_paginates_and_matches_later_pages() -> None:
+    match = {
+        "id": 99,
+        "iid": 21,
+        "state": "opened",
+        "source_branch": "feature/test",
+        "target_branch": "main",
+        "web_url": "https://gitlab.example.test/group/project/-/merge_requests/21",
+    }
+    paged = _PagedGitLabConnector(
+        {
+            None: ConnectorResult(
+                records=[{"id": 1, "iid": 11, "source_branch": "other", "target_branch": "main"}],
+                next_cursor="2",
+            ),
+            "2": ConnectorResult(records=[match], next_cursor="3"),
+        },
+    )
+    adapter = build_gitlab_source_host_adapter(paged)
+    found = await adapter.find_pull_request("group/project", head="feature/test", base="main")
+    assert found is not None
+    assert found["iid"] == 21
+    assert found["number"] == 21
+    assert found["html_url"] == match["web_url"]
+    assert found["head"] == {"ref": "feature/test"}
+    assert found["base"] == {"ref": "main"}
+    assert [query.cursor for query in paged.queries] == [None, "2"]
+    assert paged.queries[0].filters == {
+        "project": "group/project",
+        "state": "opened",
+        "source_branch": "feature/test",
+        "target_branch": "main",
+    }
+
+    exhausted = _PagedGitLabConnector(
+        {
+            None: ConnectorResult(records=[], next_cursor="2"),
+            "2": ConnectorResult(records=[], next_cursor=None),
+        },
+    )
+    assert (
+        await build_gitlab_source_host_adapter(exhausted).find_pull_request(
+            "group/project",
+            head="feature/test",
+            base="main",
+        )
+        is None
+    )
+    assert [query.cursor for query in exhausted.queries] == [None, "2"]
+
+    stalled = _PagedGitLabConnector(
+        {
+            None: ConnectorResult(records=[], next_cursor="2"),
+            "2": ConnectorResult(records=[], next_cursor="2"),
+        },
+    )
+    with pytest.raises(SourceHostAdapterError) as stalled_error:
+        await build_gitlab_source_host_adapter(stalled).find_pull_request(
+            "group/project",
+            head="feature/test",
+            base="main",
+        )
+    assert stalled_error.value.error_code == "source_host.pagination_stalled"
 
 
 async def test_gitlab_adapter_writes_branches_commits_files_and_merge_requests() -> None:

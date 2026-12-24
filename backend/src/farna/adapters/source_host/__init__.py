@@ -350,6 +350,29 @@ def _gitlab_merge_request_matches(raw: Any, head: str, base: str) -> bool:
     return raw.get("source_branch") == head and raw.get("target_branch") == base
 
 
+def _gitlab_merge_request_record(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a GitLab merge request with the port's canonical alias fields."""
+    record = dict(raw)
+    web_url = record.get("web_url")
+    if isinstance(web_url, str) and web_url.strip() and not record.get("html_url"):
+        record["html_url"] = web_url
+    iid = record.get("iid")
+    if isinstance(iid, int) and not isinstance(iid, bool) and "number" not in record:
+        record["number"] = iid
+    source_branch = record.get("source_branch")
+    if isinstance(source_branch, str) and source_branch.strip() and not isinstance(record.get("head"), Mapping):
+        record["head"] = {"ref": source_branch}
+    target_branch = record.get("target_branch")
+    if isinstance(target_branch, str) and target_branch.strip() and not isinstance(record.get("base"), Mapping):
+        record["base"] = {"ref": target_branch}
+    return record
+
+
+def _is_gitlab_http_404(exc: ValueError) -> bool:
+    """Whether *exc* is the connector's own HTTP 404 error message."""
+    return str(exc).startswith("GitLab API HTTP 404:")
+
+
 class GitLabSourceHostAdapter(SourceHostAdapter):
     """Adapts the existing GitLabConnector to the closed source-host port contract."""
 
@@ -436,7 +459,7 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
             result = await connector.query(
                 ConnectorQuery(resource="merge_request", filters={"project": repo, "iid": pull_ref}),
             )
-            return _first_mapping(result.records, "GitLab merge request query returned no record")
+            return _gitlab_merge_request_record(_first_mapping(result.records, "GitLab merge request query returned no record"))
 
         return cast(_DICT_STR_ANY, await self._invoke("read_pull_request", _read, acl_operation="read"))
 
@@ -451,9 +474,14 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
                     ConnectorQuery(resource="branch", filters={"project": repo, "name": branch}),
                 )
             except ValueError as exc:
-                if "HTTP 404" in str(exc):
-                    return None
-                raise
+                if not _is_gitlab_http_404(exc):
+                    raise
+                # GitLab returns 404 for a missing branch AND for a missing
+                # or unauthorised project. Confirm the project is accessible
+                # before treating the 404 as a confirmed missing branch; a
+                # project failure propagates (fail closed).
+                await connector.query(ConnectorQuery(resource="project", filters={"project": repo}))
+                return None
             if not result.records:
                 return None
             return _first_mapping(result.records, "GitLab branch query returned a non-mapping record")
@@ -467,13 +495,34 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
         _require_text(base, "source_host.find_pull_request requires a non-empty base branch")
 
         async def _find(connector: Any) -> dict[str, Any] | None:
-            result = await connector.query(
-                ConnectorQuery(resource="merge_requests", filters={"project": repo, "state": "opened"}),
-            )
-            for raw in result.records:
-                if _gitlab_merge_request_matches(raw, head, base):
-                    return dict(raw)
-            return None
+            cursor: str | None = None
+            seen_cursors: set[str] = set()
+            while True:
+                result = await connector.query(
+                    ConnectorQuery(
+                        resource="merge_requests",
+                        filters={
+                            "project": repo,
+                            "state": "opened",
+                            "source_branch": head,
+                            "target_branch": base,
+                        },
+                        cursor=cursor,
+                    ),
+                )
+                for raw in result.records:
+                    if _gitlab_merge_request_matches(raw, head, base):
+                        return _gitlab_merge_request_record(raw)
+                next_cursor = result.next_cursor
+                if not next_cursor:
+                    return None
+                if next_cursor in seen_cursors:
+                    raise SourceHostAdapterError(
+                        f"GitLab merge request pagination repeated cursor {next_cursor!r}",
+                        error_code="source_host.pagination_stalled",
+                    )
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
 
         return cast("dict[str, Any] | None", await self._invoke("find_pull_request", _find, acl_operation="read"))
 
@@ -542,7 +591,8 @@ class GitLabSourceHostAdapter(SourceHostAdapter):
         }
         if body is not None:
             data["description"] = body
-        return await self._write("merge_request", data)
+        created = await self._write("merge_request", data)
+        return _gitlab_merge_request_record(created)
 
 
 def _require_text(value: str, message: str) -> None:

@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from farna._types import _DICT_STR_ANY
 from farna.connectors.base import ConnectorPayload, ConnectorQuery
+from farna.connectors.ticket_tracker.base import TicketTrackerBase
 from farna.core.capability_manifest import CapabilityManifest
 from farna.port_adapter_base import PortAdapterBase
 from farna.port_contracts import Port
@@ -54,8 +55,23 @@ class TrackerConnectorUnboundError(TrackerAdapterError):
 _CAPABILITY_UNAVAILABLE_ERROR = "tracker.capability_unavailable"
 
 
+_COMMENT_PREFIX = TicketTrackerBase.COMMENT_PREFIX
+
+
 def _ticket_link_body(pull_request_url: str) -> str:
     return f"Linked pull request: {pull_request_url}"
+
+
+def _prefixed_comment_body(body: str) -> str:
+    stripped = body.strip()
+    if stripped.startswith(_COMMENT_PREFIX):
+        return stripped
+    return f"{_COMMENT_PREFIX}{stripped}"
+
+
+def _accepted_ticket_link_bodies(pull_request_url: str) -> set[str]:
+    expected_body = _ticket_link_body(pull_request_url)
+    return {expected_body, f"{_COMMENT_PREFIX}{expected_body}"}
 
 
 def _find_link_comment(
@@ -240,9 +256,9 @@ class TrackerAdapter(PortAdapterBase):
             if not callable(reader):
                 raise TrackerAdapterError("tracker connector does not implement get_comments", error_code=_CAPABILITY_UNAVAILABLE_ERROR)
             comments = await reader(issue_ref)
-            expected_body = _ticket_link_body(pull_request_url)
             prefix = getattr(connector, "COMMENT_PREFIX", "")
-            accepted_bodies = {expected_body, f"{prefix}{expected_body}"}
+            expected_body = _ticket_link_body(pull_request_url)
+            accepted_bodies = {expected_body, f"{prefix}{expected_body}"} if prefix else {expected_body}
             return _find_link_comment(comments, accepted_bodies, pull_request_url)
 
         return cast("dict[str, Any] | None", await self._invoke("find_ticket_link", _find, acl_operation="read"))
@@ -279,9 +295,6 @@ class TrackerAdapter(PortAdapterBase):
             raise TrackerAdapterError(f"tracker {operation} mediator unavailable: {exc}", error_code="tracker.unavailable_mediator") from exc
         except Exception as exc:
             raise TrackerAdapterError(f"tracker {operation} failed: {type(exc).__name__}: {exc}", error_code="tracker.adapter_exception") from exc
-
-
-JIRA_COMMENT_PREFIX = "[Farna Control] "
 
 
 def _jira_assignee_name(assignee: Any) -> str | None:
@@ -446,7 +459,7 @@ class JiraTrackerAdapter(TrackerAdapter):
 
     async def _write_comment(self, issue_ref: str, comment: str) -> dict[str, Any]:
         _jira_require_text(comment, "tracker.write_ticket comment must not be blank")
-        body = f"{JIRA_COMMENT_PREFIX}{comment.strip()}"
+        body = _prefixed_comment_body(comment)
 
         async def _comment(connector: Any) -> dict[str, Any]:
             recorded = await connector.write(
@@ -460,7 +473,7 @@ class JiraTrackerAdapter(TrackerAdapter):
         """Record pull-request linkage as a prefixed Jira issue comment."""
         _jira_require_text(issue_ref, "tracker.link_ticket requires a non-empty issue reference")
         _jira_require_text(pull_request_url, "tracker.link_ticket requires a non-empty pull request URL")
-        body = f"{JIRA_COMMENT_PREFIX}{_ticket_link_body(pull_request_url)}"
+        body = _prefixed_comment_body(_ticket_link_body(pull_request_url))
 
         async def _link(connector: Any) -> dict[str, Any]:
             recorded = await connector.write(
@@ -478,16 +491,31 @@ class JiraTrackerAdapter(TrackerAdapter):
         _jira_require_text(pull_request_url, "tracker.find_ticket_link requires a non-empty pull request URL")
 
         async def _find(connector: Any) -> dict[str, Any] | None:
-            result = await connector.query(ConnectorQuery(resource="issue_comments", filters={"issue_key": issue_ref}))
-            expected = _ticket_link_body(pull_request_url)
-            accepted = {expected, f"{JIRA_COMMENT_PREFIX}{expected}"}
-            return _find_link_comment(result.records, accepted, pull_request_url)
+            accepted = _accepted_ticket_link_bodies(pull_request_url)
+            cursor: str | None = None
+            seen_cursors: set[str] = set()
+            while True:
+                result = await connector.query(
+                    ConnectorQuery(resource="issue_comments", filters={"issue_key": issue_ref}, cursor=cursor),
+                )
+                found = _find_link_comment(result.records, accepted, pull_request_url)
+                if found is not None:
+                    return found
+                next_cursor = result.next_cursor
+                if not next_cursor:
+                    return None
+                if next_cursor in seen_cursors:
+                    raise TrackerAdapterError(
+                        f"Jira comment pagination repeated cursor {next_cursor!r}",
+                        error_code="tracker.pagination_stalled",
+                    )
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
 
         return cast("dict[str, Any] | None", await self._invoke("find_ticket_link", _find, acl_operation="read"))
 
 
 __all__ = [
-    "JIRA_COMMENT_PREFIX",
     "TRACKER_CONTRACT_VERSION",
     "TRACKER_PORT",
     "JiraTrackerAdapter",

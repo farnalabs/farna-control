@@ -1447,11 +1447,13 @@ pipeline change; no live parity is claimed for these low-risk ports.
 `backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
 loop against a run created by the tracker event intake path. A tracker
 `webhook` trigger opts in through `config_json.ticket_to_pr` naming the
-repository, base branch and the Linear tracker and GitHub source-host connector
-instances; `backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves
-those connectors through `ConnectorHub` (credentials decrypted once for the
-delivery and discarded) and wraps them in the composition-root tracker and
-source-host adapters. The control-plane policy decision point authors the
+repository, base branch and the tracker and source-host connector instances;
+`backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves those
+connectors through `ConnectorHub` (credentials decrypted once for the delivery
+and discarded), selects the named composition-root adapter for each bound
+connector type (`linear`/`jira` for tracker, `github`/`gitlab` for source host)
+and honours the run's mint snapshot binding, refusing a configured connector
+whose type conflicts with the bound slot. The control-plane policy decision point authors the
 `farna-control-ticket-to-pr-writes` bundle and, before any external write,
 records and enforces an allowing decision for `source_host.branch.create`,
 `source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
@@ -1465,9 +1467,10 @@ original base branch. Before each external write the
 loop records a durable per-step intent on the delivery row (branch, pull request
 or ticket link), and each completed step is recorded in its own transaction, so
 a partial failure keeps a visible pending claim that refuses a duplicate write.
-Creating the branch seeds an initial empty commit above the base commit (the
-`source_host.branch.create` write action covers the branch and that initial
-commit) so the branch differs from its base before the pull request is opened.
+For the GitHub binding, creating the branch seeds an initial empty commit above
+the base commit (the `source_host.branch.create` write action covers the branch
+and that initial commit) so the branch differs from its base before the pull
+request is opened.
 An explicit policy gate resumes a pending delivery only after re-verifying the
 recorded policy decisions: each recorded decision id must exist in the
 organisation with an allowing outcome that covers all three write actions, and

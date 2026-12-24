@@ -339,7 +339,7 @@ class GitLabConnector(ConnectorBase):
       "milestones"        — list project milestones
       "issue_notes"       — list notes on an issue
       "issue_discussions" — list discussions on an issue
-      "merge_requests"    — list merge requests (filters: state, labels, milestone)
+      "merge_requests"    — list merge requests (filters: state, labels, milestone, source_branch, target_branch)
       "merge_request"     — get single MR by IID
       "mr_changes"        — get the diff/changed files of a merge request (records[0]["changes"])
       "branch"            — get single branch
@@ -849,9 +849,9 @@ class GitLabConnector(ConnectorBase):
         return self._result(entries, r)
 
     async def _query_merge_requests(self, q: ConnectorQuery) -> ConnectorResult:
-        """List project merge requests (filters: state, labels, milestone)."""
+        """List project merge requests (filters: state, labels, milestone, source_branch, target_branch)."""
         encoded = self._query_project_encoded(q)
-        mr_params = self._list_params(q, ("state", "labels", "milestone"))
+        mr_params = self._list_params(q, ("state", "labels", "milestone", "source_branch", "target_branch"))
         r = await self._call_api(
             "GET",
             f"/projects/{encoded}/merge_requests",

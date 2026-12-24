@@ -97,7 +97,15 @@
         "state": "opened",
         "source_branch": "feature/tracker",
         "target_branch": "main",
-        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "html_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "number": 12,
+        "head": {
+          "ref": "feature/tracker"
+        },
+        "base": {
+          "ref": "main"
+        }
       },
       "wire_responses": [
         {
@@ -130,7 +138,9 @@
             "body": null,
             "params": {
               "per_page": "100",
-              "state": "opened"
+              "state": "opened",
+              "source_branch": "feature/tracker",
+              "target_branch": "main"
             }
           }
         ]
@@ -142,7 +152,15 @@
         "state": "opened",
         "source_branch": "feature/tracker",
         "target_branch": "main",
-        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "html_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "number": 12,
+        "head": {
+          "ref": "feature/tracker"
+        },
+        "base": {
+          "ref": "main"
+        }
       },
       "wire_responses": [
         {
@@ -197,7 +215,15 @@
         "state": "opened",
         "source_branch": "feature/tracker",
         "target_branch": "main",
-        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "html_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12",
+        "number": 12,
+        "head": {
+          "ref": "feature/tracker"
+        },
+        "base": {
+          "ref": "main"
+        }
       },
       "wire_responses": [
         {
