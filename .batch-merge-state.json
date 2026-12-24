@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "647b2d73d34f67e36d1d73142a909a66097eec2a",
-  "batch_head_sha": "647b2d73d34f67e36d1d73142a909a66097eec2a",
+  "batch_head_sha": "8778630fd053ef9aa775473582d0e2e0669633ed",
   "batch_id": "1798152804-da004d4d",
   "branch": "batch/1798152804-da004d4d",
-  "checkpointed_at": "2026-12-24T22:53:36Z",
+  "checkpointed_at": "2026-12-24T22:53:41Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T22:53:41Z",
+      "head_sha": "8778630fd053ef9aa775473582d0e2e0669633ed",
+      "included_count": 1,
+      "pending_count": 3,
+      "pr_number": 4736
+    }
+  ],
   "created_at": "2026-12-24T22:53:25Z",
   "dispatched_at": null,
   "excluded": [
@@ -131,12 +139,7 @@
       "title": "feat(FAR-3387): build read-only Workspace rules surface with drift states"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-1465-audit-chain-continuity",
       "head_sha": "874fdc6b0d7e14dbb1c4f06b45e115e6258aa035",
@@ -152,7 +155,13 @@
       ],
       "number": 4736,
       "title": "feat(FAR-1465): detect audit-chain lapses and surface chain health"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3513-agent-schema",
       "head_sha": "38e13e93f628860a1f5addf8fbe2e292f29121bb",
@@ -194,6 +203,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T22:53:36Z",
+  "updated_at": "2026-12-24T22:53:41Z",
   "version": 1
 }
