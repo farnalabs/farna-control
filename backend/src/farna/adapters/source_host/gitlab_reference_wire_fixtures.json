@@ -1,0 +1,450 @@
+{
+  "provenance": {
+    "kind": "synthetic_reference_wire_fixture",
+    "recorded_from_live_provider": false,
+    "live_parity_claimed": false,
+    "description": "Hand-authored reference request and response shapes derived from the GitLab connector implementation and the public GitLab REST API v4 contract. These are deterministic conformance fixtures, not recorded live captures.",
+    "source": "backend/src/farna/connectors/gitlab/__init__.py and the public GitLab REST API v4 contract"
+  },
+  "fixtures": [
+    {
+      "name": "source_host:gitlab:repo-read",
+      "operation": "read_repository",
+      "arguments": {
+        "repo": "farnalabs/farna-control"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "id": 123,
+        "path_with_namespace": "farnalabs/farna-control",
+        "default_branch": "main",
+        "web_url": "https://gitlab.com/farnalabs/farna-control"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "id": 123,
+            "path_with_namespace": "farnalabs/farna-control",
+            "default_branch": "main",
+            "web_url": "https://gitlab.com/farnalabs/farna-control"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:repo-read-file",
+      "operation": "read_repository_file",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "path": "README.md",
+        "ref": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/files/README.md",
+            "body": null,
+            "params": {
+              "ref": "main"
+            }
+          }
+        ]
+      },
+      "response": {
+        "file_path": "README.md",
+        "content": "hello\n"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "file_path": "README.md",
+            "content": "aGVsbG8K"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:pull-request-read",
+      "operation": "read_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "pull_number": "12"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control/merge_requests/12",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "id": 4201,
+        "iid": 12,
+        "title": "Tracker bindings",
+        "state": "opened",
+        "source_branch": "feature/tracker",
+        "target_branch": "main",
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "id": 4201,
+            "iid": 12,
+            "title": "Tracker bindings",
+            "state": "opened",
+            "source_branch": "feature/tracker",
+            "target_branch": "main",
+            "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:pull-request-find",
+      "operation": "find_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "head": "feature/tracker",
+        "base": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control/merge_requests",
+            "body": null,
+            "params": {
+              "per_page": "100",
+              "state": "opened"
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": 4201,
+        "iid": 12,
+        "title": "Tracker bindings",
+        "state": "opened",
+        "source_branch": "feature/tracker",
+        "target_branch": "main",
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": [
+            {
+              "id": 4201,
+              "iid": 12,
+              "title": "Tracker bindings",
+              "state": "opened",
+              "source_branch": "feature/tracker",
+              "target_branch": "main",
+              "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:pull-request-create",
+      "operation": "create_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "title": "Tracker bindings",
+        "head": "feature/tracker",
+        "base": "main",
+        "body": "Adds tracker bindings"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/oauth/token/info",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/api/v4/projects/farnalabs/farna-control/merge_requests",
+            "body": {
+              "source_branch": "feature/tracker",
+              "target_branch": "main",
+              "title": "Tracker bindings",
+              "description": "Adds tracker bindings"
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": 4201,
+        "iid": 12,
+        "title": "Tracker bindings",
+        "state": "opened",
+        "source_branch": "feature/tracker",
+        "target_branch": "main",
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "scope": [
+              "read_api",
+              "write_repository",
+              "api"
+            ]
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "id": 4201,
+            "iid": 12,
+            "title": "Tracker bindings",
+            "state": "opened",
+            "source_branch": "feature/tracker",
+            "target_branch": "main",
+            "web_url": "https://gitlab.com/farnalabs/farna-control/-/merge_requests/12"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:branch-create",
+      "operation": "create_branch",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "branch": "feature/test",
+        "from_ref": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/oauth/token/info",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/branches",
+            "body": null,
+            "params": {
+              "branch": "feature/test",
+              "ref": "main"
+            }
+          }
+        ]
+      },
+      "response": {
+        "name": "feature/test",
+        "commit": {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/tree/feature/test"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "scope": [
+              "read_api",
+              "write_repository",
+              "api"
+            ]
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "name": "feature/test",
+            "commit": {
+              "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "web_url": "https://gitlab.com/farnalabs/farna-control/-/tree/feature/test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:branch-read",
+      "operation": "read_branch",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "branch": "feature/test"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/branches/feature/test",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "name": "feature/test",
+        "commit": {
+          "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "web_url": "https://gitlab.com/farnalabs/farna-control/-/tree/feature/test"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "name": "feature/test",
+            "commit": {
+              "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "web_url": "https://gitlab.com/farnalabs/farna-control/-/tree/feature/test"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:commit-create",
+      "operation": "create_commit",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "actions": [
+          {
+            "action": "create",
+            "path": "a.txt",
+            "content": "a"
+          }
+        ],
+        "ref": "main",
+        "message": "Add a.txt"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/oauth/token/info",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/commits",
+            "body": {
+              "branch": "main",
+              "commit_message": "Add a.txt",
+              "actions": [
+                {
+                  "action": "create",
+                  "file_path": "a.txt",
+                  "content": "a"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "response": {
+        "id": "abc123",
+        "short_id": "abc123",
+        "title": "Add a.txt"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "scope": [
+              "read_api",
+              "write_repository",
+              "api"
+            ]
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "id": "abc123",
+            "short_id": "abc123",
+            "title": "Add a.txt"
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:gitlab:repo-write-file",
+      "operation": "write_repository_file",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "path": "README.md",
+        "content": "hello\n",
+        "message": "Update via Farna Control"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/oauth/token/info",
+            "body": null
+          },
+          {
+            "method": "GET",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/files/README.md",
+            "body": null,
+            "params": {
+              "ref": "main"
+            }
+          },
+          {
+            "method": "POST",
+            "path": "/api/v4/projects/farnalabs/farna-control/repository/files/README.md",
+            "body": {
+              "branch": "main",
+              "content": "hello\n",
+              "commit_message": "Update via Farna Control"
+            }
+          }
+        ]
+      },
+      "response": {
+        "file_path": "README.md",
+        "branch": "main"
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "scope": [
+              "read_api",
+              "write_repository",
+              "api"
+            ]
+          }
+        },
+        {
+          "status": 404,
+          "body": {
+            "message": "404 File Not Found"
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "file_path": "README.md",
+            "branch": "main"
+          }
+        }
+      ]
+    }
+  ]
+}

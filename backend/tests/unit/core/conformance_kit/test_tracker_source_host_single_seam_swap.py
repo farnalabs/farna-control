@@ -21,7 +21,13 @@ from farna.core.capability_manifest import CapabilityManifest, Port, load_capabi
 from farna.core.controller import decide_binding
 from farna.port_contracts import port_contract
 from farna.ports import CapabilityProbeResult
-from farna.reference_bindings import binding_adapter_digest, reference_binding_payload, reference_capability_declarations
+from farna.reference_bindings import (
+    GITLAB_SOURCE_HOST_BINDING,
+    JIRA_TRACKER_BINDING,
+    binding_adapter_digest,
+    reference_binding_payload,
+    reference_capability_declarations,
+)
 
 PIPELINE_GRAPH_DEFINITION: dict[str, Any] = {
     "id": "beta-governed-ticket-to-pr-tracker-source-host",
@@ -86,20 +92,28 @@ def _reference_derived_alternate(port: Port) -> _ReferenceDerivedAdapter:
     return _ReferenceDerivedAdapter(load_capability_manifest(payload))
 
 
-def _base_tracker_adapter() -> Any:
+def _configured_tracker_adapter(connector_type_id: str) -> Any:
     tracker, _source_host = resolve_configured_tracker_source_host_adapters(
-        ({"present": True, "status": "active", "connector_type_id": "linear"},),
+        ({"present": True, "status": "active", "connector_type_id": connector_type_id},),
     )
     assert tracker is not None
     return tracker
 
 
-def _base_source_host_adapter() -> Any:
+def _configured_source_host_adapter(connector_type_id: str) -> Any:
     _tracker, source_host = resolve_configured_tracker_source_host_adapters(
-        ({"present": True, "status": "active", "connector_type_id": "github"},),
+        ({"present": True, "status": "active", "connector_type_id": connector_type_id},),
     )
     assert source_host is not None
     return source_host
+
+
+def _base_tracker_adapter() -> Any:
+    return _configured_tracker_adapter("linear")
+
+
+def _base_source_host_adapter() -> Any:
+    return _configured_source_host_adapter("github")
 
 
 def _required_optional(port: Port) -> tuple[frozenset[str], frozenset[str]]:
@@ -187,3 +201,54 @@ def test_alternate_reference_derived_binding_decision_matches_the_base_binding_d
         alternate_decision = decide_binding(alternate.manifest(), alternate.probe(), required_capabilities=required, optional_capabilities=optional)
         assert alternate_decision.capability_deltas == base_decision.capability_deltas
         assert alternate.manifest().port is port
+
+
+def test_added_jira_tracker_binding_swap_cell_requires_no_pipeline_change() -> None:
+    jira = _configured_tracker_adapter(JIRA_TRACKER_BINDING)
+    assert jira.adapter_identity == JIRA_TRACKER_BINDING
+    swapped_slot = _swap_one_slot(
+        port=Port.TRACKER,
+        base_adapter=_base_tracker_adapter(),
+        alternate_adapter=jira,
+    )
+    assert swapped_slot.adapter_identifier == JIRA_TRACKER_BINDING
+    assert swapped_slot.binding_config["binding"] == JIRA_TRACKER_BINDING
+
+
+def test_added_gitlab_source_host_binding_swap_cell_requires_no_pipeline_change() -> None:
+    gitlab = _configured_source_host_adapter(GITLAB_SOURCE_HOST_BINDING)
+    assert gitlab.adapter_identity == GITLAB_SOURCE_HOST_BINDING
+    swapped_slot = _swap_one_slot(
+        port=Port.SOURCE_HOST,
+        base_adapter=_base_source_host_adapter(),
+        alternate_adapter=gitlab,
+    )
+    assert swapped_slot.adapter_identifier == GITLAB_SOURCE_HOST_BINDING
+    assert swapped_slot.binding_config["binding"] == GITLAB_SOURCE_HOST_BINDING
+
+
+def test_added_named_bindings_resolve_from_configured_connectors_without_pipeline_change() -> None:
+    tracker, source_host = resolve_configured_tracker_source_host_adapters(
+        (
+            {"present": True, "status": "active", "connector_type_id": "jira"},
+            {"present": True, "status": "active", "connector_type_id": "gitlab"},
+        ),
+    )
+    assert tracker is not None
+    assert source_host is not None
+    assert tracker.adapter_identity == JIRA_TRACKER_BINDING
+    assert source_host.adapter_identity == GITLAB_SOURCE_HOST_BINDING
+    digest_before = _graph_digest(PIPELINE_GRAPH_DEFINITION)
+    before = json.loads(json.dumps(PIPELINE_GRAPH_DEFINITION))
+    snapshots = build_slot_snapshots(
+        graph_json=PIPELINE_GRAPH_DEFINITION,
+        tracker_binding=tracker,
+        source_host_binding=source_host,
+    )
+    assert _graph_digest(PIPELINE_GRAPH_DEFINITION) == digest_before
+    assert before == PIPELINE_GRAPH_DEFINITION
+    assert _slot(snapshots, "tracker").adapter_identifier == JIRA_TRACKER_BINDING
+    assert _slot(snapshots, "source_host").adapter_identifier == GITLAB_SOURCE_HOST_BINDING
+    serialized = json.dumps(PIPELINE_GRAPH_DEFINITION, sort_keys=True)
+    assert JIRA_TRACKER_BINDING not in serialized
+    assert GITLAB_SOURCE_HOST_BINDING not in serialized

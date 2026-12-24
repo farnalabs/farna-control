@@ -8,8 +8,11 @@ code:
   - backend/src/farna/reference_bindings.py
   - backend/src/farna/adapters/tracker/__init__.py
   - backend/src/farna/adapters/tracker/reference_wire_fixtures.json
+  - backend/src/farna/adapters/tracker/jira_reference_wire_fixtures.json
   - backend/src/farna/adapters/source_host/__init__.py
   - backend/src/farna/adapters/source_host/reference_wire_fixtures.json
+  - backend/src/farna/adapters/source_host/gitlab_reference_wire_fixtures.json
+  - backend/src/farna/connectors/gitlab/__init__.py
   - backend/src/farna/composition_root/tracker.py
   - backend/src/farna/composition_root/source_host.py
   - backend/src/farna/binding_snapshot/build.py
@@ -40,6 +43,8 @@ unit-tests:
   - backend/tests/unit/core/conformance_kit/test_tracker_source_host_single_seam_swap.py
   - backend/tests/unit/core/binding_snapshot/test_tracker_source_host_bindings.py
   - backend/tests/unit/composition_root/test_tracker_source_host.py
+  - backend/tests/unit/composition_root/test_tracker_source_host_added_bindings.py
+  - backend/tests/unit/connectors/test_gitlab_issues.py
   - backend/tests/unit/db/test_run_binding_snapshot.py
   - backend/tests/unit/api/test_run_capability_deltas_surface.py
   - backend/tests/unit/core/controller/test_binding_decision.py
@@ -63,15 +68,20 @@ status: covered
 # Tracker and Source-Host Bindings
 
 The tracker and source-host ports carry closed capability manifests and named
-Beta proof bindings. The tracker port binds `linear` (required `ticket.link`,
-`ticket.read` and `ticket.write`) and records the absent optional
-`work_item.list` capability as a named capability delta whose reason and effect
-come from the declared degraded mode. The source-host port binds `github`
-(required `branch.create`, `commit.create`, `pull_request.create`,
-`pull_request.read` and `repo.read`; optional `repo.write`). Both named bindings
-are recorded in the pinned version manifest and its generated tables. The
-concrete adapters live under `farna.adapters` and are assembled only by the
-composition root.
+bindings. The Beta proof tracker binding is `linear` and the added named tracker
+binding is `jira`; both require `ticket.link`, `ticket.read` and `ticket.write`
+and record the absent optional `work_item.list` capability as a named capability
+delta whose reason and effect come from the declared degraded mode. The Beta
+proof source-host binding is `github` and the added named source-host binding is
+`gitlab`; both require `branch.create`, `commit.create`,
+`pull_request.create`, `pull_request.read` and `repo.read` and support optional
+`repo.write`. All named bindings are recorded in the pinned version manifest and
+its generated tables with matching capability declarations, digests and
+conformance proof references. The concrete adapters live under `farna.adapters`
+(`TrackerAdapter`/`JiraTrackerAdapter` and
+`SourceHostAdapter`/`GitLabSourceHostAdapter`) and are assembled only by the
+composition root; the added adapters use the existing real `JiraConnector` and
+`GitLabConnector`.
 
 The conformance fixtures stored beside each adapter are explicitly synthetic
 reference wire fixtures: hand-authored request and response shapes derived from
@@ -82,14 +92,17 @@ They cover every required tracker operation (`read_ticket`, `write_ticket_status
 optional source-host capability operation (`read_repository`,
 `read_repository_file`, `read_pull_request`, `find_pull_request`,
 `create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
-`write_repository_file`), replay through the real connectors under the
-versioned conformance kit, and assert the request method, path, body shape and
+`write_repository_file`) for both the Beta bindings (`reference_wire_fixtures.json`)
+and the added bindings (`jira_reference_wire_fixtures.json` and
+`gitlab_reference_wire_fixtures.json`), replay through the real connectors under
+the versioned conformance kit, and assert the request method, path, body shape and
 adapter response. They are not recorded live provider captures and claim no live
 parity.
 
 Production mint resolves the tracker and source-host slots only from the
-frozen graph's active, graph-bound configured connectors of type `linear` and
-`github`; with no such connector the slots record the honest unbound state (no
+frozen graph's active, graph-bound configured connectors of any named binding
+type for that port (`linear` or `jira` for tracker; `github` or `gitlab` for
+source-host); with no such connector the slots record the honest unbound state (no
 claimed capabilities and an `unbound` delta per contract capability) instead of
 claiming the reference capability surface. API-created runs resolve the concrete
 adapters through the composition root and pass that resolver into run creation;
@@ -118,7 +131,11 @@ The single-seam swap proof runs the production run-binding snapshot builder
 and swaps one slot's binding for an explicitly reference-derived test adapter. It
 proves the pipeline graph definition needs no change and the resolved
 capability/decision/governance fields match; the alternate adapter is a test
-binding, not a second shipped named binding and not a live end-to-end cell.
+binding, not a shipped named binding and not a live end-to-end cell. Each added
+named binding (`jira` for tracker and `gitlab` for source-host) also has a
+single-seam swap cell that resolves through the production configured-connector
+resolver and swaps only its own slot through the production snapshot builder with
+no pipeline change; no live parity is claimed for these low-risk ports.
 
 The governed ticket-to-PR loop (`farna.core.ticket_to_pr`) runs against the run
 created by the tracker event intake path. A tracker `webhook` trigger opts in
@@ -195,12 +212,24 @@ provider parity is claimed.
 - [x] A repeated trigger for a completed ticket produces one branch and one pull request and records the deduplicated outcome without another external write; a trigger on a pending delivery records a pending outcome without a write unless an explicit verified gate resumes the remaining steps; a concurrent trigger cannot execute a second write and a failed completion marker is reconciled by lookup without duplicating the branch, pull request or ticket link
       <!-- behaviour: tracker-source-host-bindings-06 | tests: backend/tests/unit/core/ticket_to_pr/test_service.py::test_repeated_execution_deduplicates_to_one_delivery_and_records_outcome, backend/tests/unit/core/ticket_to_pr/test_service.py::test_pending_existing_delivery_without_branch_records_pending_outcome, backend/tests/unit/core/ticket_to_pr/test_service.py::test_concurrent_claim_conflict_returns_the_competing_delivery, backend/tests/unit/core/ticket_to_pr/test_service.py::test_branch_marker_failure_is_reconciled_by_lookup_without_a_second_branch, backend/tests/unit/core/ticket_to_pr/test_service.py::test_pull_request_marker_failure_is_reconciled_by_lookup_without_a_second_pull_request, backend/tests/unit/core/ticket_to_pr/test_service.py::test_ticket_link_marker_failure_is_reconciled_by_lookup_without_a_second_comment, backend/tests/unit/core/ticket_to_pr/test_service.py::test_concurrent_trigger_returns_pending_and_performs_no_second_write, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_repeated_trigger_for_same_ticket_produces_one_branch_and_one_pull_request, backend/tests/integration/test_ticket_to_pr_governed_loop.py::test_ticket_to_pr_delivery_lookup_is_tenant_isolated_on_real_postgres -->
 
+- [x] Additional named tracker and source-host bindings (`jira` and `gitlab`) ship closed capability manifests, passing conformance-kit results with synthetic reference wire-fixture replay through the real Jira and GitLab connectors, version-manifest declarations with matching digests and proofs, and single-seam swap cells proving selectability with no pipeline change; no live parity is claimed for these low-risk ports
+      <!-- behaviour: tracker-source-host-bindings-07 | tests: backend/tests/unit/core/conformance_kit/test_tracker_source_host_conformance.py::test_jira_tracker_binding_passes_full_conformance_kit_and_registers, backend/tests/unit/core/conformance_kit/test_tracker_source_host_conformance.py::test_gitlab_source_host_binding_passes_full_conformance_kit_and_registers, backend/tests/unit/core/conformance_kit/test_tracker_source_host_conformance.py::test_added_named_binding_reference_wire_fixtures_replay_through_real_connectors, backend/tests/unit/core/conformance_kit/test_tracker_source_host_conformance.py::test_version_manifest_names_additional_named_bindings_with_consistent_conformance_proofs, backend/tests/unit/core/conformance_kit/test_tracker_source_host_single_seam_swap.py::test_added_jira_tracker_binding_swap_cell_requires_no_pipeline_change, backend/tests/unit/core/conformance_kit/test_tracker_source_host_single_seam_swap.py::test_added_gitlab_source_host_binding_swap_cell_requires_no_pipeline_change, backend/tests/unit/core/conformance_kit/test_tracker_source_host_single_seam_swap.py::test_added_named_bindings_resolve_from_configured_connectors_without_pipeline_change, backend/tests/unit/composition_root/test_tracker_source_host_added_bindings.py::test_composition_root_selects_added_bindings_by_connector_type, backend/tests/unit/composition_root/test_tracker_source_host_added_bindings.py::test_configured_binding_builders_select_added_bindings_and_respect_acl, backend/tests/unit/db/test_run_binding_snapshot.py::test_mint_binds_added_named_bindings_from_configured_connectors -->
+
 ## Known Gaps
 
-- Additional named tracker and source-host bindings and their swap cells (TRK-05), the Components page (COMP-01/COMP-02), the broader run-record UI (RUN-01), and live parity for these low-risk ports are tracked by their own tickets. The Beta bindings use synthetic reference wire fixtures only, and the governed ticket-to-PR proof run exercises the real composition-root adapters over in-process provider HTTP wire fixtures; no live provider capture or live parity is claimed. The single-seam swap proof uses a reference-derived test adapter rather than a second shipped named binding. The run detail page renders the recorded capability deltas; the recorded capability-delta table in the generated version manifest displays the named Beta binding's optional absence.
+- The Components page (COMP-01/COMP-02) and the broader run-record UI (RUN-01) are tracked by their own tickets, and live parity for these low-risk ports is not claimed. All named bindings use synthetic reference wire fixtures only, and the governed ticket-to-PR proof run exercises the real composition-root adapters over in-process provider HTTP wire fixtures; no live provider capture or live parity is claimed. The TRK-01 single-seam swap proof uses a reference-derived test adapter, while the added named bindings have their own single-seam swap cells through the production snapshot builder. The run detail page renders the recorded capability deltas; the recorded capability-delta table in the generated version manifest displays the named bindings' optional absence.
 
 ## QA History
 
+- 2026-12-24: Added the conformance-proven `jira` tracker binding over the real
+  `JiraConnector` and `gitlab` source-host binding over the real
+  `GitLabConnector` (the connector gained single-project read and branch-create
+  resources), their closed capability manifests and degraded-mode declarations,
+  synthetic reference wire fixtures for every required/optional port operation,
+  configured-connector selection for the added connector types at mint, version
+  manifest bindings/capabilities/deltas with matching digests, and single-seam
+  swap cells proving selectability with no pipeline change and no live parity
+  claim.
 - 2026-12-23: Added the governed ticket-to-PR loop
   (`farna.core.ticket_to_pr`): a tracker `config_json.ticket_to_pr` opt-in and
   background delivery wired through `ConnectorHub` and the composition-root

@@ -17,12 +17,15 @@ from farna.ports.source_host import (
 )
 from farna.reference_bindings import (
     BETA_SOURCE_HOST_BINDING,
+    GITLAB_SOURCE_HOST_BINDING,
     REFERENCE_ADAPTER_VERSION,
+    named_binding_degraded_modes,
 )
 from farna.tracker_source_host_bindings import (
     SOURCE_HOST_CONTRACT_VERSION,
     SOURCE_HOST_PORT,
     build_source_host_manifest,
+    probe_gitlab_source_host_connector,
     probe_source_host_connector,
 )
 
@@ -321,6 +324,227 @@ class SourceHostAdapter(PortAdapterBase):
             raise SourceHostAdapterError(f"source-host {operation} failed: {type(exc).__name__}: {exc}", error_code="source_host.adapter_exception") from exc
 
 
+def _first_mapping(records: Iterable[Any], message: str) -> dict[str, Any]:
+    for record in records:
+        if isinstance(record, Mapping):
+            return dict(record)
+        raise SourceHostAdapterError(message, error_code=_EMPTY_RESULT_ERROR)
+    raise SourceHostAdapterError(message, error_code=_EMPTY_RESULT_ERROR)
+
+
+def _translate_actions(actions: Sequence[Any]) -> list[dict[str, Any]]:
+    translated: list[dict[str, Any]] = []
+    for action in actions:
+        if not isinstance(action, Mapping):
+            raise SourceHostInputError("source_host.create_commit actions must be mappings")
+        item = dict(action)
+        if "path" in item and "file_path" not in item:
+            item["file_path"] = item.pop("path")
+        translated.append(item)
+    return translated
+
+
+def _gitlab_merge_request_matches(raw: Any, head: str, base: str) -> bool:
+    if not isinstance(raw, Mapping):
+        return False
+    return raw.get("source_branch") == head and raw.get("target_branch") == base
+
+
+class GitLabSourceHostAdapter(SourceHostAdapter):
+    """Adapts the existing GitLabConnector to the closed source-host port contract."""
+
+    __all__ = [  # noqa: RUF012 - closed capability name list
+        "manifest",
+        "probe",
+        "read_repository",
+        "read_pull_request",
+        "read_branch",
+        "find_pull_request",
+        "write_repository_file",
+        "create_branch",
+        "create_commit",
+        "create_pull_request",
+    ]
+
+    def __init__(
+        self,
+        connector: Any | None = None,
+        *,
+        adapter_identity: str = GITLAB_SOURCE_HOST_BINDING,
+        contract_version: str = SOURCE_HOST_CONTRACT_VERSION,
+        adapter_version: str = REFERENCE_ADAPTER_VERSION,
+        adapter_digest: str | None = None,
+        required_capabilities: Iterable[str] | None = None,
+        optional_capabilities: Iterable[str] | None = None,
+        degraded_modes: Sequence[Mapping[str, Any]] | None = None,
+        allowed_operations: object = None,
+        visibility: str = "org",
+        connector_type_id: str | None = None,
+    ) -> None:
+        resolved_degraded = named_binding_degraded_modes(Port.SOURCE_HOST, adapter_identity) if degraded_modes is None else degraded_modes
+        super().__init__(
+            connector,
+            adapter_identity=adapter_identity,
+            contract_version=contract_version,
+            adapter_version=adapter_version,
+            adapter_digest=adapter_digest,
+            required_capabilities=SOURCE_HOST_REQUIRED_CAPABILITIES if required_capabilities is None else required_capabilities,
+            optional_capabilities=SOURCE_HOST_OPTIONAL_CAPABILITIES if optional_capabilities is None else optional_capabilities,
+            degraded_modes=resolved_degraded,
+            allowed_operations=allowed_operations,
+            visibility=visibility,
+            connector_type_id=connector_type_id,
+        )
+
+    def probe(self) -> CapabilityProbeResult:
+        """Observe the source-host capabilities the bound GitLab connector provides."""
+        manifest = self.manifest()
+        return probe_gitlab_source_host_connector(
+            self._connector,
+            manifest.supported_capabilities,
+            contract_version=self._contract_version,
+            acl=self._acl,
+        )
+
+    async def read_repository(self, repo: str, *, path: str | None = None, ref: str = "main") -> dict[str, Any]:
+        """Read GitLab project metadata or one repository file."""
+        _require_text(repo, "source_host.read_repository requires a non-empty repository reference")
+        if path is None:
+
+            async def _project(connector: Any) -> dict[str, Any]:
+                result = await connector.query(ConnectorQuery(resource="project", filters={"project": repo}))
+                return _first_mapping(result.records, "GitLab project query returned no record")
+
+            return cast(_DICT_STR_ANY, await self._invoke("read_repository", _project, acl_operation="read"))
+        _require_text(path, "source_host.read_repository path must not be blank")
+
+        async def _file(connector: Any) -> dict[str, Any]:
+            result = await connector.query(
+                ConnectorQuery(resource="file", filters={"project": repo, "path": path, "ref": ref}),
+            )
+            return _first_mapping(result.records, "GitLab file query returned no record")
+
+        return cast(_DICT_STR_ANY, await self._invoke("read_repository", _file, acl_operation="read"))
+
+    async def read_pull_request(self, repo: str, pull_number: int | str) -> dict[str, Any]:
+        """Read one GitLab merge request by project and IID."""
+        _require_text(repo, "source_host.read_pull_request requires a non-empty repository reference")
+        pull_ref = str(pull_number).strip()
+        _require_text(pull_ref, "source_host.read_pull_request requires a non-empty pull request number")
+
+        async def _read(connector: Any) -> dict[str, Any]:
+            result = await connector.query(
+                ConnectorQuery(resource="merge_request", filters={"project": repo, "iid": pull_ref}),
+            )
+            return _first_mapping(result.records, "GitLab merge request query returned no record")
+
+        return cast(_DICT_STR_ANY, await self._invoke("read_pull_request", _read, acl_operation="read"))
+
+    async def read_branch(self, repo: str, branch: str) -> dict[str, Any] | None:
+        """Read one branch, returning ``None`` when GitLab reports it absent."""
+        _require_text(repo, "source_host.read_branch requires a non-empty repository reference")
+        _require_text(branch, "source_host.read_branch requires a non-empty branch name")
+
+        async def _read(connector: Any) -> dict[str, Any] | None:
+            try:
+                result = await connector.query(
+                    ConnectorQuery(resource="branch", filters={"project": repo, "name": branch}),
+                )
+            except ValueError as exc:
+                if "HTTP 404" in str(exc):
+                    return None
+                raise
+            if not result.records:
+                return None
+            return _first_mapping(result.records, "GitLab branch query returned a non-mapping record")
+
+        return cast("dict[str, Any] | None", await self._invoke("read_branch", _read, acl_operation="read"))
+
+    async def find_pull_request(self, repo: str, *, head: str, base: str = "main") -> dict[str, Any] | None:
+        """Find an open GitLab merge request from *head* into *base*, or ``None``."""
+        _require_text(repo, "source_host.find_pull_request requires a non-empty repository reference")
+        _require_text(head, "source_host.find_pull_request requires a non-empty head branch")
+        _require_text(base, "source_host.find_pull_request requires a non-empty base branch")
+
+        async def _find(connector: Any) -> dict[str, Any] | None:
+            result = await connector.query(
+                ConnectorQuery(resource="merge_requests", filters={"project": repo, "state": "opened"}),
+            )
+            for raw in result.records:
+                if _gitlab_merge_request_matches(raw, head, base):
+                    return dict(raw)
+            return None
+
+        return cast("dict[str, Any] | None", await self._invoke("find_pull_request", _find, acl_operation="read"))
+
+    async def write_repository_file(
+        self,
+        repo: str,
+        path: str,
+        content: str,
+        *,
+        message: str = "Update via Farna Control",
+        sha: str | None = None,
+    ) -> dict[str, Any]:
+        """Write one repository file through GitLab's repository files API."""
+        _require_text(repo, "source_host.write_repository_file requires a non-empty repository reference")
+        _require_text(path, "source_host.write_repository_file requires a non-empty path")
+        data: dict[str, Any] = {"project": repo, "path": path, "content": content, "message": message}
+        if sha is not None:
+            data["sha"] = sha
+        return await self._write("file", data)
+
+    async def create_branch(self, repo: str, branch: str, *, from_ref: str = "main") -> dict[str, Any]:
+        """Create a GitLab repository branch from *from_ref*."""
+        _require_text(repo, "source_host.create_branch requires a non-empty repository reference")
+        _require_text(branch, "source_host.create_branch requires a non-empty branch name")
+        return await self._write("branch", {"project": repo, "branch": branch, "ref": from_ref})
+
+    async def create_commit(
+        self,
+        repo: str,
+        actions: list[dict[str, Any]],
+        *,
+        ref: str = "main",
+        message: str = "Update via Farna Control",
+    ) -> dict[str, Any]:
+        """Create a GitLab commit from port-shaped file actions."""
+        _require_text(repo, "source_host.create_commit requires a non-empty repository reference")
+        if not actions:
+            raise SourceHostInputError("source_host.create_commit requires at least one action")
+        translated = _translate_actions(actions)
+        return await self._write(
+            "commit",
+            {"project": repo, "actions": translated, "ref": ref, "message": message},
+        )
+
+    async def create_pull_request(
+        self,
+        repo: str,
+        title: str,
+        *,
+        head: str,
+        base: str,
+        body: str | None = None,
+        draft: bool | None = None,
+    ) -> dict[str, Any]:
+        """Open a GitLab merge request from *head* into *base*."""
+        _require_text(repo, "source_host.create_pull_request requires a non-empty repository reference")
+        _require_text(title, "source_host.create_pull_request requires a non-empty title")
+        _require_text(head, "source_host.create_pull_request requires a non-empty head branch")
+        _require_text(base, "source_host.create_pull_request requires a non-empty base branch")
+        resolved_title = f"Draft: {title}" if draft else title
+        data: dict[str, Any] = {
+            "project": repo,
+            "source_branch": head,
+            "target_branch": base,
+            "title": resolved_title,
+        }
+        if body is not None:
+            data["description"] = body
+        return await self._write("merge_request", data)
+
+
 def _require_text(value: str, message: str) -> None:
     if not isinstance(value, str) or not value.strip():
         raise SourceHostInputError(message)
@@ -329,6 +553,7 @@ def _require_text(value: str, message: str) -> None:
 __all__ = [
     "SOURCE_HOST_CONTRACT_VERSION",
     "SOURCE_HOST_PORT",
+    "GitLabSourceHostAdapter",
     "SourceHostAdapter",
     "SourceHostAdapterError",
     "SourceHostConnectorUnboundError",

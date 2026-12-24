@@ -1375,32 +1375,41 @@ execution-environment manifest and routes registration through that gate with
 
 ### Tracker and source-host bindings
 
-The tracker and source-host ports carry the named Beta proof bindings in
-`farna.reference_bindings` and the pinned version manifest: `linear` for the
-tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
-`work_item.list` recorded as a capability delta) and `github` for the source-host
-port (required `branch.create`, `commit.create`, `pull_request.create`,
-`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
-`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
-assembled only by `farna.composition_root.tracker` and
-`farna.composition_root.source_host`. Each adapter exposes a closed capability
+The tracker and source-host ports carry named bindings in
+`farna.reference_bindings` and the pinned version manifest. The Beta proof
+tracker binding is `linear` and the added named tracker binding is `jira`
+(each requires `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` is recorded as a capability delta with the declared degraded
+mode). The Beta proof source-host binding is `github` and the added named
+source-host binding is `gitlab` (each requires `branch.create`, `commit.create`,
+`pull_request.create`, `pull_request.read` and `repo.read`; optional
+`repo.write`). The concrete `TrackerAdapter`/`JiraTrackerAdapter` and
+`SourceHostAdapter`/`GitLabSourceHostAdapter` live under `farna.adapters` and
+are assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`; the added bindings use the existing real
+`JiraConnector` and `GitLabConnector` (the GitLab connector exposes single-project
+read and branch-create resources for the source-host port). Each adapter exposes a closed capability
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for both bindings with synthetic reference wire
-fixtures stored beside each adapter package `reference_wire_fixtures.json` and
-declared with provenance `recorded_from_live_provider: false` and
+absent. The conformance kit runs for all four named bindings with synthetic reference
+wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
+for the Beta bindings, `jira_reference_wire_fixtures.json` and
+`gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
+provenance `recorded_from_live_provider: false` and
 `live_parity_claimed: false`. They are hand-authored from the connector
 implementation and the provider API contract, not recorded live captures, and
 cover every required tracker operation (`read_ticket`, `write_ticket_status`,
-`write_ticket_comment`, `link_ticket`) and every required/optional source-host
-capability operation (`read_repository`, `read_repository_file`,
-`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_ticket_comment`, `link_ticket`, `find_ticket_link`) and every
+required/optional source-host capability operation (`read_repository`,
+`read_repository_file`, `read_pull_request`, `find_pull_request`,
+`create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
 `write_repository_file`). Each replays through the real connector with exact
 method, path, request body shape and response assertions; request or response
 drift fails the kit's wire-fixture component. Production mint resolves the
 tracker and source-host slots only from the frozen graph's active configured
-connectors of type `linear` and `github`. API-created runs resolve the concrete
+connectors matching a port's named binding types (`linear` or `jira` for tracker;
+`github` or `gitlab` for source-host). API-created runs resolve the concrete
 adapters through `farna.composition_root.tracker` / `source_host` and pass that
 resolver into run creation; core-originated runs build the same closed manifest
 and structural probe facts through the neutral shared binding module
@@ -1426,9 +1435,12 @@ labelling port, adapter, capability, requirement, reason, effect and snapshot
 reference. A single-seam swap proof runs the production run-binding snapshot
 builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
-(not a second shipped named binding and not a live end-to-end cell), proving the
+(not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match.
+fields match. Each added named binding (`jira` tracker, `gitlab` source host)
+also has a single-seam swap cell resolved through the production configured-
+connector resolver and swapped through the same snapshot builder with no
+pipeline change; no live parity is claimed for these low-risk ports.
 
 ### Governed ticket-to-PR loop
 

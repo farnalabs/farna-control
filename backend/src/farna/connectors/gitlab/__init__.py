@@ -91,6 +91,7 @@ _WRITE_SCOPE_REQUIREMENTS: dict[str, str] = {
     "mr_review": "api",
     "mr_approval_request": "api",
     "mr_labels": "api",
+    "branch": "write_repository",
     "issue": "api",
     "issue_update": "api",
     "issue_note": "api",
@@ -738,6 +739,8 @@ class GitLabConnector(ConnectorBase):
         match q.resource:
             case "projects":
                 return await self._query_projects(q)
+            case "project":
+                return await self._query_project(q)
             case "file":
                 return await self._query_file(q)
             case "tree":
@@ -799,6 +802,12 @@ class GitLabConnector(ConnectorBase):
         r = await self._call_api("GET", "/projects", params=params)
         data = _safe_json(r)
         return self._result(data, r)
+
+    async def _query_project(self, q: ConnectorQuery) -> ConnectorResult:
+        """Get a single project by URL-encoded path or numeric ID."""
+        encoded = self._query_project_encoded(q)
+        r = await self._call_api("GET", f"/projects/{encoded}")
+        return _single_result(r)
 
     async def _query_file(self, q: ConnectorQuery) -> ConnectorResult:
         """Read a single repository file, base64-decoding its content."""
@@ -1030,6 +1039,8 @@ class GitLabConnector(ConnectorBase):
                 return await self._write_files(payload)
             case "file_delete":
                 return await self._write_file_delete(payload)
+            case "branch":
+                return await self._write_branch(payload)
             case "mr" | "merge_request":
                 return await self._write_merge_request(payload)
             case "mr_comment" | "mr_note":
@@ -1215,6 +1226,18 @@ class GitLabConnector(ConnectorBase):
             f"/projects/{encoded}/repository/files/{quote(path, safe='')}",
             params=delete_params,
             json=delete_body,
+        )
+        return _safe_json_object(r)
+
+    async def _write_branch(self, payload: ConnectorPayload) -> dict[str, Any]:
+        """Create a repository branch from a ref."""
+        encoded = self._write_project_encoded(payload)
+        branch = self._require_filter(payload.data, "branch", payload.resource)
+        ref = payload.data.get("ref", "main")
+        r = await self._call_api(
+            "POST",
+            f"/projects/{encoded}/repository/branches",
+            params={"branch": branch, "ref": ref},
         )
         return _safe_json_object(r)
 

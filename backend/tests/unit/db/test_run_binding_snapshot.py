@@ -387,6 +387,36 @@ async def test_mint_binds_tracker_and_source_host_from_configured_connectors(ses
     assert not source_host_row.capability_deltas
 
 
+async def test_mint_binds_added_named_bindings_from_configured_connectors(session: AsyncSession) -> None:
+    await _seed(session)
+    jira_id = await _seed_connector(session, connector_type_id="jira")
+    gitlab_id = await _seed_connector(session, connector_type_id="gitlab")
+    await _bind_connector_nodes(session, connector_ids={"tracker": jira_id, "source_host": gitlab_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    tracker_row = next(row for row in rows if row.slot == "tracker")
+    source_host_row = next(row for row in rows if row.slot == "source_host")
+    assert tracker_row.adapter_identifier == "jira"
+    assert set(tracker_row.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert tracker_row.binding_config["binding"] == "jira"
+    tracker_delta = next(delta for delta in tracker_row.capability_deltas if delta["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_delta["reason"] == declared_mode["reason"]
+    assert tracker_delta["effect"] == declared_mode["effect"]
+    assert source_host_row.adapter_identifier == "gitlab"
+    assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert source_host_row.binding_config["binding"] == "gitlab"
+    assert not source_host_row.capability_deltas
+
+
 async def test_mint_records_unbound_when_graph_connector_is_disabled(session: AsyncSession) -> None:
     await _seed(session)
     linear_id = await _seed_connector(session, connector_type_id="linear", status="disabled")
