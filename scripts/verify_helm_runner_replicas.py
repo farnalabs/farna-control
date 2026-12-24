@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
+import ipaddress
 import json
 import os
 import platform
@@ -68,7 +69,7 @@ WORKER_NODES = 2
 DB_NAME = "farna_proof"
 DB_USER = "farna_proof"
 CRASH_OBSERVE_DEADLINE_SECONDS = 720.0
-_CLUSTER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_CLUSTER_NAME_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,59}[a-z0-9])?$")
 _PLATFORM = "linux/amd64"
 _VALUES_REPLICA_COUNT_ONE = "  replicaCount: 1"
 _VALUES_ENABLED_FALSE = "  enabled: false"
@@ -81,6 +82,21 @@ _LOG_TAIL_100 = "--tail=100"
 
 class HarnessError(RuntimeError):
     pass
+
+
+def _kind_listen_address(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise HarnessError(f"kind port mapping requires an explicit listen_address: {raw!r}")
+    value = raw.strip().strip("[]")
+    try:
+        parsed = ipaddress.ip_address(value)
+    except ValueError as exc:
+        raise HarnessError(f"kind port mapping listen_address must be an IP literal: {raw!r}") from exc
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        parsed = parsed.ipv4_mapped
+    if parsed.is_unspecified or parsed.is_loopback or parsed.is_multicast:
+        raise HarnessError(f"kind port mapping listen_address must be a specific non-loopback address: {raw!r}")
+    return str(parsed)
 
 
 def render_kind_config(worker_nodes: int = WORKER_NODES, extra_port_mappings: list[dict[str, Any]] | None = None) -> str:
@@ -100,7 +116,7 @@ def render_kind_config(worker_nodes: int = WORKER_NODES, extra_port_mappings: li
         host_port = int(mapping["host_port"])
         if not 1 <= container_port <= 65535 or not 1 <= host_port <= 65535:
             raise HarnessError(f"kind port mapping out of range: {mapping!r}")
-        listen_address = str(mapping.get("listen_address", "0.0.0.0"))  # noqa: S104
+        listen_address = _kind_listen_address(mapping.get("listen_address"))
         lines.extend(
             [
                 f"      - containerPort: {container_port}",
@@ -815,7 +831,7 @@ def _list_kind_clusters() -> set[str]:
 def resolve_cluster_name(raw: str) -> str:
     cluster = raw.strip() or f"farna-helm-runners-{uuid.uuid4().hex[:8]}"
     if not _CLUSTER_NAME_RE.fullmatch(cluster):
-        raise HarnessError(f"--cluster-name must be a valid kind cluster name (lowercase letters, digits, hyphens): {cluster!r}")
+        raise HarnessError(f"--cluster-name must be a valid kind cluster name (DNS label, at most 61 lowercase letters, digits and internal hyphens): {cluster!r}")
     return cluster
 
 

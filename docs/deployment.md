@@ -407,10 +407,10 @@ second live proof runs two releases (the primary release plus a
 `saqRunnerOnly: true` runner-only release) on two distinct kind nodes against
 two distinct Docker engines while sharing Postgres, Redis, one `runs` queue and
 one `FARNA_CONTROL_RUNNER_MACHINE_ID`; a harness for two releases on two
-explicit SSH hosts (`--mode separate-hosts`) exists with unit tests, but
-runners on separate physical machines remain unproven live (no second
-independent Docker host is available here or in CI) and distinct engines inside
-one release remain unsupported. The native launcher defaults every SAQ worker's Postgres pool
+explicit Linux SSH hosts at the same checkout revision (`--mode separate-hosts`)
+exists with unit tests, but runners on separate physical machines remain
+unproven live (no second independent Docker host is available here or in CI)
+and distinct engines inside one release remain unsupported. The native launcher defaults every SAQ worker's Postgres pool
 to 20 (both runs workers plus the system worker), and the root, local, prod and
 coexistence Compose files default every SAQ worker to 20 (Settings' 65 default
 is sized for Fly's larger Postgres). In both the native and the
@@ -674,25 +674,35 @@ least 1, so a total below the worker count yields one per worker — lower
 **Separate-host harness (FAR-3584), not yet live-proven.**
 `python3 deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts`
 (module `scripts/verify_helm_runner_replicas_separate_hosts.py`) implements the
-two-host topology over two explicit SSH targets. It requires `--host-a`,
-`--host-b`, both with the repository checked out (`--host-a-repo`,
-`--host-b-repo`), optional advertised addresses (`--host-a-address`,
-`--host-b-address`, defaulting to each endpoint's host part), SSH ports and a
-cluster base name. It runs the primary release (`farna-control`) with Postgres
-and Redis on Host A, a `saqRunnerOnly` runner release (`farna-control-runner-b`)
-on Host B whose chart values point at Host A's advertised Postgres (host port
-15432 -> node port 30432) and Redis (host port 16379 -> node port 30379), and a
-NodePort for Host B's filtered Docker socket proxy (host port 22375 -> node
-port 30375) so Host A's backend can observe Host B's engine. Each runner keeps
+two-host topology over two explicit SSH targets. Both hosts must be Linux hosts
+with `/etc/machine-id`, a local Docker daemon and the repository checked out at
+the **same checkout revision** (matching git HEAD SHA); each host builds the
+backend and frontend images and the harness records and requires matching
+actual Docker image IDs. It requires `--host-a`, `--host-b`, both with the
+repository checked out (`--host-a-repo`, `--host-b-repo`), advertised IP
+literals (`--host-a-address`, `--host-b-address`, defaulting to each endpoint's
+host part), SSH ports and a cluster base name. It runs the primary release
+(`farna-control`) with Postgres and Redis on Host A, a `saqRunnerOnly` runner
+release (`farna-control-runner-b`) on Host B whose chart values point at Host
+A's advertised Postgres (host port 15432 -> node port 30432) and Redis (host
+port 16379 -> node port 30379), and a NodePort for Host B's filtered Docker
+socket proxy (host port 22375 -> node port 30375) so Host A's backend can
+observe Host B's engine. Host-port mappings bind the advertised IP literal (not
+`0.0.0.0`); the mapped NodePorts bind cluster-wide inside each kind cluster and
+Redis is unauthenticated, so this proof requires a private or tailnet network
+with an external firewall boundary. Each runner keeps
 `FARNA_CONTROL_DOCKER_HOST=tcp://docker-socket-proxy:2375` inside its own
 cluster, both use `FARNA_CONTROL_RUNNER_MACHINE_ID=helm-replica-proof`, and each
 cluster runs its own privileged Docker-in-Docker engine. The harness refuses
-loopback or same-host endpoints before any cluster command, then refuses
+loopback (including IPv4-mapped IPv6 and shorthand forms), unspecified or
+same-host endpoints before any cluster command, refuses non-Linux hosts and
 endpoints whose SSH probes report the same `machine-id` or the same host Docker
-daemon id, and it deletes both kind clusters in teardown even after a failed
-phase. Unit tests cover endpoint validation and refusal, host identity
-validation, plan and chart-value rendering, evidence validation, cleanup and
-the workflow job; the live flow itself has not been observed because no second
+daemon id, and deletes both kind clusters in teardown even after a failed phase
+(`--keep` leaves them and records `kept`). Unit tests cover endpoint validation
+and refusal, input and SSH key/known_hosts validation, host identity
+validation, cross-host revision/image identity, clean-up and teardown after
+phase failure, plan and chart-value rendering, evidence validation and workflow
+structure; the live flow itself has not been observed because no second
 independent Docker host is available (see the blocker below).
 
 **Observed blocker for the live separate-host proof (2026-12-24).** The
@@ -708,11 +718,13 @@ and no provisioned external host credentials. Observed locally:
 with `refusing loopback or local SSH host endpoint ...; the separate-hosts
 proof requires two distinct machines`, and an identical-host pair exited 1 with
 `refusing the same SSH host for both endpoints`; no matrix evidence was
-written. The workflow's `runner-separate-hosts` job is dispatch-only and
-refuses a dispatch without `host_a`, `host_b`, `host_a_repo`, `host_b_repo` and
-the `SEPARATE_HOSTS_SSH_KEY` secret; it has not been run. Manual run
-instructions are in the Helm chart README section "Runner replica proof
-(kind)".
+written. The dedicated workflow `.github/workflows/helm-runner-separate-hosts.yml`
+is dispatch-only with required host/checkout inputs and fixed concurrency, and
+requires both `SEPARATE_HOSTS_SSH_KEY` and `SEPARATE_HOSTS_KNOWN_HOSTS` (pinned
+known_hosts entries for both hosts). It validates inputs before any SSH use and
+has no remote cluster-deletion step; the harness owns teardown. It has not been
+run. Manual run instructions are in the Helm chart README section "Runner
+replica proof (kind)".
 
 **What is not yet proved (deferred).**
 
@@ -720,8 +732,9 @@ instructions are in the Helm chart README section "Runner replica proof
   observed proofs above run on one physical host (dev-1 or the
   GitHub-hosted `ubicloud-standard-4` runner); kind nodes are containers on
   that host's one Docker daemon, not separate physical machines. The
-  `--mode separate-hosts` harness and its unit tests are ready, but no second
-  host was available to run it (observed blocker above).
+  `--mode separate-hosts` harness and its unit tests are ready (Linux hosts,
+  same checkout revision, matching revision/image evidence, pinned known
+  hosts), but no second host was available to run it (observed blocker above).
 - Distinct Docker engines **inside one Helm release**. The chart deliberately
   exposes one `FARNA_CONTROL_DOCKER_HOST` per release and scopes the
   deployment's orphan reconciler to that endpoint (see "One Docker endpoint per

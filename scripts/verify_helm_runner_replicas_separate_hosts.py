@@ -9,10 +9,9 @@ import os
 import platform
 import re
 import shlex
-import shutil
+import socket
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -85,7 +84,10 @@ HOST_WORKER_NODES = 1
 _TARGET_RE = re.compile(r"^[A-Za-z0-9_.:@%+-]+$")
 _ADDRESS_RE = re.compile(r"^[A-Za-z0-9_.:%-]+$")
 _REPO_RE = re.compile(r"^/[A-Za-z0-9_./-]+$")
-_HOST_IDENTITY_SCRIPT = 'printf "HOSTNAME=%s\\n" "$(hostname)"; mid="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)"; printf "MACHINE_ID=%s\\n" "$mid"; printf "DOCKER_ID=%s\\n" "$(docker info --format "{{.ID}}")"'
+_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_IMAGE_ID_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+_NUMERIC_HOST_RE = re.compile(r"^[0-9.]+$")
+_HOST_IDENTITY_SCRIPT = 'printf "OS=%s\\n" "$(uname -s)"; printf "HOSTNAME=%s\\n" "$(hostname)"; mid="$(cat /etc/machine-id 2>/dev/null || cat /var/lib/dbus/machine-id 2>/dev/null)"; printf "MACHINE_ID=%s\\n" "$mid"; printf "DOCKER_ID=%s\\n" "$(docker info --format "{{.ID}}")"'
 
 
 @dataclass(frozen=True)
@@ -116,22 +118,24 @@ class SeparateHostsPlan:
     cluster_b: str
 
     def postgres_endpoint(self) -> str:
-        return f"{self.host_a.address}:{POSTGRES_HOST_PORT}"
+        return _format_host_port(self.host_a.address, POSTGRES_HOST_PORT)
 
     def redis_endpoint(self) -> str:
-        return f"{self.host_a.address}:{REDIS_HOST_PORT}"
+        return _format_host_port(self.host_a.address, REDIS_HOST_PORT)
 
     def peer_docker_endpoint(self) -> str:
-        return f"tcp://{self.host_b.address}:{PEER_PROXY_HOST_PORT}"
+        return f"tcp://{_format_host_port(self.host_b.address, PEER_PROXY_HOST_PORT)}"
 
     def host_a_extra_ports(self) -> list[dict[str, Any]]:
+        listen_address = _require_bind_ip(self.host_a.address, "a")
         return [
-            {"container_port": POSTGRES_NODE_PORT, "host_port": POSTGRES_HOST_PORT},
-            {"container_port": REDIS_NODE_PORT, "host_port": REDIS_HOST_PORT},
+            {"container_port": POSTGRES_NODE_PORT, "host_port": POSTGRES_HOST_PORT, "listen_address": listen_address},
+            {"container_port": REDIS_NODE_PORT, "host_port": REDIS_HOST_PORT, "listen_address": listen_address},
         ]
 
     def host_b_extra_ports(self) -> list[dict[str, Any]]:
-        return [{"container_port": PEER_PROXY_NODE_PORT, "host_port": PEER_PROXY_HOST_PORT}]
+        listen_address = _require_bind_ip(self.host_b.address, "b")
+        return [{"container_port": PEER_PROXY_NODE_PORT, "host_port": PEER_PROXY_HOST_PORT, "listen_address": listen_address}]
 
 
 @dataclass(frozen=True)
@@ -159,6 +163,7 @@ class RemoteHost:
     endpoint: HostEndpoint
     context: str
     timeout: int = 300
+    keep: bool = False
     cluster_owned: bool = False
     steps: list[dict[str, Any]] = field(default_factory=list)
     redactions: set[str] = field(default_factory=set)
@@ -259,7 +264,18 @@ class RemoteHost:
 
 
 def _strip_brackets(host: str) -> str:
-    return host.strip().strip("[]").lower()
+    return host.strip().strip("[]").rstrip(".").lower()
+
+
+def _address_is_loopback_or_unspecified(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(address, ipaddress.IPv6Address):
+        mapped = address.ipv4_mapped
+        if mapped is not None:
+            return mapped.is_loopback or mapped.is_unspecified
+        sixtofour = address.sixtofour
+        if sixtofour is not None and (sixtofour.is_loopback or sixtofour.is_unspecified):
+            return True
+    return address.is_loopback or address.is_unspecified
 
 
 def _is_loopback_literal(host: str) -> bool:
@@ -271,8 +287,42 @@ def _is_loopback_literal(host: str) -> bool:
     try:
         parsed = ipaddress.ip_address(normalized)
     except ValueError:
-        return False
-    return parsed.is_loopback or parsed.is_unspecified
+        parsed = None
+    if parsed is not None:
+        return _address_is_loopback_or_unspecified(parsed)
+    try:
+        packed = socket.inet_aton(normalized)
+    except OSError:
+        return bool(_NUMERIC_HOST_RE.fullmatch(normalized))
+    return _address_is_loopback_or_unspecified(ipaddress.IPv4Address(packed))
+
+
+def _parse_ip_literal(value: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    normalized = _strip_brackets(value)
+    try:
+        return ipaddress.ip_address(normalized)
+    except ValueError:
+        pass
+    try:
+        return ipaddress.IPv4Address(socket.inet_aton(normalized))
+    except OSError:
+        return None
+
+
+def _require_bind_ip(address: str, label: str) -> str:
+    parsed = _parse_ip_literal(address)
+    if parsed is None:
+        raise HarnessError(f"host {label} advertised address must be an IP literal so kind host-port mappings bind only that interface: {address!r}")
+    if _address_is_loopback_or_unspecified(parsed):
+        raise HarnessError(f"refusing loopback or unspecified advertised address {address!r} for host {label}")
+    return str(parsed)
+
+
+def _format_host_port(address: str, port: int) -> str:
+    normalized = _strip_brackets(address)
+    if ":" in normalized:
+        return f"[{normalized}]:{port}"
+    return f"{normalized}:{port}"
 
 
 def parse_ssh_target(raw: str) -> tuple[str, str]:
@@ -326,6 +376,8 @@ def build_host_endpoint(
     repo = repo_root.strip()
     if not repo or not _REPO_RE.fullmatch(repo):
         raise HarnessError(f"host {label} repo path must be an absolute shell-safe path: {repo_root!r}")
+    if any(part == ".." for part in repo.split("/")):
+        raise HarnessError(f"host {label} repo path must not contain '..' segments: {repo_root!r}")
     return HostEndpoint(
         label=label,
         target=target.strip(),
@@ -348,6 +400,8 @@ def validate_distinct_host_endpoints(host_a: HostEndpoint, host_b: HostEndpoint)
 
 def build_separate_hosts_plan(host_a: HostEndpoint, host_b: HostEndpoint, cluster_base: str) -> SeparateHostsPlan:
     validate_distinct_host_endpoints(host_a, host_b)
+    _require_bind_ip(host_a.address, "a")
+    _require_bind_ip(host_b.address, "b")
     base = resolve_cluster_name(cluster_base)
     cluster_a = f"{base}-a"
     cluster_b = f"{base}-b"
@@ -363,6 +417,10 @@ def build_ssh_argv(endpoint: HostEndpoint, command: str) -> list[str]:
         "ConnectTimeout=15",
         "-o",
         "ServerAliveInterval=15",
+        "-o",
+        "StrictHostKeyChecking=yes",
+        "-o",
+        "IdentitiesOnly=yes",
         "-p",
         str(endpoint.ssh_port),
         endpoint.target,
@@ -381,8 +439,11 @@ def parse_host_identity(output: str, *, label: str, address: str) -> HostIdentit
     fields: dict[str, str] = {}
     for line in output.splitlines():
         name, separator, value = line.strip().partition("=")
-        if separator and name in {"HOSTNAME", "MACHINE_ID", "DOCKER_ID"}:
+        if separator and name in {"OS", "HOSTNAME", "MACHINE_ID", "DOCKER_ID"}:
             fields[name] = value.strip()
+    os_name = fields.get("OS", "")
+    if os_name != "Linux":
+        raise HarnessError(f"host {label} reports OS {os_name!r}; the separate-hosts proof requires Linux hosts with /etc/machine-id and a local Docker daemon")
     missing = [name for name in ("HOSTNAME", "MACHINE_ID", "DOCKER_ID") if not fields.get(name)]
     if missing:
         raise HarnessError(f"host {label} identity probe returned no {', '.join(missing)}")
@@ -410,6 +471,22 @@ def probe_host_identity(host: RemoteHost) -> HostIdentity:
 def validate_host_tools(host: RemoteHost) -> None:
     script = 'for tool in kind kubectl helm docker; do command -v "$tool" >/dev/null 2>&1 || { echo "$tool"; exit 1; }; done'
     host.run("check-host-tools", ["sh", "-c", script], timeout=60)
+
+
+def probe_repo_revision(host: RemoteHost, repo_root: str) -> str:
+    proc = host.run("git-rev-parse-HEAD", ["git", "-C", repo_root, "rev-parse", "--verify", "HEAD"], timeout=60)
+    revision = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not _COMMIT_SHA_RE.fullmatch(revision):
+        raise HarnessError(f"host {host.endpoint.label} checkout revision is not a 40-character commit SHA: {revision!r}")
+    return revision
+
+
+def probe_image_id(host: RemoteHost, image_ref: str) -> str:
+    proc = host.run("docker-image-inspect", ["docker", "image", "inspect", "--format", "{{.Id}}", image_ref], timeout=60)
+    image_id = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not _IMAGE_ID_RE.fullmatch(image_id):
+        raise HarnessError(f"host {host.endpoint.label} Docker image id for {image_ref!r} is not a sha256 digest: {image_id!r}")
+    return image_id
 
 
 def _kind_clusters(host: RemoteHost) -> set[str]:
@@ -490,6 +567,8 @@ def create_remote_cluster(host: RemoteHost, cluster: str, extra_ports: list[dict
 def teardown_remote_cluster(host: RemoteHost, cluster: str) -> str:
     if not host.cluster_owned:
         return "not-created"
+    if getattr(host, "keep", False):
+        return "kept"
     result = host.run("kind-delete-cluster", ["kind", "delete", "cluster", "--name", cluster], timeout=240, expected=(0, 1))
     if cluster in _kind_clusters(host):
         stderr = result.stderr.decode("utf-8", errors="replace").strip()
@@ -857,7 +936,7 @@ def _observe_orphan(host: RemoteHost, backend_pod: str, injected: dict[str, Any]
         "not_before_epoch": float(injected["injected_at_epoch"]),
         "deadline_seconds": ORPHAN_OBSERVE_DEADLINE_SECONDS,
     }
-    proc = host.run_in_pod("observe-orphan-recovery", backend_pod, "backend", ["orphan-observe", json.dumps(payload)], timeout=int(ORPHAN_OBSERVE_DEADLINE_SECONDS) + 60, expected=(0, 1))
+    proc = host.run_in_pod("observe-orphan-recovery", backend_pod, "backend", ["orphan-observe", json.dumps(payload)], namespace=APP_NAMESPACE, timeout=int(ORPHAN_OBSERVE_DEADLINE_SECONDS) + 60, expected=(0, 1))
     observed = _evidence_from_stdout(proc, ORPHAN_EVIDENCE_PREFIX, "orphan observation")
     evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
     validate_orphan_evidence(evidence)
@@ -871,7 +950,7 @@ def _observe_peer_orphans(host: RemoteHost, backend_pod: str, injected: dict[str
         "peer_orphan_run_id": injected["orphan_run_id"],
         "peer_foreign_run_id": injected["foreign_run_id"],
     }
-    proc = host.run_in_pod("observe-peer-orphans", backend_pod, "backend", ["peer-observe", json.dumps(payload)], timeout=180, expected=(0, 1))
+    proc = host.run_in_pod("observe-peer-orphans", backend_pod, "backend", ["peer-observe", json.dumps(payload)], namespace=APP_NAMESPACE, timeout=180, expected=(0, 1))
     observed = _evidence_from_stdout(proc, PEER_ORPHAN_EVIDENCE_PREFIX, "peer orphan observation")
     evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
     validate_peer_orphan_evidence(evidence)
@@ -920,15 +999,28 @@ def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
     hosts = matrix.get("hosts")
     if not isinstance(hosts, dict) or set(hosts) != {"a", "b"}:
         raise EvidenceError(f"hosts evidence is missing a/b: {hosts!r}")
+    clusters = {"a": matrix.get("cluster_a"), "b": matrix.get("cluster_b")}
+    if not clusters["a"] or not clusters["b"]:
+        raise EvidenceError("cluster_a and cluster_b must be named")
+    if clusters["a"] == clusters["b"]:
+        raise EvidenceError("cluster_a and cluster_b must be distinct")
     for label in ("a", "b"):
         entry = hosts[label]
-        for key in ("endpoint", "address", "hostname", "machine_id", "docker_daemon_id", "cluster"):
-            if not isinstance(entry, dict) or not entry.get(key):
+        if not isinstance(entry, dict):
+            raise EvidenceError(f"host {label} evidence is not an object")
+        if entry.get("label") != label:
+            raise EvidenceError(f"host {label} evidence label was {entry.get('label')!r}")
+        for key in ("endpoint", "address", "hostname", "machine_id", "docker_daemon_id", "cluster", "repo_root"):
+            if not entry.get(key):
                 raise EvidenceError(f"host {label} evidence is missing {key}")
+        if entry["cluster"] != clusters[label]:
+            raise EvidenceError(f"host {label} cluster was {entry['cluster']!r}, expected {clusters[label]!r}")
+        if _parse_ip_literal(str(entry["address"])) is None:
+            raise EvidenceError(f"host {label} advertised address is not an IP literal: {entry['address']!r}")
+        if _is_loopback_literal(str(entry["address"])):
+            raise EvidenceError("a host advertised address is loopback")
     if hosts["a"]["endpoint"] == hosts["b"]["endpoint"]:
         raise EvidenceError("both host endpoints are identical")
-    if _is_loopback_literal(str(hosts["a"]["address"])) or _is_loopback_literal(str(hosts["b"]["address"])):
-        raise EvidenceError("a host advertised address is loopback")
     if hosts["a"]["address"] == hosts["b"]["address"]:
         raise EvidenceError("both hosts share one advertised address")
     if hosts["a"]["machine_id"] == hosts["b"]["machine_id"]:
@@ -937,9 +1029,33 @@ def _validate_host_entries(matrix: dict[str, Any]) -> dict[str, Any]:
         raise EvidenceError("both hosts report the same Docker daemon id")
     if matrix.get("host_identities_distinct") is not True:
         raise EvidenceError("host_identities_distinct is not true")
-    if not matrix.get("cluster_a") or not matrix.get("cluster_b"):
-        raise EvidenceError("cluster_a and cluster_b must be named")
     return hosts
+
+
+def _validate_cross_host_identity(matrix: dict[str, Any]) -> None:
+    revisions = matrix.get("git_revisions")
+    if not isinstance(revisions, dict) or set(revisions) != {"a", "b"}:
+        raise EvidenceError(f"git_revisions is invalid: {revisions!r}")
+    for label in ("a", "b"):
+        revision = revisions[label]
+        if not isinstance(revision, str) or not _COMMIT_SHA_RE.fullmatch(revision):
+            raise EvidenceError(f"git_revisions.{label} is not a 40-character commit SHA: {revision!r}")
+    if revisions["a"] != revisions["b"]:
+        raise EvidenceError(f"host checkout revisions differ: a={revisions['a']!r} b={revisions['b']!r}")
+    image_ids = matrix.get("image_ids")
+    if not isinstance(image_ids, dict) or set(image_ids) != {"a", "b"}:
+        raise EvidenceError(f"image_ids is invalid: {image_ids!r}")
+    for label in ("a", "b"):
+        entry = image_ids[label]
+        if not isinstance(entry, dict) or set(entry) != {"backend", "frontend"}:
+            raise EvidenceError(f"image_ids.{label} is invalid: {entry!r}")
+        for component in ("backend", "frontend"):
+            value = entry[component]
+            if not isinstance(value, str) or not _IMAGE_ID_RE.fullmatch(value):
+                raise EvidenceError(f"image_ids.{label}.{component} is not a sha256 image id: {value!r}")
+    for component in ("backend", "frontend"):
+        if image_ids["a"][component] != image_ids["b"][component]:
+            raise EvidenceError(f"{component} image ids differ between hosts: a={image_ids['a'][component]!r} b={image_ids['b'][component]!r}")
 
 
 def _validate_engine_placement(matrix: dict[str, Any]) -> dict[str, Any]:
@@ -996,14 +1112,39 @@ def _validate_runner_placement(matrix: dict[str, Any]) -> None:
         raise EvidenceError(f"runner_pods is invalid: {runner_pods!r}")
     if not runner_pods[PRIMARY_RELEASE] or not runner_pods[SECONDARY_RELEASE]:
         raise EvidenceError("runner pod names must be recorded")
+    cluster_nodes = matrix.get("cluster_nodes")
+    expected_cluster_nodes = {
+        "a": sorted([f"{matrix['cluster_a']}-control-plane", f"{matrix['cluster_a']}-worker"]),
+        "b": sorted([f"{matrix['cluster_b']}-control-plane", f"{matrix['cluster_b']}-worker"]),
+    }
+    if cluster_nodes != expected_cluster_nodes:
+        raise EvidenceError(f"cluster_nodes was {cluster_nodes!r}, expected {expected_cluster_nodes!r}")
+    expected_worker_nodes = {"a": [f"{matrix['cluster_a']}-worker"], "b": [f"{matrix['cluster_b']}-worker"]}
+    if matrix.get("worker_nodes") != expected_worker_nodes:
+        raise EvidenceError(f"worker_nodes was {matrix.get('worker_nodes')!r}, expected {expected_worker_nodes!r}")
+    expected_runner_nodes = {"a": expected_worker_nodes["a"][0], "b": expected_worker_nodes["b"][0]}
+    if matrix.get("runner_pod_nodes") != expected_runner_nodes:
+        raise EvidenceError(f"runner_pod_nodes was {matrix.get('runner_pod_nodes')!r}, expected {expected_runner_nodes!r}")
 
 
 def _validate_driver_and_orphans(matrix: dict[str, Any]) -> None:
+    hosts = matrix["hosts"]
+    expected_shared = {
+        "postgres": _format_host_port(str(hosts["a"]["address"]), POSTGRES_HOST_PORT),
+        "redis": _format_host_port(str(hosts["a"]["address"]), REDIS_HOST_PORT),
+    }
+    if matrix.get("shared_dependency_endpoints") != expected_shared:
+        raise EvidenceError(f"shared_dependency_endpoints was {matrix.get('shared_dependency_endpoints')!r}, expected {expected_shared!r}")
+    expected_peer = f"tcp://{_format_host_port(str(hosts['b']['address']), PEER_PROXY_HOST_PORT)}"
+    if matrix.get("peer_docker_endpoint") != expected_peer:
+        raise EvidenceError(f"peer_docker_endpoint was {matrix.get('peer_docker_endpoint')!r}, expected {expected_peer!r}")
+    if _is_loopback_literal(str(hosts["b"]["address"])):
+        raise EvidenceError("peer host advertised address is loopback")
     driver_evidence = matrix.get("evidence")
     if not isinstance(driver_evidence, dict):
         raise EvidenceError("driver evidence is missing")
     validate_distinct_engines_evidence(driver_evidence)
-    expected_endpoints = {"a": DOCKER_HOST_PROXY, "b": str(matrix.get("peer_docker_endpoint") or "")}
+    expected_endpoints = {"a": DOCKER_HOST_PROXY, "b": expected_peer}
     if driver_evidence.get("engine_endpoints") != expected_endpoints:
         raise EvidenceError(f"driver engine endpoints were {driver_evidence.get('engine_endpoints')!r}, expected {expected_endpoints!r}")
     orphan_recovery = matrix.get("orphan_recovery")
@@ -1011,8 +1152,12 @@ def _validate_driver_and_orphans(matrix: dict[str, Any]) -> None:
         raise EvidenceError("orphan_recovery is missing")
     validate_orphan_evidence(orphan_recovery.get("engine_a"))
     validate_peer_orphan_evidence(orphan_recovery.get("peer_engine_b"))
-    if matrix.get("teardown") != {"a": "deleted", "b": "deleted"}:
-        raise EvidenceError(f"teardown was {matrix.get('teardown')!r}, expected both clusters deleted")
+    keep = matrix.get("keep", False)
+    if not isinstance(keep, bool):
+        raise EvidenceError(f"keep was {keep!r}, expected a boolean")
+    expected_teardown = "kept" if keep else "deleted"
+    if matrix.get("teardown") != {"a": expected_teardown, "b": expected_teardown}:
+        raise EvidenceError(f"teardown was {matrix.get('teardown')!r}, expected both clusters {expected_teardown}")
 
 
 def validate_separate_hosts_evidence(matrix: dict[str, Any]) -> None:
@@ -1023,6 +1168,7 @@ def validate_separate_hosts_evidence(matrix: dict[str, Any]) -> None:
     if matrix.get("passed") is not True:
         raise EvidenceError(f"matrix did not pass: {matrix.get('error')!r}")
     _validate_host_entries(matrix)
+    _validate_cross_host_identity(matrix)
     _validate_engine_placement(matrix)
     _validate_runner_placement(matrix)
     _validate_driver_and_orphans(matrix)
@@ -1043,7 +1189,7 @@ def _write_separate_evidence(evidence_dir: Path, matrix: dict[str, Any], hosts: 
         f"elapsed_seconds: {matrix.get('elapsed_seconds')}",
         f"teardown: {json.dumps(matrix.get('teardown'), sort_keys=True)}",
     ]
-    report_keys = ("hosts", "engine_ids", "engine_placement", "runner_engine_probes", "runner_hosts_by_release", "runner_pod_nodes", "peer_docker_endpoint", "orphan_recovery")
+    report_keys = ("hosts", "git_revisions", "image_ids", "engine_ids", "engine_placement", "runner_engine_probes", "runner_hosts_by_release", "runner_pod_nodes", "cluster_nodes", "worker_nodes", "peer_docker_endpoint", "shared_dependency_endpoints", "orphan_recovery")
     lines.extend(f"{key}: {json.dumps(matrix[key], sort_keys=True, default=list)}" for key in report_keys if key in matrix)
     if matrix.get("error"):
         lines.append(f"error: {matrix['error']}")
@@ -1121,7 +1267,6 @@ def _generate_tokens() -> ProofTokens:
 def _run_proof_phases(
     hosts: dict[str, RemoteHost],
     plan: SeparateHostsPlan,
-    temp_dir: Path,
     matrix: dict[str, Any],
     cleanup_targets: list[CleanupTarget],
 ) -> None:
@@ -1136,6 +1281,11 @@ def _run_proof_phases(
     validate_host_tools(hosts["b"])
     preflight_remote_cluster(hosts["a"], plan.cluster_a)
     preflight_remote_cluster(hosts["b"], plan.cluster_b)
+    repo_a, repo_b = hosts["a"].endpoint.repo_root, hosts["b"].endpoint.repo_root
+    revisions = {"a": probe_repo_revision(hosts["a"], repo_a), "b": probe_repo_revision(hosts["b"], repo_b)}
+    if revisions["a"] != revisions["b"]:
+        raise HarnessError(f"host checkouts are at different revisions: a={revisions['a']} b={revisions['b']}; the separate-hosts proof requires the same checkout revision on both hosts")
+    matrix["git_revisions"] = revisions
     matrix.update(
         {
             "hosts": {"a": _host_evidence(plan, identity_a, "a"), "b": _host_evidence(plan, identity_b, "b")},
@@ -1150,11 +1300,22 @@ def _run_proof_phases(
     create_namespace(hosts["a"], DIND_NAMESPACE_A)
     create_namespace(hosts["b"], SECONDARY_NAMESPACE)
     create_namespace(hosts["b"], DIND_NAMESPACE_B)
-    repo_a, repo_b = hosts["a"].endpoint.repo_root, hosts["b"].endpoint.repo_root
     backend_a, frontend_a = prepare_images(hosts["a"], plan.cluster_a, repo_a, image_tag, include_frontend=True, include_dependencies=True)
-    backend_b, _ = prepare_images(hosts["b"], plan.cluster_b, repo_b, image_tag, include_frontend=False, include_dependencies=False)
-    if backend_a != backend_b:
-        raise HarnessError(f"backend image repositories diverged between hosts: {backend_a!r} vs {backend_b!r}")
+    backend_b, frontend_b = prepare_images(hosts["b"], plan.cluster_b, repo_b, image_tag, include_frontend=True, include_dependencies=False)
+    image_ids = {
+        "a": {
+            "backend": probe_image_id(hosts["a"], f"{backend_a}:{image_tag}"),
+            "frontend": probe_image_id(hosts["a"], f"{frontend_a}:{image_tag}"),
+        },
+        "b": {
+            "backend": probe_image_id(hosts["b"], f"{backend_b}:{image_tag}"),
+            "frontend": probe_image_id(hosts["b"], f"{frontend_b}:{image_tag}"),
+        },
+    }
+    for component in ("backend", "frontend"):
+        if image_ids["a"][component] != image_ids["b"][component]:
+            raise HarnessError(f"{component} image ids differ between hosts: a={image_ids['a'][component]} b={image_ids['b'][component]}")
+    matrix["image_ids"] = image_ids
     apply_dependencies(hosts["a"], tokens.db_password)
     engine_a = apply_dind_engine(hosts["a"], DIND_NAMESPACE_A, APP_NAMESPACE, node_port=None, suffix="a")
     engine_b = apply_dind_engine(hosts["b"], DIND_NAMESPACE_B, SECONDARY_NAMESPACE, node_port=PEER_PROXY_NODE_PORT, suffix="b")
@@ -1176,7 +1337,7 @@ def _run_proof_phases(
     probe_a = _engine_probe(hosts["a"], runner_a_pod, namespace=APP_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_a["engine_id"], suffix="a")
     probe_b = _engine_probe(hosts["b"], runner_b_pod, namespace=SECONDARY_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_b["engine_id"], suffix="b")
     backend_pod = _backend_pod(hosts["a"])
-    proc = hosts["a"].run_in_pod("run-separate-hosts-driver", backend_pod, "backend", ["distinct-engines"], timeout=600)
+    proc = hosts["a"].run_in_pod("run-separate-hosts-driver", backend_pod, "backend", ["distinct-engines"], namespace=APP_NAMESPACE, timeout=600)
     driver_evidence = _evidence_from_stdout(proc, EVIDENCE_PREFIX, "separate-hosts driver")
     validate_distinct_engines_evidence(driver_evidence)
     expected_endpoints = {"a": DOCKER_HOST_PROXY, "b": plan.peer_docker_endpoint()}
@@ -1206,7 +1367,8 @@ def _run_proof_phases(
 def run_separate_hosts(args: Any) -> int:
     evidence_dir = args.evidence_dir.resolve()
     started = time.monotonic()
-    matrix: dict[str, Any] = {"shape": SHAPE, "mode": MODE}
+    keep = bool(getattr(args, "keep", False))
+    matrix: dict[str, Any] = {"shape": SHAPE, "mode": MODE, "keep": keep}
     try:
         host_a_endpoint = build_host_endpoint("a", args.host_a, ssh_port=args.host_a_ssh_port, address=args.host_a_address, repo_root=args.host_a_repo)
         host_b_endpoint = build_host_endpoint("b", args.host_b, ssh_port=args.host_b_ssh_port, address=args.host_b_address, repo_root=args.host_b_repo)
@@ -1216,14 +1378,13 @@ def run_separate_hosts(args: Any) -> int:
         return 1
     evidence_dir.mkdir(parents=True, exist_ok=True)
     hosts = {
-        "a": RemoteHost(endpoint=host_a_endpoint, context=f"kind-{plan.cluster_a}", timeout=args.timeout),
-        "b": RemoteHost(endpoint=host_b_endpoint, context=f"kind-{plan.cluster_b}", timeout=args.timeout),
+        "a": RemoteHost(endpoint=host_a_endpoint, context=f"kind-{plan.cluster_a}", timeout=args.timeout, keep=keep),
+        "b": RemoteHost(endpoint=host_b_endpoint, context=f"kind-{plan.cluster_b}", timeout=args.timeout, keep=keep),
     }
     clusters = {"a": plan.cluster_a, "b": plan.cluster_b}
-    temp_dir = Path(tempfile.mkdtemp(prefix="helm-runner-separate-hosts-values-"))
     cleanup_targets: list[CleanupTarget] = []
     try:
-        _run_proof_phases(hosts, plan, temp_dir, matrix, cleanup_targets)
+        _run_proof_phases(hosts, plan, matrix, cleanup_targets)
     except (HarnessError, EvidenceError, subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
         matrix["passed"] = False
         matrix["error"] = hosts["a"].redact(f"{type(exc).__name__}: {exc}")
@@ -1232,5 +1393,4 @@ def run_separate_hosts(args: Any) -> int:
             (evidence_dir / "diagnostics.txt").write_text("\n\n".join(diagnostics), encoding="utf-8")
     finally:
         _finalize_separate_hosts(hosts, clusters, matrix, evidence_dir, cleanup_targets=cleanup_targets, started=started)
-        shutil.rmtree(temp_dir, ignore_errors=True)
     return 0 if matrix.get("passed") else 1

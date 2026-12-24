@@ -39,7 +39,8 @@ image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
 `saq-runner` replicaCount stays 1 because the chart ships no Docker engine by
 default and a live result for runner replicas on separate physical machines
 remains unproven: the `--mode separate-hosts` harness and its unit tests exist
-for two explicit SSH hosts but no second independent Docker host is available
+for two explicit Linux SSH hosts at the same checkout revision, but no second
+independent Docker host is available
 (two replicas on one host sharing one Docker endpoint are proven in kind by
 `scripts/helm-runner-replicas-test.sh`; two Helm releases on distinct kind nodes
 against distinct Docker engines sharing one queue and machine id are proven by
