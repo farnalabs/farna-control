@@ -538,7 +538,9 @@ sampled observations:
   `capacity.org` reset. Every run's `claim_count` stayed 1 (product record: no
   run was re-claimed). With `SAQ_WORKER_CONCURRENCY=3` and five runs, the five
   runs were claimed by the two distinct runs-worker identities (runs'
-  `claimed_by` records match the two launcher pids), so both workers were
+  `claimed_by` records match the two runs-worker pids; the status-reported
+  runs-worker pids are the supervisor shim PIDs whose child is the worker
+  PID), so both workers were
   working; each worker's effective local semaphore of 1 bounded its overlapping
   bundled executor processes at 1 (parent-pid attribution), and the host
   sampled `/proc` peak reached exactly 2 with the two distinct worker parent

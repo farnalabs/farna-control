@@ -108,8 +108,9 @@ Set the same env vars in the Railway dashboard.
 ### How agents run
 
 By default, agents run **in-process** via `LocalRuntimeProvider`. The app
-container runs them as subprocesses, capped at 2 concurrent. No sandbox,
-no isolation, no scaling – but it's free and works immediately.
+container runs each command through the OS process sandbox (MXC; not a VM
+boundary), capped at 2 concurrent, with no scaling – but it's free and works
+immediately.
 
 **To add sandboxed agents:** set `FARNA_CONTROL_E2B_API_KEY` as an env var and restart.
 The `RuntimeProviderHub` auto-detects the key and makes E2B available for
@@ -165,7 +166,7 @@ data residency, air-gapped).
 
 | Provider | When to use | Concurrency | Isolation |
 |---|---|---|---|
-| `LocalRuntimeProvider` | Default; single-host, no sandbox | Capped (default 2) | None |
+| `LocalRuntimeProvider` | Default; single-host | Capped (default 2) | OS process sandbox (MXC), not a VM boundary |
 | `E2BRuntimeProvider` | Add sandboxed execution with E2B | Unlimited (E2B's capacity) | Full sandbox |
 | `DockerRuntimeProvider` | Run each agent in a separate container | Host capacity | Container-level |
 | `KubernetesRuntimeProvider` | Run each agent in a long-lived pod on your own Kubernetes cluster | Cluster capacity | Container-level (pod) |

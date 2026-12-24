@@ -538,7 +538,7 @@ PY
         expected="${pid_cmds[$idx]:-}"
         idx=$((idx + 1))
         case "${seen}" in *" ${pid} "*) continue ;; esac
-        if [[ "${pid}" != "${launcher_pid}" ]]; then
+        if [[ "${pid}" != "${launcher_pid}" && -n "${expected}" ]]; then
           if ! parent="$(ps -p "${pid}" -o ppid= 2>/dev/null)"; then
             printf '[%s] ERROR: could not read the parent of recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
             inspect_failed=1

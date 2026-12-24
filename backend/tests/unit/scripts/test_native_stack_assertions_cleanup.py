@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from subprocess import Popen
@@ -445,6 +447,33 @@ def test_cleanup_refuses_a_path_other_than_the_claimed_workdir(tmp_path: Path) -
     assert (tmp_path / "other" / "keep").is_file()
 
 
+def _fake_sleep_bin(tmp_path: Path) -> Path:
+    bin_dir = tmp_path / "fastbin"
+    bin_dir.mkdir(exist_ok=True)
+    fake_sleep = bin_dir / "sleep"
+    fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_sleep.chmod(0o755)
+    return bin_dir
+
+
+def _spawn_parent_with_child(tmp_path: Path) -> tuple[Popen[bytes], int]:
+    sleep_bin = shutil.which("sleep")
+    assert sleep_bin is not None, "sleep is required for this test"
+    child_file = tmp_path / "child.pid"
+    parent_code = f"import subprocess, sys, time\nchild = subprocess.Popen([{sleep_bin!r}, '300'])\nopen(sys.argv[1], 'w').write(str(child.pid) + '\\n')\ntime.sleep(300)\n"
+    parent = Popen([sys.executable, "-c", parent_code, str(child_file)], start_new_session=True)  # noqa: S603 - test-owned interpreter and script
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if child_file.is_file():
+            text = child_file.read_text(encoding="utf-8").strip()
+            if text.isdigit():
+                return parent, int(text)
+        if parent.poll() is not None:
+            break
+        time.sleep(0.05)
+    raise AssertionError("the test parent did not publish its child pid")
+
+
 def _launcher_data_dir(tmp_path: Path, pid: int, *, ticks: int | None = None) -> Path:
     data = tmp_path / "data"
     data.mkdir(exist_ok=True)
@@ -693,3 +722,121 @@ def test_stop_stack_refuses_a_recycled_launcher_pid_without_signalling(tmp_path:
     assert result.stdout.strip() == "rc=1", result.stdout
     assert "launcher identity could not be verified" in (tmp_path / "err").read_text(encoding="utf-8")
     assert sleeper.poll() is None, "a process with a recycled launcher pid was signalled"
+
+
+def test_stop_stack_refuses_a_recorded_component_that_is_not_a_child_of_the_launcher(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
+    launcher = spawn_sleep()
+    foreign = spawn_sleep()
+    data_dir = _launcher_data_dir(tmp_path, launcher.pid)
+    bin_dir = _fake_sleep_bin(tmp_path)
+    _fake_cli(
+        tmp_path,
+        status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {launcher.pid}}}, "components": {{"postgres": {{"pid": {foreign.pid}}}}}}}\\n\'',
+        stop_exit=0,
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "is not a child of launcher" in (tmp_path / "err").read_text(encoding="utf-8")
+    assert foreign.poll() is None, "a recorded component that is not a child of the launcher was signalled"
+
+
+def test_stop_stack_verifies_and_stops_a_recorded_child_of_the_launcher(tmp_path: Path) -> None:
+    parent, child_pid = _spawn_parent_with_child(tmp_path)
+    try:
+        data_dir = _launcher_data_dir(tmp_path, parent.pid)
+        bin_dir = _fake_sleep_bin(tmp_path)
+        _fake_cli(
+            tmp_path,
+            status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {parent.pid}}}, "components": {{"postgres": {{"pid": {child_pid}}}}}}}\\n\'',
+            stop_exit=0,
+        )
+        env = dict(os.environ)
+        env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+        result = _run(
+            tmp_path,
+            'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+            env=env,
+        )
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == "rc=0", result.stdout
+        assert parent.wait(timeout=10) is not None
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                os.kill(child_pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            raise AssertionError("a verified child of the launcher survived the stop")
+    finally:
+        for proc in (parent,):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child_pid, 9)
+
+
+def _extract_shell_function(script: Path, name: str) -> str:
+    lines = script.read_text(encoding="utf-8").splitlines()
+    start = lines.index(f"{name}() {{")
+    end = next(i for i in range(start + 1, len(lines)) if lines[i] == "}")
+    return "\n".join(lines[start : end + 1])
+
+
+@pytest.mark.parametrize(
+    ("script_name", "stub_env_names"),
+    [
+        (
+            "native-runner-matrix.sh",
+            {
+                "ns_stop_stack": "STUB_STOP_FAIL",
+                "ns_remove_labelled_containers": "STUB_REMOVE_FAIL",
+                "ns_cleanup_workdir": "STUB_CLEANUP_FAIL",
+            },
+        ),
+        (
+            "native-firstrun-smoke.sh",
+            {"ns_stop_stack": "STUB_STOP_FAIL", "ns_cleanup_workdir": "STUB_CLEANUP_FAIL"},
+        ),
+    ],
+)
+def test_cleanup_promotes_helper_failures_to_nonzero(tmp_path: Path, script_name: str, stub_env_names: dict[str, str]) -> None:
+    cleanup = _extract_shell_function(REPO_ROOT / "scripts" / "linux" / script_name, "cleanup")
+    stubs = "\n".join(f'{name}() {{ return "${{{env_name}:-0}}"; }}' for name, env_name in stub_env_names.items())
+    for failing in (None, *stub_env_names):
+        env = dict(os.environ)
+        for name, env_name in stub_env_names.items():
+            env[env_name] = "1" if name == failing else "0"
+        body = cleanup + '\nCLI=/bin/true\nWORKDIR="$2"\nRUN_IDS_FILE="$2/ids"\nSTARTED=1\n' + "NATIVE_MATRIX_KEEP_RUNNING=0\nSMOKE_KEEP_RUNNING=0\nADMIN_PASSWORD=dummy\n" + stubs + "\ntrap 'cleanup' EXIT\nexit 0\n"
+        result = _run(tmp_path, body, env=env)
+        expected = 0 if failing is None else 1
+        assert result.returncode == expected, f"{script_name} failing={failing}: {result.stdout}{result.stderr}"
+
+
+def test_native_runner_matrix_requires_preconditions_when_required() -> None:
+    backend = REPO_ROOT / "backend"
+    base_env = {key: value for key, value in os.environ.items() if not key.startswith("FARNA_NATIVE_MATRIX_")}
+    args = [
+        sys.executable,
+        "-m",
+        "pytest",
+        "tests/native/test_native_runner_matrix.py",
+        "-q",
+        "-p",
+        "no:cacheprovider",
+    ]
+    required = dict(base_env, FARNA_NATIVE_MATRIX_REQUIRED="1")
+    failed = subprocess.run(args, cwd=backend, env=required, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603 - test-owned interpreter and repo test path
+    assert failed.returncode != 0, failed.stdout + failed.stderr
+    assert "native runner matrix preconditions are not configured" in failed.stdout + failed.stderr
+    skipped = subprocess.run(args, cwd=backend, env=base_env, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603 - test-owned interpreter and repo test path
+    assert skipped.returncode == 5, skipped.stdout + skipped.stderr
