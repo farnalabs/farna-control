@@ -171,6 +171,14 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
     CONNECTION_STRING_PATTERN: ("://", "@", 40),
 }
 
+
+def _mask_basic_auth(match: re.Match[str]) -> str:
+    token = match.group(2)
+    if not any(char.isdigit() or char in "+/=" for char in token) and sum(char.isupper() for char in token) < 2:
+        return match.group(0)
+    return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
+
+
 # Canonical gitleaks-style secret-VALUE redaction patterns. Each entry is
 # ``(compiled_pattern, replacement)`` where ``replacement`` is either a fixed
 # string or a callable receiving the match and returning the masked text.
@@ -209,8 +217,8 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
     ),
     (
-        re.compile(r"(?i)(\bBasic\s+)(?=[A-Za-z0-9+/=]*[A-Z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}"),
-        lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
+        re.compile(r"(?i)(\bBasic[ \t]+)([A-Za-z0-9+/]{2,}={0,2})"),
+        _mask_basic_auth,
     ),
 ]
 

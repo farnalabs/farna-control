@@ -181,6 +181,34 @@ def test_audit_scrubs_relative_environment_and_bare_host_roots() -> None:
     )
 
 
+def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
+    event = build_audit_event(
+        AuditEventType.AUTHENTICATED,
+        job=JobKind.FIND_AND_FIX,
+        details={
+            "credential_identity": "bot",
+            "target": "See /etc/passwd for details",
+            "credential_scopes": (
+                "..\\Users\\dev\\secret.txt",
+                "\\Users\\dev\\secret.txt",
+                "$env:USERPROFILE\\secret.txt",
+                "/app/main.py",
+                "/workspace/repo/x",
+            ),
+        },
+        occurred_at=_AWARE,
+    )
+    details = dict(event.details)
+    assert details["target"] == "See <host-path> for details"
+    assert details["credential_scopes"] == (
+        "..<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+    )
+
+
 def test_audit_accepts_frozenset_scopes_from_validator() -> None:
     from farna.core.onboarding_jobs import JobKind as ScopeJobKind
     from farna.core.onboarding_jobs import validate_credential_scopes

@@ -111,7 +111,15 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert 'a\\"b' not in redact_secrets('password="a\\"b"')
     assert redact_secrets("password: |") == "password: [REDACTED]"
     assert "hunter2" not in redact_secrets("password: |\n  hunter2")
-    assert redact_secrets("password:") == "password:[REDACTED]"
+    assert redact_secrets("password:") == "password:"
+    assert "hunter2" not in redact_secrets("credentials:\n  password: hunter2")
+    assert "abc" not in redact_secrets("tokens:\n  - abc\n  - def")
+    assert "hunter2" not in redact_secrets("key:\n  password: |\n    hunter2\n  other: 1")
+    assert redact_secrets("password:\nnext: visible") == "password:\nnext: visible"
+    assert "hunter2" not in redact_secrets('"api key": "hunter2"')
+    assert "opaque" not in redact_secrets('{"access token": "opaque"}')
+    assert "opaque" not in redact_secrets('{"client secret": "opaque"}')
+    assert "x" not in redact_secrets('"2fa_token": "x"')
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:
