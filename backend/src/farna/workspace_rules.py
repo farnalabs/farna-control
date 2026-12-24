@@ -2,8 +2,8 @@
 
 The organisation row stores the repository rule source and compiled rule
 artefact in ``organisations.workspace_rules_json``. The compiled artefact is
-never editable in the product: the ORM raises on in-place changes to its fields,
-and the read API exposes the state read-only.
+never editable in the product: the read API is GET-only and the ORM raises when
+a whole-value update changes a recorded compiled artefact field.
 """
 
 from __future__ import annotations

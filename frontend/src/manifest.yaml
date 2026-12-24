@@ -2063,6 +2063,24 @@ elements:
       - testid: workspace-rules-projected-detection-only
         type: element
         dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-outputs-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-row
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-kind
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-provenance
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-output-label
+        type: element
+        dynamic_testid: false
     /library/collections/:id:
       - testid: collection-install
         type: button

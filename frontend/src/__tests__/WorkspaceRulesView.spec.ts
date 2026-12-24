@@ -71,7 +71,18 @@ function workspaceRules(overrides: Record<string, unknown> = {}) {
         label: 'detection-only',
       },
     ],
-    detection_only_outputs: [],
+    detection_only_outputs: [
+      {
+        source_kind: 'in_harness_hook',
+        source_name: 'pre-commit',
+        output: { violations: 1 },
+        summary: 'Hook reported one finding.',
+        author: 'harness-runner',
+        provenance_class: 'reported',
+        detection_only: true,
+        label: 'detection-only',
+      },
+    ],
     provenance: {
       provenance_class: 'reported',
       author: 'python-workspace-rules',
@@ -151,8 +162,13 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     expect(row.get('[data-testid="workspace-rules-projected-provenance"]').text()).toBe('Reported')
     expect(row.get('[data-testid="workspace-rules-projected-detection-only"]').text()).toBe('Detection only')
     expect(row.text()).toContain('python-workspace-rules')
+    const outputRow = wrapper.get('[data-testid="workspace-rules-detection-only-output-row"]')
+    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Hook output')
+    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-provenance"]').text()).toBe('Reported')
+    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-label"]').text()).toBe('Detection only')
+    expect(outputRow.text()).toContain('pre-commit')
+    expect(outputRow.text()).toContain('harness-runner')
     expect(wrapper.text()).not.toMatch(/prevents|blocks|enforces/i)
-    expect(wrapper.text()).toContain('hook outputs')
   })
 
   it('shows the missing source wording when no repository source is recorded', async () => {

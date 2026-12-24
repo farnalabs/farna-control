@@ -6,7 +6,7 @@ code:
   - backend/src/farna/workspace_rules.py
   - backend/src/farna/db/models/organisation.py
   - backend/src/farna/db/crud/workspace_rules.py
-  - backend/src/farna/db/migrations/versions/0397_workspace_rules.py
+  - backend/src/farna/db/migrations/versions/0399_workspace_rules.py
   - backend/src/farna/composition_root/workspace_rules.py
   - backend/src/farna/api/routes/workspace_rules.py
   - backend/src/farna/binding_snapshot/build.py
@@ -36,7 +36,7 @@ from the repository rule source, links the repository source, and names the
 drift state between them: in sync, source changed, compiled stale or source
 missing. The compiled artefact is never editable in the product: the API
 registers only GET routes, an edit attempt answers 405, and the
-persistence model raises on in-place changes to the compiled artefact fields.
+persistence model raises when a whole-value ORM update changes a recorded compiled artefact field.
 
 The run binding snapshot records the compiled artefact digest in the
 rules-projection slot at mint time. Historical reads resolve that digest from

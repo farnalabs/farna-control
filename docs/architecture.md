@@ -1578,11 +1578,12 @@ detection-only backend docstrings.
 The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
 `/workspace-rules`) renders the read-only compiled rule artefact and links its
 repository source. `GET /api/v1/workspace-rules` returns the state from
-`organisations.workspace_rules_json` (migration `0397_workspace_rules`),
+`organisations.workspace_rules_json` (migration `0399_workspace_rules`),
 evaluates the four named drift states through the rules-projection port and
 labels projected rule files as reported detection-only data. Only GET routes
 exist for the surface, so an edit attempt to the compiled artefact answers 405,
-and the ORM raises on in-place compiled artefact changes. The run binding
+and the ORM raises when a whole-value update changes a recorded compiled
+artefact field. The run binding
 snapshot records the compiled artefact digest in the `rules_projection` slot at
 mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
 the immutable snapshot rows only. The copy/architecture check

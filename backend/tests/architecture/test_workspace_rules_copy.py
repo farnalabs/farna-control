@@ -33,13 +33,13 @@ ROUTE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" / "works
 VIEW_BUILDER_PATH = REPO_ROOT / "backend" / "src" / "farna" / "composition_root" / "workspace_rules.py"
 HELPER_PATH = REPO_ROOT / "backend" / "src" / "farna" / "workspace_rules.py"
 CRUD_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "crud" / "workspace_rules.py"
-MIGRATION_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "migrations" / "versions" / "0397_workspace_rules.py"
+MIGRATION_PATH = REPO_ROOT / "backend" / "src" / "farna" / "db" / "migrations" / "versions" / "0399_workspace_rules.py"
 BACKEND_SURFACE_PATHS = {
     "backend:workspace rules route docstrings": ROUTE_PATH,
     "backend:workspace rules view docstrings": VIEW_BUILDER_PATH,
     "backend:workspace rules helper docstrings": HELPER_PATH,
     "backend:workspace rules crud docstrings": CRUD_PATH,
-    "backend:0397_workspace_rules migration docstrings": MIGRATION_PATH,
+    "backend:0399_workspace_rules migration docstrings": MIGRATION_PATH,
 }
 
 

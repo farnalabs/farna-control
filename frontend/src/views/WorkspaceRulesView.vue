@@ -209,6 +209,47 @@
           </li>
         </ul>
       </BaseCard>
+
+      <BaseCard as="section" padding="lg" data-testid="workspace-rules-detection-only-outputs">
+        <CardHeader
+          heading-level="h2"
+          :title="$t('views.WorkspaceRulesView.detection_only_outputs_title')"
+          :description="$t('views.WorkspaceRulesView.detection_only_outputs_help')"
+        />
+        <p
+          v-if="!state.detection_only_outputs?.length"
+          class="mt-2 text-sm text-muted-foreground"
+          data-testid="workspace-rules-detection-only-outputs-empty"
+        >
+          {{ $t('views.WorkspaceRulesView.detection_only_outputs_empty') }}
+        </p>
+        <ul v-else class="mt-2 space-y-2">
+          <li
+            v-for="(output, index) in state.detection_only_outputs"
+            :key="outputKey(output, index)"
+            class="rounded-md border border-border p-2 text-xs"
+            data-testid="workspace-rules-detection-only-output-row"
+          >
+            <p class="font-mono">{{ output.source_name }}</p>
+            <p class="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
+              <span
+                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
+                data-testid="workspace-rules-detection-only-output-kind"
+              >{{ outputSourceLabel(String(output.source_kind ?? '')) }}</span>
+              <span
+                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
+                data-testid="workspace-rules-detection-only-output-provenance"
+              >{{ $t('views.WorkspaceRulesView.provenance_reported') }}</span>
+              <span
+                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
+                data-testid="workspace-rules-detection-only-output-label"
+              >{{ $t('views.WorkspaceRulesView.detection_only_label') }}</span>
+              <span>{{ output.author }}</span>
+            </p>
+            <p v-if="output.summary" class="mt-1 text-muted-foreground">{{ output.summary }}</p>
+          </li>
+        </ul>
+      </BaseCard>
     </div>
   </div>
 </template>
@@ -251,6 +292,19 @@ function driftVariant(driftState: string | undefined): 'success' | 'warning' | '
 
 function documentKey(document: Record<string, unknown>, index: number): string {
   return `${String(document.target_path ?? 'document')}-${index}`
+}
+
+function outputKey(output: Record<string, unknown>, index: number): string {
+  return `${String(output.source_name ?? 'output')}-${index}`
+}
+
+const OUTPUT_SOURCE_KEYS: Record<string, string> = {
+  in_harness_hook: 'views.WorkspaceRulesView.output_source_in_harness_hook',
+  projected_rule_file: 'views.WorkspaceRulesView.output_source_projected_rule_file',
+}
+
+function outputSourceLabel(kind: string): string {
+  return t(OUTPUT_SOURCE_KEYS[kind] ?? 'views.WorkspaceRulesView.output_source_unknown')
 }
 
 async function load(): Promise<void> {

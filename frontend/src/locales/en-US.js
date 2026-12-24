@@ -5387,7 +5387,13 @@ export default {
       "artefact_missing": "No compiled rule artefact is recorded.",
       "projected_title": "Projected rule files",
       "projected_help": "Projected rule files are reported by the rule projector. They are detection-only data, not prevention.",
-      "projected_empty": "No projected rule files are recorded."
+      "projected_empty": "No projected rule files are recorded.",
+      "detection_only_outputs_title": "Detection-only outputs",
+      "detection_only_outputs_help": "Hook outputs and projected rule outputs reported by their author. They are detection-only data, not prevention.",
+      "detection_only_outputs_empty": "No detection-only hook or projected rule outputs are recorded.",
+      "output_source_in_harness_hook": "Hook output",
+      "output_source_projected_rule_file": "Projected rule output",
+      "output_source_unknown": "Unknown output"
     },
     "GovernanceStackView": {
       "title": "Governance Stack",
