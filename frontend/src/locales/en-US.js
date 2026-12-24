@@ -1103,6 +1103,9 @@ export default {
         "error": "Error"
       },
       "categories": {
+        "audit": {
+          "chain_lapse": "Audit chain continuity lapse"
+        },
         "capacity": {
           "backpressure": "Capacity backpressure",
           "queue_critical": "Queue critical",
@@ -1301,7 +1304,22 @@ export default {
       "export_jsonl": "Export JSONL",
       "chain_valid": "Chain Integrity: \u2705 Valid",
       "chain_broken": "Chain Integrity: \u274c Broken",
+      "chain_inconclusive": "Chain Integrity: \u26a0\ufe0f Inconclusive",
       "events_verified": "{count} events verified",
+      "chain_health_title": "Chain Health",
+      "chain_health_loading": "Checking chain health...",
+      "chain_health_error": "Chain health could not be loaded:",
+      "chain_health_status_verified": "Verified",
+      "chain_health_status_lapse_detected": "Lapse detected",
+      "chain_health_status_broken_chain": "Broken chain",
+      "chain_health_status_unverified": "Unverified",
+      "chain_health_status_unknown": "Unknown",
+      "chain_health_last_verified": "Last verified",
+      "chain_health_last_event": "Last event",
+      "chain_health_continuous_since": "Continuous since",
+      "chain_health_detected_gap": "Detected gap",
+      "chain_health_no_gap": "No gap detected",
+      "chain_health_not_available": "Not available",
       "actor": "Actor",
       "from": "From",
       "to": "To",
@@ -3719,6 +3737,7 @@ export default {
       "capacity_redis_pressure": "Queue Store Memory Pressure",
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
+      "audit_chain_lapse": "Audit Chain Continuity Alert",
       "response_body": "Response Body",
       "admin_view_of_all_webhook_notification_deliveries": "Admin view of all webhook notification deliveries",
       "failed_to_load_delivery_logs": "Failed to load delivery logs:",
@@ -6265,7 +6284,8 @@ export default {
       "capacity_recovered": "Capacity Recovered",
       "capacity_redis_pressure": "Queue Store Memory Pressure",
       "pipeline_decay": "Pipeline Degraded",
-      "pipeline_decay_recovered": "Pipeline Recovered"
+      "pipeline_decay_recovered": "Pipeline Recovered",
+      "audit_chain_lapse": "Audit Chain Continuity Alert"
     },
     "NotificationBell": {
       "notifications": "Notifications",

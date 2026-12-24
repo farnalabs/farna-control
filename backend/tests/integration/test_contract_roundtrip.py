@@ -225,6 +225,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
         "path": "/api/v1/agents/catalogue",
         "method": "get",
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
@@ -1815,6 +1820,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "algorithm": "ed25519",
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
+    },
+    "/api/v1/admin/audit/verify": {
+        "valid": True,
+        "total_events": 0,
+        "checked_events": 0,
+        "continuity": {
+            "status": "unverified",
+            "reason": "no audit events have been recorded for this organisation yet",
+            "last_verified_at": None,
+            "last_event_at": None,
+            "continuous_since": None,
+            "gap": None,
+            "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+        },
     },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
@@ -5281,6 +5300,11 @@ async def test_live_response_matches_openapi_and_generated_type(
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/admin/audit/verify":
+        assert isinstance(body.get("continuity"), dict), body
+        assert body["continuity"]["status"] in {"verified", "lapse_detected", "broken_chain", "unverified"}, body
+        assert "expected_activity" in body["continuity"], body
 
     if sample["path"] == "/api/v1/auth/login":
         # The login success body is inline ``unknown`` (the handler returns a
