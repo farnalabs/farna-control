@@ -208,6 +208,27 @@ def _lapse_gap(
     }
 
 
+def _broken_chain_result(
+    verify_result: dict[str, Any],
+    *,
+    last_event_at: datetime | None,
+) -> tuple[str, str, dict[str, Any]] | None:
+    """Return a ``broken_chain`` outcome when the result names an integrity break."""
+    if bool(verify_result.get("valid")):
+        return None
+    truncated = bool(verify_result.get("truncated", False))
+    inconclusive = bool(verify_result.get("inconclusive", False))
+    detail = verify_result.get("detail")
+    first_gap_observed = verify_result.get("first_gap_index") is not None
+    if first_gap_observed or (not inconclusive and _break_detected(verify_result, truncated=truncated)):
+        reason = str(detail) if detail else "audit chain verification reported an integrity failure"
+    elif not truncated and not inconclusive:
+        reason = str(detail) if detail else "audit chain verification failed without a classified break"
+    else:
+        return None
+    return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
+
+
 def _status_for_verify_result(
     *,
     verify_result: dict[str, Any],
@@ -218,18 +239,12 @@ def _status_for_verify_result(
 ) -> tuple[str, str | None, dict[str, Any] | None]:
     """Return (status, reason, gap) from a verify result and recency context."""
     valid = bool(verify_result.get("valid"))
-    truncated = bool(verify_result.get("truncated", False))
     inconclusive = bool(verify_result.get("inconclusive", False))
     total_events = int(verify_result.get("total_events") or 0)
-    detail = verify_result.get("detail")
 
-    first_gap_observed = verify_result.get("first_gap_index") is not None
-    if not valid and (first_gap_observed or (not inconclusive and _break_detected(verify_result, truncated=truncated))):
-        reason = str(detail) if detail else "audit chain verification reported an integrity failure"
-        return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
-    if not valid and not truncated and not inconclusive:
-        reason = str(detail) if detail else "audit chain verification failed without a classified break"
-        return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
+    broken = _broken_chain_result(verify_result, last_event_at=last_event_at)
+    if broken is not None:
+        return broken
 
     if total_events == 0:
         return STATUS_UNVERIFIED, "no audit events have been recorded for this organisation yet", None
@@ -238,21 +253,21 @@ def _status_for_verify_result(
         gap = _lapse_gap(last_event_at=last_event_at, now=now, active_runs=active_runs, threshold_minutes=threshold_minutes)
         return STATUS_LAPSE_DETECTED, str(gap["reason"]), gap
 
-    if inconclusive and not valid:
+    if valid:
+        return STATUS_VERIFIED, None, None
+
+    if inconclusive:
         return (
             STATUS_UNVERIFIED,
             "chain verification was inconclusive: the chain head did not stabilise across verification retries (concurrent appends)",
             None,
         )
 
-    if not valid:
-        return (
-            STATUS_UNVERIFIED,
-            "chain verification is incomplete: the chain exceeds the bounded verification window (truncated)",
-            None,
-        )
-
-    return STATUS_VERIFIED, None, None
+    return (
+        STATUS_UNVERIFIED,
+        "chain verification is incomplete: the chain exceeds the bounded verification window (truncated)",
+        None,
+    )
 
 
 async def evaluate_chain_continuity(
@@ -395,6 +410,71 @@ def _record_state_write_failure(org_id: uuid.UUID, mono_now: float) -> None:
     _state_write_cooldowns[org_id] = mono_now + _STATE_WRITE_RETRY_COOLDOWN_SECONDS
 
 
+async def _notify_lapse(
+    redis_client: AsyncRedis,
+    notifier: Any,
+    *,
+    org_id: uuid.UUID,
+    status: str,
+    continuity: dict[str, Any],
+    key: str,
+    summary: dict[str, Any],
+    now: datetime,
+) -> str:
+    """Notify a lapse once, then record the dedup state for the org."""
+    mono_now = time.monotonic()
+    if _cooldown_active(org_id, mono_now):
+        summary["cooldown_suppressed"] += 1
+        _log.info("audit_chain_continuity_alerts.state_write_cooldown", extra={"org_id": str(org_id)})
+        return "hold"
+    summary["alerts"] += 1
+    payload = build_lapse_payload(continuity)
+    delivered = await _dispatch_lapse(notifier, org_id=org_id, payload=payload, summary=summary)
+    if not delivered:
+        return "notify_failed"
+    state_body = {
+        "status": status,
+        "reason": payload["reason"],
+        "detected_at": now.isoformat(),
+    }
+    try:
+        await redis_client.set(key, json.dumps(state_body), ex=_STATE_TTL_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["state_unavailable"] += 1
+        _record_state_write_failure(org_id, mono_now)
+        _log.warning("audit_chain_continuity_alerts.state_write_failed", exc_info=True)
+    else:
+        _state_write_cooldowns.pop(org_id, None)
+    _log.warning(
+        "audit_chain_continuity_alerts.lapse_detected",
+        extra={"org_id": str(org_id), "status": status, "reason": payload["reason"]},
+    )
+    return "notify"
+
+
+async def _clear_verified_state(
+    redis_client: AsyncRedis,
+    *,
+    org_id: uuid.UUID,
+    key: str,
+    summary: dict[str, Any],
+) -> str:
+    """Clear the open-alert state for a verified chain."""
+    try:
+        await redis_client.delete(key)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["state_unavailable"] += 1
+        _log.warning("audit_chain_continuity_alerts.state_delete_failed", exc_info=True)
+        return "hold"
+    summary["cleared"] += 1
+    _log.info("audit_chain_continuity_alerts.cleared", extra={"org_id": str(org_id)})
+    return "clear"
+
+
 async def _apply_org(
     redis_client: AsyncRedis,
     notifier: Any,
@@ -418,54 +498,19 @@ async def _apply_org(
     if status in GAP_STATUSES:
         if state is not None:
             return "hold"
-        mono_now = time.monotonic()
-        if _cooldown_active(org_id, mono_now):
-            summary["cooldown_suppressed"] += 1
-            _log.info("audit_chain_continuity_alerts.state_write_cooldown", extra={"org_id": str(org_id)})
-            return "hold"
-        summary["alerts"] += 1
-        payload = build_lapse_payload(continuity)
-        delivered = await _dispatch_lapse(notifier, org_id=org_id, payload=payload, summary=summary)
-        if not delivered:
-            return "notify_failed"
-        try:
-            await redis_client.set(
-                key,
-                json.dumps(
-                    {
-                        "status": status,
-                        "reason": payload["reason"],
-                        "detected_at": now.isoformat(),
-                    }
-                ),
-                ex=_STATE_TTL_SECONDS,
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            summary["state_unavailable"] += 1
-            _record_state_write_failure(org_id, mono_now)
-            _log.warning("audit_chain_continuity_alerts.state_write_failed", exc_info=True)
-        else:
-            _state_write_cooldowns.pop(org_id, None)
-        _log.warning(
-            "audit_chain_continuity_alerts.lapse_detected",
-            extra={"org_id": str(org_id), "status": status, "reason": payload["reason"]},
+        return await _notify_lapse(
+            redis_client,
+            notifier,
+            org_id=org_id,
+            status=status,
+            continuity=continuity,
+            key=key,
+            summary=summary,
+            now=now,
         )
-        return "notify"
 
     if status == STATUS_VERIFIED and state is not None:
-        try:
-            await redis_client.delete(key)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            summary["state_unavailable"] += 1
-            _log.warning("audit_chain_continuity_alerts.state_delete_failed", exc_info=True)
-            return "hold"
-        summary["cleared"] += 1
-        _log.info("audit_chain_continuity_alerts.cleared", extra={"org_id": str(org_id)})
-        return "clear"
+        return await _clear_verified_state(redis_client, org_id=org_id, key=key, summary=summary)
 
     return "hold"
 

@@ -220,6 +220,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed_params_run": True,
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
         "path": "/api/v1/admin/audit/verification-key",
         "method": "get",
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",

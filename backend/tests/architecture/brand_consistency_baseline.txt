@@ -122,6 +122,7 @@ backend/src/farna/core/analytics/maintenance.py	1
 backend/src/farna/core/analytics/metrics.py	8
 backend/src/farna/core/analytics/service.py	1
 backend/src/farna/core/audit_coverage.py	1
+backend/src/farna/core/audit_logger/continuity.py	1
 backend/src/farna/core/bundled_runner/runner_dispatch.py	11
 backend/src/farna/core/bundled_runner/runner_reconciler.py	4
 backend/src/farna/core/bundled_runner/workspace_network.py	2
