@@ -57,7 +57,21 @@ def test_redact_secrets_removes_credentials_only() -> None:
     assert redact_secrets("token=abc123") == "token=[REDACTED]"
     assert redact_secrets("password: hunter2") == "password: [REDACTED]"
     assert redact_secrets("api_key=abc") == "api_key=[REDACTED]"
-    assert redact_secrets("https://user:pass@example.test/repo") == "https://[REDACTED]example.test/repo"
+    assert redact_secrets("https://user:pass@example.test/repo") == "https://user:[REDACTED]@example.test/repo"
+
+
+def test_redact_secrets_reuses_canonical_value_patterns() -> None:
+    aws = "AKIAIOSFODNN7EXAMPLE"
+    google = "AIza" + ("A" * 35)
+    stripe = "sk_live_" + ("a" * 24)
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature"
+    private_key = "-----BEGIN RSA PRIVATE KEY-----\nMIIBOgIBAAJBAKj34GkxFhD\n-----END RSA PRIVATE KEY-----"
+    dsn = "postgres://admin:supersecret@db.example.test/app"
+    text = f"{aws} {google} {stripe} {jwt} {dsn}\n{private_key}"
+    redacted = redact_secrets(text)
+    for leaked in (aws, google, stripe, jwt, "supersecret", "BEGIN RSA PRIVATE KEY"):
+        assert leaked not in redacted
+    assert "postgres://admin:[REDACTED]@db.example.test/app" in redacted
 
 
 def test_redact_secrets_redacts_json_serialised_secrets() -> None:
@@ -80,23 +94,29 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert redact_secrets("password='a b'") == "password='[REDACTED]'"
     assert redact_secrets("token=abc,def") == "token=[REDACTED]"
     assert "Zm9vOmJhcg==" not in redact_secrets("Authorization: Basic Zm9vOmJhcg==")
+    assert '"Basic [REDACTED]"' in redact_secrets(json.dumps({"Authorization": "Basic Zm9vOmJhcg=="}))
+    assert redact_secrets('Authorization: "Basic Zm9vOmJhcg=="') == 'Authorization: "Basic [REDACTED]"'
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:
-    text = "leaked ghp_abcdef123456 and github_pat_11ABCDEF012345 and sk-proj-abcdef123456 and xoxb-1234567890-abc end"
+    classic = "ghp_" + ("a" * 40)
+    fine_grained = "github_pat_" + ("A" * 60)
+    openai = "sk-" + ("A" * 24)
+    slack = "xoxb-1234567890-abcdefghij"
+    text = f"leaked {classic} and {fine_grained} and {openai} and {slack} end"
     redacted = redact_secrets(text)
-    assert "ghp_abcdef123456" not in redacted
-    assert "github_pat_11ABCDEF012345" not in redacted
-    assert "sk-proj-abcdef123456" not in redacted
-    assert "xoxb-1234567890-abc" not in redacted
+    assert classic not in redacted
+    assert fine_grained not in redacted
+    assert openai not in redacted
+    assert slack not in redacted
     assert redacted.count("[REDACTED]") == 4
     assert redacted.startswith("leaked [REDACTED]")
     assert redacted.endswith(" end")
-    more = "gho_abcdef123456 ghu_abcdef123456 ghs_abcdef123456 ghr_abcdef123456"
-    assert "gho_abcdef123456" not in redact_secrets(more)
-    assert "ghu_abcdef123456" not in redact_secrets(more)
-    assert "ghs_abcdef123456" not in redact_secrets(more)
-    assert "ghr_abcdef123456" not in redact_secrets(more)
+    more = " ".join(prefix + ("a" * 40) for prefix in ("gho_", "ghu_", "ghs_", "ghr_"))
+    assert "gho_" not in redact_secrets(more)
+    assert "ghu_" not in redact_secrets(more)
+    assert "ghs_" not in redact_secrets(more)
+    assert "ghr_" not in redact_secrets(more)
 
 
 def test_hash_input_is_canonical_and_changes_with_content() -> None:

@@ -120,6 +120,16 @@ class TestFlatPatternFamilies:
         assert "tok1234567890" not in masked
         assert MASK in masked
 
+    def test_masks_basic_auth_bare_and_quoted(self) -> None:
+        for text in (
+            "Authorization: Basic Zm9vOmJhcg==",
+            'Authorization: "Basic Zm9vOmJhcg=="',
+            '{"Authorization": "Basic Zm9vOmJhcg=="}',
+        ):
+            masked = mask_secret_values_in_text(text)
+            assert "Zm9vOmJhcg==" not in masked
+            assert MASK in masked
+
 
 class TestPrivateKeys:
     def test_masks_multiline_private_key(self) -> None:

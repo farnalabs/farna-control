@@ -98,6 +98,9 @@ def test_invalid_shapes_raise_typed_policy_errors() -> None:
         parse_onboarding_job_policy({"onboarding_job": {"job": "review-a-pr", "credential_scopes": [], "extra": True}})
     assert unknown.value.reason == "invalid_fields"
     assert "extra" in unknown.value.message
+    with pytest.raises(OnboardingJobPolicyError) as mixed:
+        parse_onboarding_job_policy({"onboarding_job": {"job": "review-a-pr", "credential_scopes": [], 2: True, "extra": True}})
+    assert mixed.value.reason == "invalid_fields"
 
 
 def test_invalid_job_and_open_pr_raise_typed_errors() -> None:

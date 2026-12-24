@@ -50,7 +50,7 @@ def _relative_prefix(value: Any) -> str:
 def _parse_declaration(declaration: Mapping[str, Any]) -> OnboardingJobPolicy:
     unknown = set(declaration) - _DECLARATION_FIELDS
     if unknown:
-        raise OnboardingJobPolicyError("invalid_fields", f"unknown onboarding job fields: {sorted(unknown)}")
+        raise OnboardingJobPolicyError("invalid_fields", f"unknown onboarding job fields: {sorted(unknown, key=str)}")
     raw_job = declaration.get("job")
     if not isinstance(raw_job, str):
         raise OnboardingJobPolicyError("invalid_job", "onboarding job must be named")

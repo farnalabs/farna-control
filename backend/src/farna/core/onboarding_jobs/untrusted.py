@@ -5,26 +5,28 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from typing import Any
+
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
 
 DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
-_CREDENTIAL_KEY = r"""["']?(?:[A-Za-z0-9_-]*(?:token|password|secret|api[_-]?key))["']?\s*[:=]\s*"""
-_CREDENTIAL_PATTERNS: tuple[tuple[re.Pattern[str], Callable[[re.Match[str]], str]], ...] = (
-    (
-        re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]+"),
-        lambda match: f"{match.group(1)}[REDACTED]",
-    ),
-    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"), lambda match: f"{match.group(1)}[REDACTED]"),
-    (
-        re.compile(rf"""(?i)({_CREDENTIAL_KEY})(["'])(?:[^"'\\]|\\.)*\2"""),
-        lambda match: f"{match.group(1)}{match.group(2)}[REDACTED]{match.group(2)}",
-    ),
-    (re.compile(rf"""(?i)({_CREDENTIAL_KEY})[^\s"']+"""), lambda match: f"{match.group(1)}[REDACTED]"),
-    (re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@"), lambda match: f"{match.group(1)}[REDACTED]"),
-)
-_TOKEN_PREFIXES = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[A-Za-z0-9_-]+")
+_KEY_VALUE_QUOTED = re.compile(r"""(?P<prefix>(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)\s*[:=]\s*)(?P<quote>["'])(?:[^"'\\]|\\.)*(?P=quote)""")
+_KEY_VALUE_UNQUOTED = re.compile(r"""(?P<prefix>(?P<key_quote>["']?)(?P<key>[A-Za-z_][A-Za-z0-9_.-]*)(?P=key_quote)\s*[:=]\s*)(?P<value>[^\s"']+)""")
+
+
+def _replace_quoted_secret(match: re.Match[str]) -> str:
+    if not is_sensitive_key(match.group("key")):
+        return match.group(0)
+    quote = match.group("quote")
+    return f"{match.group('prefix')}{quote}[REDACTED]{quote}"
+
+
+def _replace_unquoted_secret(match: re.Match[str]) -> str:
+    if not is_sensitive_key(match.group("key")):
+        return match.group(0)
+    return f"{match.group('prefix')}[REDACTED]"
 
 
 def _neutralise_markers(value: str) -> str:
@@ -43,10 +45,9 @@ def data_boundary(value: str, *, label: str = "content") -> str:
 
 def redact_secrets(value: str) -> str:
     """Remove token-like credential values from text bound for audit."""
-    result = value
-    for pattern, replacement in _CREDENTIAL_PATTERNS:
-        result = pattern.sub(replacement, result)
-    return _TOKEN_PREFIXES.sub("[REDACTED]", result)
+    result = mask_secret_values_in_text(value).replace(SENSITIVE_VALUE_MASK, "[REDACTED]")
+    result = _KEY_VALUE_QUOTED.sub(_replace_quoted_secret, result)
+    return _KEY_VALUE_UNQUOTED.sub(_replace_unquoted_secret, result)
 
 
 def _canonical_value(value: Any) -> Any:
