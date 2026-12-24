@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
   "batch_head_sha": "93de4ce4a5471e22d4e0180edd6d8dd92964dc2b",
   "batch_id": "1798076909-e04a0844",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-24T01:48:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "7141cceb-d117-48fb-8b0f-2cbfe2bbcf4c",
   "created_at": "2026-12-24T01:48:29Z",
-  "dispatched_at": "2026-12-24T03:26:55Z",
+  "dispatched_at": "2026-12-24T04:29:46Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -108,37 +107,6 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
-  "failed_at": "2026-12-24T03:45:28Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159157737540,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159166002949,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159157737540,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159166002949,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51500435489
-  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -240,9 +208,10 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    51495906221
+    51495906221,
+    51500435489
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -284,25 +253,8 @@
     }
   ],
   "repair_commit": "93de4ce4a5471e22d4e0180edd6d8dd92964dc2b",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 3/6)"
-    ],
-    "run_id": 51500435489
-  },
-  "run_id": 51500435489,
-  "updated_at": "2026-12-24T04:29:43Z",
-  "validation_conclusion": "failure",
+  "run_id": 51509505368,
+  "updated_at": "2026-12-24T04:30:17Z",
   "validation_pr_number": 4689,
   "version": 1
 }
