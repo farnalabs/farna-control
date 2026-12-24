@@ -2403,6 +2403,30 @@ elements:
       - testid: admin-audit-chain-result
         type: element
         dynamic_testid: false
+      - testid: admin-audit-chain-health
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-status
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-loading
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-last-verified
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-last-event
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-continuous-since
+        type: element
+        dynamic_testid: false
+      - testid: admin-audit-chain-health-gap
+        type: element
+        dynamic_testid: false
       - testid: admin-audit-actor
         type: input
         dynamic_testid: false
@@ -3797,6 +3821,15 @@ elements:
         type: element
         dynamic_testid: false
       - testid: admin-users-add-user
+        type: button
+        dynamic_testid: false
+      - testid: admin-users-system-admin-badge
+        type: element
+        dynamic_testid: false
+      - testid: admin-users-system-admin-cancel
+        type: button
+        dynamic_testid: false
+      - testid: admin-users-system-admin-confirm
         type: button
         dynamic_testid: false
       - testid: admin-users-show-deactivated
@@ -8635,9 +8668,10 @@ features:
             - "[x] Sanitised logging: invalid listing cursors are logged sanitised (never raw CR/LF control characters)"
 
             # Chain verification
-            - "[x] GET /api/v1/admin/audit/verify recomputes the whole chain and returns {valid, total_events, checked_events, truncated, first_gap_index, first_tampered_id, chain_head_match, chain_count_mismatch, detail}; a missing chain head, a chain-head event_count mismatch, truncation, or a degenerate zero-fetch result all fail CLOSED as not valid"
+            - "[x] GET /api/v1/admin/audit/verify recomputes the whole chain and returns {valid, total_events, checked_events, truncated, first_gap_index, first_tampered_id, chain_head_match, chain_count_mismatch, detail, inconclusive}; a missing chain head, a chain-head event_count mismatch, truncation, or a degenerate zero-fetch result all fail CLOSED as not valid, while retry exhaustion over changing snapshots sets inconclusive=true (the continuity evaluator and the /admin/audit verify result notice report that as unverified/inconclusive, not broken_chain; a persistent identical mismatch across fresh retries stays broken_chain only for an untruncated chain, while a truncated chain is unverified)"
             - "[x] Tamper evidence is actionable: on a break the response reports the expected vs stored previous_hash at the first gap in a human-readable detail string (test_verify_chain_break_detail_first_event / test_verify_chain_break_detail_reports_expected_vs_actual_hash)"
             - "[x] Verification is bounded to the most recent 10,000 events (truncated=true beyond that, reported not valid rather than silently partial)"
+            - "[x] Audit-chain continuity is visible and alarmed (FAR-1465): one server-side evaluator (backend/src/farna/core/audit_logger/continuity.py evaluate_chain_continuity) classifies the chain as verified / lapse_detected / broken_chain / unverified with last_verified_at (null while unverified), last_event_at, continuous_since and detected gap info, refreshes the chain head across verification retries (concurrent-append retry exhaustion is unverified, never broken_chain); GET /api/v1/admin/audit/verify carries it as an additive continuity block while keeping the existing verify keys, the /admin/audit page renders a persistent chain-health block loaded on mount (verified / last verified / continuous since / gap), the dispatcher_reconcile audit_chain_lapse alert discovers orgs with chain heads or audit events, notifies once per incident through the Notifier (admin scope, Redis dedup) and clears open state only on verified, and the compliance evidence index audit_chain artifact carries an explicit continuity_gap marker (never silently omitted)"
 
             # Browse / export API (all under /api/v1/admin/audit, permission audit.manage)
             - "[x] GET '' lists events with forward-only composite-cursor pagination (JSON {'c':created_at,'i':id} over created_at DESC, id DESC), clamps limit (API default 50) into 1..1000 at the core, filters by event_type / user_id / entity_type / from_date / to_date, always returns total, and an invalid user_id format is 422 while an invalid cursor falls back to the first page"
@@ -9425,10 +9459,11 @@ features:
             - "[x] User and Group provisioning (/scim/v2/Users and /Groups): POST/GET/PUT/PATCH/DELETE, RFC 7644 discovery (/ServiceProviderConfig, /Schemas, /ResourceTypes), list pagination/filtering, externalId persistence and idempotent create, strict group member resolution, schema/PATCH validation, and User attributes/EnterpriseUser extension/read-only groups"
             - "[x] Lifecycle and audit: active=false deactivates the org membership without writing accounts.active and remains readable as active=false; DELETE stamps deactivated_at and scim_deleted_at, then GET returns 404 noTarget and LIST excludes; a repeat DELETE is an idempotent 204, active=true reactivates a deactivated membership, a SCIM-deleted membership can be recreated by POST with the same externalId, break-glass accounts are 404 across lifecycle operations, and every mutation writes one machine-attributed scim-channel audit event atomically inside its transaction (fail-closed)"
             - "[x] Conformance is tracked against docs/scim/conformance-matrix.yaml: the implemented RFC 7643 schema/discovery/meta and RFC 7644 auth/pagination/create/read/replace/patch/delete/errors/media-type rows, plus front-door routing and the native single-port behaviour, are exercised by named tests"
-            - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the conformance matrix's remaining gaps are secondary-email filtering (emails.value matches only the primary account email), manager.$ref not echoed, mixed-case write keys not remapped to canonical case, and the native single-port SPA fallback for an unmatched /scim path"
+            - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
+            - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
         deferrals:
             - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
-            - "Conformance gaps recorded in docs/scim/conformance-matrix.yaml: secondary-email filtering, manager.$ref echoing, canonical-case remapping of mixed-case write keys, and the native single-port SPA fallback"
+            - "The SCIM surface is a supported subset of RFC 7643 and RFC 7644: non-goals (bulk, sorting, ETag/conditional requests, /Me, POST /.search, password change, per-tenant tokens) and unimplemented RFC 7643 attributes stay outside it; the conformance matrix records no known gaps"
             - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"
     feat-support:
         description: Canonical support references and redacted, bounded support bundles

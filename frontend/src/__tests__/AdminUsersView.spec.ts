@@ -5,8 +5,14 @@ import { createPinia, setActivePinia } from 'pinia'
 import { VueQueryPlugin, QueryClient } from '@tanstack/vue-query'
 import StateTabs from '../components/shared/StateTabs.vue'
 
+const DEFAULT_ACCESS_TOKEN = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkBleGFtcGxlLmNvbSJ9.AAA'
+
+const { mockGetAccessToken } = vi.hoisted(() => ({
+  mockGetAccessToken: vi.fn().mockReturnValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkBleGFtcGxlLmNvbSJ9.AAA'),
+}))
+
 vi.mock('../lib/api/client', () => ({
-  getAccessToken: vi.fn().mockReturnValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhZG1pbkBleGFtcGxlLmNvbSJ9.AAA'),
+  getAccessToken: mockGetAccessToken,
 }))
 
 const { mockGet, mockPut, mockPost, mockDelete } = vi.hoisted(() => ({
@@ -39,6 +45,7 @@ const USERS_RESPONSE = {
       display_name: 'Alice',
       org_role: 'admin',
       is_active: true,
+      is_system_admin: false,
       auth_provider: 'local',
       created_at: '2026-01-01T00:00:00Z',
       last_login: null,
@@ -49,6 +56,7 @@ const USERS_RESPONSE = {
       display_name: 'Bob',
       org_role: 'runner',
       is_active: true,
+      is_system_admin: false,
       auth_provider: 'local',
       created_at: '2026-01-01T00:00:00Z',
       last_login: new Date(Date.now() - 60_000).toISOString(), // nosemgrep: new-date-without-guard
@@ -889,5 +897,162 @@ describe('AdminUsersView — create mode guard', () => {
     expect(vm.createMode).toBe('invite')
     vm.onCreateModeSelected('bogus')
     expect(vm.createMode).toBe('invite')
+  })
+})
+
+describe('AdminUsersView — system admin management (FAR-3577)', () => {
+  const SYSTEM_ADMIN_USERS_RESPONSE = {
+    items: [
+      { ...USERS_RESPONSE.items[0], id: 'u-sys', email: 'root@example.com', display_name: 'Root', is_system_admin: true },
+      { ...USERS_RESPONSE.items[1], id: 'u-plain', email: 'plain@example.com', display_name: 'Plain', is_system_admin: false },
+    ],
+    total: 2,
+    page: 1,
+    page_size: 50,
+  }
+
+  function tokenFor(payload: Record<string, unknown>): string {
+    const encode = (value: unknown) =>
+      btoa(JSON.stringify(value)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+    return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode(payload)}.sig`
+  }
+
+  function mockUsersResponse(response: unknown) {
+    const base = mockGet.getMockImplementation()!
+    mockGet.mockImplementation((path: string) => {
+      if (path.startsWith('/api/v1/admin/users?')) return Promise.resolve(response)
+      return base(path)
+    })
+  }
+
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    mockGetAccessToken.mockReturnValue(DEFAULT_ACCESS_TOKEN)
+    baseMocks()
+    Object.assign(navigator, { clipboard: { writeText: vi.fn().mockResolvedValue(undefined) } })
+  })
+
+  it('shows the System admin badge only for users who hold the flag', async () => {
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const badges = wrapper.findAll('[data-testid="admin-users-system-admin-badge"]')
+    expect(badges).toHaveLength(1)
+    expect(badges[0].text()).toBe('System admin')
+    const rows = wrapper.findAll('table tbody tr')
+    expect(rows[0].find('[data-testid="admin-users-system-admin-badge"]').exists()).toBe(true)
+    expect(rows[1].find('[data-testid="admin-users-system-admin-badge"]').exists()).toBe(false)
+  })
+
+  it('hides the grant and revoke actions from non-system-admin callers', async () => {
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="table-action-toggle-system-admin"]').exists()).toBe(false)
+  })
+
+  it('shows grant/revoke per row and grants system admin after confirmation', async () => {
+    mockGetAccessToken.mockReturnValue(tokenFor({ sub: 'admin@example.com', is_system_admin: true }))
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    mockPut.mockResolvedValue({ ...SYSTEM_ADMIN_USERS_RESPONSE.items[1], is_system_admin: true })
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const rows = wrapper.findAll('table tbody tr')
+    const adminAction = rows[0].find('[data-testid="table-action-toggle-system-admin"]')
+    const plainAction = rows[1].find('[data-testid="table-action-toggle-system-admin"]')
+    expect(adminAction.text()).toBe('Revoke system admin')
+    expect(plainAction.text()).toBe('Grant system admin')
+
+    await plainAction.trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain("The change takes effect on the user's next sign-in or token refresh.")
+    expect(wrapper.find('[data-testid="admin-users-system-admin-confirm"]').exists()).toBe(true)
+
+    // Cancel leaves the user untouched.
+    await wrapper.find('[data-testid="admin-users-system-admin-cancel"]').trigger('click')
+    await nextTick()
+    expect(mockPut).not.toHaveBeenCalled()
+
+    await plainAction.trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/users/u-plain/system-admin', { is_system_admin: true })
+    expect(wrapper.text()).toContain('plain@example.com is now a system admin')
+    const refreshedRows = wrapper.findAll('table tbody tr')
+    expect(refreshedRows[1].find('[data-testid="admin-users-system-admin-badge"]').exists()).toBe(true)
+  })
+
+  it('revokes system admin after confirmation and updates the row', async () => {
+    mockGetAccessToken.mockReturnValue(tokenFor({ sub: 'admin@example.com', is_system_admin: true }))
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    mockPut.mockResolvedValue({ ...SYSTEM_ADMIN_USERS_RESPONSE.items[0], is_system_admin: false })
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.findAll('table tbody tr')[0]
+      .find('[data-testid="table-action-toggle-system-admin"]')
+      .trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('Revoke the instance-wide system admin role from root@example.com?')
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/users/u-sys/system-admin', { is_system_admin: false })
+    expect(wrapper.text()).toContain('root@example.com is no longer a system admin')
+    expect(wrapper.findAll('table tbody tr')[0].find('[data-testid="admin-users-system-admin-badge"]').exists()).toBe(false)
+  })
+
+  it('shows the error flash when the system admin change is refused', async () => {
+    mockGetAccessToken.mockReturnValue(tokenFor({ sub: 'admin@example.com', is_system_admin: true }))
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    mockPut.mockRejectedValue(new Error('Cannot revoke the last system admin.'))
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.findAll('table tbody tr')[0]
+      .find('[data-testid="table-action-toggle-system-admin"]')
+      .trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('Cannot revoke the last system admin.')
+  })
+
+  it('ignores a confirm with no target and falls back to a generic error for a non-Error rejection', async () => {
+    mockGetAccessToken.mockReturnValue(tokenFor({ sub: 'admin@example.com', is_system_admin: true }))
+    mockUsersResponse(SYSTEM_ADMIN_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await nextTick()
+    expect(mockPut).not.toHaveBeenCalled()
+
+    mockPut.mockRejectedValue('refused')
+    await wrapper.findAll('table tbody tr')[0]
+      .find('[data-testid="table-action-toggle-system-admin"]')
+      .trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-users-system-admin-confirm"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('Failed to update system admin')
   })
 })
