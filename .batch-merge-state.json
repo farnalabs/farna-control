@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
-  "batch_head_sha": "5bc6ca26c758201d0ba363c12e57d9984b27116c",
+  "batch_head_sha": "c3a7dccf159302f9ff09905d3c7d5fed47bb19fe",
   "batch_id": "1798091185-31ae2f20",
   "branch": "batch/1798091185-31ae2f20",
   "checkpointed_at": "2026-12-24T05:46:39Z",
@@ -149,12 +149,7 @@
       "title": "test(FAR-3175) [partial]: type SchemaInferenceView.spec.ts"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3383-rules-projection",
       "head_sha": "7af80ccea91e03a11dea376488db3bfcadf1b404",
@@ -168,7 +163,13 @@
       ],
       "number": 4658,
       "title": "feat(FAR-3383): add workspace rules projection port and credential exclusion"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
       "head_sha": "e715602359b752e7f09f69d0a6c8bef6ce03b0b7",
@@ -272,6 +273,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T05:46:42Z",
+  "updated_at": "2026-12-24T05:50:56Z",
   "version": 1
 }
