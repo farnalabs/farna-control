@@ -188,7 +188,7 @@ a hard-pass `scim2-client` synthetic IdP full cycle. `ServiceProviderConfig`
 declares `bulk`, `sort`, `etag` and `changePassword` unsupported and the gate
 never counts them as failures. Known gaps are per-ticket expected-failure
 markers in `KNOWN_FAILURE_MARKERS` in `gate_core.py` (currently FAR-3549,
-FAR-3550, FAR-3551 and FAR-3552); delete each ticket's marker when the fix
+FAR-3550 and FAR-3552); delete each ticket's marker when the fix
 lands so the check must pass. Any failure not matching a marker fails the gate.
 The hermetic classifier self-test lives at
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py`.

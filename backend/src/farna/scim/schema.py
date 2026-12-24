@@ -84,6 +84,44 @@ SCIM_STRING_MAX_LENGTH = 255
 #: ``accounts.email`` ``String(320)`` column.
 USERNAME_MAX_LENGTH = 320
 
+#: Canonical names of the optional User attributes whose persisted state
+#: distinguishes "never stored" (legacy fallback) from "explicitly unassigned
+#: by PATCH remove". The JSONB ``scim_unassigned`` column stores the canonical
+#: spellings of the explicitly unassigned attributes.
+UNASSIGNED_DISPLAY_NAME = "displayName"
+UNASSIGNED_NAME = "name"
+UNASSIGNED_EMAILS = "emails"
+UNASSIGNED_ACTIVE = "active"
+UNASSIGNED_NAME_FORMATTED = "name.formatted"
+UNASSIGNED_NAME_GIVEN = "name.givenName"
+UNASSIGNED_NAME_MIDDLE = "name.middleName"
+UNASSIGNED_NAME_FAMILY = "name.familyName"
+UNASSIGNED_ATTRIBUTE_NAMES: tuple[str, ...] = (
+    UNASSIGNED_DISPLAY_NAME,
+    UNASSIGNED_NAME,
+    UNASSIGNED_EMAILS,
+    UNASSIGNED_ACTIVE,
+    UNASSIGNED_NAME_FORMATTED,
+    UNASSIGNED_NAME_GIVEN,
+    UNASSIGNED_NAME_MIDDLE,
+    UNASSIGNED_NAME_FAMILY,
+)
+_UNASSIGNED_CANONICAL = {name.lower(): name for name in UNASSIGNED_ATTRIBUTE_NAMES}
+
+
+def normalize_unassigned_markers(raw: object) -> list[str]:
+    """Normalise persisted/transient unassigned markers to canonical SCIM names."""
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return []
+    found = {_UNASSIGNED_CANONICAL[str(value).lower()] for value in raw if isinstance(value, str) and value.lower() in _UNASSIGNED_CANONICAL}
+    return sorted(found)
+
+
+def attribute_is_unassigned(raw: object, name: str) -> bool:
+    """Whether *name* is explicitly unassigned in *raw* marker storage."""
+    lowered = name.lower()
+    return any(marker.lower() == lowered for marker in normalize_unassigned_markers(raw))
+
 
 def bound_display_name(value: str) -> str:
     """Clamp a derived account display name to the ``String(255)`` column.
@@ -515,7 +553,7 @@ USER_SCHEMA = ScimSchema(
         _string(
             "displayName",
             "The name displayed for the User, suitable for display to end-users.",
-            note="Stored on the org membership and echoed; falls back to the account display name when unset.",
+            note="Stored on the org membership and echoed; falls back to the account display name only when never stored (an explicit PATCH remove is omitted).",
             max_length=SCIM_STRING_MAX_LENGTH,
         ),
         _string("nickName", "The casual way to address the User.", implemented=False, note=_NOT_STORED),
@@ -555,7 +593,7 @@ USER_SCHEMA = ScimSchema(
                 ),
             ),
             multi_valued=True,
-            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName. The emails.value filter matches the account userName email only; additional stored emails are not filtered.",
+            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName (an explicit PATCH remove stays omitted). The emails.value filter matches the account userName email only; additional stored emails are not filtered.",
         ),
         _complex(
             "phoneNumbers",

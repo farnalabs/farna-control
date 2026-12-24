@@ -6,6 +6,28 @@ import { nextTick, type Plugin } from 'vue'
 import { usePlanStore } from '../stores/planStore'
 import { resetHitlReviewState } from '../composables/useHitlReviewState'
 
+interface ApiRequestOptions {
+  params?: {
+    path?: Record<string, string>
+    query?: Record<string, unknown>
+  }
+  body?: Record<string, unknown>
+  headers?: HeadersInit
+}
+
+interface ApiMockResult {
+  data?: unknown
+  error?: unknown
+  response?: unknown
+}
+
+type ApiMockCall = (url: string, options?: ApiRequestOptions) => Promise<ApiMockResult>
+
+const { apiGet, apiPost } = vi.hoisted(() => ({
+  apiGet: vi.fn<ApiMockCall>(),
+  apiPost: vi.fn<ApiMockCall>(),
+}))
+
 let mockRunStatus = 'complete'
 let mockErrorCode: string | null = null
 let mockOutputsJson: Record<string, unknown> | null = null
@@ -26,7 +48,7 @@ let mockClaimError: Record<string, unknown> | undefined
 let mockApproveResult: Record<string, unknown> | null = null
 let mockApproveError: Record<string, unknown> | undefined
 let mockApproveDeferred = false
-let mockApproveDeferredResolve: ((value: { data: unknown; error: unknown }) => void) | null = null
+let mockApproveDeferredResolve: ((value: ApiMockResult) => void) | null = null
 let mockRejectResult: Record<string, unknown> | null = null
 let mockRejectError: Record<string, unknown> | undefined
 let mockEnrichment: { items?: Array<Record<string, unknown>> } | null = null
@@ -42,7 +64,7 @@ let mockEvidenceKeyResponse: { data: unknown; error?: unknown; response?: unknow
 const sessionRole = vi.hoisted(() => ({ role: 'operator' }))
 
 vi.mock('../lib/api/client', () => {
-  const mockPost = vi.fn().mockImplementation((url: string) => {
+  apiPost.mockImplementation((url: string) => {
     if (url === '/api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal') {
       return Promise.resolve({
         data: {
@@ -71,10 +93,8 @@ vi.mock('../lib/api/client', () => {
     }
     return Promise.resolve({ data: null, error: undefined })
   })
-  return {
-    api: {
-      GET: vi.fn().mockImplementation((url: string) => {
-        if (url === '/api/v1/model-backends') {
+  apiGet.mockImplementation((url: string) => {
+    if (url === '/api/v1/model-backends') {
           return Promise.resolve({ data: mockModelBackends, error: undefined })
         }
         if (url === '/api/v1/runs/{run_id}') {
@@ -141,9 +161,9 @@ vi.mock('../lib/api/client', () => {
           return Promise.resolve(mockEvidenceKeyResponse)
         }
         return Promise.resolve({ data: null, error: undefined })
-      }),
-      POST: mockPost
-    },
+  })
+  return {
+    api: { GET: apiGet, POST: apiPost },
     getAccessToken: vi.fn().mockImplementation(() => `h.${btoa(JSON.stringify({ org_role: sessionRole.role }))}.s`)
   }
 })
@@ -188,7 +208,6 @@ vi.mock('vue-router', () => {
 })
 
 import RunDetailView from '../views/RunDetailView.vue'
-import { api } from '../lib/api/client'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -374,14 +393,14 @@ describe('RunDetailView', () => {
     // null }))`), so a rejected promise never surfaces as `error` — a
     // synchronous throw does (it escapes the per-GET catch into the fetcher's
     // own try/catch). Fail the first load that way, then recover on Retry.
-    const getMock = vi.mocked(api.GET as unknown as (url: string) => unknown)
-    const originalGet = getMock.getMockImplementation()
+        const originalGet = apiGet.getMockImplementation()
+    if (!originalGet) throw new Error('GET mock has no base implementation')
     let failRunFetch = true
-    getMock.mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}' && failRunFetch) {
         throw new Error('run backend down')
       }
-      return (originalGet as (u: string) => unknown)(url)
+      return originalGet(url)
     })
 
     try {
@@ -405,7 +424,7 @@ describe('RunDetailView', () => {
       expect(wrapper.text()).toContain('Run Detail')
       wrapper.unmount()
     } finally {
-      getMock.mockImplementation(originalGet as (...args: unknown[]) => unknown)
+      if (originalGet) apiGet.mockImplementation(originalGet)
     }
   })
 
@@ -525,8 +544,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows empty-state messages instead of the string null for a node with no input/output', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: { ...baseDetail(), node_token_usage: { 'node-a': { input_tokens: 10, output_tokens: 20, total_tokens: 30 } } }, error: undefined })
       }
@@ -554,8 +572,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows waiting-for-capacity banner for pending capacity-blocked runs', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -593,8 +610,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows the waiting-for-capacity banner without a detail line when error_detail is absent', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -632,8 +648,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows an error-code badge on the failed-run diagnostics panel', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -670,8 +685,7 @@ describe('RunDetailView', () => {
   })
 
   async function mockRunDetail(data: Record<string, unknown>) {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data, error: undefined })
       }
@@ -731,8 +745,7 @@ describe('RunDetailView', () => {
   }
 
   async function mountWithNormalizedIO() {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -762,8 +775,7 @@ describe('RunDetailView', () => {
   }
 
   it('does not render the configuration provenance block when the run output carries the bootstrapper fields', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: baseDetail(), error: undefined })
       }
@@ -871,13 +883,12 @@ describe('RunDetailView', () => {
   })
 
   it('calls the cancel endpoint on click and flips the run to cancelled', async () => {
-    const { api } = await import('../lib/api/client')
     const wrapper = await mountWithDetail({ ...baseDetail(), status: 'running' })
     const cancelBtn = wrapper.find('[data-testid="run-detail-cancel"]')
     await cancelBtn.trigger('click')
     await flushPromises()
     await nextTick()
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/runs/{run_id}/cancel', {
+    expect(apiPost).toHaveBeenCalledWith('/api/v1/runs/{run_id}/cancel', {
       params: { path: { run_id: 'test-run-id' } },
     })
     expect(wrapper.find('[data-testid="run-detail-cancel"]').exists()).toBe(false)
@@ -886,8 +897,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows an inline error when the detail cancel request fails', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.POST as any).mockResolvedValue({ data: null, error: { detail: 'run_already_terminal' } })
+    ;apiPost.mockResolvedValue({ data: null, error: { detail: 'run_already_terminal' } })
     const wrapper = await mountWithDetail({ ...baseDetail(), status: 'running' })
     await wrapper.find('[data-testid="run-detail-cancel"]').trigger('click')
     await flushPromises()
@@ -946,8 +956,7 @@ describe('RunDetailView', () => {
   })
 
   it('renders the exit-code chip when the telemetry exit code is non-zero', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: baseDetail(), error: undefined })
       }
@@ -981,8 +990,7 @@ describe('RunDetailView', () => {
   })
 
   it('shows the telemetry card for nodes that have telemetry but no stdout/stderr logs', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: baseDetail(), error: undefined })
       }
@@ -1040,8 +1048,7 @@ describe('RunDetailView', () => {
   })
 
   it('falls back to the telemetry summary when the node status is failed', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: baseDetail(), error: undefined })
       }
@@ -1076,8 +1083,7 @@ describe('RunDetailView', () => {
   })
 
   it('legacy envelope outputs_json (no node_telemetry) splits input and output across the IO panels', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: baseDetail(), error: undefined })
       }
@@ -1155,10 +1161,9 @@ describe('RunDetailView', () => {
   })
 
   it('shows the per-node span id from node telemetry in the trace column', async () => {
-    const { api } = await import('../lib/api/client')
-    const originalImpl = (api.GET as any).getMockImplementation()
+    const originalImpl = apiGet.getMockImplementation()
     try {
-      ;(api.GET as any).mockImplementation((url: string) => {
+      ;apiGet.mockImplementation((url: string) => {
         if (url === '/api/v1/runs/{run_id}') {
           return Promise.resolve({
             data: {
@@ -1195,15 +1200,14 @@ describe('RunDetailView', () => {
       expect(nodeTrace.text()).toContain('#01234567')
       wrapper.unmount()
     } finally {
-      ;(api.GET as any).mockImplementation(originalImpl)
+      if (originalImpl) apiGet.mockImplementation(originalImpl)
     }
   })
 
   it('shows the input payload for a running run (parameters provided when scheduled)', async () => {
-    const { api } = await import('../lib/api/client')
     mockRunStatus = 'running'
     mockInputPayload = { task: 'fix bug', pr_number: 42 }
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1241,8 +1245,7 @@ describe('RunDetailView', () => {
 
   it('running run shows the live node progress strip with a running chip', async () => {
     mockRunStatus = 'running'
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1296,8 +1299,7 @@ describe('RunDetailView', () => {
 
   it('resets the live-output cursor and refetches when the server reports an expired cursor', async () => {
     mockRunStatus = 'running'
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: { ...baseDetail(), status: 'running' }, error: undefined })
       }
@@ -1479,8 +1481,7 @@ describe('RunDetailView', () => {
   })
 
   it('renders a single PR badge linked via the run input payload repository context (FAR-726)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1524,8 +1525,7 @@ describe('RunDetailView', () => {
   })
 
   it('does not fabricate a PR link when the ref number conflicts with the payload PR number (FAR-726)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1565,8 +1565,7 @@ describe('RunDetailView', () => {
   })
 
   it('renders the linked PR badge for a derived bare "pr" work item kind (FAR-726)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1728,8 +1727,7 @@ describe('RunDetailView', () => {
       work_item_refs: [{ kind: 'linear', ref: 'FAR-1', source: 'derived' }],
     })
 
-    const { api } = await import('../lib/api/client')
-    const called = (api.GET as any).mock.calls.some(
+    const called = apiGet.mock.calls.some(
       (c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/work-items/enrichment',
     )
     expect(called).toBe(false)
@@ -1738,8 +1736,7 @@ describe('RunDetailView', () => {
   })
 
   it('enriches a non-numeric PR ref through the payload repo (FAR-737)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1794,8 +1791,7 @@ describe('RunDetailView', () => {
   })
 
   it('leaves a non-numeric PR ref unenriched when the payload has no PR number (FAR-737)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1867,8 +1863,7 @@ describe('RunDetailView', () => {
   })
 
   it('does not re-request enrichment on run polling (FAR-737)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -1902,7 +1897,7 @@ describe('RunDetailView', () => {
     await nextTick()
 
     const enrichmentCalls = () =>
-      (api.GET as any).mock.calls.filter(
+      apiGet.mock.calls.filter(
         (c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/work-items/enrichment',
       ).length
     expect(enrichmentCalls()).toBe(1)
@@ -1921,8 +1916,7 @@ describe('RunDetailView', () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.assign(navigator, { clipboard: { writeText } })
     mockInputPayload = { task: 'fix bug', pr_number: 42 }
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: { ...baseDetail() }, error: undefined })
       }
@@ -2537,7 +2531,7 @@ describe('RunDetailView', () => {
 
     // The "reported" source badge (bg-primary/10) must NOT appear in this row.
     const rows = wrapper.findAll('tbody tr')
-    const targetRow = rows.find((r: any) => r.text().includes('Model cost'))!
+    const targetRow = rows.find((r) => r.text().includes('Model cost'))!
     expect(targetRow.exists()).toBe(true)
     // Should NOT have the primary "reported" badge (only the muted "not reported")
     const reportedBadge = targetRow.find('.bg-primary\\/10')
@@ -2561,7 +2555,7 @@ describe('RunDetailView', () => {
     })
 
     const rows = wrapper.findAll('tbody tr')
-    const targetRow = rows.find((r: any) => r.text().includes('Model cost'))!
+    const targetRow = rows.find((r) => r.text().includes('Model cost'))!
     expect(targetRow.exists()).toBe(true)
     // Should have the primary "reported" badge
     const reportedBadge = targetRow.find('.bg-primary\\/10')
@@ -2629,8 +2623,7 @@ describe('RunDetailView HITL gates', () => {
 
   async function mountAwaiting(status = 'awaiting_human') {
     resetHitlReviewState()
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({ data: { ...baseDetail(), status }, error: undefined })
       }
@@ -2643,16 +2636,16 @@ describe('RunDetailView HITL gates', () => {
       return Promise.resolve({ data: null, error: undefined })
     })
     // Re-arm the HITL POST branches: earlier tests in the file replace the
-    // api.POST implementation wholesale (e.g. the cancel-error test), which
+    // apiPost implementation wholesale (e.g. the cancel-error test), which
     // would otherwise leak into these claim/approve/reject flows.
-    ;(api.POST as any).mockImplementation((url: string) => {
+    ;apiPost.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}/hitl/{review_id}/claim') {
         if (mockClaimError) return Promise.resolve({ data: null, error: mockClaimError })
         return Promise.resolve({ data: mockClaimResult, error: undefined })
       }
       if (url === '/api/v1/runs/{run_id}/hitl/{review_id}/approve') {
         if (mockApproveDeferred) {
-          return new Promise((resolve) => {
+          return new Promise<ApiMockResult>((resolve) => {
             mockApproveDeferredResolve = resolve
           })
         }
@@ -2688,16 +2681,15 @@ describe('RunDetailView HITL gates', () => {
   it('claims a gate and reveals the approve/reject actions with notes', async () => {
     mockPendingGates = [gate()]
     mockClaimResult = { claim_token: 'ct-123' }
-    const { api } = await import('../lib/api/client')
     const wrapper = await mountAwaiting()
 
     await wrapper.find('[data-testid="hitl-gate-claim"]').trigger('click')
     await flushPromises()
     await nextTick()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/claim')
+    const post = apiPost.mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/claim')
     expect(post).toBeTruthy()
-    expect((post as unknown[])[1]).toEqual({
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: 'test-run-id', review_id: 'gate-1' } },
       body: { expiry_minutes: 15 },
     })
@@ -2739,7 +2731,6 @@ describe('RunDetailView HITL gates', () => {
   it('approves the gate and resumes the run', async () => {
     mockPendingGates = [gate()]
     mockClaimResult = { claim_token: 'ct-123' }
-    const { api } = await import('../lib/api/client')
     const wrapper = await mountAwaiting()
     await wrapper.find('[data-testid="hitl-gate-claim"]').trigger('click')
     await flushPromises()
@@ -2750,8 +2741,8 @@ describe('RunDetailView HITL gates', () => {
     await flushPromises()
     await nextTick()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
-    expect((post as unknown[])[1]).toEqual({
+    const post = apiPost.mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/approve')
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: 'test-run-id', review_id: 'gate-1' } },
       body: { claim_token: 'ct-123', notes: 'looks good' },
     })
@@ -2891,7 +2882,6 @@ describe('RunDetailView HITL gates', () => {
       gate({ context: { consequences: { reject: { node_id: 'rollback-1', label: 'Roll back deploy' } } } }),
     ]
     mockClaimResult = { claim_token: 'ct-123' }
-    const { api } = await import('../lib/api/client')
     const wrapper = await mountAwaiting()
     await wrapper.find('[data-testid="hitl-gate-claim"]').trigger('click')
     await flushPromises()
@@ -2901,8 +2891,8 @@ describe('RunDetailView HITL gates', () => {
     await flushPromises()
     await nextTick()
 
-    const post = (api.POST as any).mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/reject')
-    expect((post as unknown[])[1]).toEqual({
+    const post = apiPost.mock.calls.find((c: unknown[]) => c[0] === '/api/v1/runs/{run_id}/hitl/{review_id}/reject')
+    expect(post?.[1]).toEqual({
       params: { path: { run_id: 'test-run-id', review_id: 'gate-1' } },
       body: { claim_token: 'ct-123', reason: 'Rejected by reviewer' },
     })
@@ -2976,8 +2966,7 @@ describe('RunDetailView HITL gates', () => {
 
 describe('RunDetailView guardrail override access', () => {
   async function mountBlocked() {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -3027,8 +3016,7 @@ describe('RunDetailView guardrail override access', () => {
 
 describe('RunDetailView rendering extras', () => {
   async function mountWith(data: Record<string, unknown>, io: Record<string, unknown>) {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data, error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: io, error: undefined })
       if (url === '/api/v1/runs/{run_id}/workspace-lease') {
@@ -3323,8 +3311,7 @@ describe('RunDetailView FAR-582 artifact listing', () => {
   let mockArtifactArtifacts: Array<Record<string, unknown>> = []
 
   async function mountWithArtifacts(data: Record<string, unknown>, io: Record<string, unknown>) {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data, error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: io, error: undefined })
       if (url === '/api/v1/runs/{run_id}/hitl/pending') return Promise.resolve({ data: { reviews: [] }, error: undefined })
@@ -3373,7 +3360,7 @@ describe('RunDetailView FAR-582 artifact listing', () => {
     expect(wrapper.find('[data-testid="run-detail-artifact-stdout"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-detail-artifact-stderr"]').exists()).toBe(true)
     // Download URL contains the correct path
-    const stdoutLink = wrapper.find('[data-testid="run-detail-artifact-stdout"]') as any
+    const stdoutLink = wrapper.find('[data-testid="run-detail-artifact-stdout"]')
     expect(stdoutLink.attributes('href')).toContain('/api/v1/runs/test-run-id/nodes/node-a/attempts/')
     expect(stdoutLink.attributes('href')).toContain('/artifacts/stdout')
     wrapper.unmount()
@@ -3435,7 +3422,7 @@ describe('RunDetailView FAR-582 artifact listing', () => {
     await flushPromises()
     await nextTick()
 
-    const link = wrapper.find('[data-testid="run-detail-artifact-stdout"]') as any
+    const link = wrapper.find('[data-testid="run-detail-artifact-stdout"]')
     const href = link.attributes('href')
     // Attempt key should be URL-encoded in the path
     expect(href).toContain('/attempts/')
@@ -3444,8 +3431,7 @@ describe('RunDetailView FAR-582 artifact listing', () => {
   })
 
   it('renders no error state when the endpoint returns 404 (no artifacts)', async () => {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseDetail(), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io')
         return Promise.resolve({ data: { outputs_json: { 'node-a': { input: {}, output: {} } }, node_telemetry: { 'node-a': { agent_stdout: 'hello' } } }, error: undefined })
@@ -3477,8 +3463,7 @@ describe('RunDetailView FAR-582 artifact listing', () => {
     mockArtifactArtifacts = [
       { attempt_key: 'run:test-run-id:node:node-a:0', stream: 'stdout', size_bytes: 1024, sha256: 'aa', compression: 'zstd' },
     ]
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseDetail(), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io')
         return Promise.resolve({ data: { outputs_json: { 'node-a': { input: {}, output: {} } }, node_telemetry: { 'node-a': { agent_stdout: 'hello' } } }, error: undefined })
@@ -3542,8 +3527,7 @@ describe('RunDetailView Analyze action (FAR-1235)', () => {
   }
 
   async function mountRun(status: string, pinia: Pinia) {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: runDetail(status), error: undefined })
       if (url === '/api/v1/runs/{run_id}/io')
         return Promise.resolve({ data: { outputs_json: null, input_payload: null, node_telemetry: {} }, error: undefined })
@@ -3639,8 +3623,7 @@ describe('RunDetailView cancellation reason (FAR-1233)', () => {
   }
 
   async function mountCancelled(data: Record<string, unknown>) {
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data, error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: { outputs_json: null }, error: undefined })
       if (url === '/api/v1/runs/{run_id}/hitl/pending') {
@@ -3704,27 +3687,21 @@ describe('RunDetailView cancellation reason (FAR-1233)', () => {
 })
 
 describe('RunDetailView pipeline-version link (FAR-1813)', () => {
-  // This file has many tests that REPLACE api.GET's implementation without
+  // This file has many tests that REPLACE apiGet's implementation without
   // restoring it (vi.clearAllMocks clears calls, not implementations), so this
   // suite installs its own GET for every test rather than inheriting whatever
   // the preceding test left behind.
   let pipelineName: string | null = null
   let snapshotId: string | null = null
   let snapshotVersion: number | null = null
-  let restoreGet: ((url: string) => unknown) | undefined
-
-  type GetMock = {
-    getMockImplementation: () => ((url: string) => unknown) | undefined
-    mockImplementation: (fn: (url: string) => unknown) => unknown
-  }
+  let restoreGet: ApiMockCall | undefined
 
   beforeEach(() => {
-    const getMock = api.GET as unknown as GetMock
-    restoreGet = getMock.getMockImplementation()
+    restoreGet = apiGet.getMockImplementation()
     pipelineName = null
     snapshotId = null
     snapshotVersion = null
-    getMock.mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
@@ -3756,7 +3733,7 @@ describe('RunDetailView pipeline-version link (FAR-1813)', () => {
   })
 
   afterEach(() => {
-    if (restoreGet) (api.GET as unknown as GetMock).mockImplementation(restoreGet)
+    if (restoreGet) apiGet.mockImplementation(restoreGet)
   })
 
   it('links the pipeline name to the version this run executed (?snapshot= from the run payload)', async () => {
@@ -3853,11 +3830,10 @@ describe('RunDetailView pipeline-version link (FAR-1813)', () => {
 // render no badge rather than a guessed one.
 describe('RunDetailView agent-reported provenance badges', () => {
   async function mountProvenanceDetail(data: Record<string, unknown>, io: Record<string, unknown>) {
-    // Fresh imports: sibling appended describes replace api.GET wholesale,
+    // Fresh imports: sibling appended describes replace apiGet wholesale,
     // so this block re-arms its own mock per mount (same pattern as
     // mountAwaiting above).
-    const { api } = await import('../lib/api/client')
-    ;(api.GET as any).mockImplementation((url: string) => {
+    ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data, error: undefined })
       if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: io, error: undefined })
       if (url === '/api/v1/runs/{run_id}/hitl/pending') return Promise.resolve({ data: { reviews: [] }, error: undefined })
@@ -3975,7 +3951,7 @@ describe('RunDetailView agent-reported provenance badges', () => {
     expect(badge.exists()).toBe(false)
     // The row still renders the explicit non-reporting dash, not a figure.
     const rows = wrapper.findAll('tbody tr')
-    const row = rows.find((r: any) => r.text().includes('Model cost'))!
+    const row = rows.find((r) => r.text().includes('Model cost'))!
     expect(row.exists()).toBe(true)
     expect(row.text()).toContain('—')
     wrapper.unmount()
@@ -4170,7 +4146,7 @@ describe('RunDetailView — live run-event stream wiring (FAR-3134)', () => {
       }),
     )
 
-    ;(api.GET as unknown as ReturnType<typeof vi.fn>).mockImplementation((url: string) => {
+    apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         runGetCount += 1
         return Promise.resolve({
@@ -4323,12 +4299,12 @@ describe('evidence-pack export (FAR-3213)', () => {
     let revokeObjectURLSpy: ReturnType<typeof vi.fn>
     const originalCreate = URL.createObjectURL
     const originalRevoke = URL.revokeObjectURL
-    // A later describe (FAR-3134) replaces the module-level api.GET; restore
+    // A later describe (FAR-3134) replaces the module-level apiGet; restore
     // the full mock for this block so the evidence endpoints are served.
-    const baseGet = (api.GET as unknown as { getMockImplementation: () => unknown }).getMockImplementation()
+    const baseGet = apiGet.getMockImplementation()
 
     beforeEach(() => {
-      ;(api.GET as unknown as { mockImplementation: (fn: unknown) => void }).mockImplementation(baseGet)
+      if (baseGet) apiGet.mockImplementation(baseGet)
       clickedDownloads = []
       createObjectURLSpy = vi.fn(() => 'blob:mock-url')
       revokeObjectURLSpy = vi.fn()
@@ -4396,12 +4372,11 @@ describe('evidence-pack export (FAR-3213)', () => {
 
     it('disables both controls while either operation is in flight', async () => {
       const wrapper = await mountForRole('admin')
-      let resolvePack: (value: unknown) => void = () => {}
-      const deferred = new Promise((resolve) => {
+      let resolvePack: (value: ApiMockResult) => void = () => {}
+      const deferred = new Promise<ApiMockResult>((resolve) => {
         resolvePack = resolve
       })
-      const getMock = api.GET as unknown as { mockImplementation: (fn: unknown) => void }
-      getMock.mockImplementation((url: string) => {
+      apiGet.mockImplementation((url: string) => {
         if (url === '/api/v1/admin/audit/evidence-pack') return deferred
         return Promise.resolve({ data: null, error: undefined })
       })
@@ -4428,11 +4403,9 @@ describe('evidence-pack export (FAR-3213)', () => {
       await wrapper.find('[data-testid="run-detail-export-evidence-pack"]').trigger('click')
       await flushPromises()
 
-      const getMock = vi.mocked(api.GET as unknown as (url: string, init?: unknown) => unknown)
-      const packCall = getMock.mock.calls.find((call) => call[0] === '/api/v1/admin/audit/evidence-pack')
+      const packCall = apiGet.mock.calls.find((call) => call[0] === '/api/v1/admin/audit/evidence-pack')
       expect(packCall).toBeTruthy()
-      const init = packCall![1] as { params: { query: { run_id: string } } }
-      expect(init.params.query.run_id).toBe('test-run-id')
+      expect(packCall?.[1]?.params?.query?.run_id).toBe('test-run-id')
 
       expect(clickedDownloads).toStrictEqual(['pack.json'])
       expect(clickSpy).toHaveBeenCalledTimes(1)

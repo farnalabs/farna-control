@@ -85,30 +85,6 @@ def _outcome(
             ),
         ),
         (
-            "FAR-3551",
-            _outcome(
-                "check_add_attribute",
-                attribute=gate_core.EXTENSION_USER_URN,
-                reason=f"Failed to add attribute '{gate_core.EXTENSION_USER_URN}': Invalid attribute path '{gate_core.EXTENSION_USER_URN}'",
-            ),
-        ),
-        (
-            "FAR-3551",
-            _outcome(
-                "check_add_attribute",
-                attribute="emails",
-                reason="PATCH modify() returned unexpected value for 'emails'.",
-            ),
-        ),
-        (
-            "FAR-3551",
-            _outcome(
-                "check_remove_attribute",
-                attribute="name",
-                reason="PATCH modify() did not remove attribute 'name'",
-            ),
-        ),
-        (
             "FAR-3552",
             _outcome(
                 "search_with_attributes",
@@ -142,9 +118,6 @@ def _outcome(
         "far-3549-not-in-list-response",
         "far-3550-query-attributes",
         "far-3550-list-excluded-attributes",
-        "far-3551-extension-root-add",
-        "far-3551-emails-add-derived",
-        "far-3551-remove-not-unassigned",
         "far-3552-search-not-found",
         "far-3552-invalid-syntax-scimtype",
         "far-3552-remove-required-mutability",
@@ -211,9 +184,9 @@ def test_classification_counts_pass_skip_and_expected() -> None:
         _outcome("object_creation_without_required_attribute", status="COMPLIANT", attribute=None, reason="compliant"),
         _outcome("random_url", status="SKIPPED", resource_type=None, attribute=None, reason="skipped"),
         _outcome(
-            "check_remove_attribute",
-            attribute="name",
-            reason="PATCH modify() did not remove attribute 'name'",
+            "object_query_with_attributes",
+            attribute="externalId",
+            reason="GET /Resource/{id} with attributes=externalId: unexpected userName, name",
         ),
         _outcome("object_query", attribute=None, reason="500 Internal Server Error"),
     ]
@@ -221,7 +194,7 @@ def test_classification_counts_pass_skip_and_expected() -> None:
     assert report.total == 6
     assert report.passed == 3
     assert report.skipped == 1
-    assert report.expected_by_ticket == {"FAR-3551": 1}
+    assert report.expected_by_ticket == {"FAR-3550": 1}
     assert len(report.unexpected) == 1
     assert not report.ok
 

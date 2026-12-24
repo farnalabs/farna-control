@@ -66,3 +66,4 @@ class OrgMembership(OrgScoped):
     scim_organization: Mapped[str | None] = mapped_column(String(255), nullable=True)
     scim_employee_number: Mapped[str | None] = mapped_column(String(255), nullable=True)
     scim_manager_value: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    scim_unassigned: Mapped[list[str] | None] = mapped_column(JSONB_COL, nullable=True)

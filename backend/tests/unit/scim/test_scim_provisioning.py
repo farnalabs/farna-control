@@ -567,6 +567,10 @@ class TestPatchEdgeCases:
                 "farna.api.routes.scim.scim_deactivate_user",
                 new_callable=AsyncMock,
                 return_value=mock_user,
+            ) as deactivate,
+            patch(
+                "farna.api.routes.scim.scim_set_user_attributes",
+                new=AsyncMock(return_value=make_membership()),
             ),
             patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
             patch(
@@ -582,7 +586,10 @@ class TestPatchEdgeCases:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
+        assert resp.status_code == 200, resp.text
+        assert "active" not in resp.json()
+        assert mock_user.scim_unassigned == ["active"]
+        deactivate.assert_not_awaited()
         # FAR-3229: PATCH must not flip accounts.active on the ORM row.
         assert mock_user.active is True
 
