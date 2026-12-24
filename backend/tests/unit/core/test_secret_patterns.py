@@ -141,6 +141,8 @@ class TestFlatPatternFamilies:
         assert "Zm9vOmJhcg==" not in str(nested)
         assert mask_secret_values_in_text("HTTP Basic Authentication required") == "HTTP Basic Authentication required"
         assert mask_secret_values_in_text("Basic Settings") == "Basic Settings"
+        assert mask_secret_values_in_text("Basic API usage") == "Basic API usage"
+        assert mask_secret_values_in_text("Basic HTTP auth") == "Basic HTTP auth"
 
 
 class TestPrivateKeys:

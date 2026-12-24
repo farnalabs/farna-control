@@ -120,6 +120,9 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "opaque" not in redact_secrets('{"access token": "opaque"}')
     assert "opaque" not in redact_secrets('{"client secret": "opaque"}')
     assert "x" not in redact_secrets('"2fa_token": "x"')
+    assert "hunter2" not in redact_secrets('{"user\'s token": "hunter2"}')
+    assert "secret" not in redact_secrets("token:\r\n  secret")
+    assert "hunter2" not in redact_secrets("credentials:\r\n  password:\r\n    hunter2\r\nnext: visible")
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:

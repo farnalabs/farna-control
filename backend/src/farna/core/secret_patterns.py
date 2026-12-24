@@ -174,7 +174,8 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 
 def _mask_basic_auth(match: re.Match[str]) -> str:
     token = match.group(2)
-    if not any(char.isdigit() or char in "+/=" for char in token) and sum(char.isupper() for char in token) < 2:
+    looks_base64 = any(char.isdigit() or char in "+/=" for char in token) or (sum(char.isupper() for char in token) >= 2 and sum(char.islower() for char in token) >= 2)
+    if not looks_base64:
         return match.group(0)
     return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
 

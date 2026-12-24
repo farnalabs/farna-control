@@ -14,7 +14,8 @@ DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
 _KEY_VALUE_PREFIX = re.compile(
     r"""(?P<prefix>(?:
-        (?P<key_quote>["'])(?P<quoted_key>[^"'\n]+)(?P=key_quote)
+        "(?P<double_key>[^"\n]+)"
+        |'(?P<single_key>[^'\n]+)'
         |(?P<bare_key>[A-Za-z0-9_][A-Za-z0-9_.-]*)
     )[ \t]*[:=][ \t]*)""",
     re.VERBOSE,
@@ -83,12 +84,13 @@ def _scan_indented_block(text: str, newline_index: int, key_indent: int) -> tupl
     while index < len(text):
         line_end = text.find("\n", index)
         line = text[index:] if line_end == -1 else text[index:line_end]
-        stripped = line.lstrip(" ")
-        if stripped and len(line) - len(stripped) <= key_indent:
+        visible = line.rstrip("\r")
+        stripped = visible.lstrip(" ")
+        if stripped and len(visible) - len(stripped) <= key_indent:
             break
         if stripped and end == newline_index:
-            first_indent = len(line) - len(stripped)
-        end = len(text) if line_end == -1 else line_end
+            first_indent = len(visible) - len(stripped)
+        end = len(text) if line_end == -1 else line_end - 1 if line.endswith("\r") else line_end
         index = len(text) if line_end == -1 else line_end + 1
     return end, first_indent
 
@@ -97,23 +99,27 @@ def _redact_keyed_values(text: str) -> str:
     pieces: list[str] = []
     last = 0
     for match in _KEY_VALUE_PREFIX.finditer(text):
-        key = match.group("quoted_key")
-        if key is None:
-            key = match.group("bare_key")
+        key = match.group("double_key") or match.group("single_key") or match.group("bare_key")
         if match.start() < last or not key or not is_sensitive_key(key):
             continue
         start = match.end()
         if start >= len(text):
             continue
         char = text[start]
+        newline_index = -1
+        newline_text = ""
         if char == "\n":
+            newline_index, newline_text = start, "\n"
+        elif char == "\r" and start + 1 < len(text) and text[start + 1] == "\n":
+            newline_index, newline_text = start + 1, "\r\n"
+        if newline_index != -1:
             line_start = text.rfind("\n", 0, match.start()) + 1
             key_line = text[line_start : match.start()]
             key_indent = len(key_line) - len(key_line.lstrip(" "))
-            end, block_indent = _scan_indented_block(text, start, key_indent)
-            if end == start:
+            end, block_indent = _scan_indented_block(text, newline_index, key_indent)
+            if end == newline_index:
                 continue
-            replacement = "\n" + (" " * block_indent) + "[REDACTED]"
+            replacement = newline_text + (" " * block_indent) + "[REDACTED]"
         elif char in "\"'":
             end = _scan_quoted(text, start, char)
             replacement = f"{char}[REDACTED]{char}"

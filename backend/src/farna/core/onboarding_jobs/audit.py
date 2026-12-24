@@ -65,7 +65,8 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
 _PATH_CHAR = r"""[^\s"'<>()\[\]{},;\\/]"""
-_PATH_SEGMENT = rf"""(?:[ \t]+{_PATH_CHAR}+)+(?=[\\/])"""
+_PATH_SEGMENT_CHAR = r"""[^\s"'<>\[\]{},;\\/]"""
+_PATH_SEGMENT = rf"""(?:[ \t]+{_PATH_SEGMENT_CHAR}+)+(?=[\\/])"""
 _PATH_TAIL = rf"""{_PATH_CHAR}*(?:(?:{_PATH_SEGMENT}|[\\/]){_PATH_CHAR}*)*"""
 _HOST_PATH = re.compile(
     rf"""(?:
@@ -76,7 +77,7 @@ _HOST_PATH = re.compile(
         |%[A-Za-z_][A-Za-z0-9_]*%[\\/]
         |(?<![A-Za-z0-9_-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|usr|media|Volumes|private|proc|dev|run|bin|sbin|lib|lib64|boot|sys|Library|System|Applications|app|workspace|code|repo)(?=/|\b)
         |(?<![A-Za-z0-9])[A-Za-z]:[\\/]
-        |(?<![A-Za-z0-9\\])\\(?:Users|Windows|Program Files|ProgramData)(?=\\|$|\b)
+        |(?<![A-Za-z0-9\\])\\(?:Users|Windows|Program[ ]Files|ProgramData)(?=\\|$|\b)
         |(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+
     ){_PATH_TAIL}""",
     re.VERBOSE,
