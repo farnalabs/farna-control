@@ -239,13 +239,11 @@ def _xdist_crash_diagnostic(output: str, timeout: int) -> str | None:
     """
     if not any(marker in output for marker in _XDIST_CRASH_MARKERS):
         return None
-    return (
-        "ERROR: a pytest-xdist worker exited abruptly (node down / worker crashed).\n"
-        "On platforms without SIGALRM (Windows) pytest-timeout terminates a timed-out test "
-        "with os._exit(1), which xdist reports as a worker crash. This is most likely a "
-        f"per-test timeout (current --timeout={timeout}s), not a scanner violation.\n"
-        "Retry with a larger --timeout (default 600) or fewer workers (--jobs 2 or --jobs 1)."
-    )
+    if timeout > 0:
+        cause = f"This is most likely a per-test timeout (current --timeout={timeout}s), not a scanner violation.\nRetry with a larger --timeout (default 600) or fewer workers (--jobs 2 or --jobs 1)."
+    else:
+        cause = "Per-test timeout is disabled (--timeout=0), so this is not a pytest-timeout expiry; check available memory and retry with fewer workers (--jobs 2 or --jobs 1)."
+    return f"ERROR: a pytest-xdist worker exited abruptly (node down / worker crashed).\nOn platforms without SIGALRM (Windows) pytest-timeout terminates a timed-out test with os._exit(1), which xdist reports as a worker crash. {cause}"
 
 
 def _print_scope(scope_files: list[str]) -> None:

@@ -91,6 +91,14 @@ def test_normal_pytest_failure_has_no_xdist_crash_diagnostic() -> None:
     assert mod._xdist_crash_diagnostic(output, 600) is None
 
 
+def test_xdist_crash_with_timeout_disabled_does_not_blame_a_timeout() -> None:
+    """With ``--timeout 0`` pytest-timeout cannot have fired; say so instead."""
+    diagnostic = mod._xdist_crash_diagnostic(_CRASH_OUTPUT, 0)
+    assert diagnostic is not None
+    assert "disabled" in diagnostic
+    assert "--timeout=0s" not in diagnostic
+
+
 def test_main_prints_the_timeout_diagnostic_when_an_xdist_worker_crashes(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """Main surfaces the output and the actionable crash diagnostic, preserving rc."""
     result = subprocess.CompletedProcess(args=["pytest"], returncode=1, stdout=_CRASH_OUTPUT, stderr="")
