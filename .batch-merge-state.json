@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "352c6bea86e56676a6c312a784a00dfb968b8d3c",
-  "batch_head_sha": "eea3b37af8513970acfaccaaa5b34072c2c6e13c",
+  "batch_head_sha": "53c6b5873f2d0e80135cb3d5257292f554480912",
   "batch_id": "1798143566-7eb7adfa",
   "branch": "batch/1798143566-7eb7adfa",
-  "checkpointed_at": "2026-12-24T20:19:48Z",
+  "checkpointed_at": "2026-12-24T20:19:52Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 4,
       "pr_number": 4726
+    },
+    {
+      "checkpointed_at": "2026-12-24T20:19:52Z",
+      "head_sha": "53c6b5873f2d0e80135cb3d5257292f554480912",
+      "included_count": 3,
+      "pending_count": 3,
+      "pr_number": 4727
     }
   ],
   "created_at": "2026-12-24T20:19:26Z",
@@ -199,13 +206,7 @@
       ],
       "number": 4726,
       "title": "fix(FAR-3581): add spacing below the Reload from env row"
-    }
-  ],
-  "options": {
-    "batch_size": 6,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3582-hide-system-config",
       "head_sha": "b65938f490cf0311de8d692ea7ec88edd31157b0",
@@ -216,7 +217,13 @@
       ],
       "number": 4727,
       "title": "feat(FAR-3582): hide System Config outside developer mode"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 6,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3580-housekeeping-paging",
       "head_sha": "1ffe9c27ad904034e158ec259778945084541559",
@@ -255,6 +262,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T20:19:48Z",
+  "updated_at": "2026-12-24T20:19:52Z",
   "version": 1
 }
