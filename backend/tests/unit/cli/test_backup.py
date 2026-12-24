@@ -3318,6 +3318,9 @@ class TestNativeRestoreServesItsOwnBundledTarget:
                 order.append("connect")
 
             monkeypatch.setattr(backup_mod, "_run_psql", _run_psql)
+            from farna.launcher import restore as restore_protocol
+
+            monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
             # The collation probe is a second connection after the SQL replay;
             # it is not the ordering under test.
             monkeypatch.setattr(backup_mod, "_check_collation_versions_sync", lambda _url: None)
