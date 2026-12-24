@@ -64,6 +64,8 @@ from farna.scim.schema import (
 #: RFC 7644 PATCH verbs, matched case-insensitively.
 _SUPPORTED_OPS = frozenset({"add", "replace", "remove"})
 
+_PATH_NAME_NOT_STRING_ERROR = "PATCH attribute paths must be strings"
+
 _PATH_PATTERN = re.compile(
     r"^(?P<attribute>[A-Za-z$][A-Za-z0-9_$-]*)"
     r"(?:\[(?P<filter>[^\]]*)\])?"
@@ -294,7 +296,7 @@ def _parse_extension_root_operations(
         )
     for raw_name, attribute_value in raw_value.items():
         if not isinstance(raw_name, str):
-            raise patch_error("PATCH attribute paths must be strings", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(_PATH_NAME_NOT_STRING_ERROR, SCIM_TYPE_INVALID_VALUE)
         if raw_name.lower() == "schemas":
             _validate_extension_root_schemas(extension, attribute_value)
             continue
@@ -476,7 +478,7 @@ def _parse_no_path_operation(
     parsed: list[ParsedOperation] = []
     for raw_path, raw_value in value.items():
         if not isinstance(raw_path, str):
-            raise patch_error("PATCH attribute paths must be strings", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(_PATH_NAME_NOT_STRING_ERROR, SCIM_TYPE_INVALID_VALUE)
         nested = _nested_schema_for_urn(schema, extensions, raw_path)
         if nested is not None:
             parsed.extend(_expand_nested_schema_object(schema, extensions, verb, nested, raw_value))
@@ -502,7 +504,7 @@ def _expand_nested_schema_object(
     parsed: list[ParsedOperation] = []
     for attribute_name, attribute_value in raw_value.items():
         if not isinstance(attribute_name, str):
-            raise patch_error("PATCH attribute paths must be strings", SCIM_TYPE_INVALID_VALUE)
+            raise patch_error(_PATH_NAME_NOT_STRING_ERROR, SCIM_TYPE_INVALID_VALUE)
         path = _parse_path(schema, f"{nested_schema.urn}:{attribute_name}", extensions)
         parsed.append(ParsedOperation(op=verb, path=path, value=_validate_operation_value(path, verb, attribute_value)))
     return parsed
@@ -882,6 +884,26 @@ def _unassign_name(target: Any) -> None:
     _mark_unassigned(target, UNASSIGNED_NAME)
 
 
+def _merge_name_object_fields(
+    value: Mapping[str, Any],
+    given: str,
+    middle: str | None,
+    family: str,
+    formatted: str | None,
+) -> tuple[str, str | None, str, str | None, str | None]:
+    formatted_text: str | None = None
+    if "givenName" in value:
+        given = str(value["givenName"])
+    if "middleName" in value:
+        middle = str(value["middleName"])
+    if "familyName" in value:
+        family = str(value["familyName"])
+    if "formatted" in value:
+        formatted_text = str(value["formatted"])
+        formatted = formatted_text
+    return given, middle, family, formatted, formatted_text
+
+
 def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     given, middle, family, formatted = _read_name_state(target)
     if operation.op == "remove":
@@ -893,16 +915,7 @@ def _apply_name_object(target: Any, operation: ParsedOperation) -> None:
     if operation.op != "add":
         given, middle, family, formatted = "", None, "", None
     supplied_name_part = "givenName" in value or "familyName" in value
-    if "givenName" in value:
-        given = str(value["givenName"])
-    if "middleName" in value:
-        middle = str(value["middleName"])
-    if "familyName" in value:
-        family = str(value["familyName"])
-    formatted_text: str | None = None
-    if "formatted" in value:
-        formatted_text = str(value["formatted"])
-        formatted = formatted_text
+    given, middle, family, formatted, formatted_text = _merge_name_object_fields(value, given, middle, family, formatted)
     if operation.op != "add" and not any((given, middle, family, formatted)):
         _unassign_name(target)
         return
@@ -939,6 +952,18 @@ def _current_emails(target: Any) -> list[dict[str, object]]:
     return [{"value": email, "type": "work", "primary": True}]
 
 
+def _merge_added_emails(target: Any, incoming: list[dict[str, object]]) -> list[dict[str, object]]:
+    current = _stored_email_entries(target)
+    seen = {str(entry["value"]).lower() for entry in current}
+    merged = list(current)
+    for entry in incoming:
+        key = str(entry["value"]).lower()
+        if key not in seen:
+            merged.append(entry)
+            seen.add(key)
+    return merged
+
+
 def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     value_filter = operation.path.value_filter
     if value_filter is not None:
@@ -958,15 +983,7 @@ def _apply_emails(target: Any, operation: ParsedOperation) -> None:
     if operation.op == "add":
         if not incoming:
             return
-        current = _stored_email_entries(target)
-        seen = {str(entry["value"]).lower() for entry in current}
-        merged = list(current)
-        for entry in incoming:
-            key = str(entry["value"]).lower()
-            if key not in seen:
-                merged.append(entry)
-                seen.add(key)
-        target.scim_emails = normalize_emails(merged) or None
+        target.scim_emails = normalize_emails(_merge_added_emails(target, incoming)) or None
         _clear_unassigned(target, UNASSIGNED_EMAILS)
         return
     if not incoming:

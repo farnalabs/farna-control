@@ -556,6 +556,32 @@ def _render_display_name(context: _UserContext) -> object:
     return display_name if display_name is not None else _OMIT
 
 
+def _unassigned_or(context: _UserContext, marker: str, value: str | None) -> str | None:
+    return None if _is_unassigned(context, marker) else value
+
+
+def _stored_name_parts(context: _UserContext) -> tuple[str | None, str | None, str | None, str | None]:
+    attributes = context.attributes
+    given = _unassigned_or(context, UNASSIGNED_NAME_GIVEN, attributes.name_given or "")
+    middle = _unassigned_or(context, UNASSIGNED_NAME_MIDDLE, attributes.name_middle)
+    family = _unassigned_or(context, UNASSIGNED_NAME_FAMILY, attributes.name_family or "")
+    derived = " ".join(part for part in (given, family) if part)
+    stored_formatted = attributes.name_formatted if attributes.name_formatted is not None else derived
+    formatted = _unassigned_or(context, UNASSIGNED_NAME_FORMATTED, stored_formatted)
+    return given, middle, family, formatted
+
+
+def _derived_name_parts(context: _UserContext) -> tuple[str | None, str | None, str | None, str | None]:
+    display_name = context.account.display_name
+    parts = (display_name or "").split(" ")
+    given_default = parts[0] if display_name else ""
+    family_default = " ".join(parts[1:]) if len(parts) > 1 else ""
+    given = _unassigned_or(context, UNASSIGNED_NAME_GIVEN, given_default)
+    family = _unassigned_or(context, UNASSIGNED_NAME_FAMILY, family_default)
+    formatted = _unassigned_or(context, UNASSIGNED_NAME_FORMATTED, display_name)
+    return given, None, family, formatted
+
+
 def _render_name(context: _UserContext) -> object:
     """Render ``name`` from stored parts (falling back to account display name), or omit when unassigned.
 
@@ -572,18 +598,9 @@ def _render_name(context: _UserContext) -> object:
         attributes.name_formatted,
     )
     if any(value is not None for value in stored):
-        given = None if _is_unassigned(context, UNASSIGNED_NAME_GIVEN) else attributes.name_given or ""
-        middle = None if _is_unassigned(context, UNASSIGNED_NAME_MIDDLE) else attributes.name_middle
-        family = None if _is_unassigned(context, UNASSIGNED_NAME_FAMILY) else attributes.name_family or ""
-        derived = " ".join(part for part in (given, family) if part)
-        formatted = None if _is_unassigned(context, UNASSIGNED_NAME_FORMATTED) else (attributes.name_formatted if attributes.name_formatted is not None else derived)
+        given, middle, family, formatted = _stored_name_parts(context)
     else:
-        display_name = context.account.display_name
-        parts = (display_name or "").split(" ")
-        given = None if _is_unassigned(context, UNASSIGNED_NAME_GIVEN) else (parts[0] if display_name else "")
-        middle = None
-        family = None if _is_unassigned(context, UNASSIGNED_NAME_FAMILY) else (" ".join(parts[1:]) if len(parts) > 1 else "")
-        formatted = None if _is_unassigned(context, UNASSIGNED_NAME_FORMATTED) else display_name
+        given, middle, family, formatted = _derived_name_parts(context)
     values: dict[str, object] = {
         "formatted": formatted,
         "givenName": given,
