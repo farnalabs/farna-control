@@ -528,6 +528,7 @@ class TestOnboardingPipelineModelBackendSelection:
         agent_id = uuid.uuid4()
         install = _install_record()
         installed_entities = [
+            {"entity_type": "agent", "entity_id": "not-a-uuid"},
             {"entity_type": "agent", "entity_id": str(agent_id)},
             {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
         ]

@@ -1516,6 +1516,34 @@ async def test_select_template_agent_model_backend_honours_a_declared_backend() 
 
 
 @pytest.mark.asyncio
+async def test_select_template_agent_model_backend_rejects_an_unusable_preferred_backend() -> None:
+    """FAR-3567: a preferred backend that is not active/usable is a typed refusal."""
+    from farna.api.routes.library import _select_template_agent_model_backend
+
+    preferred = MagicMock()
+    preferred.id = uuid.uuid4()
+    preferred.organisation_id = _ORG_ID
+    preferred.status = "inactive"
+    preferred.tier = "native"
+    preferred.credentials_ciphertext = b"ciphertext"
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=preferred)),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await _select_template_agent_model_backend(
+            AsyncMock(),
+            org_id=_ORG_ID,
+            primitive_name="Spec Implementer",
+            preferred_model_backend_id=preferred.id,
+        )
+
+    assert excinfo.value.status_code == 422
+    assert isinstance(excinfo.value.detail, dict)
+    assert excinfo.value.detail["error"] == "model_backend_unusable"
+
+
+@pytest.mark.asyncio
 async def test_select_template_agent_model_backend_ignores_unusable_declared_backend() -> None:
     """A declared backend from another org / in_dev tier falls back to the count."""
     from farna.api.routes.library import _select_template_agent_model_backend
