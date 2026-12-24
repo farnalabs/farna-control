@@ -20,7 +20,7 @@
       data-testid="first-run-wizard-model-list-error"
     />
 
-    <p v-else-if="loadingBackends" role="status" class="text-sm text-muted-foreground" data-testid="first-run-wizard-model-loading">
+    <p v-else-if="loadingBackends" aria-live="polite" class="text-sm text-muted-foreground" data-testid="first-run-wizard-model-loading">
       {{ $t('components.onboarding.OnboardingModelStep.loading') }}
     </p>
 
@@ -214,8 +214,7 @@ const backendChoices = computed(() =>
 const backendSummary = computed(() => {
   const backend = selectedBackend.value
   if (!backend) return null
-  const providerLabel = providerOptions.value.find(option => option.value === backend.provider)?.label ?? backend.provider
-  return `${backend.display_name} — ${providerLabel} · ${backend.model_id}`
+  return backendIdentity(backend)
 })
 watch(saving, value => emit('update:saving', value), { immediate: true })
 watch(
@@ -249,8 +248,16 @@ watch(collapsed, (value) => {
   }
 })
 
+function backendDisplayName(backend: ModelBackendItem): string {
+  return backend.display_name || backend.name
+}
+
+function providerLabel(provider: string): string {
+  return providerOptions.value.find(option => option.value === provider)?.label ?? provider
+}
+
 function backendIdentity(backend: ModelBackendItem): string {
-  return `${backend.display_name} — ${backend.provider} · ${backend.model_id}`
+  return `${backendDisplayName(backend)} — ${providerLabel(backend.provider)} · ${backend.model_id}`
 }
 
 function clearHealth(): void {
@@ -295,7 +302,7 @@ async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
     healthState.value = data.status
     if (data.status === 'healthy' || data.status === 'not_applicable') {
       emit('update:ready', true)
-      emit('ready', { backendId: backend.id, backendName: backend.display_name || backend.name })
+      emit('ready', { backendId: backend.id, backendName: backendDisplayName(backend) })
       return true
     }
     healthMessage.value = messageForHealthReason(data.reason_code)
@@ -309,11 +316,12 @@ async function checkHealth(backend: ModelBackendItem): Promise<boolean> {
 }
 
 async function loadBackends(): Promise<void> {
-  healthRequestToken += 1
+  const requestToken = ++healthRequestToken
   loadingBackends.value = true
   listError.value = null
   try {
     const { data, error } = await api.GET('/api/v1/model-backends', { params: { query: { page_size: 100 } } })
+    if (requestToken !== healthRequestToken) return
     if (error || !data) {
       listError.value = t('components.onboarding.OnboardingModelStep.list_error')
       emit('update:ready', false)
@@ -334,10 +342,11 @@ async function loadBackends(): Promise<void> {
     applyFirstPreset()
     clearHealth()
   } catch {
+    if (requestToken !== healthRequestToken) return
     listError.value = t('components.onboarding.OnboardingModelStep.list_error')
     emit('update:ready', false)
   } finally {
-    loadingBackends.value = false
+    if (requestToken === healthRequestToken) loadingBackends.value = false
   }
 }
 
@@ -361,7 +370,8 @@ async function createAndCheck(): Promise<ModelBackendItem | null> {
 }
 
 async function retryHealth(): Promise<void> {
-  await checkHealth(checkedBackend.value as ModelBackendItem)
+  if (!checkedBackend.value) return
+  await checkHealth(checkedBackend.value)
 }
 
 function chooseAnother(): void {

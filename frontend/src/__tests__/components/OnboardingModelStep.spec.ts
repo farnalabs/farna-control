@@ -194,6 +194,71 @@ describe('OnboardingModelStep', () => {
     expect(reactiveForm.api_key).toBe('')
   })
 
+  it('does not reuse a backend without credentials and shows the add form', async () => {
+    mockApi({ backends: [backend({ has_credentials: false })] })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
+  it('ignores a late backend list response after unmount', async () => {
+    const pending = deferred<{ data: unknown; error: undefined }>()
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/model-backends/presets') return Promise.resolve({ data: presets, error: undefined })
+      if (url === '/api/v1/model-backends') return pending.promise
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountStep()
+    await nextTick()
+    await flushPromises()
+    wrapper.unmount()
+    pending.resolve({ data: { items: [backend()], total: 1, page: 1, page_size: 100 }, error: undefined })
+    await settle()
+    expect(postMock).not.toHaveBeenCalled()
+  })
+
+  it('ignores a rejected backend list response after unmount', async () => {
+    const pending = deferred<never>()
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/model-backends/presets') return Promise.resolve({ data: presets, error: undefined })
+      if (url === '/api/v1/model-backends') return pending.promise
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountStep()
+    await nextTick()
+    await flushPromises()
+    wrapper.unmount()
+    pending.reject(new Error('late failure'))
+    await settle()
+    expect(postMock).not.toHaveBeenCalled()
+  })
+
+  it('does nothing when health retry is requested without a checked backend', async () => {
+    mockApi({ backends: [] })
+    const wrapper = mountStep()
+    await settle()
+    const vm = wrapper.vm as unknown as { retryHealth?: () => Promise<void> }
+    expect(typeof vm.retryHealth).toBe('function')
+    await vm.retryHealth?.()
+    expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
+  })
+
+  it('shows the list error when the backend list succeeds without a payload', async () => {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: undefined, error: undefined }
+      return { data: null, error: undefined }
+    })
+    const wrapper = mountStep()
+    await settle()
+
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(true)
+    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+  })
+
   it('shows a loading state while the backend list loads', async () => {
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/model-backends/presets') return Promise.resolve({ data: presets, error: undefined })
@@ -324,7 +389,7 @@ describe('OnboardingModelStep', () => {
     const select = wrapper.findComponent(AppSelect)
     expect(select.exists()).toBe(true)
     const options = select.props('options') as Array<{ value: string; label: string }>
-    expect(options).toContainEqual({ value: 'backend-1', label: 'My OpenAI — openai · gpt-4o' })
+    expect(options).toContainEqual({ value: 'backend-1', label: 'My OpenAI — OpenAI · gpt-4o' })
     expect(options).toContainEqual({ value: 'backend-2', label: 'Second Model — anthropic · claude' })
 
     select.vm.$emit('update:modelValue', 'backend-2')

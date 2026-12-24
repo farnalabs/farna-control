@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
+from farna.api.routes.model_backends import _HealthCheckOutcome
 from farna.db.models.model_backend import ModelBackend
 from tests.bdd.conftest import harden_session_double
 
@@ -512,7 +513,7 @@ def _drive_model_backend_crud(
             patch("farna.api.routes.model_backends.set_rls_user_context"),
             patch(
                 "farna.api.routes.model_backends._run_health_check_on_save",
-                new=AsyncMock(return_value=("ok", None)),
+                new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
             ),
             patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
             patch("farna.api.routes.model_backends.append_audit_event_isolated", new=AsyncMock()),
@@ -1026,7 +1027,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
         with (
             patch(
                 "farna.api.routes.model_backends._run_health_check_on_save",
-                new=AsyncMock(return_value=(health_status, health_detail)),
+                new=AsyncMock(return_value=_HealthCheckOutcome(health_status, health_detail)),
             ),
             patch("farna.api.routes.model_backends.set_rls_org"),
             patch("farna.api.routes.model_backends.set_rls_user_context"),

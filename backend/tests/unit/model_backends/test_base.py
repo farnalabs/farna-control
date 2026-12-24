@@ -6,6 +6,7 @@ direct unit coverage.
 """
 
 import asyncio
+import logging
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from unittest.mock import patch
@@ -157,9 +158,44 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is True
 
-    async def test_configured_model_absent_from_model_list_is_advisory(self):
+    async def test_configured_model_absent_from_complete_model_list_is_unhealthy(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is False
+        assert result.status_code == 404
+        assert "gpt-4o" in result.detail
+
+    async def test_incomplete_model_list_does_not_block_configured_model(self, caplog):
         async def _handler(url, **kwargs):
             return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}], "has_more": True})
+
+        with _patched_http_client(_handler), caplog.at_level(logging.WARNING, logger="farna.model_backends.base"):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert "incomplete provider model list" in caplog.text
+
+    async def test_paginated_model_list_follows_after_id_to_find_configured_model(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(kwargs.get("params"))
+            if len(calls) == 1:
+                return httpx.Response(
+                    200,
+                    json={"data": [{"id": "gpt-4o-mini"}], "has_more": True, "last_id": "gpt-4o-mini"},
+                )
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o"}], "has_more": False})
 
         with _patched_http_client(_handler):
             result = await openai_compatible_health_check(
@@ -168,7 +204,93 @@ class TestOpenAICompatibleHealthCheck:
                 model_id="gpt-4o",
             )
         assert result.ok is True
-        assert not result.detail
+        assert calls == [None, {"after_id": "gpt-4o-mini"}]
+
+    async def test_paginated_model_list_accepts_missing_when_next_page_fails(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                return httpx.Response(200, json={"data": [], "next": "/v1/models?cursor=page2"})
+            return httpx.Response(500, text="provider error")
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert calls[1] == "https://api.example.com/v1/models?cursor=page2"
+
+    async def test_external_next_page_url_is_not_followed(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(url)
+            return httpx.Response(200, json={"data": [], "next": "https://evil.example/v1/models"})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert len(calls) == 1
+
+    async def test_pagination_stops_after_the_page_cap(self):
+        calls = []
+
+        async def _handler(url, **kwargs):
+            calls.append(url)
+            return httpx.Response(200, json={"data": [], "next": "/v1/models?page=next"})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+        assert len(calls) == 10
+
+    async def test_dated_listed_model_matches_undated_configured_model(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-2024-08-06"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
+
+    async def test_latest_alias_matches_dated_provider_model(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "claude-3-5-sonnet-20241022"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="claude-3-5-sonnet-latest",
+            )
+        assert result.ok is True
+
+    async def test_provider_prefixed_listed_model_matches_tail_id(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "openai/gpt-4o"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
+        assert result.ok is True
 
     async def test_models_list_with_prefixed_names_matches_configured_model(self):
         async def _handler(url, **kwargs):
@@ -240,7 +362,8 @@ class TestOpenAICompatibleHealthCheck:
                 api_key="sk-test",
                 model_id="gpt-4o",
             )
-        assert result.ok is True
+        assert result.ok is False
+        assert result.status_code == 404
 
     async def test_provider_404_model_response_stays_unhealthy(self):
         async def _handler(url, **kwargs):

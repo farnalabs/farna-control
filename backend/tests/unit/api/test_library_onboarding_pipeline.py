@@ -569,6 +569,55 @@ class TestOnboardingPipelineModelBackendSelection:
         assert bound_agent.model_backend_id == backend_id
         assert install_call.await_args.kwargs["primitive_id"] == primitive_id
 
+    def test_missing_or_foreign_org_agents_are_skipped_when_binding(self, client: TestClient) -> None:
+        primitive_id = uuid.uuid4()
+        pipeline_id = uuid.uuid4()
+        backend_id = uuid.uuid4()
+        missing_agent_id = uuid.uuid4()
+        foreign_agent_id = uuid.uuid4()
+        install = _install_record()
+        installed_entities = [
+            {"entity_type": "agent", "entity_id": str(missing_agent_id)},
+            {"entity_type": "agent", "entity_id": str(foreign_agent_id)},
+            {"entity_type": "pipeline", "entity_id": str(pipeline_id)},
+        ]
+        foreign_agent = MagicMock()
+        foreign_agent.organisation_id = uuid.uuid4()
+        foreign_agent.model_backend_id = None
+
+        install_patch, entities_patch, readiness_patch, pipeline_patch, gate_patch = _route_patches(
+            install=install,
+            already_installed=False,
+            installed_entities=installed_entities,
+            pipeline=_pipeline_row("Onboarding Pipeline"),
+        )
+        with (
+            patch(
+                "farna.api.routes.library.get_model_backend",
+                new_callable=AsyncMock,
+                return_value=_backend_row(backend_id=backend_id),
+            ),
+            patch(
+                "farna.api.routes.library.get_agent",
+                new_callable=AsyncMock,
+                side_effect=[None, foreign_agent],
+            ) as get_agent_mock,
+            install_patch,
+            entities_patch,
+            readiness_patch,
+            pipeline_patch,
+            gate_patch,
+        ):
+            resp = client.post(
+                f"/api/v1/libraries/{primitive_id}/onboarding-pipeline",
+                json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+            )
+
+        assert resp.status_code == 201, resp.text
+        assert get_agent_mock.await_count == 2
+        assert foreign_agent.model_backend_id is None
+        assert install.resolved_manifest["onboarding_model_backend"]["bound_agent_ids"] == []
+
     def test_explicit_agent_backend_binding_is_not_overwritten(self, client: TestClient) -> None:
         primitive_id = uuid.uuid4()
         pipeline_id = uuid.uuid4()
