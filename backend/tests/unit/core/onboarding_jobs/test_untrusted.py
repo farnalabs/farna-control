@@ -104,8 +104,7 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert '"tokens": "[REDACTED]"' in object_value
     yaml_block = redact_secrets("password: |\n  hunter2\nnext: visible")
     assert "hunter2" not in yaml_block
-    assert "password: [REDACTED]" in yaml_block
-    assert "next: visible" in yaml_block
+    assert "password: [REDACTED]\nnext: visible" in yaml_block
     nested_container = redact_secrets(json.dumps({"tokens": [{"a": "secretvalue"}]}))
     assert "secretvalue" not in nested_container
     assert "unterminated" not in redact_secrets('password="unterminated')

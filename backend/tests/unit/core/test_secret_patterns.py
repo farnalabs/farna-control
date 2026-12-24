@@ -29,6 +29,7 @@ from farna.core.secret_patterns import (
     SENSITIVE_VALUE_MASK,
     _close_marker_end,
     is_corrupted_mask_echo,
+    mask_config_json,
     mask_secret_values_in_text,
 )
 
@@ -125,10 +126,15 @@ class TestFlatPatternFamilies:
             "Authorization: Basic Zm9vOmJhcg==",
             'Authorization: "Basic Zm9vOmJhcg=="',
             '{"Authorization": "Basic Zm9vOmJhcg=="}',
+            "Basic Zm9vOmJhcg==",
         ):
             masked = mask_secret_values_in_text(text)
             assert "Zm9vOmJhcg==" not in masked
             assert MASK in masked
+        structured = mask_config_json({"Authorization": "Basic Zm9vOmJhcg=="})
+        assert "Zm9vOmJhcg==" not in str(structured)
+        nested = mask_config_json({"headers": [{"Authorization": "Basic Zm9vOmJhcg=="}]})
+        assert "Zm9vOmJhcg==" not in str(nested)
 
 
 class TestPrivateKeys:

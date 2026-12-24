@@ -48,14 +48,19 @@ def _scan_block_scalar(text: str, start: int) -> int:
     newline = text.find("\n", start)
     if newline == -1:
         return len(text)
+    line_start = text.rfind("\n", 0, start) + 1
+    key_indent = len(text[line_start:start]) - len(text[line_start:start].lstrip(" "))
     index = newline + 1
+    end = newline
     while index < len(text):
         line_end = text.find("\n", index)
         line = text[index:] if line_end == -1 else text[index:line_end]
-        if line.strip() and not line[:1].isspace():
+        stripped = line.lstrip(" ")
+        if stripped and len(line) - len(stripped) <= key_indent:
             break
+        end = len(text) if line_end == -1 else line_end
         index = len(text) if line_end == -1 else line_end + 1
-    return index
+    return end
 
 
 def _scan_unquoted(text: str, start: int) -> int:
@@ -85,7 +90,7 @@ def _redact_keyed_values(text: str) -> str:
                 replacement = '"[REDACTED]"'
             elif char in "|>":
                 end = _scan_block_scalar(text, start)
-                replacement = "[REDACTED]"
+                replacement = "[REDACTED]\n" if end > start and text[end - 1] == "\n" else "[REDACTED]"
             else:
                 end = _scan_unquoted(text, start)
                 replacement = "[REDACTED]"

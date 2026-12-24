@@ -208,9 +208,8 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
         re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+"),
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
     ),
-    # Basic auth credentials, bare or quoted key/value forms
     (
-        re.compile(r"""(?i)(["']?authorization["']?\s*[:=]\s*["']?basic\s+)[A-Za-z0-9+/=]+"""),
+        re.compile(r"(?i)(\bBasic\s+)(?=[A-Za-z0-9+/=]*[A-Z0-9+/=])[A-Za-z0-9+/]{8,}={0,2}"),
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
     ),
 ]

@@ -148,6 +148,39 @@ def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
     )
 
 
+def test_audit_scrubs_relative_environment_and_bare_host_roots() -> None:
+    event = build_audit_event(
+        AuditEventType.AUTHENTICATED,
+        job=JobKind.FIND_AND_FIX,
+        details={
+            "credential_identity": "Basic Zm9vOmJhcg==",
+            "target": "~/.ssh/id_rsa",
+            "credential_scopes": (
+                "$HOME/.aws/credentials",
+                "${HOME}/.config",
+                "%USERPROFILE%\\secret.txt",
+                "/etc",
+                "/home",
+                "../home/user",
+                "./home/user",
+            ),
+        },
+        occurred_at=_AWARE,
+    )
+    details = dict(event.details)
+    assert "Zm9vOmJhcg==" not in details["credential_identity"]
+    assert details["target"] == "<host-path>"
+    assert details["credential_scopes"] == (
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "..<host-path>",
+        ".<host-path>",
+    )
+
+
 def test_audit_accepts_frozenset_scopes_from_validator() -> None:
     from farna.core.onboarding_jobs import JobKind as ScopeJobKind
     from farna.core.onboarding_jobs import validate_credential_scopes

@@ -60,13 +60,13 @@ def test_valid_deliver_policy_normalises_path_scope() -> None:
                 "job": "deliver-a-ticket",
                 "credential_scopes": ["repository.read", "contents.write", "branch.create", "commit.create", "push", "pr.create"],
                 "default_branch": "develop",
-                "changed_path_scope": ["backend/src\\app"],
+                "changed_path_scope": ["backend/src\\app", "./scripts//run"],
             }
         }
     )
     assert policy is not None
     assert policy.default_branch == "develop"
-    assert policy.changed_path_scope == ("backend/src/app",)
+    assert policy.changed_path_scope == ("backend/src/app", "scripts/run")
 
 
 def test_valid_review_policy_requires_review_scope_only() -> None:
@@ -138,7 +138,7 @@ def test_invalid_changed_path_scope_raises_typed_errors() -> None:
     with pytest.raises(OnboardingJobPolicyError) as not_list:
         parse_onboarding_job_policy({"onboarding_job": {"job": "review-a-pr", "credential_scopes": [], "changed_path_scope": "src"}})
     assert not_list.value.reason == "invalid_path_scope"
-    for bad in ("", "   ", "/abs", "../escape", "C:/windows"):
+    for bad in ("", "   ", "/abs", "../escape", "C:/windows", ".", "~", "~/.ssh"):
         with pytest.raises(OnboardingJobPolicyError) as caught:
             parse_onboarding_job_policy({"onboarding_job": {"job": "review-a-pr", "credential_scopes": [], "changed_path_scope": [bad]}})
         assert caught.value.reason == "invalid_path_scope"

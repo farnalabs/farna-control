@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -41,8 +42,9 @@ class OnboardingJobPolicy:
 def _relative_prefix(value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise OnboardingJobPolicyError("invalid_path_scope", "changed_path_scope entries must be non-empty strings")
-    normalized = value.strip().replace("\\", "/")
-    if normalized.startswith("/") or ".." in normalized.split("/") or ":" in normalized:
+    raw = value.strip().replace("\\", "/")
+    normalized = posixpath.normpath(raw)
+    if normalized in (".", "..") or normalized.startswith(("/", "../", "~")) or ":" in normalized:
         raise OnboardingJobPolicyError("invalid_path_scope", f"changed path scope must be repository-relative: {value!r}")
     return normalized
 
