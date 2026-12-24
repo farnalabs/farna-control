@@ -212,6 +212,16 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
         server_default=text("'[]'"),
     )
     default_feedback_handler: Mapped[str | None] = mapped_column(String(50))
+    # FAR-3570: pipeline-level configuration declaration. Optional; currently
+    # carries the onboarding_job safety-contract declaration, frozen verbatim
+    # onto PipelineSnapshot.config_json at snapshot creation and validated by
+    # GraphValidator on save and run. Empty object = no declaration.
+    config_json: Mapped[dict[str, Any]] = mapped_column(
+        JSONB_COL,
+        nullable=False,
+        default=dict,
+        server_default=text("'{}'"),
+    )
     rate_limit_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     # FAR-811: pipeline-level default for sandbox stdout retention.
     # Shape: {"mode": "tail"|"full", "max_bytes": <positive int>} or None

@@ -15,7 +15,15 @@ def test_absent_policy_returns_none() -> None:
     assert parse_onboarding_job_policy(None) is None
     assert parse_onboarding_job_policy({}) is None
     assert parse_onboarding_job_policy({"unrelated": "value"}) is None
-    assert parse_onboarding_job_policy({"onboarding_job": None}) is None
+
+
+def test_explicit_null_declaration_and_non_mapping_config_are_rejected() -> None:
+    with pytest.raises(OnboardingJobPolicyError) as explicit_null:
+        parse_onboarding_job_policy({"onboarding_job": None})
+    assert explicit_null.value.reason == "invalid_shape"
+    with pytest.raises(OnboardingJobPolicyError) as non_mapping:
+        parse_onboarding_job_policy(["onboarding_job"])
+    assert non_mapping.value.reason == "invalid_shape"
 
 
 def test_valid_find_and_fix_policy_defaults() -> None:

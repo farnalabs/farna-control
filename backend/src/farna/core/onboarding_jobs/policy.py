@@ -91,13 +91,20 @@ def _parse_declaration(declaration: Mapping[str, Any]) -> OnboardingJobPolicy:
     )
 
 
-def parse_onboarding_job_policy(config: Mapping[str, Any] | None) -> OnboardingJobPolicy | None:
-    """Return the validated declaration, or None when no policy is declared."""
-    if not config:
+def parse_onboarding_job_policy(config: Any) -> OnboardingJobPolicy | None:
+    """Return the validated declaration, or None when no policy is declared.
+
+    A present ``onboarding_job`` key with a null or non-mapping value is an
+    invalid shape, never silently treated as absent. A non-mapping config
+    fails closed too.
+    """
+    if config is None:
         return None
-    declaration = config.get(ONBOARDING_JOB_CONFIG_KEY)
-    if declaration is None:
+    if not isinstance(config, Mapping):
+        raise OnboardingJobPolicyError("invalid_shape", "pipeline config must be an object")
+    if ONBOARDING_JOB_CONFIG_KEY not in config:
         return None
+    declaration = config[ONBOARDING_JOB_CONFIG_KEY]
     if not isinstance(declaration, Mapping):
         raise OnboardingJobPolicyError("invalid_shape", "onboarding_job must be an object")
     return _parse_declaration(declaration)

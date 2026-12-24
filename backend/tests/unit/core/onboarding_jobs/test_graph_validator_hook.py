@@ -58,10 +58,15 @@ def test_direct_policy_check_reports_invalid_policy() -> None:
     assert result.issues[0].code == "ONBOARDING_JOB_POLICY_INVALID"
 
 
-def test_non_mapping_pipeline_config_is_not_an_onboarding_policy() -> None:
+def test_non_mapping_pipeline_config_fails_closed() -> None:
     result = ValidationResult()
     GraphValidator._check_onboarding_job_policy(None, result)
     assert result.is_valid
+    rejected = ValidationResult()
+    GraphValidator._check_onboarding_job_policy("not-a-mapping", rejected)
+    assert not rejected.is_valid
+    assert rejected.issues[0].code == "ONBOARDING_JOB_POLICY_INVALID"
+    assert "invalid_shape" in rejected.issues[0].message
     snapshot = MagicMock()
     snapshot.graph_json = _VALID_GRAPH
     snapshot.connector_bindings_json = []
@@ -74,7 +79,15 @@ def test_non_mapping_pipeline_config_is_not_an_onboarding_policy() -> None:
     import asyncio
 
     run_result = asyncio.run(GraphValidator().validate_for_run(snapshot, {}, session_returning([])))
-    assert "ONBOARDING_JOB_POLICY_INVALID" not in codes_of(run_result)
+    assert "ONBOARDING_JOB_POLICY_INVALID" in codes_of(run_result)
+
+
+def test_explicit_null_onboarding_job_is_rejected() -> None:
+    result = ValidationResult()
+    GraphValidator._check_onboarding_job_policy({"onboarding_job": None}, result)
+    assert not result.is_valid
+    assert result.issues[0].code == "ONBOARDING_JOB_POLICY_INVALID"
+    assert "invalid_shape" in result.issues[0].message
 
 
 async def test_validate_for_run_reads_snapshot_config_json() -> None:

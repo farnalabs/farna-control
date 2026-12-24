@@ -5,15 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from typing import Any
 
 DATA_START = "<untrusted-data>"
 DATA_END = "</untrusted-data>"
-_SECRET_PATTERNS = (
+_CREDENTIAL_PATTERNS = (
     re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+"),
-    re.compile(r"(?i)((?:token|password|secret|api[_-]?key)\s*[:=]\s*)[^\s,;]+"),
+    re.compile(r"""(?i)(["']?(?:[A-Za-z0-9_-]*token|password|secret|api[_-]?key)["']?\s*[:=]\s*["']?)[^\s,;"'}]+"""),
     re.compile(r"(https?://)[^\s/@:]+:[^\s/@]+@"),
 )
+_TOKEN_PREFIXES = re.compile(r"(?<![A-Za-z0-9])(?:ghp_|github_pat_|sk-|xoxb-)[A-Za-z0-9_-]+")
 
 
 def _neutralise_markers(value: str) -> str:
@@ -33,12 +35,41 @@ def data_boundary(value: str, *, label: str = "content") -> str:
 def redact_secrets(value: str) -> str:
     """Remove token-like credential values from text bound for audit."""
     result = value
-    for pattern in _SECRET_PATTERNS:
+    for pattern in _CREDENTIAL_PATTERNS:
         result = pattern.sub(_replace_secret, result)
-    return result
+    return _TOKEN_PREFIXES.sub("[REDACTED]", result)
+
+
+def _canonical_value(value: Any) -> Any:
+    """Project *value* onto a JSON-safe canonical form, rejecting non-JSON types.
+
+    Sets and frozensets are sorted by the canonical JSON of their elements, so
+    the digest is stable across processes and Python hash seeds.
+    """
+    if value is None or isinstance(value, bool | int | float | str):
+        return value
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(f"hash_input mapping keys must be strings: {type(key).__name__}")
+            result[key] = _canonical_value(item)
+        return result
+    if isinstance(value, set | frozenset):
+        items = [_canonical_value(item) for item in value]
+        return sorted(items, key=lambda item: json.dumps(item, sort_keys=True, separators=(",", ":"), ensure_ascii=True))
+    if isinstance(value, list | tuple):
+        return [_canonical_value(item) for item in value]
+    raise TypeError(f"hash_input does not accept non-JSON type: {type(value).__name__}")
 
 
 def hash_input(value: Any) -> str:
     """Hash canonical input for audit without storing its contents."""
-    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True, default=str).encode()
+    encoded = json.dumps(
+        _canonical_value(value),
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+        allow_nan=False,
+    ).encode()
     return hashlib.sha256(encoded).hexdigest()

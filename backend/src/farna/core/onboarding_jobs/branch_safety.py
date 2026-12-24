@@ -22,8 +22,14 @@ def generate_branch_name(*, job: str, run_id: str, target: str) -> str:
 
 
 def assert_valid_ref_name(branch: str) -> None:
-    """Reject empty or unsafe repository ref names."""
-    if not branch or not _SAFE_REF.fullmatch(branch) or ".." in branch:
+    """Reject empty or unsafe repository ref names.
+
+    Fail-closed on full-ref forms: a ``refs/`` prefix and the ``HEAD``
+    pseudo-ref are never accepted as a writable branch name, so a caller
+    cannot smuggle ``refs/heads/main`` past a short-name default-branch check.
+    """
+    lowered = branch.lower()
+    if not branch or not _SAFE_REF.fullmatch(branch) or ".." in branch or lowered.startswith("refs/") or lowered == "head":
         raise BranchSafetyError("branch name is not a safe repository ref")
 
 

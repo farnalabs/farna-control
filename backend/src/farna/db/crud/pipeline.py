@@ -300,6 +300,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
     request_id: str | None
+    config_json: dict[str, Any]
 
 
 async def create_pipeline(
@@ -332,6 +333,7 @@ async def create_pipeline(
     business_owner_id = options.get("business_owner_id")
     reliability_owner_id = options.get("reliability_owner_id")
     request_id = options.get("request_id")
+    config_json = options.get("config_json") or {}
     if folder_id is not None:
         from farna.db.models.pipeline_folder import PipelineFolder
 
@@ -381,6 +383,7 @@ async def create_pipeline(
         folder_id=folder_id,
         circuit_breaker_threshold=threshold,
         idempotency_key=idempotency_key,
+        config_json=config_json,
     )
     session.add(pipeline)
     await session.flush()

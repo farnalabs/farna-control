@@ -56,6 +56,22 @@ def test_unsafe_ref_names_are_rejected(ref: str) -> None:
         assert_valid_ref_name(ref)
 
 
+@pytest.mark.parametrize("ref", ["refs/heads/main", "refs/heads/feature", "refs/remotes/origin/main", "HEAD", "head"])
+def test_full_ref_and_head_forms_are_rejected(ref: str) -> None:
+    with pytest.raises(BranchSafetyError):
+        assert_valid_ref_name(ref)
+    with pytest.raises(BranchSafetyError):
+        assert_not_default_branch(ref)
+
+
+def test_full_ref_forms_of_default_branches_cannot_bypass_default_check() -> None:
+    with pytest.raises(BranchSafetyError):
+        assert_not_default_branch("refs/heads/main")
+    with pytest.raises(BranchSafetyError):
+        assert_not_default_branch("refs/heads/develop", defaults=["develop"])
+    assert_not_default_branch("feature/safe")
+
+
 def test_clean_start_and_changed_path_scope() -> None:
     assert_clean_start(is_clean=True)
     with pytest.raises(BranchSafetyError):

@@ -505,6 +505,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "EDGE_RETRY_COMPENSATION_EXCLUSIVE",
             "COMPENSATION_TARGET_NOT_FOUND",
             "SANDBOX_MISSING_COMMAND",
+            "ONBOARDING_JOB_POLICY_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -775,6 +776,24 @@ def _validate_max_autonomy_level_field(v: str | None) -> str | None:
     return _normalise_autonomy_level(v, "max_autonomy_level")
 
 
+def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
+    """Validate a pipeline ``config_json`` payload fail-closed at the API edge.
+
+    The optional ``onboarding_job`` safety contract is parsed here so a
+    malformed or over-scoped declaration is refused with 422 rather than
+    persisted; the same parser re-runs in GraphValidator at save and run time.
+    """
+    if not isinstance(value, dict):
+        raise ValueError("config_json must be an object")
+    from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+
+    try:
+        parse_onboarding_job_policy(value)
+    except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    return value
+
+
 class PipelineCreate(TeamVisibilityMixin):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
@@ -814,6 +833,10 @@ class PipelineCreate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
+    config_json: dict[str, Any] = Field(
+        default_factory=dict,
+        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+    )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
         None,
@@ -920,6 +943,11 @@ class PipelineCreate(TeamVisibilityMixin):
 
         return validate_stdout_retention_config(v)
 
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any]:
+        return _validate_pipeline_config_json(v)
+
 
 class PipelineUpdate(TeamVisibilityMixin):
     name: str | None = Field(None, min_length=1, max_length=255)
@@ -948,6 +976,10 @@ class PipelineUpdate(TeamVisibilityMixin):
         ),
     )
     run_context_defaults: dict[str, Any] | None = None
+    config_json: dict[str, Any] | None = Field(
+        None,
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+    )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default
     # check (either side may be set alone), validated in the update route.
@@ -969,6 +1001,11 @@ class PipelineUpdate(TeamVisibilityMixin):
         if v is None:
             raise ValueError("stale_run_timeout_minutes cannot be set to null. Use a value >= 1.")
         return v
+
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _validate_config_json(cls, v: Any) -> dict[str, Any] | None:
+        return _validate_pipeline_config_json(v)
 
     rate_limit_config: dict[str, Any] | None = Field(
         None,
@@ -1156,6 +1193,7 @@ class PipelineResponse(BaseModel):
     # FAR-1883: nullable per-pipeline capacity-queue timeout; NULL = never.
     queue_timeout_seconds: int | None = None
     run_context_defaults: dict[str, Any]
+    config_json: dict[str, Any] = Field(default_factory=dict)
     default_autonomy_level: str | None = None
     # FAR-1163: nullable ceiling (NULL = effective ceiling is the default).
     max_autonomy_level: str | None = None
@@ -1219,6 +1257,13 @@ class PipelineResponse(BaseModel):
     def _coerce_retry_policy(cls, value: Any) -> dict[str, Any]:
         # The column is non-nullable with a {} default, but legacy rows and
         # partial ORM objects may expose None — the no-policy default is {}.
+        return value if isinstance(value, dict) else {}
+
+    @field_validator("config_json", mode="before")
+    @classmethod
+    def _coerce_config_json(cls, value: Any) -> dict[str, Any]:
+        # Non-nullable column with a {} default; legacy rows and partial ORM
+        # stand-ins may expose None — the no-declaration default is {}.
         return value if isinstance(value, dict) else {}
 
     @field_validator("earned_autonomy_level", mode="before")
@@ -3524,6 +3569,7 @@ async def create_pipeline_endpoint(
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
                 queue_timeout_seconds=req.queue_timeout_seconds,
                 run_context_defaults=req.run_context_defaults,
+                config_json=req.config_json,
                 default_autonomy_level=req.default_autonomy_level,
                 max_autonomy_level=req.max_autonomy_level,
                 max_duration_seconds=req.max_duration_seconds,
@@ -3661,6 +3707,19 @@ def _prepare_graph_write(
     return node_data, edge_data, validator_graph, connector_bindings
 
 
+def _declared_pipeline_config(pipeline: Any) -> Any:
+    """Read a pipeline's persisted ``config_json`` without inventing one.
+
+    A real ``Pipeline`` declares ``config_json`` on its class; a partial test
+    stand-in that explicitly set the attribute holds it in ``__dict__``; one
+    that never did reads as absent instead of exposing a mock attribute. A real
+    corrupt non-mapping value is returned unchanged so validation fails closed.
+    """
+    if hasattr(type(pipeline), "config_json"):
+        return getattr(pipeline, "config_json", None)
+    return getattr(pipeline, "__dict__", {}).get("config_json")
+
+
 async def _validate_graph_save(
     session: AsyncSession,
     *,
@@ -3671,6 +3730,7 @@ async def _validate_graph_save(
     model_backend_pins: list[dict[str, Any]],
     environment_profile_id: uuid.UUID | None,
     pipeline_owner_team_id: uuid.UUID | None = None,
+    pipeline_config: dict[str, Any] | None = None,
 ) -> list[GraphValidationIssue]:
     """Run save-time graph validation, returning the advisory issue list.
 
@@ -3694,6 +3754,7 @@ async def _validate_graph_save(
         pipeline_id=pipeline_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
         org_id=org_id,
+        pipeline_config=pipeline_config,
     )
     _reject_graph_validation_issues(validation.issues)
     return [
@@ -4116,6 +4177,7 @@ async def _replace_graph_under_lock(
         model_backend_pins=model_backend_pins,
         environment_profile_id=pipeline.environment_profile_id,
         pipeline_owner_team_id=pipeline.owner_team_id,
+        pipeline_config=_declared_pipeline_config(pipeline),
     )
     return graph, issues
 
@@ -4670,6 +4732,7 @@ async def _apply_graph_update(
         model_backend_pins=model_backend_pins,
         environment_profile_id=updates.get("environment_profile_id", getattr(existing, "environment_profile_id", None)),
         pipeline_owner_team_id=effective_owner_team_id,
+        pipeline_config=updates.get("config_json", _declared_pipeline_config(existing)),
     )
     saved_nodes, saved_edges = graph
     return saved_nodes, saved_edges, issues
@@ -6949,6 +7012,7 @@ async def _save_locked_graph(
     principal: TenantPrincipal,
     pipeline_owner_team_id: uuid.UUID | None,
     environment_profile_id: uuid.UUID | None = None,
+    pipeline_config: dict[str, Any] | None = None,
     nodes: list[dict[str, Any]],
     edges: list[Any],
     run_context_defaults: dict[str, Any] | None = None,
@@ -7036,6 +7100,7 @@ async def _save_locked_graph(
         model_backend_pins=model_backend_pins,
         environment_profile_id=environment_profile_id,
         pipeline_owner_team_id=pipeline_owner_team_id,
+        pipeline_config=pipeline_config,
     )
     for issue in issues:
         logger.info(
@@ -7257,6 +7322,7 @@ async def convert_node_to_agent_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=_declared_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,
@@ -7371,6 +7437,7 @@ async def revert_node_to_manual_endpoint(
                 principal=principal,
                 pipeline_owner_team_id=locked.owner_team_id,
                 environment_profile_id=getattr(locked, "environment_profile_id", None),
+                pipeline_config=_declared_pipeline_config(locked),
                 nodes=nodes,
                 edges=edges,
                 run_context_defaults=locked.run_context_defaults,

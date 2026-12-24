@@ -86,7 +86,7 @@ def test_audit_scrubs_secrets_and_host_paths() -> None:
         details={
             "credential_identity": "token=topsecret",
             "target": "/home/dev/repo/file.py",
-            "credential_scopes": ("C:\\Users\\dev\\repo", "https://u:p@forge.test"),
+            "credential_scopes": ("C:\\Users\\dev\\repo", "C:/Users/dev/repo", "\\\\server\\share\\repo", "https://u:p@forge.test"),
         },
         occurred_at=_AWARE,
     )
@@ -94,20 +94,28 @@ def test_audit_scrubs_secrets_and_host_paths() -> None:
     assert details["credential_identity"] == "token=[REDACTED]"
     assert "topsecret" not in str(details)
     assert details["target"] == "<host-path>"
-    assert details["credential_scopes"] == ("<host-path>", "https://[REDACTED]forge.test")
+    assert details["credential_scopes"] == ("<host-path>", "<host-path>", "<host-path>", "https://[REDACTED]forge.test")
 
 
 def test_audit_changed_paths_must_be_repository_relative_sequences() -> None:
     with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": "src/a.py"}, occurred_at=_AWARE)
     with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": [""]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["/abs/a.py"]}, occurred_at=_AWARE)
     with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["a/../b"]}, occurred_at=_AWARE)
     with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["a\\..\\b"]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
+        build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["\\abs\\a.py"]}, occurred_at=_AWARE)
+    with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["C:/a.py"]}, occurred_at=_AWARE)
     with pytest.raises(AuditContractError):
         build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": [1]}, occurred_at=_AWARE)
+    accepted = build_audit_event(AuditEventType.CHANGED_PATHS, job=JobKind.FIND_AND_FIX, details={"changed_paths": ["src\\app.py"]}, occurred_at=_AWARE)
+    assert dict(accepted.details)["changed_paths"] == ("src\\app.py",)
 
 
 def test_audit_detail_values_must_be_simple_and_timestamps_aware() -> None:

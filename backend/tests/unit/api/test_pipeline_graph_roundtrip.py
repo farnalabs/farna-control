@@ -1136,3 +1136,127 @@ class TestMcpRestEquivalence:
 def _pipeline_graph_edge_to_dict(edge: Any) -> dict[str, Any]:
     """Serialise a validated ``PipelineGraphEdge`` exactly as the REST route does."""
     return _edge_data_to_dict(_edge_to_data(edge))
+
+
+# ---------------------------------------------------------------------------
+# FAR-3570: persisted onboarding_job policy is enforced on graph save
+# ---------------------------------------------------------------------------
+
+_VALID_ONBOARDING_POLICY: dict[str, Any] = {
+    "onboarding_job": {
+        "job": "review-a-pr",
+        "credential_scopes": ["pr.review"],
+    }
+}
+_OVER_SCOPED_ONBOARDING_POLICY: dict[str, Any] = {
+    "onboarding_job": {
+        "job": "review-a-pr",
+        "credential_scopes": ["pr.review", "push"],
+    }
+}
+
+
+class TestOnboardingJobPolicySaveGuard:
+    """The save-time graph validation reads the pipeline's persisted config."""
+
+    @pytest.fixture(autouse=True)
+    def _apply_patches(self):
+        lock_patch, release_patch, role_patch = _patch_snapshot_and_role()
+        with lock_patch, release_patch, role_patch:
+            yield
+
+    async def test_over_scoped_onboarding_policy_blocks_graph_save(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            pipeline.config_json = dict(_OVER_SCOPED_ONBOARDING_POLICY)
+            await s.commit()
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=_build_graph_payload())
+        assert resp.status_code == 422, resp.text
+        assert "credential_scope_exceeded" in resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            assert not pipeline.graph_nodes_json
+
+    async def test_valid_onboarding_policy_is_frozen_onto_saved_snapshot(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            pipeline = await s.get(Pipeline, _PIPELINE_ID)
+            assert pipeline is not None
+            pipeline.config_json = dict(_VALID_ONBOARDING_POLICY)
+            await s.commit()
+
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=_build_graph_payload())
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snapshots = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars())
+        assert snapshots
+        assert snapshots[-1].config_json == _VALID_ONBOARDING_POLICY
+
+    async def test_pipeline_without_policy_saves_graph_unchanged(
+        self,
+        asgi_client: AsyncClient,
+        engine: AsyncEngine,
+    ) -> None:
+        resp = await asgi_client.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json=_build_graph_payload())
+        assert resp.status_code == 200, resp.text
+
+        async with async_sessionmaker(engine, expire_on_commit=False)() as s:
+            snapshots = list((await s.execute(select(PipelineSnapshot).where(PipelineSnapshot.pipeline_id == _PIPELINE_ID))).scalars())
+        assert snapshots
+        assert not snapshots[-1].config_json
+
+    async def test_pipeline_patch_validates_and_persists_config_json(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _OVER_SCOPED_ONBOARDING_POLICY},
+        )
+        assert rejected.status_code == 422, rejected.text
+
+        non_object = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": []},
+        )
+        assert non_object.status_code == 422, non_object.text
+
+        accepted = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": _VALID_ONBOARDING_POLICY},
+        )
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["config_json"] == _VALID_ONBOARDING_POLICY
+
+        fetched = await asgi_client.get(f"/api/v1/pipelines/{_PIPELINE_ID}")
+        assert fetched.status_code == 200, fetched.text
+        assert fetched.json()["config_json"] == _VALID_ONBOARDING_POLICY
+
+    async def test_pipeline_create_validates_and_persists_config_json(
+        self,
+        asgi_client: AsyncClient,
+    ) -> None:
+        rejected = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"name": "Rejected policy pipeline", "config_json": _OVER_SCOPED_ONBOARDING_POLICY},
+        )
+        assert rejected.status_code == 422, rejected.text
+
+        accepted = await asgi_client.post(
+            "/api/v1/pipelines",
+            json={"name": "Accepted policy pipeline", "config_json": _VALID_ONBOARDING_POLICY},
+        )
+        assert accepted.status_code == 201, accepted.text
+        assert accepted.json()["config_json"] == _VALID_ONBOARDING_POLICY

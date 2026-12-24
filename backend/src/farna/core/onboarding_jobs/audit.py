@@ -64,7 +64,7 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.REFUSAL: frozenset({"refusal_reason"}),
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
-_HOST_PATH = re.compile(r"(?:/home/|/Users/|/root/|[A-Za-z]:\\)[^\s\"']*")
+_HOST_PATH = re.compile(r"""(?:/home/|/Users/|/root/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"']*""")
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,7 +110,10 @@ def build_audit_event(
         if isinstance(paths, str) or not isinstance(paths, Sequence):
             raise AuditContractError("changed_paths must be a sequence of repository-relative paths")
         for path in paths:
-            if not isinstance(path, str) or path.startswith("/") or ".." in path.split("/") or ":" in path:
+            if not isinstance(path, str):
+                raise AuditContractError(f"changed path must be repository-relative: {path!r}")
+            normalized = path.replace("\\", "/")
+            if not normalized or normalized.startswith("/") or ".." in normalized.split("/") or ":" in normalized:
                 raise AuditContractError(f"changed path must be repository-relative: {path!r}")
     frozen = tuple(sorted((key, _scrub_value(value)) for key, value in details.items()))
     timestamp = occurred_at or datetime.now(UTC)

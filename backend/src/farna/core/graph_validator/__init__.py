@@ -155,6 +155,20 @@ _RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed",
 # connector actually executes.
 
 
+def _snapshot_config(snapshot: Any) -> Any:
+    """Read a snapshot's config only when the stand-in actually declares one.
+
+    A real ``PipelineSnapshot`` declares ``config_json`` on its class, and a
+    test stand-in that set the attribute holds it in ``__dict__``. A partial
+    stand-in that never set it would otherwise auto-create a non-mapping
+    attribute; those read as absent, while a real corrupt value is returned
+    unchanged so the policy check fails closed.
+    """
+    if hasattr(type(snapshot), "config_json"):
+        return getattr(snapshot, "config_json", None)
+    return getattr(snapshot, "__dict__", {}).get("config_json")
+
+
 def _is_pre_existing(snapshot: PipelineSnapshot) -> bool:
     """Check if a snapshot was created before the Phase 1 cutover date."""
     created_at = getattr(snapshot, "created_at", None)
@@ -1851,7 +1865,7 @@ class GraphValidator:
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
-            pipeline_config=snapshot.config_json,
+            pipeline_config=_snapshot_config(snapshot),
         )
 
     async def validate_definition(
@@ -1868,7 +1882,7 @@ class GraphValidator:
         guardrail_definitions: list[Any] | None = None,
         pipeline_name: str | None = None,
         org_id: uuid.UUID | None = None,
-        pipeline_config: dict[str, Any] | None = None,
+        pipeline_config: Any = None,
     ) -> ValidationResult:
         """Validate a live graph definition or an immutable snapshot.
 
@@ -2083,7 +2097,7 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
-        self._check_onboarding_job_policy(getattr(snapshot, "config_json", None), result)
+        self._check_onboarding_job_policy(_snapshot_config(snapshot), result)
 
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the
@@ -2094,17 +2108,13 @@ class GraphValidator:
         return self._strip_warnings(result)
 
     @staticmethod
-    def _check_onboarding_job_policy(pipeline_config: dict[str, Any] | None, result: ValidationResult) -> None:
-        from collections.abc import Mapping
-
+    def _check_onboarding_job_policy(pipeline_config: Any, result: ValidationResult) -> None:
         from farna.core.onboarding_jobs import (
             ONBOARDING_JOB_POLICY_ERROR_CODE,
             OnboardingJobPolicyError,
             parse_onboarding_job_policy,
         )
 
-        if pipeline_config is not None and not isinstance(pipeline_config, Mapping):
-            return
         try:
             parse_onboarding_job_policy(pipeline_config)
         except OnboardingJobPolicyError as exc:
