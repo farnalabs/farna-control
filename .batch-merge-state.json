@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a5847823067849661d3ce80f20d958e10db5891f",
-  "batch_head_sha": "64c33b72434d889bebc2e3f5641e5f9fc488dcc9",
+  "batch_head_sha": "9c3f92d94d849ac63fb52e4e9648c0affd8f17ed",
   "batch_id": "1798120829-083b0a91",
   "branch": "batch/1798120829-083b0a91",
   "checkpointed_at": "2026-12-24T14:00:55Z",
@@ -213,8 +213,45 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 2,
+      "partial": false,
+      "sha": "9c3f92d94d849ac63fb52e4e9648c0affd8f17ed"
+    }
+  ],
+  "repair_commit": "9c3f92d94d849ac63fb52e4e9648c0affd8f17ed",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 51600152373
+  },
   "run_id": 51600152373,
-  "updated_at": "2026-12-24T14:23:38Z",
+  "updated_at": "2026-12-24T14:46:17Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4710,
   "version": 1
