@@ -361,12 +361,31 @@ ns_install_bundle() {
 }
 
 ns_process_command() {
-  ps -p "$1" -o command= 2>/dev/null | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || true
+  local raw=""
+  local ps_rc=0
+  raw="$(ps -p "$1" -o command= 2>/dev/null)" || ps_rc=$?
+  if [[ "${ps_rc}" -ne 0 ]]; then
+    if [[ "${ps_rc}" -eq 1 && ! -d "/proc/$1" ]]; then
+      return 0
+    fi
+    return 1
+  fi
+  printf '%s' "${raw}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  return 0
+}
+
+ns_stop_target_status() {
+  local cmd=""
+  cmd="$(ns_process_command "$1")" || return 2
+  if [[ -n "${cmd}" && "${cmd}" == "$2" ]]; then
+    return 0
+  fi
+  return 1
 }
 
 ns_descendant_pids() {
   local ps_table=""
-  ps_table="$(ps -A -o pid=,ppid= 2>/dev/null || true)"
+  ps_table="$(ps -A -o pid=,ppid= 2>/dev/null)" || return 1
   printf '%s\n' "${ps_table}" | awk -v roots=" $* " '
     { pid[NR] = $1; ppid[NR] = $2; n = NR }
     END {
@@ -381,6 +400,7 @@ ns_descendant_pids() {
         }
       } while (changed)
     }'
+  return 0
 }
 
 ns_stop_stack() {
@@ -389,9 +409,9 @@ ns_stop_stack() {
     printf '[%s] ERROR: ps is required to verify stack process identity before signalling\n' "${NS_LOG_TAG}" >&2
     return 1
   fi
-  local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list="" verification_rc=0
+  local status_json="" pid="" remaining=0 stop_rc=0 parse_rc=0 pid_list="" verification_rc=0 inspect_failed=0
   local status_rc=0
-  local idx=0 expected="" now=""
+  local idx=0 expected="" cmd="" status=0
   local pids=()
   local pid_cmds=()
   status_json="$(ns_with_timeout 30 "${cli}" status --json 2>/dev/null)" || status_rc=$?
@@ -426,18 +446,32 @@ print("\n".join(pids))
       while IFS= read -r pid; do
         if [[ "${pid}" =~ ^[0-9]+$ ]]; then
           pids+=("${pid}")
-          pid_cmds+=("$(ns_process_command "${pid}")")
+          if ! cmd="$(ns_process_command "${pid}")"; then
+            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+            cmd=""
+          fi
+          pid_cmds+=("${cmd}")
         fi
       done <<< "${pid_list}"
     fi
   fi
   if [[ "${#pids[@]}" -gt 0 ]]; then
     local desc=""
-    desc="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"
+    if ! desc="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"; then
+      printf '[%s] ERROR: could not enumerate descendant stack processes\n' "${NS_LOG_TAG}" >&2
+      inspect_failed=1
+      desc=""
+    fi
     for pid in ${desc}; do
       if [[ "${pid}" =~ ^[0-9]+$ ]]; then
         pids+=("${pid}")
-        pid_cmds+=("$(ns_process_command "${pid}")")
+        if ! cmd="$(ns_process_command "${pid}")"; then
+          printf '[%s] ERROR: could not inspect descendant stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+          inspect_failed=1
+          cmd=""
+        fi
+        pid_cmds+=("${cmd}")
       fi
     done
   fi
@@ -450,8 +484,13 @@ print("\n".join(pids))
       for pid in ${pids[@]+"${pids[@]}"}; do
         expected="${pid_cmds[$idx]:-}"
         if [[ -n "${expected}" ]]; then
-          now="$(ns_process_command "${pid}")"
-          if [[ -n "${now}" && "${now}" == "${expected}" ]]; then
+          status=0
+          ns_stop_target_status "${pid}" "${expected}" || status=$?
+          if [[ "${status}" -eq 2 ]]; then
+            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+            remaining=1
+          elif [[ "${status}" -eq 0 ]]; then
             remaining=1
           fi
         fi
@@ -464,18 +503,34 @@ print("\n".join(pids))
     done
     if [[ "${remaining}" -ne 0 ]]; then
       local desc2=""
-      desc2="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"
+      if ! desc2="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"; then
+        printf '[%s] ERROR: could not enumerate descendant stack processes\n' "${NS_LOG_TAG}" >&2
+        inspect_failed=1
+        desc2=""
+      fi
       for pid in ${desc2}; do
         if [[ "${pid}" =~ ^[0-9]+$ ]]; then
           pids+=("${pid}")
-          pid_cmds+=("$(ns_process_command "${pid}")")
+          if ! cmd="$(ns_process_command "${pid}")"; then
+            printf '[%s] ERROR: could not inspect descendant stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+            cmd=""
+          fi
+          pid_cmds+=("${cmd}")
         fi
       done
       idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
         expected="${pid_cmds[$idx]:-}"
-        if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
-          kill -TERM "${pid}" 2>/dev/null || true
+        if [[ -n "${expected}" ]]; then
+          status=0
+          ns_stop_target_status "${pid}" "${expected}" || status=$?
+          if [[ "${status}" -eq 2 ]]; then
+            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+          elif [[ "${status}" -eq 0 ]]; then
+            kill -TERM "${pid}" 2>/dev/null || true
+          fi
         fi
         idx=$((idx + 1))
       done
@@ -483,8 +538,15 @@ print("\n".join(pids))
       idx=0
       for pid in ${pids[@]+"${pids[@]}"}; do
         expected="${pid_cmds[$idx]:-}"
-        if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
-          kill -KILL "${pid}" 2>/dev/null || true
+        if [[ -n "${expected}" ]]; then
+          status=0
+          ns_stop_target_status "${pid}" "${expected}" || status=$?
+          if [[ "${status}" -eq 2 ]]; then
+            printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+            inspect_failed=1
+          elif [[ "${status}" -eq 0 ]]; then
+            kill -KILL "${pid}" 2>/dev/null || true
+          fi
         fi
         idx=$((idx + 1))
       done
@@ -493,8 +555,16 @@ print("\n".join(pids))
         idx=0
         for pid in ${pids[@]+"${pids[@]}"}; do
           expected="${pid_cmds[$idx]:-}"
-          if [[ -n "${expected}" && "$(ns_process_command "${pid}")" == "${expected}" ]]; then
-            remaining=1
+          if [[ -n "${expected}" ]]; then
+            status=0
+            ns_stop_target_status "${pid}" "${expected}" || status=$?
+            if [[ "${status}" -eq 2 ]]; then
+              printf '[%s] ERROR: could not inspect recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
+              inspect_failed=1
+              remaining=1
+            elif [[ "${status}" -eq 0 ]]; then
+              remaining=1
+            fi
           fi
           idx=$((idx + 1))
         done
@@ -512,6 +582,9 @@ print("\n".join(pids))
     return "${parse_rc}"
   fi
   if [[ "${verification_rc}" -ne 0 ]]; then
+    return 1
+  fi
+  if [[ "${inspect_failed}" -ne 0 ]]; then
     return 1
   fi
   if [[ "${remaining}" -ne 0 ]]; then

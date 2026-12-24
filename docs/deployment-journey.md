@@ -36,8 +36,8 @@ For a full walkthrough, see `docs/quickstart.md`.
 
 ### Limits
 - No sandbox isolation (agents run as subprocesses on your machine)
-- Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2)
-- No horizontal scaling (single process)
+- Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2, split across the two default `saq-runs` workers)
+- No horizontal scaling (single machine; the native launcher runs two `saq-runs` workers and one `saq-system` worker)
 
 ### When to outgrow this
 You want to share the instance with a team, deploy it somewhere always-on,

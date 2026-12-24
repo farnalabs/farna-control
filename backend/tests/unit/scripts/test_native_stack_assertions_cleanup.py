@@ -503,3 +503,63 @@ def test_stop_stack_fails_when_a_recorded_process_survives_stop(tmp_path: Path) 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "rc=1", result.stdout
     assert "survived SIGKILL verification" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
+def test_stop_stack_fails_when_process_inspection_fails(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_ps = bin_dir / "ps"
+    fake_ps.write_text(
+        '#!/bin/sh\nif [ "$1" = "-p" ]; then exit 2; fi\nif [ "$1" = "-A" ]; then printf "%s 1\\n" "${FAKE_PS_PID}"; exit 0; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    fake_ps.chmod(0o755)
+    fake_sleep = bin_dir / "sleep"
+    fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_sleep.chmod(0o755)
+    _fake_cli(
+        tmp_path,
+        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        stop_exit=0,
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["FAKE_PS_PID"] = "424242"
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "could not inspect recorded stack process" in (tmp_path / "err").read_text(encoding="utf-8")
+
+
+def test_stop_stack_fails_when_descendant_enumeration_fails(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake_ps = bin_dir / "ps"
+    fake_ps.write_text(
+        '#!/bin/sh\nif [ "$1" = "-p" ]; then printf "fake-stack-process\\n"; exit 0; fi\nif [ "$1" = "-A" ]; then exit 2; fi\nexit 0\n',
+        encoding="utf-8",
+    )
+    fake_ps.chmod(0o755)
+    fake_sleep = bin_dir / "sleep"
+    fake_sleep.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_sleep.chmod(0o755)
+    _fake_cli(
+        tmp_path,
+        status_line='printf \'{"launcher": {"pid": %s}, "components": {}}\\n\' "${FAKE_PS_PID}"',
+        stop_exit=0,
+    )
+    env = dict(os.environ)
+    env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+    env["FAKE_PS_PID"] = "424242"
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "could not enumerate descendant stack processes" in (tmp_path / "err").read_text(encoding="utf-8")
