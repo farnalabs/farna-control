@@ -40,9 +40,9 @@ never committed). `manifest.json` carries safe metadata only:
 `schema_version`, the capture suite name, `git_sha` from the public `GITHUB_SHA`
 environment variable, the real capture generation time (`generated_at`), the
 fixed viewport (`1440x900`), `color_scheme` (`dark`), the `data_source`
-indicator (`local mocked fixtures`), `scrollbars` (`visible`) and the sorted
-capture filenames. Everything except `generated_at` and `git_sha` is fixed per
-suite.
+indicator (`local mocked fixtures`), `scrollbars` (`visible` when the capture
+launch keeps native scrollbars) and the sorted capture filenames. Everything
+except `generated_at` and `git_sha` is fixed per suite.
 
 ## Download the artifacts
 
@@ -68,7 +68,7 @@ emulation, animation-disabled screenshots and a frozen page clock, with mocked
 data, so repeat runs show the same content. The manifest's `generated_at` is
 the actual generation time, not a claimed deterministic timestamp.
 
-The `@capture` describes launch Chromium without Playwright's default
+The capture tests launch Chromium without Playwright's default
 `--hide-scrollbars` flag (through `CAPTURE_LAUNCH_OPTIONS`), so the captures
 render native scrollbars as Windows and Linux users see them, and only where
 content actually overflows. macOS users with overlay scrollbars set to "show

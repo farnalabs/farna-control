@@ -11,18 +11,16 @@ import {
   CAPTURE_SUITE_NAME,
   CAPTURE_VIEWPORT,
   assertCaptureFilename,
+  capturePageFixture,
   captureScreen,
   prepareCapturePage,
   recordCapture,
   resolveCaptureDir,
   resolveGitSha,
-  useCapturePage,
 } from './capture'
 
 const captureTest = test.extend<{ page: Page }>({
-  page: async ({ baseURL }, use) => {
-    await useCapturePage({ baseURL }, use)
-  },
+  page: capturePageFixture,
 })
 
 captureTest.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
@@ -158,10 +156,10 @@ captureTest.describe('E2E screenshot capture helper', { tag: '@capture' }, () =>
   })
 
   captureTest('renders a native scrollbar on an overflowing container', async ({ page }) => {
-    // Mirrors the app's own scrollbar rules (frontend/src/style.css): the
-    // ::-webkit-scrollbar declaration makes the scrollbar consume layout width
-    // on every OS, including macOS overlay scrollbars. With Chromium's default
-    // --hide-scrollbars launch the width is 0.
+    // Copies the app's scrollbar rules (frontend/src/style.css): the
+    // ::-webkit-scrollbar declaration makes the scrollbar consume layout
+    // width here. With Chromium's default --hide-scrollbars launch the width
+    // is 0.
     await page.setContent(`<!doctype html>
       <html><head><style>
         body { margin: 0; }

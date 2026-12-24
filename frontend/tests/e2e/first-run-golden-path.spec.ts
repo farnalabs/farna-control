@@ -1,7 +1,7 @@
 ﻿import fs from 'node:fs'
 import type { Page } from '@playwright/test'
 import { test, expect, loginAsAdmin } from './setup/fixtures'
-import { captureScreen, prepareCapturePage, useCapturePage } from './setup/capture'
+import { capturePageFixture, captureScreen, prepareCapturePage } from './setup/capture'
 
 async function stubPopulatedPipelines(page: Page): Promise<void> {
   await page.route('**/api/v1/pipelines*', (route) => {
@@ -70,9 +70,7 @@ test.describe('First-Run Golden Path', { tag: "@regression" }, () => {
 })
 
 const captureTest = test.extend<{ page: Page }>({
-  page: async ({ baseURL }, use) => {
-    await useCapturePage({ baseURL }, use)
-  },
+  page: capturePageFixture,
 })
 
 captureTest.describe('First-Run Golden Path screenshot captures', { tag: '@capture' }, () => {

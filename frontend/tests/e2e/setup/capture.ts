@@ -9,19 +9,26 @@ export const CAPTURE_MANIFEST_NAME = 'manifest.json'
 export const CAPTURE_VIEWPORT = { width: 1440, height: 900 } as const
 export const CAPTURE_COLOR_SCHEME = 'dark' as const
 export const CAPTURE_DATA_SOURCE = 'local mocked fixtures' as const
-export const CAPTURE_SCROLLBARS = 'visible' as const
 export const CAPTURE_FROZEN_TIME = '2026-01-15T12:00:00.000Z'
 
 /**
  * FAR-3576: Playwright launches Chromium with `--hide-scrollbars`, so a
  * screenshot taken on the default launch renders no native scrollbars while
  * the real app does (`frontend/src/style.css` defines the custom scrollbar).
- * Capture tests opt out of that default through `useCapturePage`; regression
- * and smoke tests keep the default launch.
+ * Capture tests opt out of that default through the capture page fixture;
+ * regression and smoke tests keep the default launch.
  */
 export const CAPTURE_LAUNCH_OPTIONS: LaunchOptions = {
   ignoreDefaultArgs: ['--hide-scrollbars'],
 }
+
+function scrollbarsStateFor(launchOptions: LaunchOptions): 'visible' | 'hidden' {
+  const ignored = launchOptions.ignoreDefaultArgs
+  const hidesScrollbars = Array.isArray(ignored) && ignored.includes('--hide-scrollbars')
+  return hidesScrollbars ? 'visible' : 'hidden'
+}
+
+export const CAPTURE_SCROLLBARS = scrollbarsStateFor(CAPTURE_LAUNCH_OPTIONS)
 
 export interface CapturePageOptions {
   baseURL?: string
@@ -47,6 +54,13 @@ export async function useCapturePage(
   } finally {
     await browser.close()
   }
+}
+
+export async function capturePageFixture(
+  { baseURL }: CapturePageOptions,
+  use: (page: Page) => Promise<void>,
+): Promise<void> {
+  await useCapturePage({ baseURL }, use)
 }
 
 const FRONTEND_ROOT = path.resolve(__dirname, '..', '..', '..')

@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { test, expect, loginAsAdmin } from './setup/fixtures'
-import { captureScreen, prepareCapturePage, useCapturePage } from './setup/capture'
+import { capturePageFixture, captureScreen, prepareCapturePage } from './setup/capture'
 import type { Page, Route } from '@playwright/test'
 
 const FIRST_RUN_URL = '**/api/v1/onboarding/first-run'
@@ -230,9 +230,7 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
 })
 
 const captureTest = test.extend<{ page: Page }>({
-  page: async ({ baseURL }, use) => {
-    await useCapturePage({ baseURL }, use)
-  },
+  page: capturePageFixture,
 })
 
 captureTest.describe('First-run onboarding screenshot captures', { tag: '@capture' }, () => {
