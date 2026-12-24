@@ -129,6 +129,57 @@
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
     }
   ],
+  "failed_at": "2026-12-24T12:50:35Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159437732883,
+      "name": "Validation: frontend unit (shard 2/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159437733139,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159438023202,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159447795191,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159437732883,
+        "name": "Validation: frontend unit (shard 2/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159437733139,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159438023202,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159447795191,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51585492074
+  },
   "included": [
     {
       "head_ref": "deliver/far-3571-multi-host-final",
@@ -171,10 +222,11 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51585492074,
-  "updated_at": "2026-12-24T12:31:37Z",
+  "updated_at": "2026-12-24T12:50:35Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4704,
   "version": 1
 }
