@@ -46,12 +46,14 @@ from farna.db.crud.last_admin_guard import (
     assert_not_last_admin,
 )
 from farna.db.crud.org_membership import (
+    clear_org_membership_tombstone,
     count_active_members_by_org,
     create_membership,
     deactivate_org_membership,
     get_membership_by_account_and_org,
     get_org_member,
     list_members_for_org_page,
+    set_org_membership_role,
 )
 from farna.db.crud.organisation import (
     create_organisation,
@@ -769,8 +771,8 @@ async def admin_update_org_member(
                 target_role_after=req.role,
                 target_active_after=None,
             )
+            await set_org_membership_role(session, org_id=org_id, account_id=account_id, role=req.role)
             membership.role = req.role
-            await session.flush()
             return _member_item(membership, account)
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)
@@ -869,8 +871,8 @@ async def admin_restore_org_member(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
             _reject_non_human_member(account)
+            await clear_org_membership_tombstone(session, org_id=org_id, account_id=account_id)
             membership.deactivated_at = None
-            await session.flush()
             return _member_item(membership, account)
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER, MSG_FEATURE_NOT_AVAILABLE, exc)

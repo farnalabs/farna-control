@@ -100,6 +100,13 @@ function cloneMembers(): typeof MEMBERS_RESPONSE {
   return { ...MEMBERS_RESPONSE, items: MEMBERS_RESPONSE.items.map((item) => ({ ...item })) }
 }
 
+const DialogStub = defineComponent({
+  props: { visible: { type: Boolean, default: true } },
+  emits: ['update:visible'],
+  template:
+    '<div v-if="visible" class="p-dialog"><button type="button" data-dialog-close @click="$emit(\'update:visible\', false)">close</button><slot name="header" /><slot /><slot name="footer" /></div>',
+})
+
 const SelectStub = defineComponent({
   props: {
     modelValue: { type: [String, Number], default: '' },
@@ -121,9 +128,7 @@ function mountView() {
   return mount(AdminSystemOrgsView, {
     global: {
       stubs: {
-        Dialog: {
-          template: '<div class="p-dialog"><slot name="header" /><slot /><slot name="footer" /></div>',
-        },
+        Dialog: DialogStub,
         Select: SelectStub,
       },
     },
@@ -349,6 +354,18 @@ describe('AdminSystemOrgsView create', () => {
     expect(mockPost).not.toHaveBeenCalled()
   })
 
+  it('closes the create dialog from the dialog close control', async () => {
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-create"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-dialog-close]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-create-submit"]').exists()).toBe(false)
+  })
+
   it('disables cancel while the create request is in flight', async () => {
     let resolvePost: (value: { data: object }) => void = () => {}
     mockPost.mockImplementationOnce(
@@ -371,6 +388,7 @@ describe('AdminSystemOrgsView create', () => {
     const cancel = wrapper.find('[data-testid="admin-system-orgs-create-cancel"]')
     expect((cancel.element as HTMLButtonElement).disabled).toBe(true)
 
+    await wrapper.find('[data-dialog-close]').trigger('click')
     const formDialog = wrapper.findComponent(FormDialog)
     formDialog.vm.$emit('update:open', false)
     formDialog.vm.$emit('confirm')
