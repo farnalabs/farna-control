@@ -699,6 +699,7 @@ const chainHealthError = ref<string | null>(null)
 function chainGapLabel(continuity: ChainContinuity): string {
   if (continuity.gap) return continuity.gap.reason
   if (continuity.status === 'verified') return t('views.AdminAuditView.chain_health_no_gap')
+  if (continuity.reason) return continuity.reason
   return t('views.AdminAuditView.chain_health_not_available')
 }
 
@@ -1141,6 +1142,8 @@ async function verifyChain() {
     const err = res.error
     if (err) {
       chainResult.value = { valid: false, error: formatError(err) }
+      chainHealth.value = null
+      chainHealthError.value = chainHealthErrorMessage(formatError(err))
     } else if (data) {
       chainResult.value = {
         valid: data.valid !== false,
@@ -1155,6 +1158,8 @@ async function verifyChain() {
     }
   } catch (e: unknown) {
     chainResult.value = { valid: false, error: formatApiError(e) }
+    chainHealth.value = null
+    chainHealthError.value = chainHealthErrorMessage(formatApiError(e))
   } finally {
     verifying.value = false
   }

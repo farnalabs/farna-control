@@ -965,6 +965,7 @@ describe('AdminAuditView — verifyChain catch path', () => {
     await nextTick()
     expect(wrapper.text()).toContain('Chain Integrity: ❌ Broken')
     expect(wrapper.text()).toContain('network down')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-error"]').text()).toContain('network down')
   })
 })
 
@@ -1717,7 +1718,40 @@ describe('AdminAuditView — chain health block (FAR-1465)', () => {
 
     expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Unverified')
     expect(wrapper.find('[data-testid="admin-audit-chain-health-last-verified"]').text()).toBe('Not available')
-    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toBe('Not available')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toBe('no audit events have been recorded for this organisation yet')
+  })
+
+  it('clears stale chain health and shows an error when Verify Chain fails', async () => {
+    let calls = 0
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        calls += 1
+        if (calls === 1) {
+          return continuityPayload({
+            status: 'verified',
+            reason: null,
+            last_verified_at: '2026-08-20T10:30:00Z',
+            last_event_at: '2026-08-20T10:25:00Z',
+            continuous_since: '2026-08-19T10:00:00Z',
+            gap: null,
+            expected_activity: { active_runs: 0, gap_threshold_minutes: 60 },
+          })
+        }
+        return { data: undefined, error: { detail: 'verify failed' } }
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Verified')
+
+    await wrapper.find('[data-testid="admin-audit-verify-chain"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').exists()).toBe(false)
+    const error = wrapper.find('[data-testid="admin-audit-chain-health-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('verify failed')
   })
 
   it('refreshes the chain-health block when Verify Chain is clicked', async () => {
