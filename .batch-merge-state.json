@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
   "batch_head_sha": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
   "batch_id": "1798067009-5d5ecf97",
@@ -7,9 +7,8 @@
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "2d1e3087-008d-4fc7-95cf-c6791d61584b",
   "created_at": "2026-12-23T23:03:29Z",
-  "dispatched_at": "2026-12-23T23:49:39Z",
+  "dispatched_at": "2026-12-24T00:19:04Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -144,37 +143,6 @@
       "title": "feat(FAR-543): re-enable Browser Monitoring"
     }
   ],
-  "failed_at": "2026-12-24T00:14:05Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159046741204,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159059501793,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159046741204,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159059501793,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51467112779
-  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -245,8 +213,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51467112779
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -260,25 +230,8 @@
     }
   ],
   "repair_commit": "f28ddce4850f0efe996eafdadfb09ee974d8de8a",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 51467112779
-  },
-  "run_id": 51467112779,
-  "updated_at": "2026-12-24T00:19:01Z",
-  "validation_conclusion": "failure",
+  "run_id": 51471799158,
+  "updated_at": "2026-12-24T00:19:35Z",
   "validation_pr_number": 4685,
   "version": 1
 }
