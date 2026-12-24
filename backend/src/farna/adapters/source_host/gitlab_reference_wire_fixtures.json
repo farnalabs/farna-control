@@ -263,10 +263,7 @@
           {
             "method": "GET",
             "path": "/oauth/token/info",
-            "body": {
-              "branch": "feature/test",
-              "ref": "main"
-            }
+            "body": null
           },
           {
             "method": "POST",

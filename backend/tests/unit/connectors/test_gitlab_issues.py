@@ -648,8 +648,9 @@ async def test_write_branch(connector):
     )
     assert result["name"] == "feature/test"
     request = route.calls.last.request
-    assert request.url.params["branch"] == "feature/test"
-    assert request.url.params["ref"] == "main"
+    body = json.loads(request.content)
+    assert body["branch"] == "feature/test"
+    assert body["ref"] == "main"
 
 
 @respx.mock
