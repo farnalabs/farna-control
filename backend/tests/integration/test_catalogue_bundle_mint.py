@@ -188,8 +188,6 @@ async def test_catalogue_unsupported_stack_fails_at_mint_with_named_error(
     org_id, account_id = await _seed_org_account(db_engine)
     agent_id = await _seed_catalogue_agent(db_engine, org_id, account_id, "runtime-repository")
     pipeline_id, profile_id, snapshot_id = await _seed_pipeline_profile_snapshot(db_engine, org_id, account_id, agent_id=agent_id)
-    # Simulate a run on the alternative declared TypeScript stack tuple so the
-    # manifest-derived run stack tuple is unsupported by the Python bundle.
     monkeypatch.setattr(catalogue_requirements, "current_run_stack_tuple", lambda: "typescript-pnpm-vitest")
     try:
         factory = async_sessionmaker(db_engine, expire_on_commit=False)

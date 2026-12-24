@@ -1124,8 +1124,6 @@ async def test_catalogue_unsupported_run_stack_fails_mint_with_named_error(
 ) -> None:
     await _seed(session)
     await _seed_catalogue_agent(session, "runtime-repository")
-    # Simulate a run on the alternative declared TypeScript stack tuple so the
-    # manifest-derived run stack tuple is unsupported by the Python bundle.
     monkeypatch.setattr(catalogue_requirements, "current_run_stack_tuple", lambda: "typescript-pnpm-vitest")
     with pytest.raises(CatalogueBundleStackMismatchError) as excinfo:
         await create_run(
