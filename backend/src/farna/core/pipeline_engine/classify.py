@@ -115,7 +115,7 @@ from uuid import UUID
 
 from farna.core.node_output_split import has_telemetry_entry, node_return, node_telemetry
 from farna.core.pipeline_engine.evidence import _declared_success_nodes
-from farna.credential_redaction import REDACTED_VALUE, mask_secret_values_in_text, scrub_credentials
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 
 _log = logging.getLogger(__name__)
 
@@ -1203,15 +1203,6 @@ async def persist_classification(
     # OBS-02: the classification record is a durable JSONB sink carrying
     # output-derived PR urls and evidence metadata; scrub credentials first.
     scrubbed_payload = cast(dict[str, Any], scrub_credentials(payload, sentinel=REDACTED_VALUE, scrub_keys=True)[0])
-    # ``pr_url_provenance`` is keyed BY the PR urls themselves; scrub_credentials
-    # only scrubs mapping values, so mask the keys with the same URL transform
-    # to avoid leaking a credential embedded in a URL while keeping the
-    # provenance map aligned with the scrubbed ``delivered_pr_urls`` entries.
-    provenance = cast(dict[str, str], scrubbed_payload.get("pr_url_provenance") or {})
-    scrubbed_payload = {
-        **scrubbed_payload,
-        "pr_url_provenance": {mask_secret_values_in_text(str(key)): value for key, value in provenance.items()},
-    }
 
     async def _persist() -> Any:
         async with session.begin_nested():

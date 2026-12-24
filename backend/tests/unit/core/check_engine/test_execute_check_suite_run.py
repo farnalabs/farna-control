@@ -1103,7 +1103,7 @@ async def test_async_case_results_runs_discovery_adapter() -> None:
 
 
 def test_case_result_row_scrubs_detail_and_judge_result_json() -> None:
-    """OBS-02: eval result detail and judge_result_json are scrubbed before
+    """OBS-02: check result detail and judge_result_json are scrubbed before
     persistence, and truncation happens AFTER masking so a straddling token
     cannot survive as a prefix."""
     from types import SimpleNamespace

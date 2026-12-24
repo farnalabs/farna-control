@@ -297,3 +297,31 @@ def test_scrub_text_credentials_masks_secret_values() -> None:
     scrubbed = scrub_text_credentials(f"failed with {seeded}")
     assert scrubbed is not None
     assert seeded not in scrubbed
+
+
+def test_masks_credentials_embedded_in_mapping_keys() -> None:
+    url = f"https://x-access-token:{_SEEDED_CREDENTIAL}@github.com/farnalabs/farna-control/pull/1"
+    payload: dict[str, Any] = {url: "declared"}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert _SEEDED_CREDENTIAL not in str(scrubbed)
+    masked_key = next(iter(scrubbed))
+    assert SENSITIVE_VALUE_MASK in masked_key
+    assert scrubbed[masked_key] == "declared"
+
+
+def test_scrubs_tuple_under_sensitive_key_and_nested_tuple() -> None:
+    payload: dict[str, Any] = {
+        "api_key": ("secret-1", "secret-2"),
+        "nested": ("plain", f"use {_SEEDED_CREDENTIAL}"),
+    }
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert scrubbed["api_key"] == (REDACTED_VALUE, REDACTED_VALUE)
+    assert scrubbed["nested"][0] == "plain"
+    assert scrubbed["nested"][1] != f"use {_SEEDED_CREDENTIAL}"
+    assert _SEEDED_CREDENTIAL not in str(scrubbed)

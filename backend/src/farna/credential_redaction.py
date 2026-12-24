@@ -429,20 +429,26 @@ def scrub_credentials(
         changed = False
         result: dict[Any, Any] = {}
         for key, item in value.items():
+            result_key = key
+            if isinstance(key, str):
+                masked_key = mask_secret_values_in_text(key)
+                if masked_key != key:
+                    result_key = masked_key
+                    changed = True
             key_scrub = force_scrub or (scrub_keys and isinstance(key, str) and _is_scrubbable_key(key))
             if key_scrub and isinstance(item, str):
                 scrubbed, item_changed = _redact_string(item, sentinel)
-            elif key_scrub and isinstance(item, (Mapping, list)):
+            elif key_scrub and isinstance(item, (Mapping, list, tuple)):
                 scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=True, mask_values=mask_values)
             else:
                 scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub, mask_values=mask_values)
             if item_changed:
                 changed = True
-                result[key] = scrubbed
+                result[result_key] = scrubbed
             else:
-                result[key] = item
+                result[result_key] = item
         return (result, True) if changed else (value, False)
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         changed = False
         items: list[Any] = []
         for item in value:
@@ -455,7 +461,9 @@ def scrub_credentials(
                 items.append(scrubbed)
             else:
                 items.append(item)
-        return (items, True) if changed else (value, False)
+        if not changed:
+            return value, False
+        return (tuple(items) if isinstance(value, tuple) else items), True
     if isinstance(value, str):
         if force_scrub:
             return _redact_string(value, sentinel)
