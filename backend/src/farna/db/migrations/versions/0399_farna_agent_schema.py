@@ -44,8 +44,6 @@ depends_on: tuple[str, ...] | None = None
 
 _UUID_DEFAULT_SQL = "gen_random_uuid()"
 _SECRET_REF_PREFIX = "secretref://"
-# Repeated DDL literals: one definition each (Sonar S1192). Values are
-# unchanged, so the emitted DDL is byte-for-byte equivalent.
 _NAME_NOT_EMPTY = "name <> ''"
 _ON_DELETE_SET_NULL = "SET NULL"
 _ACCOUNTS_ID = "accounts.id"
