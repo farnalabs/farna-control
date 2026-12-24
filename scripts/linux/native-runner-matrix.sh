@@ -116,6 +116,7 @@ export FARNA_NATIVE_MATRIX_ADMIN_EMAIL="${ADMIN_EMAIL}"
 export FARNA_NATIVE_MATRIX_ADMIN_PASSWORD="${ADMIN_PASSWORD}"
 export FARNA_NATIVE_MATRIX_CLI="${CLI}"
 export FARNA_NATIVE_MATRIX_RUN_IDS_FILE="${RUN_IDS_FILE}"
+export FARNA_NATIVE_MATRIX_REQUIRED=1
 (
   cd -- "${REPO_ROOT}/backend"
   uv run --no-build --no-sync pytest tests/native/test_native_runner_matrix.py --tb=short -q --timeout=900 -o log_cli=true --log-cli-level=INFO -W error::pytest.PytestUnraisableExceptionWarning --disable-warnings

@@ -321,11 +321,11 @@ ns_remove_labelled_containers() {
   local listing=""
   local container_id=""
   local failed=0
-  while IFS= read -r run_id; do
+  while IFS= read -r run_id || [[ -n "${run_id}" ]]; do
     if [[ -z "${run_id}" ]]; then
       continue
     fi
-    if ! [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+    if ! [[ "${run_id}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       failed=1
       continue
     fi
@@ -339,11 +339,11 @@ ns_remove_labelled_containers() {
       fi
     done
   done < "${ids_file}"
-  while IFS= read -r run_id; do
+  while IFS= read -r run_id || [[ -n "${run_id}" ]]; do
     if [[ -z "${run_id}" ]]; then
       continue
     fi
-    if ! [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+    if ! [[ "${run_id}" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
       failed=1
       continue
     fi
@@ -569,8 +569,10 @@ print("\n".join(pids))
         fi
         idx=$((idx + 1))
       done
+      local survivor=0
       for _ in $(seq 1 10); do
         remaining=0
+        survivor=0
         idx=0
         for pid in ${pids[@]+"${pids[@]}"}; do
           expected="${pid_cmds[$idx]:-}"
@@ -582,6 +584,7 @@ print("\n".join(pids))
               inspect_failed=1
               remaining=1
             elif [[ "${status}" -eq 0 ]]; then
+              survivor=1
               remaining=1
             fi
           fi
@@ -592,7 +595,7 @@ print("\n".join(pids))
         fi
         sleep 1
       done
-      if [[ "${remaining}" -ne 0 ]]; then
+      if [[ "${survivor}" -ne 0 ]]; then
         printf '[%s] ERROR: a recorded stack process survived SIGKILL verification\n' "${NS_LOG_TAG}" >&2
       fi
     fi

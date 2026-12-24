@@ -53,6 +53,8 @@ _log = logging.getLogger(__name__)
 
 _seed_config = NativeMatrixConfig.from_env()
 if _seed_config is None:
+    if os.environ.get("FARNA_NATIVE_MATRIX_REQUIRED") == "1":
+        raise NativeMatrixError("native runner matrix preconditions are not configured; the runner exports FARNA_NATIVE_MATRIX_*")
     pytest.skip(
         "native runner matrix preconditions are not configured (run scripts/linux/native-runner-matrix.sh, which exports FARNA_NATIVE_MATRIX_*)",
         allow_module_level=True,
