@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "a461360f82c66787590059f5ab0398f97c1cea0b",
-  "batch_head_sha": "a461360f82c66787590059f5ab0398f97c1cea0b",
+  "batch_head_sha": "b906a8ee1ea370662306ed3104f30a8736008169",
   "batch_id": "1798137324-0a92bda0",
   "branch": "batch/1798137324-0a92bda0",
-  "checkpointed_at": "2026-12-24T18:35:36Z",
+  "checkpointed_at": "2026-12-24T18:35:41Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T18:35:41Z",
+      "head_sha": "b906a8ee1ea370662306ed3104f30a8736008169",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 4715
+    }
+  ],
   "created_at": "2026-12-24T18:35:24Z",
   "dispatched_at": null,
   "excluded": [
@@ -131,12 +139,7 @@
       "title": "feat(FAR-3561): onboarding goal step with safe flow seam"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3584-physical-machine-final",
       "head_sha": "ba13992a25d6d4359180032a6e28872b663950b0",
@@ -153,8 +156,13 @@
       "title": "feat(FAR-3584): add separate-host Helm runner proof harness"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T18:35:36Z",
+  "updated_at": "2026-12-24T18:35:41Z",
   "version": 1
 }
