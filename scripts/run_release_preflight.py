@@ -65,51 +65,62 @@ _REQUIRE_ISCC_RE = re.compile(
 )
 
 
+def _consume_single_quoted(line: str, index: int, chars: list[str]) -> int:
+    length = len(line)
+    chars.append(line[index])
+    index += 1
+    while index < length:
+        char = line[index]
+        chars.append(char)
+        if char == "'":
+            if index + 1 < length and line[index + 1] == "'":
+                chars.append(line[index + 1])
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return index
+
+
+def _consume_double_quoted(line: str, index: int, chars: list[str]) -> int:
+    length = len(line)
+    chars.append(line[index])
+    index += 1
+    while index < length:
+        char = line[index]
+        chars.append(char)
+        if char == "`" and index + 1 < length:
+            chars.append(line[index + 1])
+            index += 2
+            continue
+        if char == '"':
+            if index + 1 < length and line[index + 1] == '"':
+                chars.append(line[index + 1])
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return index
+
+
 def _strip_inline_comment(line: str) -> str:
-    in_single = False
-    in_double = False
     chars: list[str] = []
     index = 0
     length = len(line)
     while index < length:
         char = line[index]
-        if in_single:
-            chars.append(char)
-            if char == "'":
-                if index + 1 < length and line[index + 1] == "'":
-                    chars.append(line[index + 1])
-                    index += 2
-                    continue
-                in_single = False
-            index += 1
-            continue
-        if in_double:
-            chars.append(char)
-            if char == "`" and index + 1 < length:
-                chars.append(line[index + 1])
-                index += 2
-                continue
-            if char == '"':
-                if index + 1 < length and line[index + 1] == '"':
-                    chars.append(line[index + 1])
-                    index += 2
-                    continue
-                in_double = False
-            index += 1
-            continue
         if char == "'":
-            in_single = True
+            index = _consume_single_quoted(line, index, chars)
         elif char == '"':
-            in_double = True
+            index = _consume_double_quoted(line, index, chars)
         elif char == "`" and index + 1 < length:
-            chars.append(char)
-            chars.append(line[index + 1])
+            chars.append(line[index : index + 2])
             index += 2
-            continue
         elif char == "#":
             break
-        chars.append(char)
-        index += 1
+        else:
+            chars.append(char)
+            index += 1
     return "".join(chars)
 
 
