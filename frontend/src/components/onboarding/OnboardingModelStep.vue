@@ -2,6 +2,13 @@
   <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading" data-testid="first-run-wizard-model-step">
     <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.OnboardingModelStep.heading') }}</h3>
 
+    <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
+      {{ $t('components.onboarding.FirstRunWizard.presets_error') }}
+      <Button variant="link" size="sm" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
+        {{ $t('components.onboarding.OnboardingModelStep.retry') }}
+      </Button>
+    </p>
+
     <ErrorAlert
       v-if="listError"
       :message="listError"
@@ -175,6 +182,8 @@ const {
   showBaseUrl,
   providerOptions,
   presets,
+  presetsError,
+  loadPresets,
   canSubmitCreate,
   openAddForm,
   patchForm,

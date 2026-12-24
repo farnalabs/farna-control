@@ -1595,6 +1595,12 @@ elements:
       - testid: first-run-wizard-pipeline-summary
         type: element
         dynamic_testid: false
+      - testid: first-run-wizard-presets-error
+        type: element
+        dynamic_testid: false
+      - testid: first-run-wizard-presets-retry
+        type: button
+        dynamic_testid: false
       - testid: first-run-wizard-receipt
         type: element
         dynamic_testid: false

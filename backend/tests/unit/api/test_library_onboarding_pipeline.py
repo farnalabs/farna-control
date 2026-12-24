@@ -15,15 +15,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.auth.dependencies import get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.feature_flags import FeatureFlagRegistry
 from farna.core.library.risk_tiered_review import TierBackendMappingError
 from farna.core.library_service.install import (
@@ -700,33 +699,43 @@ class TestOnboardingPipelineModelBackendSelection:
         assert isinstance(body["detail"], str)
         install_call.assert_not_awaited()
 
-    @pytest.mark.asyncio
-    async def test_a_team_scoped_key_cannot_select_another_teams_backend(self) -> None:
-        from farna.api.routes.library import _validate_selected_model_backend
-
+    def test_a_team_scoped_caller_cannot_select_another_teams_backend(self) -> None:
+        team_a = uuid.uuid4()
         backend_id = uuid.uuid4()
-        with (
-            patch(
-                "farna.api.routes.library.get_model_backend",
-                new_callable=AsyncMock,
-                return_value=_backend_row(
-                    backend_id=backend_id,
-                    visibility="team",
-                    owner_team_id=uuid.uuid4(),
+        team_client = _build_client(_principal())
+        app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+            username="testuser",
+            organisation_id=_ORG_ID,
+            account_id=_USER_ID,
+            org_role="admin",
+            team_id=team_a,
+        )
+        try:
+            with (
+                patch(
+                    "farna.api.routes.library.get_model_backend",
+                    new_callable=AsyncMock,
+                    return_value=_backend_row(
+                        backend_id=backend_id,
+                        visibility="team",
+                        owner_team_id=uuid.uuid4(),
+                    ),
                 ),
-            ),
-            pytest.raises(HTTPException) as excinfo,
-        ):
-            await _validate_selected_model_backend(
-                AsyncMock(),
-                org_id=_ORG_ID,
-                model_backend_id=backend_id,
-                caller_team_id=uuid.uuid4(),
-            )
+                patch(
+                    "farna.api.routes.library.install_library_item",
+                    new_callable=AsyncMock,
+                ) as install_call,
+            ):
+                resp = team_client.post(
+                    f"/api/v1/libraries/{uuid.uuid4()}/onboarding-pipeline",
+                    json={"name": "Onboarding Pipeline", "model_backend_id": str(backend_id)},
+                )
+        finally:
+            app.dependency_overrides.clear()
 
-        assert excinfo.value.status_code == 422
-        assert isinstance(excinfo.value.detail, dict)
-        assert excinfo.value.detail["error"] == "model_backend_not_found"
+        assert resp.status_code == 422, resp.text
+        assert resp.json()["code"] == "model_backend_not_found"
+        install_call.assert_not_awaited()
 
 
 class TestOnboardingPipelineCarriesTheTierMapping:

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import (
+    get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     get_current_user,
 )
@@ -955,6 +956,80 @@ def test_create_pipeline_with_selected_backend_skips_the_multi_backend_choice_re
     get_backend_mock.assert_awaited()
     list_backends_mock.assert_not_awaited()
     assert create_agent_mock.await_args.kwargs["model_backend_id"] == selected_id
+
+
+def test_create_pipeline_rejects_a_missing_selected_backend_as_not_found(client: TestClient) -> None:
+    """FAR-3567: the create-pipeline route refuses a selected backend before writes."""
+    from farna.core.library_service import _BUILTIN_BY_ID
+
+    workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    agent_primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=None)) as get_backend_mock,
+        patch("farna.api.routes.library.get_primitive", return_value=workflow),
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=agent_primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.library.create_pipeline") as create_pipeline_mock,
+        patch("farna.api.routes.library.create_agent", new=AsyncMock()) as create_agent_mock,
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{workflow.id}/create-pipeline",
+            json={"model_backend_id": str(uuid.uuid4())},
+        )
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == "model_backend_not_found"
+    get_backend_mock.assert_awaited()
+    create_pipeline_mock.assert_not_called()
+    create_agent_mock.assert_not_awaited()
+
+
+def test_create_pipeline_rejects_a_team_scoped_foreign_backend(client: TestClient) -> None:
+    """FAR-3567: create-pipeline threads the caller's team boundary into validation."""
+    from farna.core.library_service import _BUILTIN_BY_ID
+
+    workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
+    agent_primitive = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
+    selected_id = uuid.uuid4()
+    selected = MagicMock()
+    selected.id = selected_id
+    selected.organisation_id = _ORG_ID
+    selected.status = "active"
+    selected.tier = "native"
+    selected.credentials_ciphertext = b"ciphertext"
+    selected.visibility = "team"
+    selected.owner_team_id = uuid.uuid4()
+    app.dependency_overrides[get_current_tenant_user] = lambda: TenantPrincipal(
+        username="testuser",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        team_id=uuid.uuid4(),
+    )
+
+    with (
+        patch("farna.api.routes.library.get_model_backend", new=AsyncMock(return_value=selected)) as get_backend_mock,
+        patch("farna.api.routes.library.get_primitive", return_value=workflow),
+        patch("farna.api.routes.library.get_primitive_by_slug", new=AsyncMock(return_value=agent_primitive)),
+        patch("farna.api.routes.library.list_agents_by_name", new=AsyncMock(return_value=[])),
+        patch("farna.api.routes.library.create_pipeline") as create_pipeline_mock,
+        patch("farna.api.routes.library.create_agent", new=AsyncMock()) as create_agent_mock,
+        patch("farna.api.routes.library.set_rls_org"),
+        patch("farna.api.routes.library.set_rls_user_context"),
+    ):
+        resp = client.post(
+            f"/api/v1/libraries/{workflow.id}/create-pipeline",
+            json={"model_backend_id": str(selected_id)},
+        )
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == "model_backend_not_found"
+    get_backend_mock.assert_awaited()
+    create_pipeline_mock.assert_not_called()
+    create_agent_mock.assert_not_awaited()
 
 
 def test_create_pipeline_from_workflow_never_duplicates_an_ambiguous_agent_name(client: TestClient) -> None:

@@ -224,6 +224,33 @@ describe('OnboardingModelStep', () => {
     expect(wrapper.text()).toContain('My OpenAI — OpenAI · gpt-4o')
   })
 
+  it('surfaces a presets error with a retry control', async () => {
+    let presetCalls = 0
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/model-backends/presets') {
+        presetCalls += 1
+        if (presetCalls === 1) return { data: undefined, error: { detail: 'presets offline' } }
+        return { data: presets, error: undefined }
+      }
+      if (url === '/api/v1/model-backends') {
+        return { data: { items: [], total: 0, page: 1, page_size: 100 }, error: undefined }
+      }
+      return { data: null, error: undefined }
+    })
+    postMock.mockResolvedValue({ data: null, error: undefined })
+    const wrapper = mountStep()
+    await settle()
+
+    const presetsError = wrapper.find('[data-testid="first-run-wizard-presets-error"]')
+    expect(presetsError.exists()).toBe(true)
+    expect(presetsError.text()).toContain('Could not load the model provider presets.')
+
+    await wrapper.find('[data-testid="first-run-wizard-presets-retry"]').trigger('click')
+    await settle()
+    expect(presetCalls).toBe(2)
+    expect(wrapper.find('[data-testid="first-run-wizard-presets-error"]').exists()).toBe(false)
+  })
+
   it.each([
     ['invalid_credentials', 'rejected these credentials'],
     ['rate_limited', 'rate limiting requests'],
