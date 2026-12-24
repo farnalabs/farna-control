@@ -184,6 +184,7 @@ jobs:
     if: ${{ always() && ((inputs.release_call == true && needs.version-parity.result == 'success') || (github.event_name == 'workflow_dispatch' && inputs.rehearse_native_bundle == true && needs.native-artifacts-rehearsal.result == 'success')) && needs.compile-check.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 30
+    environment: release
     # attestations: read lets the build job verify the payload's build-provenance
     # attestation (gh attestation verify) with the run's own token.
     permissions:
@@ -301,7 +302,7 @@ jobs:
           }
       - name: Log in to Azure (OIDC)
         if: ${{ inputs.mode != 'dry-run' }}
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
@@ -504,6 +505,7 @@ jobs:
     if: ${{ inputs.release_call == true && inputs.mode != 'dry-run' && needs.build.result == 'success' }}
     runs-on: windows-2025
     timeout-minutes: 15
+    environment: release
     # FAR-3126: the job that produces the final signed installer (not a separate
     # job that only downloaded it) mints the build-provenance attestation and
     # publishes the release-named windows-installer-<version> artifact.
@@ -525,7 +527,7 @@ jobs:
           name: windows-installer-manifest-${{ inputs.version }}
           path: ${{ runner.temp }}\installer-manifest
       - name: Log in to Azure (OIDC)
-        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}

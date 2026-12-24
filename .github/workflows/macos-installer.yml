@@ -232,6 +232,7 @@ jobs:
     # without the job dying before the notary budget expires. A submission
     # still In Progress after that is a PENDING outcome, not a failure.
     timeout-minutes: 250
+    environment: release
     outputs:
       notarization_outcome: ${{ steps.native.outputs.notarization_outcome }}
       notarization_submission_id: ${{ steps.native.outputs.notarization_submission_id }}
