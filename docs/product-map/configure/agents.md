@@ -30,7 +30,11 @@ FAR-3527 agent management UI part A. `/agents` is the Agents list route in the
 CONFIGURATION sidebar group with Agents and Snippets tabs; `/agents/snippets`
 hosts the snippet library, and the existing agent create and edit routes are
 re-parented under `/agents` alongside the agent detail and version-history
-routes.
+routes. FAR-3527 part A delivers the management UIs for `/agents`, `/agents/:id`
+and `/agents/:id/versions`, while `/agents/snippets` remains the placeholder for
+FAR-3526. The four routes (`/agents`, `/agents/snippets`, `/agents/:id`,
+`/agents/:id/versions`) remain `visibility: unreleased` (dev-mode only);
+`/agents/new` and `/agents/:id/edit` stay live.
 
 ## Behaviors
 
@@ -78,7 +82,6 @@ routes.
 - [ ] Agent management UI part B: inheritance inherited/changed display,
       preview/diff and skills/MCP/secret/permission editors (FAR-3528)
       <!-- behaviour: agents-09 | tests: none -->
-
 ## Known Gaps
 
 - Snippet library list, search, folder navigation, editor and delete flows are
