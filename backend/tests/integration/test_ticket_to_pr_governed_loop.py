@@ -27,7 +27,7 @@ import hashlib
 import hmac
 import json
 import uuid
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -35,12 +35,14 @@ from unittest.mock import patch
 
 import httpx
 import pytest
-import respx
 from cryptography.fernet import Fernet
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
+import farna.connectors.github as github_connectors
+import farna.connectors.linear as linear_connectors
+import farna.connectors.ticket_tracker.github as github_ticket_tracker_connectors
 from farna.core.policy_decision import DEFAULT_DENY_REASON, author_policy_bundle
 from farna.core.ticket_to_pr import (
     DEDUPE_OUTCOME_EVIDENCE_KEY,
@@ -216,70 +218,87 @@ class _ProviderWire:
     pull_request_creates: int
 
 
+def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.AsyncClient]:
+    def _factory(*_args: Any, **kwargs: Any) -> httpx.AsyncClient:
+        client_kwargs: dict[str, Any] = {}
+        if "base_url" in kwargs:
+            client_kwargs["base_url"] = str(kwargs["base_url"])
+        if "headers" in kwargs:
+            client_kwargs["headers"] = kwargs["headers"]
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **client_kwargs)
+
+    return _factory
+
+
 @contextmanager
 def _provider_wire() -> Generator[_ProviderWire, None, None]:
     """In-process wire fixtures for the real Linear and GitHub connectors."""
-    counters = {"issue_queries": 0, "comment_mutations": 0}
-    with respx.mock(assert_all_called=False) as mock:
+    counters = {
+        "issue_queries": 0,
+        "comment_mutations": 0,
+        "branch_ref_creates": 0,
+        "branch_commit_creates": 0,
+        "pull_request_creates": 0,
+    }
 
-        def _linear_handler(request: httpx.Request) -> httpx.Response:
-            payload = json.loads(request.content)
-            query = str(payload.get("query", ""))
-            variables = payload.get("variables") or {}
-            if "commentCreate" in query:
-                counters["comment_mutations"] += 1
-                body = (variables.get("input") or {}).get("body")
-                return httpx.Response(
-                    200,
-                    json={
-                        "data": {
-                            "commentCreate": {
-                                "success": True,
-                                "comment": {"id": "comment-42", "body": body},
-                            },
-                        },
-                    },
-                )
-            counters["issue_queries"] += 1
-            identifier = str(variables.get("id", _TICKET_REF))
+    def _linear_handler(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        query = str(payload.get("query", ""))
+        variables = payload.get("variables") or {}
+        if "commentCreate" in query:
+            counters["comment_mutations"] += 1
+            body = (variables.get("input") or {}).get("body")
             return httpx.Response(
                 200,
                 json={
                     "data": {
-                        "issue": {
-                            "id": "linear-issue-id",
-                            "identifier": identifier,
-                            "title": "Governed ticket-to-PR integration proof",
-                            "state": {"name": "In Progress"},
-                            "assignee": {"name": "Duncan Tait"},
-                            "url": f"https://linear.app/acme/issue/{identifier}",
-                            "updatedAt": "2026-12-23T09:00:00.000Z",
+                        "commentCreate": {
+                            "success": True,
+                            "comment": {"id": "comment-42", "body": body},
                         },
                     },
                 },
             )
+        counters["issue_queries"] += 1
+        identifier = str(variables.get("id", _TICKET_REF))
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "issue": {
+                        "id": "linear-issue-id",
+                        "identifier": identifier,
+                        "title": "Governed ticket-to-PR integration proof",
+                        "state": {"name": "In Progress"},
+                        "assignee": {"name": "Duncan Tait"},
+                        "url": f"https://linear.app/acme/issue/{identifier}",
+                        "updatedAt": "2026-12-23T09:00:00.000Z",
+                    },
+                },
+            },
+        )
 
-        mock.post("https://api.linear.app/graphql").mock(side_effect=_linear_handler)
-        mock.get(f"https://api.github.com/repos/{_REPO}/commits/main").mock(
-            return_value=httpx.Response(200, json={"sha": _BASE_SHA}),
-        )
-        mock.get(f"https://api.github.com/repos/{_REPO}/git/commits/{_BASE_SHA}").mock(
-            return_value=httpx.Response(200, json={"sha": _BASE_SHA, "tree": {"sha": _TREE_SHA}, "parents": []}),
-        )
-        commit_route = mock.post(f"https://api.github.com/repos/{_REPO}/git/commits").mock(
-            return_value=httpx.Response(
+    def _github_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == f"/repos/{_REPO}/commits/main":
+            return httpx.Response(200, json={"sha": _BASE_SHA})
+        if request.method == "GET" and path == f"/repos/{_REPO}/git/commits/{_BASE_SHA}":
+            return httpx.Response(200, json={"sha": _BASE_SHA, "tree": {"sha": _TREE_SHA}, "parents": []})
+        if request.method == "POST" and path == f"/repos/{_REPO}/git/commits":
+            counters["branch_commit_creates"] += 1
+            return httpx.Response(
                 201,
                 json={"sha": _COMMIT_SHA, "tree": {"sha": _TREE_SHA}, "parents": [_BASE_SHA]},
-            ),
-        )
-        branch_route = mock.post(f"https://api.github.com/repos/{_REPO}/git/refs").mock(
-            return_value=httpx.Response(
+            )
+        if request.method == "POST" and path == f"/repos/{_REPO}/git/refs":
+            counters["branch_ref_creates"] += 1
+            return httpx.Response(
                 201,
                 json={"ref": f"refs/heads/{_BRANCH}", "object": {"sha": _COMMIT_SHA}},
-            ),
-        )
-        pull_route = mock.post(f"https://api.github.com/repos/{_REPO}/pulls").mock(
-            return_value=httpx.Response(
+            )
+        if request.method == "POST" and path == f"/repos/{_REPO}/pulls":
+            counters["pull_request_creates"] += 1
+            return httpx.Response(
                 201,
                 json={
                     "html_url": _PR_URL,
@@ -288,23 +307,37 @@ def _provider_wire() -> Generator[_ProviderWire, None, None]:
                     "head": {"ref": _BRANCH},
                     "base": {"ref": "main", "repo": {"full_name": _REPO}},
                 },
-            ),
-        )
+            )
+        raise AssertionError(f"unexpected GitHub request: {request.method} {request.url}")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.linear.app" and request.method == "POST" and request.url.path == "/graphql":
+            return _linear_handler(request)
+        if request.url.host == "api.github.com":
+            return _github_handler(request)
+        raise AssertionError(f"unexpected provider request: {request.method} {request.url}")
+
+    factory = _mock_client_factory(_handler)
+    with (
+        patch.object(linear_connectors, "pinned_async_client_sync", factory),
+        patch.object(github_connectors, "pinned_async_client_sync", factory),
+        patch.object(github_ticket_tracker_connectors, "pinned_async_client_sync", factory),
+    ):
         wire = _ProviderWire(
-            issue_queries=counters["issue_queries"],
-            comment_mutations=counters["comment_mutations"],
-            branch_ref_creates=branch_route.call_count,
-            branch_commit_creates=commit_route.call_count,
-            pull_request_creates=pull_route.call_count,
+            issue_queries=0,
+            comment_mutations=0,
+            branch_ref_creates=0,
+            branch_commit_creates=0,
+            pull_request_creates=0,
         )
         try:
             yield wire
         finally:
             wire.issue_queries = counters["issue_queries"]
             wire.comment_mutations = counters["comment_mutations"]
-            wire.branch_ref_creates = branch_route.call_count
-            wire.branch_commit_creates = commit_route.call_count
-            wire.pull_request_creates = pull_route.call_count
+            wire.branch_ref_creates = counters["branch_ref_creates"]
+            wire.branch_commit_creates = counters["branch_commit_creates"]
+            wire.pull_request_creates = counters["pull_request_creates"]
 
 
 async def _seed_org(db_engine: AsyncEngine) -> uuid.UUID:
