@@ -7,6 +7,8 @@ code:
   - frontend/src/components/agents
   - frontend/src/views/AgentEditorView.vue
   - frontend/src/composables/useAgentDisplay.ts
+  - frontend/src/composables/useAgentInheritance.ts
+  - frontend/src/composables/useAgentResources.ts
   - frontend/src/router/index.ts
   - frontend/src/config/navigation.ts
   - backend/src/farna/api/routes/agents.py
@@ -14,8 +16,11 @@ code:
 unit-tests:
   - frontend/src/__tests__/agentsNavigationScaffold.spec.ts
   - frontend/src/__tests__/AgentEditorView.spec.ts
+  - frontend/src/__tests__/AgentEditorResources.spec.ts
   - frontend/src/__tests__/AgentsManagementViews.spec.ts
+  - frontend/src/__tests__/agentResourceEditors.spec.ts
   - frontend/src/__tests__/useAgentDisplay.spec.ts
+  - frontend/src/__tests__/useAgentInheritance.spec.ts
   - frontend/src/__tests__/CommandPalette.spec.ts
   - frontend/tests/e2e/agents-management.spec.ts
   - backend/tests/unit/api/test_farna_agents_api.py
@@ -25,12 +30,12 @@ status: partial
 
 # Farna Agents
 
-Agents and Snippets navigation, routes and product-map scaffolding, plus the
-FAR-3527 agent management UI part A. `/agents` is the Agents list route in the
-CONFIGURATION sidebar group with Agents and Snippets tabs; `/agents/snippets`
-hosts the snippet library, and the existing agent create and edit routes are
-re-parented under `/agents` alongside the agent detail and version-history
-routes.
+Agents and Snippets navigation, routes and product-map scaffolding, the
+FAR-3527 agent management UI part A and the FAR-3528 inheritance, preview and
+resource editors. `/agents` is the Agents list route in the CONFIGURATION
+sidebar group with Agents and Snippets tabs; `/agents/snippets` hosts the
+snippet library, and the existing agent create and edit routes are re-parented
+under `/agents` alongside the agent detail and version-history routes.
 
 ## Behaviors
 
@@ -75,15 +80,36 @@ routes.
 - [ ] Run detail shows dispatched agent version, resolved digest and runner
       provenance
       <!-- behaviour: agents-08 | tests: none -->
-- [ ] Agent management UI part B: inheritance inherited/changed display,
-      preview/diff and skills/MCP/secret/permission editors (FAR-3528)
-      <!-- behaviour: agents-09 | tests: none -->
+- [x] Agent editor and detail show an inheritance view: Based on the exact parent
+      version, inherited versus changed or added lists with text and icon labels,
+      a pinned-version notice, a parent-newer notice whose explicit update action
+      creates a new child version pinned to the newer parent, and a read-only
+      resolved preview with per-field provenance and both digests rendered as
+      escaped plain text
+      <!-- behaviour: agents-09 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::renders the resolved preview and inheritance lists with escaped content, frontend/src/__tests__/AgentEditorResources.spec.ts::shows a newer parent version and rebases only through the explicit action, frontend/src/__tests__/AgentsManagementViews.spec.ts::renders inheritance and resolved preview provenance on the detail page, frontend/tests/e2e/agents-management.spec.ts::shows inheritance provenance and the resolved preview on the agent detail page -->
+- [x] Agent editor authors role and guidance snippets with a version-pinned
+      picker and escaped preview, skill and text files with path-safety
+      validation, approved MCP server refs with pinned tools hashes, narrow-only
+      tool permissions and capability/model/harness fields; saved version
+      payloads carry include/append/override/remove modes with stable target keys
+      and path validation blocks save
+      <!-- behaviour: agents-10 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::saves snippet file MCP secret and permission operations with their modes and keys, frontend/src/__tests__/AgentEditorResources.spec.ts::blocks save when a file operation loses its content, frontend/src/__tests__/agentResourceEditors.spec.ts::pins an exact snippet version and previews its body as escaped text, frontend/src/__tests__/agentResourceEditors.spec.ts::supports append mode override and remove operations on inherited snippets, frontend/src/__tests__/agentResourceEditors.spec.ts::rejects unsafe paths and requires content before adding a file, frontend/src/__tests__/agentResourceEditors.spec.ts::lists approved servers only and pins the observed tools hash, frontend/src/__tests__/agentResourceEditors.spec.ts::offers only narrowing values for an inherited restriction and prevents removing denials -->
+- [x] Secret reference binding is gated behind the effective secret.use
+      permission: without it references are read-only with an explanatory notice
+      and secret_refs is omitted from the update payload so existing bindings are
+      preserved; references are validated as secretref:// or template references
+      and never secret values
+      <!-- behaviour: agents-11 | tests: frontend/src/__tests__/AgentEditorResources.spec.ts::keeps secret references read-only and omits them from the payload without secret.use, frontend/src/__tests__/agentResourceEditors.spec.ts::shows a read-only notice without secret.use and never renders values, frontend/src/__tests__/agentResourceEditors.spec.ts::binds validated references only and overrides inherited env keys -->
 
 ## Known Gaps
 
 - Snippet library list, search, folder navigation, editor and delete flows are
   delivered by FAR-3526.
-- Agent management UI part B (inheritance inherited/changed display, preview/diff
-  and skills/MCP/secret/permission editors) is delivered by FAR-3528.
 - Pipeline node picker pinned-version selection and run-detail provenance are not
   part of the management UI slices.
+- The secret reference picker accepts validated `secretref://` references and
+  inherits known environment keys; no REST endpoint lists vault key names, so a
+  live vault key catalogue is not shown in the UI.
+- Tool permission editing covers the seven named categories; a local wildcard
+  entry is preserved from an existing version but not editable as a single
+  control.

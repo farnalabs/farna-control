@@ -1,0 +1,144 @@
+<template>
+  <div class="space-y-3" data-testid="agent-permissions-editor">
+    <p class="text-xs text-muted-foreground" data-testid="agent-permissions-editor-note">
+      {{ t('components.agents.AgentPermissionsEditor.narrow_only_note') }}
+    </p>
+    <ul class="space-y-2">
+      <li
+        v-for="category in AGENT_PERMISSION_CATEGORIES"
+        :key="category"
+        class="grid gap-2 rounded border border-border p-2 text-xs sm:grid-cols-3 sm:items-center"
+      >
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="font-medium capitalize">{{ category }}</span>
+          <span v-if="inheritedPermissions[category]" class="rounded bg-muted px-1.5 py-0.5">
+            {{ t('components.agents.AgentPermissionsEditor.inherited_value', { value: inheritedPermissions[category] }) }}
+          </span>
+          <span v-if="originFor(category)" class="rounded border border-border px-1.5 py-0.5 text-muted-foreground">
+            {{ originLabel(originFor(category)) }}
+          </span>
+        </div>
+        <div class="sm:col-span-2">
+          <label :for="`agent-permission-${category}`" class="sr-only">{{ category }}</label>
+          <select
+            :id="`agent-permission-${category}`"
+            :value="selectValue(category)"
+            :aria-label="t('components.agents.AgentPermissionsEditor.permission_for', { category })"
+            class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm"
+            :data-testid="`agent-permission-${category}`"
+            @change="onChange(category, ($event.target as HTMLSelectElement).value)"
+          >
+            <option value="">{{ inheritOptionLabel(category) }}</option>
+            <option v-for="value in optionsFor(category)" :key="value" :value="value">
+              {{ value }}
+            </option>
+            <option v-if="canRemoveInheritedPermission(inheritedValue(category))" value="__remove__">
+              {{ t('components.agents.AgentPermissionsEditor.remove_inherited', { value: inheritedPermissions[category] }) }}
+            </option>
+          </select>
+          <p v-if="validationError(category)" class="mt-1 text-xs text-destructive" role="alert">
+            {{ validationError(category) }}
+          </p>
+        </div>
+      </li>
+    </ul>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { computed } from 'vue'
+import { useI18n } from 'vue-i18n'
+import {
+  AGENT_PERMISSION_CATEGORIES,
+  allowedPermissionValues,
+  canRemoveInheritedPermission,
+  isPermissionValue,
+  isPermissionWidening,
+  type AgentPermissionCategory,
+  type AgentPermissionValue,
+} from '../../composables/useAgentResources'
+import { originLabelKey, provenanceOf, resolvedModelOf, type AgentPreviewView } from '../../composables/useAgentInheritance'
+
+const props = withDefaults(defineProps<{
+  modelValue?: Record<string, AgentPermissionValue | null>
+  preview?: AgentPreviewView | null
+}>(), {
+  modelValue: () => ({}),
+  preview: null,
+})
+
+const emit = defineEmits<{
+  (e: 'update:modelValue', value: Record<string, AgentPermissionValue | null>): void
+}>()
+
+const { t } = useI18n()
+
+const inheritedPermissions = computed<Record<string, string>>(() => {
+  const permissions = resolvedModelOf(props.preview).permissions ?? {}
+  return permissions && typeof permissions === 'object' ? { ...permissions } : {}
+})
+
+const originMap = computed(() => {
+  const map = new Map<string, string>()
+  for (const entry of provenanceOf(props.preview).permission ?? []) {
+    if (entry.targetKey) map.set(entry.targetKey, String(entry.origin ?? ''))
+  }
+  return map
+})
+
+function originFor(category: string): string {
+  return originMap.value.get(category) ?? ''
+}
+
+function originLabel(origin: string): string {
+  return t(`components.agents.AgentPermissionsEditor.${originLabelKey(origin)}`)
+}
+
+function inheritedValue(category: string): AgentPermissionValue | undefined {
+  const raw = inheritedPermissions.value[category]
+  return isPermissionValue(raw) ? raw : undefined
+}
+
+function selectValue(category: string): string {
+  if (!(category in props.modelValue)) return ''
+  const value = props.modelValue[category]
+  return value === null ? '__remove__' : value ?? ''
+}
+
+function inheritOptionLabel(category: string): string {
+  const inherited = inheritedPermissions.value[category]
+  return inherited
+    ? t('components.agents.AgentPermissionsEditor.inherit_effective', { value: inherited })
+    : t('components.agents.AgentPermissionsEditor.not_set')
+}
+
+function optionsFor(category: AgentPermissionCategory): AgentPermissionValue[] {
+  return allowedPermissionValues(inheritedValue(category))
+}
+
+function validationError(category: AgentPermissionCategory): string {
+  const local = props.modelValue[category]
+  if (!isPermissionValue(local)) return ''
+  const inherited = inheritedValue(category)
+  if (isPermissionWidening(inherited, local)) {
+    return t('components.agents.AgentPermissionsEditor.widening_error', {
+      category,
+      inherited,
+      value: local,
+    })
+  }
+  return ''
+}
+
+function onChange(category: AgentPermissionCategory, raw: string): void {
+  const next: Record<string, AgentPermissionValue | null> = { ...props.modelValue }
+  if (raw === '') {
+    delete next[category]
+  } else if (raw === '__remove__') {
+    next[category] = null
+  } else if (isPermissionValue(raw)) {
+    next[category] = raw
+  }
+  emit('update:modelValue', next)
+}
+</script>

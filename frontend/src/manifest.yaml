@@ -8090,6 +8090,87 @@ elements:
       - testid: agent-detail-read-only
         type: element
         dynamic_testid: false
+      - testid: agent-inheritance-summary
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-based-on
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-no-parent
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-parent
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-pinned-note
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-check-message
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-parent-newer
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-rebase
+        type: button
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-inherited-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-changed-empty
+        type: element
+        dynamic_testid: false
+      - testid: agent-inheritance-removed-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-refresh
+        type: button
+        dynamic_testid: false
+      - testid: agent-resolved-preview-loading
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-error
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-digests
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-resolved-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-bundle-digest
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-permissions
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-capabilities
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-role-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-guidance-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-files-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-mcp-list
+        type: element
+        dynamic_testid: false
+      - testid: agent-resolved-preview-secrets-list
+        type: element
+        dynamic_testid: false
     /agents/:id/versions:
       - testid: agent-versions-back-link
         type: link
@@ -8212,6 +8293,92 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
     /agents/:id/edit:
       - testid: agent-editor-name
         type: input
@@ -8300,6 +8467,92 @@ elements:
       - testid: agent-editor-published
         type: element
         dynamic_testid: false
+      - {testid: agent-inheritance-summary, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-based-on, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-no-parent, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-parent, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-pinned-note, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-check-message, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-parent-newer, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-rebase, type: button, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-inherited-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-list, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-changed-empty, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-removed-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-refresh, type: button, dynamic_testid: false}
+      - {testid: agent-resolved-preview-loading, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-error, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-digests, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-resolved-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-bundle-digest, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-permissions, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-capabilities, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-role-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-guidance-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-files-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-mcp-list, type: element, dynamic_testid: false}
+      - {testid: agent-resolved-preview-secrets-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-picker, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-version, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-mode, type: select, dynamic_testid: false}
+      - {testid: agent-snippet-editor-target-key, type: input, dynamic_testid: false}
+      - {testid: agent-snippet-editor-versions-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-preview, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-up, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-move-down, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-snippet-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-path, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-path-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-content, type: input, dynamic_testid: false}
+      - {testid: agent-file-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-file-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-file-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-server, type: select, dynamic_testid: false}
+      - {testid: agent-mcp-editor-pin-display, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-repin-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-mcp-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-mcp-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-read-only, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-var, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-env-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-reference, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-purpose, type: input, dynamic_testid: false}
+      - {testid: agent-secret-editor-error, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-add, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-inherited-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-override-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-inherited, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-list, type: element, dynamic_testid: false}
+      - {testid: agent-secret-editor-remove-local, type: button, dynamic_testid: false}
+      - {testid: agent-secret-editor-local-empty, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor, type: element, dynamic_testid: false}
+      - {testid: agent-permissions-editor-note, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resources, type: element, dynamic_testid: false}
+      - {testid: agent-inheritance-notice, type: element, dynamic_testid: false}
+      - {testid: agent-editor-preview-hint, type: element, dynamic_testid: false}
+      - {testid: agent-editor-snippet-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-mcp-catalog-error, type: element, dynamic_testid: false}
+      - {testid: agent-editor-resource-error, type: element, dynamic_testid: false}
 features:
     feat-auth:
         description: OAuth authorization, sessions, and user profile

@@ -611,6 +611,82 @@ describe('agent management views', () => {
     await vm.loadMore()
     wrapper.unmount()
   })
+
+  it('renders inheritance and resolved preview provenance on the detail page', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list', 'agent.update'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        return Promise.resolve({
+          data: {
+            resolved_digest: 'resolved-detail-digest',
+            bundle_digest: 'bundle-detail-digest',
+            resolved_json: {
+              harness: 'opencodev1',
+              model: { modelClass: 'builder', modelId: 'gpt-test' },
+              roleSnippets: [{ targetKey: 'role-base', slug: 'base-role', name: 'Base Role', body: 'Base role body', origin: 'parent' }],
+              guidanceSnippets: [{ targetKey: 'guide-new', slug: 'guide-new', name: 'Guide', body: 'Local guide', origin: 'version' }],
+              files: [],
+              mcpServers: [],
+              secretRefs: [],
+              permissions: { read: 'ask' },
+              requiredEnvironmentCapabilities: ['harness:opencodev1'],
+            },
+            provenance: {
+              version: { versionId: 'version-1', versionNo: 2 },
+              parent: { versionId: 'parent-1', chain: ['parent-1'], depth: 1 },
+              snippet: [
+                { field: 'role', targetKey: 'role-base', origin: 'parent' },
+                { field: 'guidance', targetKey: 'guide-new', origin: 'version' },
+              ],
+              permission: [{ targetKey: 'read', value: 'ask', origin: 'parent' }],
+              capability: [{ targetKey: 'harness:opencodev1', origin: 'parent' }],
+              override: [],
+              removed: [],
+            },
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({
+          data: {
+            id: 'version-1',
+            version_no: 2,
+            status: 'published',
+            kind: 'harness',
+            parent_version_id: 'parent-1',
+            parent_version_no: 1,
+            harness: 'opencodev1',
+            bundle_digest: 'sha256:version-digest',
+            prompt_template: 'Version prompt preview',
+          },
+        })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 2,
+          current_version_status: 'published',
+          current_version_parent_no: 1,
+          current_version_digest: 'sha256:version-digest',
+          current_version_harness: 'opencodev1',
+          used_by_count: 1,
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-summary"]').text()).toContain('Based on version 1')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('role-base')
+    expect(wrapper.find('[data-testid="agent-inheritance-changed-list"]').text()).toContain('guide-new')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('resolved-detail-digest')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-bundle-digest"]').text()).toBe('bundle-detail-digest')
+    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Version prompt preview')
+    wrapper.unmount()
+  })
 })
 
 async function vmLoadMore(wrapper: ReturnType<typeof mountWithPinia>) {
