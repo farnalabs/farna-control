@@ -25,11 +25,13 @@ from farna.auth.permissions import FERNET_ROTATION_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.fernet_rotation import rotate_all_encrypted_data
-from farna.core.saq_worker import _make_system_session_factory
+from farna.core.saq_worker import _make_session_factory, _make_system_session_factory
+from farna.db.rls import set_rls_org
 from farna.fernet_key import validate_fernet_key
 from farna.settings import Settings, get_settings
 
 _MIN_KEY_LEN = 32
+_MAX_FAILURE_ERROR_CHARS = 500
 
 # Redis key for the distributed rotation lock.  SET NX + TTL provides a
 # cross-process atomic guard with self-healing on crash (the key expires
@@ -345,6 +347,45 @@ async def _release_rotation_lock(settings: Settings, owner: str) -> None:
 # ── Background task ────────────────────────────────────────────────────────
 
 
+def _rotation_failure_payload(exc: Exception, *secrets: str) -> dict[str, Any]:
+    """Bounded, secret-redacted payload for ``fernet_key_rotation_failed``.
+
+    The error text can echo a key (validation or crypto errors) and can be
+    arbitrarily long, so every supplied key is replaced with ``[redacted]`` and
+    the message is truncated before it reaches the audit chain.
+    """
+    message = str(exc)
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    return {"error_type": type(exc).__name__, "error": message[:_MAX_FAILURE_ERROR_CHARS]}
+
+
+async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, payload: dict[str, Any]) -> None:
+    """Append ``fernet_key_rotation_failed`` on a fresh app-role session.
+
+    Uses the app-role factory (not the system role) with RLS scoped to the
+    initiating org, so a failure is recorded even when the refusal is a missing
+    ``FARNA_CONTROL_SYSTEM_DATABASE_URL``. Best-effort: a failed rotation must
+    still surface its ``failed`` result and release the lock if this audit
+    write itself fails (e.g. the database is why the rotation failed).
+    """
+    try:
+        async with _make_session_factory()() as session, session.begin():
+            await set_rls_org(session, org_id)
+            await append_audit_event(
+                session,
+                org_id=org_id,
+                event_type="fernet_key_rotation_failed",
+                actor_user_id=actor_user_id,
+                resource_type="encryption",
+                resource_id=org_id,
+                payload_json=payload,
+            )
+    except Exception:
+        _log.exception("rotation.failed_audit_append_failed")
+
+
 async def _run_rotation_background(
     new_key: str,
     old_key: str,
@@ -373,14 +414,20 @@ async def _run_rotation_background(
         # becomes a zero-row no-op (the exact bug this fix prevents). Refuse loudly
         # instead of reporting a hollow "completed" with 0 rows.
         if not settings.system_database_url:
+            unprovisioned_error = "farna_control_system role unprovisioned (FARNA_CONTROL_SYSTEM_DATABASE_URL unset); rotation refused to avoid a silent no-op."
             _log.error(
                 "rotation.system_role_unprovisioned",
-                extra={"reason": ("FARNA_CONTROL_SYSTEM_DATABASE_URL unset — refusing to rotate on the NOBYPASSRLS app role (would silently no-op on RLS-scoped tables)")},
+                extra={"reason": unprovisioned_error},
             )
             _last_rotation_result = {
                 "status": "failed",
-                "error": ("farna_control_system role unprovisioned (FARNA_CONTROL_SYSTEM_DATABASE_URL unset); rotation refused to avoid a silent no-op."),
+                "error": unprovisioned_error,
             }
+            await _record_rotation_failure(
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                payload={"error_type": "SystemRoleUnprovisioned", "error": unprovisioned_error},
+            )
             return
 
         async with _make_system_session_factory()() as session, session.begin():
@@ -422,6 +469,11 @@ async def _run_rotation_background(
             "status": "failed",
             "error": str(exc),
         }
+        await _record_rotation_failure(
+            org_id=org_id,
+            actor_user_id=actor_user_id,
+            payload=_rotation_failure_payload(exc, new_key, old_key),
+        )
     finally:
         # Always release the Redis lock — covers success, failure, and crash
         # recovery.  The TTL already provides self-healing, but releasing
