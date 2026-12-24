@@ -102,6 +102,7 @@ from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
 from farna.core.run_field_provenance import build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
+from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
@@ -1400,6 +1401,12 @@ class RunResponse(BaseModel):
     # ``not_applicable`` because Alpha does not consume a runtime tool-event
     # stream. NULL only for runs created before the column shipped.
     seam_coverage: list[SeamCoverageStatement] | None = None
+    # FAR-2812: first-class NOT PROVEN list — what the run did not cover or
+    # verify, in stable deterministic order. Explicit ``[]`` when the composer
+    # finds nothing uncovered or unverified; a legacy run without recorded seam
+    # coverage reports that gap instead of claiming full coverage. None only
+    # when the field was never supplied (absence is never collapsed to []).
+    not_proven: list[str] | None = None
     # FAR-147: the agent's self-reported verdict ("failed") found in the run's
     # node outputs, or None. Read-only exposure for dashboards and consumers;
     # it reports what an agent claimed and makes no statement about the run's
@@ -1735,6 +1742,7 @@ def _build_run_response(
         blocked_partial_summary=blocked_partial_summary,
         guardrail_summary=_guardrail_summary_from_run(run),
         seam_coverage=_seam_coverage_from_run(run),
+        not_proven=build_run_not_proven(run),
         trigger_actor=ctx.trigger_actor,
         trigger_type=getattr(run, "trigger_type", None),
         # FAR-1141 / ADR-042: run execution provenance, composed from the ONE
