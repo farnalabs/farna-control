@@ -718,9 +718,6 @@ class CreatePipelineFromTemplateRequest(BaseModel):
         max_length=2000,
         description="Overrides the template's default description",
     )
-    # FAR-3567: when a workflow materialises a companion agent, the caller may
-    # name the active backend it should use so an organisation with several
-    # configured backends can create the pipeline without the choice-refusal.
     model_backend_id: uuid.UUID | None = Field(
         default=None,
         description="The organisation's active model backend id for a materialised companion agent.",
@@ -2397,6 +2394,7 @@ async def _bind_template_agent_slugs(
     *,
     account_id: uuid.UUID,
     model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
 ) -> int:
     """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
 
@@ -2441,6 +2439,7 @@ async def _bind_template_agent_slugs(
                     account_id=account_id,
                     slug=slug,
                     model_backend_id=model_backend_id,
+                    caller_team_id=caller_team_id,
                 )
             resolved_by_slug[slug] = agent_id
         agent_id = resolved_by_slug[slug]
@@ -2455,9 +2454,6 @@ async def _bind_template_agent_slugs(
 _CODE_MODEL_BACKEND_REQUIRED = "model_backend_required"
 _CODE_MODEL_BACKEND_CHOICE_REQUIRED = "model_backend_choice_required"
 _CODE_TEMPLATE_AGENT_INVALID = "template_agent_invalid"
-# FAR-3567: a caller-selected model backend that cannot be used to bind an
-# onboarding or companion-agent pipeline. Distinct codes so a client can branch
-# on the failure without parsing the prose.
 _CODE_MODEL_BACKEND_NOT_FOUND = "model_backend_not_found"
 _CODE_MODEL_BACKEND_INACTIVE = "model_backend_inactive"
 _CODE_MODEL_BACKEND_UNUSABLE = "model_backend_unusable"
@@ -2467,7 +2463,6 @@ _TEMPLATE_MODEL_BACKENDS_PATH = "/admin/model-backends"
 
 
 def _model_backend_selection_error(code: str, detail: str) -> HTTPException:
-    """Build the typed 422 refusal for an unusable selected model backend."""
     return HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail={"error": code, "detail": detail},
@@ -2478,7 +2473,6 @@ def _enforce_selected_model_backend_team(
     backend: ModelBackend,
     pipeline_owner_team_id: uuid.UUID | None,
 ) -> None:
-    """Refuse a team-private backend for a pipeline owned outside its team."""
     if not model_backend_team_mismatch(backend.visibility, backend.owner_team_id, pipeline_owner_team_id):
         return
     raise HTTPException(
@@ -2505,16 +2499,6 @@ async def _validate_selected_model_backend(
     enforce_pipeline_team: bool = False,
     target_pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> ModelBackend:
-    """Validate a caller-selected backend before any write.
-
-    Same-org (never crosses the tenant boundary, and a team-private backend
-    hidden from a team-scoped caller is answered as not found), active (status
-    ``active``) and usable (not an ``in_dev`` tier and carrying credentials).
-    Every refusal carries a typed ``error`` code so clients branch on the
-    code, never on the prose. When ``enforce_pipeline_team`` is set, the
-    existing model-backend team-visibility rule is applied against the
-    eventual pipeline owner too.
-    """
     backend = await get_model_backend(session, model_backend_id)
     team_hidden = backend is not None and team_boundary_blocked(caller_team_id, backend.owner_team_id)
     if backend is None or backend.organisation_id != org_id or team_hidden:
@@ -2562,6 +2546,9 @@ async def _select_template_agent_model_backend(
     primitive_name: str,
     declared_model_backend_id: uuid.UUID | None = None,
     preferred_model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
+    enforce_pipeline_team: bool = False,
+    target_pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Choose the model backend a materialised companion agent will use.
 
@@ -2577,13 +2564,15 @@ async def _select_template_agent_model_backend(
     list does, so the backend count the operator sees is the count used here.
     """
     if preferred_model_backend_id is not None:
-        preferred = await get_model_backend(session, preferred_model_backend_id)
-        if preferred is not None and preferred.organisation_id == org_id and preferred.status == "active" and preferred.tier != "in_dev" and preferred.credentials_ciphertext:
-            return preferred.id
-        raise _model_backend_selection_error(
-            _CODE_MODEL_BACKEND_UNUSABLE,
-            "The selected model backend is not usable; choose an active model backend with credentials.",
+        preferred = await _validate_selected_model_backend(
+            session,
+            org_id=org_id,
+            model_backend_id=preferred_model_backend_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
         )
+        return preferred.id
     if declared_model_backend_id is not None:
         declared = await get_model_backend(session, declared_model_backend_id)
         if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
@@ -2691,6 +2680,7 @@ async def _materialise_template_agent(
     account_id: uuid.UUID,
     slug: str,
     model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     """Create the org's companion agent for a workflow's sibling-agent slug.
 
@@ -2767,6 +2757,9 @@ async def _materialise_template_agent(
         primitive_name=primitive_name,
         declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
         preferred_model_backend_id=model_backend_id,
+        caller_team_id=caller_team_id,
+        enforce_pipeline_team=model_backend_id is not None,
+        target_pipeline_owner_team_id=None,
     )
     description = entry.get("description")
     if not isinstance(description, str) or not description:
@@ -3087,6 +3080,7 @@ async def create_pipeline_from_template_endpoint(
                 graph_nodes,
                 account_id=principal.account_id,
                 model_backend_id=req.model_backend_id,
+                caller_team_id=getattr(principal, "team_id", None),
             )
 
             # FAR-2887: a template's connector binding names a TYPE, never a
@@ -4052,10 +4046,6 @@ class OnboardingPipelineRequest(BaseModel):
         default=None,
         description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
-    # FAR-3567: the active model backend the onboarding model step health-checked
-    # and selected. Bound to the agents the install materialises so an
-    # organisation with more than one backend finishes onboarding on the chosen
-    # backend instead of running an unbound agent or guessing.
     model_backend_id: uuid.UUID | None = Field(
         default=None,
         description="The organisation's active model backend id selected in the onboarding model step.",
@@ -4116,16 +4106,16 @@ async def _bind_installed_agents_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    install: CollectionInstall,
     installed_entities: list[dict[str, Any]],
     model_backend_id: uuid.UUID,
 ) -> None:
-    """Bind the selected backend onto every unbound agent the install owns.
-
-    Only an agent with no ``model_backend_id`` is filled: an explicit binding a
-    bundle already declared is preserved, while the onboarding starter agent
-    (created unbound from a legacy workflow) receives the operator's selected
-    backend so the first run resolves it.
-    """
+    manifest = dict(install.resolved_manifest or {})
+    prior_binding = manifest.get("onboarding_model_backend")
+    prior = prior_binding if isinstance(prior_binding, dict) else {}
+    raw_bound = prior.get("bound_agent_ids")
+    prior_bound = {value for value in raw_bound if isinstance(value, str)} if isinstance(raw_bound, list) else set()
+    bound_ids: set[str] = set()
     for entity in installed_entities:
         if entity.get("entity_type") != "agent":
             continue
@@ -4134,8 +4124,17 @@ async def _bind_installed_agents_model_backend(
         except (TypeError, ValueError):
             continue
         agent = await get_agent(session, agent_id)
-        if agent is not None and agent.organisation_id == org_id and agent.model_backend_id is None:
+        if agent is None or agent.organisation_id != org_id:
+            continue
+        agent_key = str(agent_id)
+        if agent.model_backend_id is None or agent_key in prior_bound:
             agent.model_backend_id = model_backend_id
+            bound_ids.add(agent_key)
+    manifest["onboarding_model_backend"] = {
+        "model_backend_id": str(model_backend_id),
+        "bound_agent_ids": sorted(prior_bound | bound_ids),
+    }
+    install.resolved_manifest = manifest
     await session.flush()
 
 
@@ -4188,6 +4187,7 @@ async def _install_onboarding_pipeline_in_transaction(
             await _bind_installed_agents_model_backend(
                 session,
                 org_id=org_id,
+                install=install,
                 installed_entities=installed_entities,
                 model_backend_id=req.model_backend_id,
             )

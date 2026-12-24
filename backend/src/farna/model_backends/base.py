@@ -144,7 +144,6 @@ def _model_ids_from_models_response(response: httpx.Response) -> set[str] | None
         for field in ("id", "name", "model"):
             value = item.get(field)
             if isinstance(value, str) and value:
-                model_ids.add(value)
                 model_ids.add(value.removeprefix("models/"))
                 break
     return model_ids
@@ -161,8 +160,9 @@ async def openai_compatible_health_check(
     For Bearer-auth endpoints, pass *api_key*. For providers that use
     custom auth headers (x-api-key, x-goog-api-key, api-key), pass the
     key via *extra_headers* and set *api_key* to None. When *model_id* is
-    supplied and the provider returns a model list, the configured model
-    must appear in it.
+    supplied, a provider model list is advisory only: a missing entry never
+    fails a successful response, because listings are paginated, aliased and
+    versioned in ways the configured id cannot be matched against exactly.
 
     PINNED TRANSPORT (FAR-512): the probe uses a pinned-IP client so the
     validated address is pinned onto the connection (never re-resolved at
@@ -183,16 +183,8 @@ async def openai_compatible_health_check(
             if response.is_success:
                 if model_id:
                     model_ids = _model_ids_from_models_response(response)
-                    requested = model_id.removeprefix("models/")
-                    normalized = {value.removeprefix("models/") for value in model_ids or set()}
-                    if model_ids is not None and requested not in normalized:
-                        return HealthResult(
-                            ok=False,
-                            detail=f"Configured model '{model_id}' was not found in the provider's model list",
-                            status_code=404,
-                            server_time=server_time,
-                            proxy_via=proxy_via,
-                        )
+                    if model_ids is not None and model_id.removeprefix("models/") not in model_ids:
+                        logger.warning("Configured model %r was not present in the provider model list; treating the reachable endpoint as healthy", model_id)
                 return HealthResult(
                     ok=True,
                     status_code=response.status_code,

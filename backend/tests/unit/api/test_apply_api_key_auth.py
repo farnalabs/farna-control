@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
+from farna.api.routes.model_backends import _HealthCheckOutcome
 from farna.api.team_scope import TeamScopedResource
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
@@ -214,7 +215,7 @@ class TestApplyApiKeyAuth:
                 patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
                 patch(
                     "farna.api.routes.model_backends._run_health_check_on_save",
-                    new=AsyncMock(return_value=("ok", None)),
+                    new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
                 ),
             ):
                 client = TestClient(app)

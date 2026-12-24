@@ -134,10 +134,9 @@ def test_health_check_endpoint_classifies_unhealthy_result(
     expected_reason: str,
 ) -> None:
     client, _ = health_client
-    with patch(
-        "farna.api.routes.model_backends._run_health_check_on_save",
-        new=AsyncMock(return_value=("unhealthy", detail)),
-    ):
+    fake = AsyncMock()
+    fake.health_check = AsyncMock(return_value=HealthResult(ok=False, detail=detail))
+    with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
         resp = client.post(f"/api/v1/model-backends/{_BACKEND_ID}/health-check")
 
     assert resp.status_code == 200
@@ -151,10 +150,9 @@ def test_health_check_endpoint_has_no_reason_code_for_healthy_result(
     health_client: tuple[TestClient, ModelBackend],
 ) -> None:
     client, _ = health_client
-    with patch(
-        "farna.api.routes.model_backends._run_health_check_on_save",
-        new=AsyncMock(return_value=("ok", None)),
-    ):
+    fake = AsyncMock()
+    fake.health_check = AsyncMock(return_value=HealthResult(ok=True))
+    with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
         resp = client.post(f"/api/v1/model-backends/{_BACKEND_ID}/health-check")
 
     assert resp.status_code == 200
@@ -167,10 +165,7 @@ def test_health_check_endpoint_returns_not_applicable_without_reason_code(
     health_client: tuple[TestClient, ModelBackend],
 ) -> None:
     client, _ = health_client
-    with patch(
-        "farna.api.routes.model_backends._run_health_check_on_save",
-        new=AsyncMock(return_value=("not_applicable", None)),
-    ):
+    with patch("farna.api.routes.model_backends._build_backend", side_effect=ValueError("missing credentials")):
         resp = client.post(f"/api/v1/model-backends/{_BACKEND_ID}/health-check")
 
     assert resp.status_code == 200
@@ -196,20 +191,6 @@ def test_health_check_endpoint_refuses_viewer(health_client: tuple[TestClient, M
             client.close()
 
     assert resp.status_code == 403
-
-
-def test_health_check_endpoint_classifies_when_persist_mock_returns_a_plain_tuple(
-    health_client: tuple[TestClient, ModelBackend],
-) -> None:
-    client, _ = health_client
-    with patch(
-        "farna.api.routes.model_backends._run_health_check_on_save_and_persist",
-        new=AsyncMock(return_value=("unhealthy", "429 rate limit exceeded")),
-    ):
-        resp = client.post(f"/api/v1/model-backends/{_BACKEND_ID}/health-check")
-
-    assert resp.status_code == 200
-    assert resp.json()["reason_code"] == "rate_limited"
 
 
 @pytest.mark.asyncio

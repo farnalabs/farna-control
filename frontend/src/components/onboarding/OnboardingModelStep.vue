@@ -2,12 +2,14 @@
   <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading" data-testid="first-run-wizard-model-step">
     <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.OnboardingModelStep.heading') }}</h3>
 
-    <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
-      {{ $t('components.onboarding.FirstRunWizard.presets_error') }}
-      <Button variant="link" size="sm" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
-        {{ $t('components.onboarding.OnboardingModelStep.retry') }}
-      </Button>
-    </p>
+    <ErrorAlert
+      v-if="presetsError"
+      :message="$t('components.onboarding.FirstRunWizard.presets_error')"
+      :on-retry="retryPresets"
+      retry-test-id="first-run-wizard-presets-retry"
+      compact
+      data-testid="first-run-wizard-presets-error"
+    />
 
     <ErrorAlert
       v-if="listError"
@@ -63,7 +65,12 @@
         @update="patchForm"
       />
 
-      <p v-if="formError" class="text-sm text-destructive" data-testid="first-run-wizard-model-error">{{ formError }}</p>
+      <ErrorAlert
+        v-if="formError"
+        :message="formError"
+        compact
+        data-testid="first-run-wizard-model-error"
+      />
 
       <div v-if="isCreating" class="flex flex-wrap items-center gap-2">
         <Button
@@ -218,6 +225,10 @@ watch(
 )
 function applyFirstPreset(): void {
   applyFirstPresetDefaults(presets.value, formData, patchForm)
+}
+
+function retryPresets(): void {
+  void loadPresets()
 }
 
 watch(presets, (list) => {

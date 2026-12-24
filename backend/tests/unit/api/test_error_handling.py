@@ -23,6 +23,7 @@ from farna.api.dependencies import (
     get_system_db_session,
 )
 from farna.api.main import app
+from farna.api.routes.model_backends import _HealthCheckOutcome
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.settings import Settings, get_settings
@@ -1142,7 +1143,7 @@ def test_model_backend_create_persists_health_check_on_save(client: TestClient) 
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save",
-            new=AsyncMock(return_value=("unhealthy", "401 Incorrect API key provided")),
+            new=AsyncMock(return_value=_HealthCheckOutcome("unhealthy", "401 Incorrect API key provided", "invalid_credentials")),
         ),
     ):
         client.app.dependency_overrides[get_settings] = lambda: settings
@@ -1223,7 +1224,7 @@ def test_model_backend_update_persists_health_check_on_key_rotation(client: Test
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save",
-            new=AsyncMock(return_value=("unhealthy", "429 rate limit exceeded")),
+            new=AsyncMock(return_value=_HealthCheckOutcome("unhealthy", "429 rate limit exceeded", "rate_limited")),
         ),
     ):
         client.app.dependency_overrides[get_settings] = lambda: settings
@@ -1246,10 +1247,10 @@ async def test_run_health_check_on_save_ok() -> None:
     fake = AsyncMock()
     fake.health_check = AsyncMock(return_value=HealthResult(ok=True))
     with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
-        status_, detail = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
+        outcome = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
 
-    assert status_ == "ok"
-    assert detail is None
+    assert outcome.status == "ok"
+    assert outcome.detail is None
 
 
 async def test_run_health_check_on_save_unhealthy() -> None:
@@ -1261,10 +1262,11 @@ async def test_run_health_check_on_save_unhealthy() -> None:
     fake = AsyncMock()
     fake.health_check = AsyncMock(return_value=HealthResult(ok=False, detail="401 Incorrect API key provided"))
     with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
-        status_, detail = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
+        outcome = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
 
-    assert status_ == "unhealthy"
-    assert detail == "401 Incorrect API key provided"
+    assert outcome.status == "unhealthy"
+    assert outcome.detail == "401 Incorrect API key provided"
+    assert outcome.reason_code == "invalid_credentials"
 
 
 async def test_run_health_check_on_save_not_applicable_when_build_fails() -> None:
@@ -1278,10 +1280,10 @@ async def test_run_health_check_on_save_not_applicable_when_build_fails() -> Non
         raise ValueError("Missing 'project' in credentials for provider 'vertexai'")
 
     with patch("farna.api.routes.model_backends._build_backend", side_effect=_raise):
-        status_, detail = await _run_health_check_on_save("vertexai", "gemini-pro", "sk-test", {})
+        outcome = await _run_health_check_on_save("vertexai", "gemini-pro", "sk-test", {})
 
-    assert status_ == "not_applicable"
-    assert detail is None
+    assert outcome.status == "not_applicable"
+    assert outcome.detail is None
 
 
 async def test_run_health_check_on_save_exception_maps_unhealthy() -> None:
@@ -1292,10 +1294,10 @@ async def test_run_health_check_on_save_exception_maps_unhealthy() -> None:
     fake = AsyncMock()
     fake.health_check = AsyncMock(side_effect=RuntimeError("boom"))
     with patch("farna.api.routes.model_backends._build_backend", return_value=fake):
-        status_, detail = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
+        outcome = await _run_health_check_on_save("openai", "gpt-4o", "sk-test", {})
 
-    assert status_ == "unhealthy"
-    assert detail == "boom"
+    assert outcome.status == "unhealthy"
+    assert outcome.detail == "boom"
 
 
 def test_model_backend_recheck_health_persists_result(client: TestClient) -> None:
@@ -1351,7 +1353,7 @@ def test_model_backend_recheck_health_persists_result(client: TestClient) -> Non
         patch("farna.api.routes.model_backends.set_rls_user_context"),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save",
-            new=AsyncMock(return_value=("ok", None)),
+            new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
         ) as mock_health,
         # FAR-2046: the re-check reads the stored base_url from the credential
         # JSON, so the secrets backend must be stubbed (this suite's session
@@ -1423,7 +1425,7 @@ def test_model_backend_recheck_health_clears_not_applicable_error(client: TestCl
         patch("farna.api.routes.model_backends.set_rls_user_context"),
         patch(
             "farna.api.routes.model_backends._run_health_check_on_save",
-            new=AsyncMock(return_value=("not_applicable", None)),
+            new=AsyncMock(return_value=_HealthCheckOutcome("not_applicable", None)),
         ),
         patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
     ):

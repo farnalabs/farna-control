@@ -908,7 +908,6 @@ def test_create_pipeline_from_simplest_workflow_asks_which_backend_when_several_
 
 
 def test_create_pipeline_with_selected_backend_skips_the_multi_backend_choice_refusal(client: TestClient) -> None:
-    """FAR-3567: an operator-selected backend completes the companion-agent create."""
     from farna.core.library_service import _BUILTIN_BY_ID
 
     workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
@@ -959,7 +958,6 @@ def test_create_pipeline_with_selected_backend_skips_the_multi_backend_choice_re
 
 
 def test_create_pipeline_rejects_a_missing_selected_backend_as_not_found(client: TestClient) -> None:
-    """FAR-3567: the create-pipeline route refuses a selected backend before writes."""
     from farna.core.library_service import _BUILTIN_BY_ID
 
     workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
@@ -988,7 +986,6 @@ def test_create_pipeline_rejects_a_missing_selected_backend_as_not_found(client:
 
 
 def test_create_pipeline_rejects_a_team_private_backend_for_an_org_pipeline(client: TestClient) -> None:
-    """FAR-3567: a team-private backend cannot bind an org-owned pipeline."""
     from farna.core.library_service import _BUILTIN_BY_ID
 
     workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
@@ -1026,7 +1023,6 @@ def test_create_pipeline_rejects_a_team_private_backend_for_an_org_pipeline(clie
 
 
 def test_create_pipeline_rejects_a_team_scoped_foreign_backend(client: TestClient) -> None:
-    """FAR-3567: create-pipeline threads the caller's team boundary into validation."""
     from farna.core.library_service import _BUILTIN_BY_ID
 
     workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
@@ -1630,7 +1626,6 @@ async def test_select_template_agent_model_backend_honours_a_declared_backend() 
 
 @pytest.mark.asyncio
 async def test_select_template_agent_model_backend_rejects_an_unusable_preferred_backend() -> None:
-    """FAR-3567: a preferred backend that is not active/usable is a typed refusal."""
     from farna.api.routes.library import _select_template_agent_model_backend
 
     preferred = MagicMock()
@@ -1653,7 +1648,7 @@ async def test_select_template_agent_model_backend_rejects_an_unusable_preferred
 
     assert excinfo.value.status_code == 422
     assert isinstance(excinfo.value.detail, dict)
-    assert excinfo.value.detail["error"] == "model_backend_unusable"
+    assert excinfo.value.detail["error"] == "model_backend_inactive"
 
 
 @pytest.mark.asyncio

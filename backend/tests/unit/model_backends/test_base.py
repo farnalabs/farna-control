@@ -157,9 +157,9 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is True
 
-    async def test_configured_model_absent_from_model_list_is_unhealthy(self):
+    async def test_configured_model_absent_from_model_list_is_advisory(self):
         async def _handler(url, **kwargs):
-            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}]})
+            return httpx.Response(200, json={"data": [{"id": "gpt-4o-mini"}], "has_more": True})
 
         with _patched_http_client(_handler):
             result = await openai_compatible_health_check(
@@ -167,9 +167,8 @@ class TestOpenAICompatibleHealthCheck:
                 api_key="sk-test",
                 model_id="gpt-4o",
             )
-        assert result.ok is False
-        assert result.status_code == 404
-        assert "gpt-4o" in result.detail
+        assert result.ok is True
+        assert not result.detail
 
     async def test_models_list_with_prefixed_names_matches_configured_model(self):
         async def _handler(url, **kwargs):
@@ -241,7 +240,20 @@ class TestOpenAICompatibleHealthCheck:
                 api_key="sk-test",
                 model_id="gpt-4o",
             )
+        assert result.ok is True
+
+    async def test_provider_404_model_response_stays_unhealthy(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(404, text="model not found")
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="gpt-4o",
+            )
         assert result.ok is False
+        assert result.status_code == 404
 
     async def test_proxy_via_prefers_via_header(self):
         async def _handler(url, **kwargs):

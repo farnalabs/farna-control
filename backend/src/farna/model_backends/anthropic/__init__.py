@@ -65,9 +65,6 @@ class AnthropicBackend(ModelBackendBase):
         return f"AnthropicBackend(model_id={self._backend_id!r})"
 
     async def health_check(self) -> HealthResult:
-        # The Anthropic API exposes its model list at ``/v1/models`` (the SDK
-        # appends ``/v1/messages`` to the base URL), while the shared probe
-        # appends ``/models`` to the URL it is given.
         health_base_url = self._base_url.rstrip("/")
         if not health_base_url.endswith("/v1"):
             health_base_url = f"{health_base_url}/v1"

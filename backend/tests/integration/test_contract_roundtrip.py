@@ -529,6 +529,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
     },
     {
+        "path": "/api/v1/model-backends/{backend_id}/health-check",
+        "method": "post",
+        "operation_id": "recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post",
+    },
+    {
         # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
         # added its first-readiness boot-timing emit. A live call needs a
         # healthy Redis/worker/cron environment and answers 503 when any of them
@@ -2523,6 +2528,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "provider": "openai",
                 "model_id": "gpt-4",
                 "has_credentials": True,
+                "status": "active",
                 "base_url": None,
                 "default_params": {},
                 "visibility": "org",
@@ -2548,6 +2554,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "provider": "openai",
         "model_id": "gpt-4",
         "has_credentials": True,
+        "status": "active",
         "base_url": None,
         "default_params": {},
         "visibility": "org",
@@ -2559,6 +2566,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2025-01-01T00:00:00Z",
         "validation_level": None,
         "pipeline_count": 3,
+    },
+    "/api/v1/model-backends/{backend_id}/health-check": {
+        "status": "healthy",
+        "detail": None,
+        "reason_code": None,
+        "checked_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",

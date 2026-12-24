@@ -224,8 +224,9 @@ async def test_health_check_on_save_forwards_only_supplied_inputs(
     backend = AsyncMock()
     backend.health_check = AsyncMock(return_value=HealthResult(ok=True))
     with patch("farna.api.routes.model_backends._build_backend", return_value=backend) as build:
-        status, detail = await _run_health_check_on_save("openai", "gpt-4o", api_key, {}, base_url=base_url)
-    assert (status, detail) == ("ok", None)
+        outcome = await _run_health_check_on_save("openai", "gpt-4o", api_key, {}, base_url=base_url)
+    assert outcome.status == "ok"
+    assert outcome.detail is None
     creds: dict[str, Any] = build.call_args.args[2]
     assert creds.get("api_key") == api_key
     assert creds.get("base_url") == base_url

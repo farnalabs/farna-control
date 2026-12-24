@@ -8,7 +8,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -118,10 +118,6 @@ class _HealthCheckOutcome:
     status: HealthCheckStatus
     detail: str | None
     reason_code: HealthReasonCode | None = None
-
-    def __iter__(self) -> Iterator[Any]:
-        yield self.status
-        yield self.detail
 
 
 def _encrypt(api_key: str, fernet_key: str) -> bytes:
@@ -397,8 +393,6 @@ async def _run_health_check_on_save(
     ``last_health_check_error`` columns, which the graph validator surfaces as
     ``MODEL_BACKEND_UNHEALTHY`` at save/run time.
 
-    Returns ``(status, detail)`` where *detail* is ``None`` on success:
-
     * ``"ok"`` — the provider responded; the credentials are valid.
     * ``"unhealthy"`` — the provider responded with a failure (auth, quota,
       network, timeout); *detail* carries the provider error.
@@ -499,13 +493,7 @@ async def _run_health_check_on_save_and_persist(
     runs, so a check or persistence failure must not fail the request — the
     result is logged, not propagated.
     """
-    raw: Any = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
-    if isinstance(raw, _HealthCheckOutcome):
-        outcome = raw
-    else:
-        status_value, detail_value = raw
-        reason_value = classify_health_failure(detail_value) if status_value == "unhealthy" else None
-        outcome = _HealthCheckOutcome(status_value, detail_value, reason_value)
+    outcome = await _run_health_check_on_save(provider, model_id, api_key, default_params, base_url)
     try:
         await _persist_health_check_result(
             session,
@@ -2036,7 +2024,7 @@ async def recheck_model_backend_health_endpoint(
             except Exception:
                 logger.warning("Failed to decrypt credentials for model backend %s; health check skipped", backend_id)
                 api_key = None
-        outcome: Any = await _run_health_check_on_save_and_persist(
+        outcome = await _run_health_check_on_save_and_persist(
             session,
             mb,
             mb.provider,
@@ -2048,7 +2036,6 @@ async def recheck_model_backend_health_endpoint(
             org_role=principal.org_role,
             base_url=base_url,
         )
-        status_, detail = outcome
     except IntegrityError:
         logger.exception(_CODE_MODEL_BACKENDS_RECHECK_MODEL)
         raise HTTPException(
@@ -2076,11 +2063,13 @@ async def recheck_model_backend_health_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while re-checking model backend health.",
         ) from None
-    label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[status_]
-    reason_code = getattr(outcome, "reason_code", None)
-    if reason_code is None and label == "unhealthy":
-        reason_code = classify_health_failure(detail)
-    return ModelBackendHealthCheckResponse(status=label, detail=detail, reason_code=reason_code, checked_at=datetime.now(UTC))
+    label = {"ok": "healthy", "unhealthy": "unhealthy", "not_applicable": "not_applicable"}[outcome.status]
+    return ModelBackendHealthCheckResponse(
+        status=label,
+        detail=outcome.detail,
+        reason_code=outcome.reason_code,
+        checked_at=datetime.now(UTC),
+    )
 
 
 @router.delete(

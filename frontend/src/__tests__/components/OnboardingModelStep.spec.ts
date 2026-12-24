@@ -243,6 +243,7 @@ describe('OnboardingModelStep', () => {
 
     const presetsError = wrapper.find('[data-testid="first-run-wizard-presets-error"]')
     expect(presetsError.exists()).toBe(true)
+    expect(presetsError.attributes('role')).toBe('alert')
     expect(presetsError.text()).toContain('Could not load the model provider presets.')
 
     await wrapper.find('[data-testid="first-run-wizard-presets-retry"]').trigger('click')
@@ -370,7 +371,9 @@ describe('OnboardingModelStep', () => {
     await wrapper.find('[data-testid="first-run-wizard-model-submit"]').trigger('click')
     await settle()
 
-    expect(wrapper.find('[data-testid="first-run-wizard-model-error"]').exists()).toBe(true)
+    const formError = wrapper.find('[data-testid="first-run-wizard-model-error"]')
+    expect(formError.exists()).toBe(true)
+    expect(formError.attributes('role')).toBe('alert')
     expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
   })
 

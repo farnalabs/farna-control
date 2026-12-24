@@ -60,7 +60,6 @@ def classify_health_failure(
     status_code: int | None = None,
     error_kind: str | None = None,
 ) -> HealthReasonCode:
-    """Map a redacted health-check failure result to a stable reason code."""
     if status_code is not None:
         if status_code in (401, 403):
             return "invalid_credentials"
