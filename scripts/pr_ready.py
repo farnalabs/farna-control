@@ -2305,6 +2305,30 @@ def run_verify(
         report.check("verify", "pass", f"{len(report.verify['ran'])} file(s) passed")
 
 
+def _descendant_pids(root_pid: int) -> list[int]:
+    """Return every descendant PID of *root_pid* from ``/proc`` (empty elsewhere)."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    children: dict[int, list[int]] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8")
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(int(entry.name))
+    descendants: list[int] = []
+    pending = [root_pid]
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            descendants.append(child)
+            pending.append(child)
+    return descendants
+
+
 def _kill_process_group(process: subprocess.Popen[str]) -> None:
     """Kill *process* and every descendant in its session/process group."""
     if os.name == "nt":
@@ -2320,6 +2344,10 @@ def _kill_process_group(process: subprocess.Popen[str]) -> None:
             with contextlib.suppress(OSError):
                 process.kill()
         return
+    descendants = _descendant_pids(process.pid)
+    for pid in descendants:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except OSError:
