@@ -1251,6 +1251,145 @@ routes:
         exact: true
 
 elements:
+    /admin/system/orgs:
+      - testid: admin-system-orgs-create
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-loading
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-load-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-empty
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-table
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-prev
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-next
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-page-status
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-status
+        type: element
+        dynamic_testid: false
+      - testid: page-header-right
+        type: element
+        dynamic_testid: false
+      - testid: error-alert-retry
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-submit
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-cancel
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-name
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-slug
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-plan
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-create-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-rename-submit
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-rename-cancel
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-rename-name
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-rename-slug
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-rename-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-submit
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-cancel
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-slug-input
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-slug-value
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-warning
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-delete-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-panel
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-close
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-add
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-loading
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-load-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-empty
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-table
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-prev
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-next
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-action-error
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-members-action-status
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-submit
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-cancel
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-email
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-display-name
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-password
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-role
+        type: element
+        dynamic_testid: false
+      - testid: admin-system-orgs-add-member-error
+        type: element
+        dynamic_testid: false
     /settings/features:
       - testid: personal-features-page
         type: element
@@ -9319,7 +9458,11 @@ features:
         status: covered
         behaviours:
             - "[x] POST /api/v1/admin/orgs creates a new org with a slug-uniqueness check and cost-component seeding; a duplicate slug is 409, a regular org admin is 403 (drives the real admin_orgs route with DB seams patched — system_admin_orgs.feature)"
-            - "[x] GET /api/v1/admin/orgs lists all orgs to a system admin and hides the reserved infrastructure orgs (the nil-UUID public-error ingest org and the modulo-library registry org); a regular org admin is 403"
+            - "[x] GET /api/v1/admin/orgs lists all orgs to a system admin and hides the reserved infrastructure orgs (the nil-UUID public-error ingest org and the modulo-library registry org); a regular org admin is 403. Each listed org carries `member_count`, counted from live (non-deactivated) memberships for the visible orgs only in ONE grouped query (no per-org N+1; backend/tests/unit/api/test_admin_orgs_members.py)"
+            - "[x] PATCH /api/v1/admin/orgs/{org_id} renames an organisation's name and/or slug (at least one field, empty body 422): the slug is updated only while still unique among live orgs — a slug owned by another org is 409, a concurrent unique-index race on the write is also 409; reserved orgs and a missing org are 404; audited (`organisation_updated`); a non-system-admin is 403"
+            - "[x] GET /api/v1/admin/orgs/{org_id}/members lists an org's memberships paginated (account_id, email, display_name, role, is_active — liveness is the org-scoped view: account active AND membership not deactivated), ordered deterministically by account created_at then id; a missing or reserved org is 404 and a non-system-admin is 403"
+            - "[x] PUT /api/v1/admin/orgs/{org_id}/members/{account_id} changes a member's role and DELETE /api/v1/admin/orgs/{org_id}/members/{account_id} removes the membership; both enforce the shared last-admin guard (demoting or removing the last active non-break-glass admin is 422 and leaves the row unchanged; an unverifiable guard is 503), validate the role vocabulary (invalid role 422 on PUT), 404 a non-member/missing/reserved org, are audited (`organisation_member_role_updated` / `organisation_member_removed`) and are system-admin only (403)"
+            - "[x] The /admin/system/orgs UI replaces the static API snippets with a working console: the org table (name, slug, plan, status, members, created) on the shared DataTable with Pagination and loading/error/empty states, a create dialog, a rename dialog, a per-org members panel (paginated list, add user via the existing provision endpoint, inline role change, remove) and delete behind a typed-slug confirmation stating the deletion is irreversible; i18n keys in en-US and static data-testids registered in the product map elements inventory (frontend/src/views/AdminSystemOrgsView.vue, frontend/src/components/admin/orgs/**, frontend/src/__tests__/AdminSystemOrgsView.spec.ts)"
             - "[x] POST /api/v1/admin/orgs/{org_id}/users creates a user within a target org with cross-tenant account-takeover protection (an account already a member of the org or a local account holding a password in another org is 409), boundary role/password validation (invalid org_role or a weak password is 422), a missing org is 404, and a regular admin is 403 (system_admin_users.feature)"
             - "[x] DELETE /api/v1/admin/orgs/{org_id} deletes an organisation — 404 for a missing org, 403 for a regular admin (system_admin_orgs.feature)"
             - "[x] Org-level license management: GET/PUT/DELETE on /api/v1/admin/orgs/{org_id}/license resolves/stores/clears the org's settings_json.license_key via parse_and_verify (a PUT of a key naming a different organisation is 422 org_mismatch, FAR-3073), falls back to the system license, and is role-gated (GET org.license.view / PUT+DELETE org.license.manage) — BDD: system_admin_orgs.feature"

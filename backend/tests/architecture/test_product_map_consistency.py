@@ -541,7 +541,15 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
+    "/admin/system/orgs": (
+        "frontend/src/views/AdminSystemOrgsView.vue",
+        "frontend/src/components/shared/PageHeader.vue",
+        "frontend/src/components/admin/orgs/OrgCreateDialog.vue",
+        "frontend/src/components/admin/orgs/OrgRenameDialog.vue",
+        "frontend/src/components/admin/orgs/OrgDeleteDialog.vue",
+        "frontend/src/components/admin/orgs/OrgMembersPanel.vue",
+        "frontend/src/components/admin/orgs/OrgAddMemberDialog.vue",
+    ),
     "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
     "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (

@@ -9611,6 +9611,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/orgs/{org_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Admin Delete Org */
+        delete: operations["admin_delete_org_api_v1_admin_orgs__org_id__delete"];
+        options?: never;
+        head?: never;
+        /** Admin Rename Org */
+        patch: operations["admin_rename_org_api_v1_admin_orgs__org_id__patch"];
+        trace?: never;
+    };
     "/api/v1/admin/orgs/{org_id}/users": {
         parameters: {
             query?: never;
@@ -9628,7 +9646,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/orgs/{org_id}": {
+    "/api/v1/admin/orgs/{org_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Admin List Org Members */
+        get: operations["admin_list_org_members_api_v1_admin_orgs__org_id__members_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -9636,10 +9671,11 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put?: never;
+        /** Admin Update Org Member */
+        put: operations["admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put"];
         post?: never;
-        /** Admin Delete Org */
-        delete: operations["admin_delete_org_api_v1_admin_orgs__org_id__delete"];
+        /** Admin Delete Org Member */
+        delete: operations["admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -18668,6 +18704,11 @@ export interface components {
             status: string;
             /** Created At */
             created_at: string;
+            /**
+             * Member Count
+             * @default 0
+             */
+            member_count: number;
         };
         /** LoginContextResponse */
         LoginContextResponse: {
@@ -19811,6 +19852,30 @@ export interface components {
              * @default false
              */
             saml: boolean;
+        };
+        /** OrgMemberItem */
+        OrgMemberItem: {
+            /** Account Id */
+            account_id: string;
+            /** Email */
+            email?: string | null;
+            /** Display Name */
+            display_name: string;
+            /** Role */
+            role: string;
+            /** Is Active */
+            is_active: boolean;
+        };
+        /** OrgMemberListResponse */
+        OrgMemberListResponse: {
+            /** Items */
+            items: components["schemas"]["OrgMemberItem"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
         };
         /** OrgProfileResponse */
         OrgProfileResponse: {
@@ -22414,6 +22479,13 @@ export interface components {
             claim_token: string;
             /** Reason */
             reason: string;
+        };
+        /** RenameOrgRequest */
+        RenameOrgRequest: {
+            /** Name */
+            name?: string | null;
+            /** Slug */
+            slug?: string | null;
         };
         /** RenameSessionRequest */
         RenameSessionRequest: {
@@ -25923,6 +25995,11 @@ export interface components {
         UpdateHitlReviewWindowRequest: {
             /** Hitl Review Window Seconds */
             hitl_review_window_seconds: number | null;
+        };
+        /** UpdateOrgMemberRoleRequest */
+        UpdateOrgMemberRoleRequest: {
+            /** Role */
+            role: string;
         };
         /** UpdateOrgRequest */
         UpdateOrgRequest: {
@@ -46891,6 +46968,74 @@ export interface operations {
             };
         };
     };
+    admin_delete_org_api_v1_admin_orgs__org_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_rename_org_api_v1_admin_orgs__org_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RenameOrgRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ListOrgItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     admin_create_org_user_api_v1_admin_orgs__org_id__users_post: {
         parameters: {
             query?: {
@@ -46928,7 +47073,42 @@ export interface operations {
             };
         };
     };
-    admin_delete_org_api_v1_admin_orgs__org_id__delete: {
+    admin_list_org_members_api_v1_admin_orgs__org_id__members_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -46936,6 +47116,45 @@ export interface operations {
             header?: never;
             path: {
                 org_id: string;
+                account_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateOrgMemberRoleRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrgMemberItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                org_id: string;
+                account_id: string;
             };
             cookie?: never;
         };
