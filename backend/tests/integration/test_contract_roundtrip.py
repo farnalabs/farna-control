@@ -5229,6 +5229,9 @@ async def test_live_response_matches_openapi_and_generated_type(
         props = _ts_interface_props(text, type_name)
         assert props, f"{type_name} has no top-level properties in the generated frontend type"
         frontend_expr = f'components["schemas"]["{type_name}"]'
+        openapi_node = _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status))
+        if openapi_node.get("type") == "array":
+            frontend_expr += "[]"
     frontend_problems = frontend_wire_mismatches(text, frontend_expr, body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
 

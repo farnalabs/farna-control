@@ -4,16 +4,13 @@
     :aria-label="$t('views.AdminSystemOrgsView.members_panel_title', { name: org.name })"
     data-testid="admin-system-orgs-members-panel"
   >
-    <div class="flex flex-wrap items-start justify-between gap-2">
-      <div>
-        <h2 class="text-base font-semibold">
-          {{ $t('views.AdminSystemOrgsView.members_panel_title', { name: org.name }) }}
-        </h2>
-        <p class="mt-0.5 text-sm text-muted-foreground">
-          {{ $t('views.AdminSystemOrgsView.members_panel_description') }}
-        </p>
-      </div>
-      <div class="flex items-center gap-2">
+    <CardHeader
+      :title="$t('views.AdminSystemOrgsView.members_panel_title', { name: org.name })"
+      :description="$t('views.AdminSystemOrgsView.members_panel_description')"
+      heading-level="h2"
+      data-testid="admin-system-orgs-members-header"
+    >
+      <template #actions>
         <Button data-testid="admin-system-orgs-members-add" @click="addOpen = true">
           {{ $t('views.AdminSystemOrgsView.add_member') }}
         </Button>
@@ -24,8 +21,8 @@
         >
           {{ $t('views.AdminSystemOrgsView.close') }}
         </Button>
-      </div>
-    </div>
+      </template>
+    </CardHeader>
 
     <ErrorAlert
       v-if="actionError"
@@ -186,6 +183,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '../../ui/Button.vue'
+import CardHeader from '../../ui/CardHeader.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import TableSkeleton from '../../shared/TableSkeleton.vue'
 import EmptyState from '../../shared/EmptyState.vue'

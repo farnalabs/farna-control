@@ -360,6 +360,50 @@ class RenameOrgRequest(BaseModel):
         return self
 
 
+async def _rename_org_updates(
+    session: AsyncSession,
+    req: RenameOrgRequest,
+    org: Organisation,
+) -> dict[str, object]:
+    updates: dict[str, object] = {}
+    if req.name is not None:
+        updates["name"] = req.name
+    if req.slug is not None and req.slug != org.slug:
+        existing = await get_organisation_by_slug(session, req.slug)
+        if existing is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"An organisation with slug '{req.slug}' already exists",
+            )
+        updates["slug"] = req.slug
+    return updates
+
+
+async def _rename_org_in_session(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    req: RenameOrgRequest,
+    request: Request,
+) -> ListOrgItem:
+    async with session.begin():
+        await set_rls_org(session, org_id)
+        org = await get_organisation(session, org_id)
+        if org is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+
+        updates = await _rename_org_updates(session, req, org)
+        if updates:
+            updated = await update_organisation(session, org_id, updates)
+            if updated is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            org = updated
+        else:
+            request.state.audit_no_change = True
+
+        member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
+        return _list_org_item(org, member_count)
+
+
 @router.patch(
     "/{org_id}",
     dependencies=[Depends(audited("organisation_updated", "organisation", principal_dep=resolve_audit_principal))],
@@ -376,34 +420,7 @@ async def admin_rename_org(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
 
     try:
-        async with session.begin():
-            await set_rls_org(session, org_id)
-            org = await get_organisation(session, org_id)
-            if org is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
-
-            updates: dict[str, object] = {}
-            if req.name is not None:
-                updates["name"] = req.name
-            if req.slug is not None and req.slug != org.slug:
-                existing = await get_organisation_by_slug(session, req.slug)
-                if existing is not None:
-                    raise HTTPException(
-                        status_code=status.HTTP_409_CONFLICT,
-                        detail=f"An organisation with slug '{req.slug}' already exists",
-                    )
-                updates["slug"] = req.slug
-
-            if updates:
-                updated = await update_organisation(session, org_id, updates)
-                if updated is None:
-                    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
-                org = updated
-            else:
-                request.state.audit_no_change = True
-
-            member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
-            return _list_org_item(org, member_count)
+        return await _rename_org_in_session(session, org_id, req, request)
     except IntegrityError:
         detail = f"An organisation with slug '{req.slug}' already exists" if req.slug is not None else "Organisation update conflicted with a concurrent change"
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
