@@ -59,7 +59,6 @@ from pathlib import Path
 from typing import Any
 
 from farna.core.runtime_provider import (
-    WORKSPACE_DIR_PREFIX,
     ExecProcess,
     ExecResult,
     ExecStreamChunk,
@@ -77,6 +76,7 @@ from farna.core.runtime_provider.process_sandbox import (
     SandboxPolicy,
     unsupported_local_control,
 )
+from farna.core.runtime_provider.workspace_naming import WORKSPACE_DIR_PREFIX
 from farna.settings import effective_local_concurrency
 
 _log = logging.getLogger(__name__)
