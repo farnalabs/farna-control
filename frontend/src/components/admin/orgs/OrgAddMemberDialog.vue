@@ -109,7 +109,7 @@ function onOpenChange(open: boolean | undefined): void {
 }
 
 async function submit(): Promise<void> {
-  if (!canSubmit.value || saving.value) return
+  if (saving.value) return
   error.value = ''
   saving.value = true
   try {

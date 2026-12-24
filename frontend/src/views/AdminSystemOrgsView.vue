@@ -131,8 +131,8 @@ const statusMessage = ref('')
 const page = ref(1)
 const showCreate = ref(false)
 const selectedOrgId = ref<string | null>(null)
-const renameTarget = ref<OrgListItem | null>(null)
-const deleteTarget = ref<OrgListItem | null>(null)
+const renameTarget = ref<OrgListItem | undefined>(undefined)
+const deleteTarget = ref<OrgListItem | undefined>(undefined)
 
 const columns = computed<Column[]>(() => [
   { key: 'name', label: t('views.AdminSystemOrgsView.col_name') },
@@ -171,8 +171,7 @@ async function loadOrgs(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const result = throwOnError(await api.GET('/api/v1/admin/orgs'))
-    orgs.value = Array.isArray(result) ? result : []
+    orgs.value = throwOnError(await api.GET('/api/v1/admin/orgs'))
   } catch (err) {
     loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
   } finally {
@@ -182,8 +181,8 @@ async function loadOrgs(): Promise<void> {
 
 onMounted(loadOrgs)
 
-function findOrg(id: string): OrgListItem | null {
-  return orgs.value.find((org) => org.id === id) ?? null
+function findOrg(id: string): OrgListItem | undefined {
+  return orgs.value.find((org) => org.id === id)
 }
 
 function openMembers(id: string): void {
@@ -222,12 +221,12 @@ function actionsFor(id: string) {
   ]
 }
 
-function closeRename(open: boolean): void {
-  if (!open) renameTarget.value = null
+function closeRename(): void {
+  renameTarget.value = undefined
 }
 
-function closeDelete(open: boolean): void {
-  if (!open) deleteTarget.value = null
+function closeDelete(): void {
+  deleteTarget.value = undefined
 }
 
 function onCreated(): void {
@@ -237,13 +236,13 @@ function onCreated(): void {
 }
 
 function onRenamed(): void {
-  renameTarget.value = null
+  renameTarget.value = undefined
   statusMessage.value = t('views.AdminSystemOrgsView.status_organisation_renamed')
   void loadOrgs()
 }
 
 function onDeleted(orgId: string): void {
-  deleteTarget.value = null
+  deleteTarget.value = undefined
   if (selectedOrgId.value === orgId) selectedOrgId.value = null
   statusMessage.value = t('views.AdminSystemOrgsView.status_organisation_deleted')
   void loadOrgs()

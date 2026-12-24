@@ -21,6 +21,9 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import AdminSystemOrgsView from '../views/AdminSystemOrgsView.vue'
+import FormDialog from '../components/shared/FormDialog.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
+import { orgErrorMessage } from '../components/admin/orgs/types'
 
 interface OrgFixture {
   id: string
@@ -69,6 +72,13 @@ const MEMBERS_RESPONSE = {
       role: 'runner',
       is_active: true,
     },
+    {
+      account_id: 'acct-3',
+      email: 'dee@acme.test',
+      display_name: 'Dee Inactive',
+      role: 'viewer',
+      is_active: false,
+    },
   ],
   total: 2,
   page: 1,
@@ -93,9 +103,7 @@ const SelectStub = defineComponent({
   emits: ['update:modelValue'],
   methods: {
     onChange(event: Event) {
-      const target = event.target as HTMLSelectElement
-      this.$emit('update:modelValue', target.value)
-      target.value = String(this.modelValue)
+      this.$emit('update:modelValue', (event.target as HTMLSelectElement).value)
     },
   },
   template:
@@ -131,6 +139,14 @@ beforeEach(() => {
       return Promise.resolve({ data: cloneMembers() })
     }
     return Promise.reject(new Error(`unexpected GET ${url}`))
+  })
+})
+
+describe('orgErrorMessage', () => {
+  it('prefers an Error message and falls back otherwise', () => {
+    expect(orgErrorMessage(new Error('boom'), 'fallback')).toBe('boom')
+    expect(orgErrorMessage(new Error(''), 'fallback')).toBe('fallback')
+    expect(orgErrorMessage('bad', 'fallback')).toBe('fallback')
   })
 })
 
@@ -211,6 +227,41 @@ describe('AdminSystemOrgsView list', () => {
 
     expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').text()).toContain('Page 2 of 2')
     expect(wrapper.find('[data-testid="admin-system-orgs-row-org-11"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="admin-system-orgs-prev"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').text()).toContain('Page 1 of 2')
+    expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
+  })
+
+  it('clamps the page when the last page empties', async () => {
+    const manyOrgs: OrgFixture[] = Array.from({ length: 11 }, (_, index) => ({
+      id: `org-${index + 1}`,
+      name: `Org ${index + 1}`,
+      slug: `org-${index + 1}`,
+      plan_id: null,
+      status: 'active',
+      created_at: '2026-01-01T00:00:00Z',
+      member_count: index,
+    }))
+    mockGet.mockResolvedValueOnce({ data: manyOrgs })
+    mockDelete.mockResolvedValueOnce({})
+
+    const wrapper = mountView()
+    await settle()
+    await wrapper.find('[data-testid="admin-system-orgs-next"]').trigger('click')
+    await nextTick()
+
+    mockGet.mockResolvedValueOnce({ data: manyOrgs.slice(0, 10) })
+    await wrapper.find('[data-testid="admin-system-orgs-delete-org-11"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-delete-slug-input"]').setValue('org-11')
+    await wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-page-status"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').exists()).toBe(true)
   })
 })
 
@@ -278,6 +329,19 @@ describe('AdminSystemOrgsView create', () => {
     expect((submit.element as HTMLButtonElement).disabled).toBe(false)
   })
 
+  it('closes the create dialog on cancel without posting', async () => {
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-create"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create-cancel"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-create-submit"]').exists()).toBe(false)
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
   it('disables cancel while the create request is in flight', async () => {
     let resolvePost: (value: { data: object }) => void = () => {}
     mockPost.mockImplementationOnce(
@@ -299,6 +363,13 @@ describe('AdminSystemOrgsView create', () => {
 
     const cancel = wrapper.find('[data-testid="admin-system-orgs-create-cancel"]')
     expect((cancel.element as HTMLButtonElement).disabled).toBe(true)
+
+    const formDialog = wrapper.findComponent(FormDialog)
+    formDialog.vm.$emit('update:open', false)
+    formDialog.vm.$emit('confirm')
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-system-orgs-create-submit"]').exists()).toBe(true)
+    expect(mockPost).toHaveBeenCalledTimes(1)
 
     resolvePost({ data: { id: 'org-3' } })
     await settle()
@@ -367,6 +438,66 @@ describe('AdminSystemOrgsView rename', () => {
 
     await wrapper.find('[data-testid="admin-system-orgs-rename-slug"]').setValue('acme-two')
     expect((submit.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('sends only the changed slug when the name is unchanged', async () => {
+    mockPatch.mockResolvedValueOnce({ data: { id: 'org-1' } })
+
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-rename-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-rename-slug"]').setValue('acme-two')
+    await wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').trigger('click')
+    await settle()
+
+    expect(mockPatch).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}', {
+      params: { path: { org_id: 'org-1' } },
+      body: { name: undefined, slug: 'acme-two' },
+    })
+  })
+
+  it('keeps save disabled when the slug is cleared', async () => {
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-rename-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-rename-slug"]').setValue('')
+
+    expect(
+      (wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').element as HTMLButtonElement).disabled,
+    ).toBe(true)
+  })
+
+  it('ignores close and confirm while the rename request is in flight', async () => {
+    let resolvePatch: (value: { error: { detail: string } }) => void = () => {}
+    mockPatch.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolvePatch = resolve
+        }),
+    )
+
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-rename-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-rename-name"]').setValue('Acme Two')
+    await wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').trigger('click')
+    await nextTick()
+
+    const formDialog = wrapper.findComponent(FormDialog)
+    formDialog.vm.$emit('update:open', false)
+    formDialog.vm.$emit('confirm')
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').exists()).toBe(true)
+    expect(mockPatch).toHaveBeenCalledTimes(1)
+
+    resolvePatch({ error: { detail: 'conflict' } })
+    await settle()
   })
 
   it('cancels the rename dialog without saving', async () => {
@@ -447,6 +578,54 @@ describe('AdminSystemOrgsView delete', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').exists()).toBe(false)
     expect(mockDelete).not.toHaveBeenCalled()
   })
+
+  it('ignores close and confirm while the delete request is in flight', async () => {
+    let resolveDelete: (value: object) => void = () => {}
+    mockDelete.mockImplementationOnce(
+      () =>
+        new Promise<object>((resolve) => {
+          resolveDelete = resolve
+        }),
+    )
+
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-delete-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-delete-slug-input"]').setValue('acme')
+    await wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').trigger('click')
+    await nextTick()
+
+    const formDialog = wrapper.findComponent(FormDialog)
+    formDialog.vm.$emit('update:open', false)
+    formDialog.vm.$emit('confirm')
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').exists()).toBe(true)
+    expect(mockDelete).toHaveBeenCalledTimes(1)
+
+    resolveDelete({})
+    await settle()
+  })
+
+  it('closes the members panel when its organisation is deleted', async () => {
+    mockDelete.mockResolvedValueOnce({})
+
+    const wrapper = mountView()
+    await settle()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-1"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(true)
+    mockGet.mockResolvedValueOnce({ data: cloneOrgs().slice(1) })
+
+    await wrapper.find('[data-testid="admin-system-orgs-delete-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-delete-slug-input"]').setValue('acme')
+    await wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(false)
+  })
 })
 
 describe('AdminSystemOrgsView members panel', () => {
@@ -464,6 +643,7 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Bob Runner')
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Inactive')
     expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
       params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
     })
@@ -529,19 +709,31 @@ describe('AdminSystemOrgsView members panel', () => {
   })
 
   it('reverts the role select and shows the last-admin refusal', async () => {
-    mockPut.mockResolvedValueOnce({
-      error: { detail: 'Cannot remove the last admin. Promote another user to admin first.' },
-    })
+    let resolvePut: (value: { error: { detail: string } }) => void = () => {}
+    mockPut.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
 
     const wrapper = await openMembersPanel()
     const select = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]')
     await select.setValue('viewer')
+    await nextTick()
+    expect((select.element as HTMLSelectElement).value).toBe('viewer')
+
+    resolvePut({
+      error: { detail: 'Cannot remove the last admin. Promote another user to admin first.' },
+    })
     await settle()
 
     const error = wrapper.find('[data-testid="admin-system-orgs-members-action-error"]')
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('last admin')
-    expect((select.element as HTMLSelectElement).value).toBe('admin')
+    expect((wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]').element as HTMLSelectElement).value).toBe(
+      'admin',
+    )
   })
 
   it('asks for confirmation before removing a member', async () => {
@@ -653,5 +845,249 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('already exists')
     expect(wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').exists()).toBe(true)
+  })
+
+  it('cancels the add-user dialog without posting', async () => {
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-members-add"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-add-member-cancel"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').exists()).toBe(false)
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('ignores close and confirm while the add-user request is in flight', async () => {
+    let resolvePost: (value: { error: { detail: string } }) => void = () => {}
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-members-add"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-add-member-email"]').setValue('carol@acme.test')
+    await wrapper.find('[data-testid="admin-system-orgs-add-member-display-name"]').setValue('Carol New')
+    await wrapper.find('[data-testid="admin-system-orgs-add-member-password"]').setValue('Sup3rSecret!')
+    await wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').trigger('click')
+    await nextTick()
+
+    const formDialog = wrapper.findComponent(FormDialog)
+    formDialog.vm.$emit('update:open', false)
+    formDialog.vm.$emit('confirm')
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').exists()).toBe(true)
+    expect(mockPost).toHaveBeenCalledTimes(1)
+
+    resolvePost({ error: { detail: 'provision refused' } })
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-add-member-error"]').text()).toContain('provision refused')
+  })
+
+  it('paginates organisation members', async () => {
+    mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      const page = options?.params?.query?.page ?? 1
+      const item = page === 2 ? MEMBERS_RESPONSE.items[1] : MEMBERS_RESPONSE.items[0]
+      return Promise.resolve({ data: { items: [{ ...item }], total: 45, page, page_size: 20 } })
+    })
+
+    const wrapper = await openMembersPanel()
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
+
+    await wrapper.find('[data-testid="admin-system-orgs-members-next"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Bob Runner')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
+      params: { path: { org_id: 'org-1' }, query: { page: 2, page_size: 20 } },
+    })
+
+    await wrapper.find('[data-testid="admin-system-orgs-members-prev"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
+  })
+
+  it('steps back a page when the last member on the last page is removed', async () => {
+    mockGet.mockImplementation((url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      const page = options?.params?.query?.page ?? 1
+      const item = page === 2 ? MEMBERS_RESPONSE.items[1] : MEMBERS_RESPONSE.items[0]
+      return Promise.resolve({
+        data: { items: [{ ...item }], total: 21, page, page_size: 20 },
+      })
+    })
+    mockDelete.mockResolvedValueOnce({})
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-members-next"]').trigger('click')
+    await settle()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
+    await settle()
+
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
+      params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
+    })
+  })
+
+  it('ignores a stale members load that resolves after switching organisations', async () => {
+    let resolveFirst: (value: { data: typeof MEMBERS_RESPONSE }) => void = () => {}
+    let firstCall = true
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (firstCall) {
+        firstCall = false
+        return new Promise<{ data: typeof MEMBERS_RESPONSE }>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve({
+        data: { items: [{ ...MEMBERS_RESPONSE.items[1] }], total: 1, page: 1, page_size: 20 },
+      })
+    })
+
+    const wrapper = mountView()
+    await settle()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolveFirst({ data: cloneMembers() })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Bob Runner')
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).not.toContain('admin@acme.test')
+  })
+
+  it('ignores a stale members load error that arrives after switching organisations', async () => {
+    let resolveFirst: (value: { error: { detail: string } }) => void = () => {}
+    let firstCall = true
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (firstCall) {
+        firstCall = false
+        return new Promise<{ error: { detail: string } }>((resolve) => {
+          resolveFirst = resolve
+        })
+      }
+      return Promise.resolve({ data: cloneMembers() })
+    })
+
+    const wrapper = mountView()
+    await settle()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolveFirst({ error: { detail: 'stale members failure' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').exists()).toBe(true)
+  })
+
+  it('ignores unchanged or non-string role selections', async () => {
+    const wrapper = await openMembersPanel()
+
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]').setValue('admin')
+    await wrapper.findAllComponents(AppSelect)[0].vm.$emit('update:modelValue', 5)
+    await settle()
+
+    expect(mockPut).not.toHaveBeenCalled()
+  })
+
+  it('ignores a stale role update that succeeds after switching organisations', async () => {
+    let resolvePut: (value: { data: object }) => void = () => {}
+    mockPut.mockImplementationOnce(
+      () =>
+        new Promise<{ data: object }>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').setValue('operator')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolvePut({ data: { ...MEMBERS_RESPONSE.items[1], role: 'operator' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)
+  })
+
+  it('ignores a stale role update error that arrives after switching organisations', async () => {
+    let resolvePut: (value: { error: { detail: string } }) => void = () => {}
+    mockPut.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolvePut = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').setValue('operator')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolvePut({ error: { detail: 'stale role failure' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-error"]').exists()).toBe(false)
+  })
+
+  it('ignores a stale removal that succeeds after switching organisations', async () => {
+    let resolveDelete: (value: object) => void = () => {}
+    mockDelete.mockImplementationOnce(
+      () =>
+        new Promise<object>((resolve) => {
+          resolveDelete = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolveDelete({})
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)
+  })
+
+  it('ignores a stale removal error that arrives after switching organisations', async () => {
+    let resolveDelete: (value: { error: { detail: string } }) => void = () => {}
+    mockDelete.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolveDelete = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolveDelete({ error: { detail: 'stale remove failure' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-error"]').exists()).toBe(false)
   })
 })

@@ -78,11 +78,11 @@
         <tbody class="divide-y divide-border">
           <template v-for="member in members" :key="member.account_id">
             <tr :data-testid="`admin-system-orgs-member-${member.account_id}`">
-              <td class="table-cell">{{ member.email || '—' }}</td>
+              <td class="table-cell">{{ member.email }}</td>
               <td class="table-cell">{{ member.display_name }}</td>
               <td class="table-cell">
                 <AppSelect
-                  :aria-label="`${$t('views.AdminSystemOrgsView.col_member_role')} — ${member.email || member.display_name}`"
+                  :aria-label="`${$t('views.AdminSystemOrgsView.col_member_role')} — ${member.display_name}`"
                   :model-value="member.role"
                   :options="roleOptions"
                   option-label="label"
@@ -205,6 +205,7 @@ const busyAccountId = ref<string | null>(null)
 const removeConfirmId = ref<string | null>(null)
 const addOpen = ref(false)
 let loadSequence = 0
+let mutationSequence = 0
 
 const roleOptions = computed(() =>
   ORG_ROLES.map((value) => ({ value, label: t(`views.AdminSystemOrgsView.role_${value}`) })),
@@ -224,8 +225,8 @@ async function loadMembers(): Promise<void> {
       }),
     )
     if (sequence !== loadSequence) return
-    members.value = response?.items ?? []
-    total.value = response?.total ?? 0
+    members.value = response.items
+    total.value = response.total
   } catch (err) {
     if (sequence === loadSequence) {
       loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
@@ -244,6 +245,8 @@ watch(
     actionError.value = ''
     actionMessage.value = ''
     removeConfirmId.value = null
+    busyAccountId.value = null
+    mutationSequence += 1
     void loadMembers()
   },
 )
@@ -259,24 +262,34 @@ function onRoleChange(member: OrgMemberItem, role: unknown): void {
 }
 
 async function updateRole(member: OrgMemberItem, role: string): Promise<void> {
-  busyAccountId.value = member.account_id
+  const sequence = ++mutationSequence
+  const orgId = props.org.id
+  const accountId = member.account_id
+  const previousRole = member.role
+  busyAccountId.value = accountId
   actionError.value = ''
   actionMessage.value = ''
+  members.value = members.value.map((item) =>
+    item.account_id === accountId ? { ...item, role } : item,
+  )
   try {
     const updated = throwOnError(
       await api.PUT('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
-        params: { path: { org_id: props.org.id, account_id: member.account_id } },
+        params: { path: { org_id: orgId, account_id: accountId } },
         body: { role },
       }),
     )
-    members.value = members.value.map((item) =>
-      item.account_id === member.account_id ? (updated ?? { ...item, role }) : item,
-    )
+    if (sequence !== mutationSequence) return
+    members.value = members.value.map((item) => (item.account_id === accountId ? updated : item))
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_role_updated')
   } catch (err) {
+    if (sequence !== mutationSequence) return
+    members.value = members.value.map((item) =>
+      item.account_id === accountId ? { ...item, role: previousRole } : item,
+    )
     actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
   } finally {
-    busyAccountId.value = null
+    if (sequence === mutationSequence) busyAccountId.value = null
   }
 }
 
@@ -287,15 +300,19 @@ function askRemove(member: OrgMemberItem): void {
 }
 
 async function removeMember(member: OrgMemberItem): Promise<void> {
-  busyAccountId.value = member.account_id
+  const sequence = ++mutationSequence
+  const orgId = props.org.id
+  const accountId = member.account_id
+  busyAccountId.value = accountId
   actionError.value = ''
   actionMessage.value = ''
   try {
     throwOnError(
       await api.DELETE('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
-        params: { path: { org_id: props.org.id, account_id: member.account_id } },
+        params: { path: { org_id: orgId, account_id: accountId } },
       }),
     )
+    if (sequence !== mutationSequence) return
     removeConfirmId.value = null
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_removed')
     if (members.value.length === 1 && page.value > 1) {
@@ -304,9 +321,11 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
     await loadMembers()
     emit('changed')
   } catch (err) {
-    actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    if (sequence === mutationSequence) {
+      actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    }
   } finally {
-    busyAccountId.value = null
+    if (sequence === mutationSequence) busyAccountId.value = null
   }
 }
 

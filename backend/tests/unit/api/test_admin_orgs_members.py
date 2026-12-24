@@ -1,6 +1,7 @@
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
@@ -14,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 import farna.api.routes.admin_orgs as admin_orgs
 from farna.api.dependencies import get_db_session, get_plan_context, get_system_db_session
 from farna.api.main import app
-from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
+from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.db.crud.last_admin_guard import LastAdminLockoutUnavailableError
 from farna.db.models.account import Account
@@ -74,7 +75,7 @@ async def _client(session: AsyncSession, principal: AuthenticatedPrincipal) -> A
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[get_system_db_session] = override_session
     app.dependency_overrides[get_current_user] = lambda: principal
-    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: principal
+    app.dependency_overrides[get_current_user_or_api_key] = lambda: principal
     client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
     try:
         yield client
@@ -107,6 +108,7 @@ async def _seed_org(
 async def _seed_account(
     session: AsyncSession,
     *,
+    account_id: UUID | None = None,
     email: str | None,
     display_name: str = "Test User",
     active: bool = True,
@@ -115,7 +117,7 @@ async def _seed_account(
     is_break_glass: bool = False,
 ) -> Account:
     account = Account(
-        id=uuid4(),
+        id=account_id or uuid4(),
         email=email,
         display_name=display_name,
         active=active,
@@ -187,6 +189,65 @@ async def test_members_read_rejects_an_api_key_principal(sqlite_session: AsyncSe
         resp = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
 
     assert resp.status_code == 403
+
+
+@pytest.mark.anyio
+async def test_members_read_accepts_org_less_system_admin(sqlite_session: AsyncSession) -> None:
+    orgless_admin = AuthenticatedPrincipal(
+        username="sysadmin@test",
+        organisation_id=None,
+        account_id=uuid4(),
+        org_role=None,
+        is_system_admin=True,
+    )
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        member = await _seed_account(sqlite_session, email="member@example.com")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=member, role="admin")
+
+    async with _client(sqlite_session, orgless_admin) as client:
+        resp = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["total"] == 1
+
+
+@pytest.mark.anyio
+async def test_get_current_user_or_api_key_requires_credentials() -> None:
+    from farna.auth.dependencies import InvalidToken
+
+    with pytest.raises(InvalidToken):
+        await get_current_user_or_api_key(credentials=None, settings=MagicMock(), request=None)
+
+
+@pytest.mark.anyio
+async def test_get_current_user_or_api_key_resolves_mk_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.auth.dependencies as auth_dependencies
+
+    settings = MagicMock()
+    credentials = SimpleNamespace(credentials="mk_test_key")
+    resolver = AsyncMock(return_value=SYS_ADMIN)
+    monkeypatch.setattr(auth_dependencies, "_resolve_api_key_principal", resolver)
+
+    result = await get_current_user_or_api_key(credentials=credentials, settings=settings, request=None)
+
+    assert result is SYS_ADMIN
+    resolver.assert_awaited_once_with("mk_test_key", settings, None)
+
+
+@pytest.mark.anyio
+async def test_get_current_user_or_api_key_decodes_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.auth.dependencies as auth_dependencies
+
+    settings = MagicMock()
+    credentials = SimpleNamespace(credentials="jwt-token")
+    decoder = AsyncMock(return_value=ORG_ADMIN)
+    monkeypatch.setattr(auth_dependencies, "get_current_user", decoder)
+
+    result = await get_current_user_or_api_key(credentials=credentials, settings=settings, request=None)
+
+    assert result is ORG_ADMIN
+    decoder.assert_awaited_once_with(credentials=credentials, settings=settings, request=None)
 
 
 @pytest.mark.anyio
@@ -726,6 +787,24 @@ async def test_delete_member_rejects_service_account(sqlite_session: AsyncSessio
 
     assert resp.status_code == 422
     assert "Service accounts" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_delete_member_rejects_self_removal(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(
+            sqlite_session,
+            account_id=SYS_ADMIN.account_id,
+            email="admin@example.com",
+        )
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{SYS_ADMIN.account_id}")
+
+    assert resp.status_code == 422
+    assert "yourself" in resp.json()["detail"]
 
 
 @pytest.mark.anyio

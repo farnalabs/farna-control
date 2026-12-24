@@ -43,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
@@ -68,14 +68,6 @@ const typedSlug = ref('')
 const deleting = ref(false)
 const error = ref('')
 
-watch(
-  () => props.org.id,
-  () => {
-    typedSlug.value = ''
-    error.value = ''
-  },
-)
-
 const confirmed = computed(() => typedSlug.value === props.org.slug)
 
 function onOpenChange(open: boolean | undefined): void {
@@ -83,7 +75,7 @@ function onOpenChange(open: boolean | undefined): void {
 }
 
 async function submit(): Promise<void> {
-  if (!confirmed.value || deleting.value) return
+  if (deleting.value) return
   error.value = ''
   deleting.value = true
   try {

@@ -41,6 +41,7 @@ from farna.auth.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     get_current_user,
+    get_current_user_or_api_key,
 )
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal, decode_principal
 from farna.auth.permissions import (
@@ -421,19 +422,19 @@ def require_system_permission(permission: str) -> DependsParameter:
 def require_system_permission_any_credential(permission: str) -> DependsParameter:
     """FastAPI dependency factory — strict ``is_system_admin``, JWT or ``mk_`` API key.
 
-    Same ``is_system_admin`` floor as :func:`require_system_permission`, on a
-    credential shape that also accepts an org API key (which is never a system
-    admin and is therefore refused with 403).
+    Same ``is_system_admin`` floor and org-claim handling as
+    :func:`require_system_permission`; the credential shape also resolves an
+    org API key (which is never a system admin and is therefore refused 403).
 
     .. code-block:: python
 
-       principal: TenantPrincipal = Depends(require_system_permission_any_credential("system.org.manage"))
+       principal: AuthenticatedPrincipal = Depends(require_system_permission_any_credential("system.org.manage"))
     """
     resolve_required(permission)
 
     def _check(
-        principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
-    ) -> TenantPrincipal:
+        principal: AuthenticatedPrincipal = Depends(get_current_user_or_api_key),
+    ) -> AuthenticatedPrincipal:
         if not principal.is_system_admin:
             _deny_non_system_admin(permission)
         return principal

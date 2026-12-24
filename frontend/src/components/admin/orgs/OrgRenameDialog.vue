@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
@@ -67,30 +67,21 @@ const slug = ref(props.org.slug)
 const saving = ref(false)
 const error = ref('')
 
-watch(
-  () => props.org,
-  (org) => {
-    name.value = org.name
-    slug.value = org.slug
-    error.value = ''
-  },
-)
-
 const nameChanged = computed(() => name.value.trim() !== props.org.name)
 const slugChanged = computed(() => slug.value.trim() !== props.org.slug)
-const canSubmit = computed(() => {
-  if (!nameChanged.value && !slugChanged.value) return false
-  if (nameChanged.value && name.value.trim().length === 0) return false
-  if (slugChanged.value && slug.value.trim().length === 0) return false
-  return true
-})
+const canSubmit = computed(
+  () =>
+    name.value.trim().length > 0 &&
+    slug.value.trim().length > 0 &&
+    (nameChanged.value || slugChanged.value),
+)
 
 function onOpenChange(open: boolean | undefined): void {
   if (!saving.value) emit('update:open', Boolean(open))
 }
 
 async function submit(): Promise<void> {
-  if (!canSubmit.value || saving.value) return
+  if (saving.value) return
   error.value = ''
   saving.value = true
   try {

@@ -31,7 +31,7 @@ from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_license import invalidate_license_status_cache
 from farna.auth.api_key import REVOCATION_REASON_OPERATOR
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.auth.jwt import AuthenticatedPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
@@ -697,7 +697,7 @@ def _guard_member_refusal(exc: Exception) -> NoReturn:
 @handle_db_errors("admin.orgs.admin_list_org_members")
 async def admin_list_org_members(
     org_id: uuid.UUID,
-    _principal: Annotated[TenantPrincipal, require_system_permission_any_credential(_CODE_SYSTEM_ORG_MANAGE)],
+    _principal: Annotated[AuthenticatedPrincipal, require_system_permission_any_credential(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -788,11 +788,16 @@ async def admin_update_org_member(
 async def admin_delete_org_member(
     org_id: uuid.UUID,
     account_id: uuid.UUID,
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
 ) -> None:
     if org_id in RESERVED_ORG_IDS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    if account_id == current_user.account_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Cannot remove yourself from the organisation",
+        )
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
