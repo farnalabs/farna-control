@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
-  "batch_head_sha": "131c2b049c0a1c42c92e841782e636836882fab9",
+  "batch_head_sha": "1bfa1127e865a2df97e2ee685829add4d84001de",
   "batch_id": "1798095808-75a7938c",
   "branch": "batch/1798095808-75a7938c",
   "checkpointed_at": "2026-12-24T07:03:47Z",
@@ -15,23 +15,6 @@
       "pr_number": 4658
     }
   ],
-  "conflict_retries": {
-    "1798095808-75a7938c::4688": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "batch_id": "1798095808-75a7938c",
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-24T07:21:10Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4688,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "b39ea837-6b1b-4edf-b772-9a707c12d97f",
   "created_at": "2026-12-24T07:03:28Z",
   "dispatched_at": null,
@@ -223,13 +206,7 @@
       ],
       "number": 4687,
       "title": "chore(deps): update javascript dependencies"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/staging-e2e-login-lockout-migration",
       "head_sha": "64d5631f47d0ce56a329801367a2dfa793fd2b0f",
@@ -242,7 +219,13 @@
       ],
       "number": 4688,
       "title": "fix(db): repair login_lockouts migration chain for staging E2E"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-schema-inference-spec",
       "head_sha": "c822c12ba9277a1f4090c9b982590b25d7fc0fec",
@@ -292,6 +275,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T07:22:21Z",
+  "updated_at": "2026-12-24T07:30:06Z",
   "version": 1
 }
