@@ -31,6 +31,8 @@ that core redaction sites can use it without violating the
 so callers in the API layer keep importing from the documented location.
 """
 
+import base64
+import binascii
 import re
 from collections.abc import Sequence
 from typing import Any
@@ -174,8 +176,13 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 
 def _mask_basic_auth(match: re.Match[str]) -> str:
     token = match.group(2)
-    looks_base64 = any(char.isdigit() or char in "+/=" for char in token) or (sum(char.isupper() for char in token) >= 2 and sum(char.islower() for char in token) >= 2)
-    if not looks_base64:
+    if len(token) % 4 != 0:
+        return match.group(0)
+    try:
+        decoded = base64.b64decode(token, validate=True)
+    except (binascii.Error, ValueError):
+        return match.group(0)
+    if b":" not in decoded or any(byte < 32 or byte > 126 for byte in decoded):
         return match.group(0)
     return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
 

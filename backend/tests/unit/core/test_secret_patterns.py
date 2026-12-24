@@ -129,11 +129,17 @@ class TestFlatPatternFamilies:
             "Basic Zm9vOmJhcg==",
             "Authorization: Basic Og==",
             "Basic YTpi",
+            "Authorization: Basic QTpB",
+            "Basic YTpB",
+            "Basic cjph",
         ):
             masked = mask_secret_values_in_text(text)
             assert "Zm9vOmJhcg==" not in masked
             assert "Og==" not in masked
             assert "YTpi" not in masked
+            assert "QTpB" not in masked
+            assert "YTpB" not in masked
+            assert "cjph" not in masked
             assert MASK in masked
         structured = mask_config_json({"Authorization": "Basic Zm9vOmJhcg=="})
         assert "Zm9vOmJhcg==" not in str(structured)
@@ -143,6 +149,8 @@ class TestFlatPatternFamilies:
         assert mask_secret_values_in_text("Basic Settings") == "Basic Settings"
         assert mask_secret_values_in_text("Basic API usage") == "Basic API usage"
         assert mask_secret_values_in_text("Basic HTTP auth") == "Basic HTTP auth"
+        assert mask_secret_values_in_text("Basic 2024 release") == "Basic 2024 release"
+        assert mask_secret_values_in_text("Basic 2FA required") == "Basic 2FA required"
 
 
 class TestPrivateKeys:

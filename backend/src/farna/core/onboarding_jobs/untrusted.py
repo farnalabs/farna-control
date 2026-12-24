@@ -25,7 +25,14 @@ _KEY_VALUE_PREFIX = re.compile(
 def _scan_quoted(text: str, start: int, quote: str) -> int:
     index = start + 1
     while index < len(text):
-        if text[index] == "\\":
+        if quote == "'":
+            if text[index] == "'" and index + 1 < len(text) and text[index + 1] == "'":
+                index += 2
+            elif text[index] == "'":
+                return index + 1
+            else:
+                index += 1
+        elif text[index] == "\\":
             index += 2
         elif text[index] == quote:
             return index + 1
@@ -62,17 +69,18 @@ def _scan_block_scalar(text: str, start: int) -> int:
     while index < len(text):
         line_end = text.find("\n", index)
         line = text[index:] if line_end == -1 else text[index:line_end]
-        stripped = line.lstrip(" ")
-        if stripped and len(line) - len(stripped) <= key_indent:
+        visible = line.rstrip("\r")
+        stripped = visible.lstrip(" ")
+        if stripped and len(visible) - len(stripped) <= key_indent:
             break
-        end = len(text) if line_end == -1 else line_end
+        end = len(text) if line_end == -1 else line_end - 1 if line.endswith("\r") else line_end
         index = len(text) if line_end == -1 else line_end + 1
     return end
 
 
 def _scan_unquoted(text: str, start: int) -> int:
     index = start
-    while index < len(text) and not text[index].isspace() and text[index] not in "\"'":
+    while index < len(text) and text[index] not in "\r\n":
         index += 1
     return index
 
@@ -130,8 +138,12 @@ def _redact_keyed_values(text: str) -> str:
             end = _scan_block_scalar(text, start)
             replacement = "[REDACTED]"
         else:
+            value_start = start
+            if char.isspace():
+                while start < len(text) and text[start].isspace() and text[start] != "\n" and not (text[start] == "\r" and start + 1 < len(text) and text[start + 1] == "\n"):
+                    start += 1
             end = _scan_unquoted(text, start)
-            replacement = "[REDACTED]"
+            replacement = text[value_start:start] + "[REDACTED]"
         pieces.append(text[last:start])
         pieces.append(replacement)
         last = end

@@ -123,6 +123,15 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "hunter2" not in redact_secrets('{"user\'s token": "hunter2"}')
     assert "secret" not in redact_secrets("token:\r\n  secret")
     assert "hunter2" not in redact_secrets("credentials:\r\n  password:\r\n    hunter2\r\nnext: visible")
+    crlf_block = redact_secrets("password: |\r\n  hunter2\r\n\r\n  more-secret\r\nnext: yes")
+    assert "hunter2" not in crlf_block
+    assert "more-secret" not in crlf_block
+    assert "next: yes" in crlf_block
+    assert redact_secrets("password: correct horse battery staple") == "password: [REDACTED]"
+    assert redact_secrets("password: hunter 2") == "password: [REDACTED]"
+    for separator in ("\r", "\v", "\u00a0", "\u2028"):
+        assert "secret" not in redact_secrets(f"password: {separator}secret")
+    assert redact_secrets("password: 'correct''horse'") == "password: '[REDACTED]'"
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:

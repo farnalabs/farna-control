@@ -55,8 +55,8 @@ def test_custom_default_branch_is_rejected() -> None:
 
 @pytest.mark.parametrize(
     "ref",
-    ["", " ", "bad..ref", "-leading", "with space", "x" * 200, "foo/", "foo//bar", "branch.lock", "foo.", "foo/.hidden"],
-    ids=["empty", "space", "dotdot", "leading-dash", "space-char", "too-long", "trailing-slash", "double-slash", "lock-suffix", "trailing-dot", "dot-component"],
+    ["", " ", "bad..ref", "-leading", "with space", "x" * 200, "foo/", "foo//bar", "branch.lock", "foo.", "foo/.hidden", "foo./bar"],
+    ids=["empty", "space", "dotdot", "leading-dash", "space-char", "too-long", "trailing-slash", "double-slash", "lock-suffix", "trailing-dot", "dot-component", "interior-dot-component"],
 )
 def test_unsafe_ref_names_are_rejected(ref: str) -> None:
     with pytest.raises(BranchSafetyError):
