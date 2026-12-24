@@ -226,7 +226,7 @@ async def test_list_orgs_with_only_reserved_orgs_returns_empty(sqlite_session: A
         resp = await client.get("/api/v1/admin/orgs")
 
     assert resp.status_code == 200
-    assert resp.json() == []
+    assert not resp.json()
 
 
 # ── PATCH /api/v1/admin/orgs/{org_id} (rename) ─────────────────────────────
