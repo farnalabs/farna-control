@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -13,10 +14,12 @@ import pytest
 import verify_helm_runner_replicas as proof
 import yaml
 from helm_runner_replicas_driver import (
+    CRASH_EVIDENCE_PREFIX,
     CREATED_AT_LABEL,
     FOREIGN_MACHINE_ID,
     MACHINE_LABEL,
     ORPHAN_AGE_SECONDS,
+    ORPHAN_GRACE_SECONDS,
     PROXY_DENIED_EXPECTED_STATUS,
     PROXY_DENIED_PROBE_PATH,
     RECONCILER_STATS_KEY,
@@ -26,23 +29,34 @@ from helm_runner_replicas_driver import (
     inject_orphan_containers,
     observe_and_cleanup_orphans,
     probe_denied_proxy_path,
+    validate_crash_evidence,
     validate_evidence,
     validate_orphan_evidence,
+    validate_tls_evidence,
     wait_for_workspace_cleanup,
 )
 from verify_helm_runner_replicas import (
     APP_NAMESPACE,
     DIND_NAMESPACE,
     DOCKER_HOST_ENDPOINT,
+    DOCKER_TLS_ENDPOINT,
+    DOCKER_TLS_MOUNT_PATH,
+    DOCKER_TLS_SECRET,
+    DOCKER_TLS_SERVICE,
     WORKSPACE_NETWORK,
     HarnessError,
     RunnerReplicaHarness,
+    parse_args,
     preflight_cluster_name,
     render_chart_values,
     render_dependencies_manifest,
     render_dind_manifest,
+    render_dind_tls_manifest,
     render_kind_config,
+    render_tls_extensions,
     resolve_cluster_name,
+    tls_cert_commands,
+    validate_tls_pod_spec,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -265,6 +279,141 @@ def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint
     assert "SAQ_WORKER_CONCURRENCY" not in values["backend"]["env"]
     assert values["saqRunner"]["image"]["pullPolicy"] == "Never"
     assert values["migration"]["image"]["repository"] == "farna-helm-runner-proof/backend"
+
+
+def test_chart_values_keep_tls_disabled_by_default() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="example/backend",
+        backend_tag="proof",
+        frontend_repository="example/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+    )
+    values = yaml.safe_load(rendered)
+    assert values.get("docker", {}).get("tls", {}).get("enabled", False) is False
+
+
+def _render_helm_chart(*settings: str) -> tuple[int, list[dict[str, Any]]]:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm is not installed, so the chart cannot be rendered here")
+    chart = REPO_ROOT / "deploy" / "helm" / "farna-control"
+    command = [
+        helm,
+        "template",
+        "farna-control",
+        str(chart),
+        "--set",
+        "postgres.host=db",
+        "--set",
+        "postgres.password=p",
+        "--set",
+        "backend.env.SECRET_KEY=" + "s" * 40,
+        "--set",
+        "backend.env.FERNET_KEY=" + "f" * 40,
+        "--set",
+        "backend.admin.users=admin@example.com:password",
+        "--set",
+        "backend.env.SAQ_AUTH_USERNAME=user",
+        "--set",
+        "backend.env.SAQ_AUTH_PASSWORD=pass",
+        *settings,
+    ]
+    result = subprocess.run(command, capture_output=True, check=False, text=True, timeout=60)  # noqa: S603 - fixed Helm argv against the checked-in chart
+    documents = [document for document in yaml.safe_load_all(result.stdout) if isinstance(document, dict)]
+    return result.returncode, documents
+
+
+def _deployment_documents(documents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {(document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component"): document for document in documents if document.get("kind") == "Deployment" and (document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component")}
+
+
+def _pod_container(deployment: dict[str, Any]) -> dict[str, Any]:
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert len(containers) == 1
+    return containers[0]
+
+
+def test_chart_tls_values_render_complete_security_contract_for_docker_workloads() -> None:
+    returncode, documents = _render_helm_chart(
+        "--set",
+        "docker.tls.enabled=true",
+        "--set",
+        "docker.tls.existingSecret=custom-docker-secret",
+        "--set",
+        "docker.tls.mountPath=/custom/docker/certs",
+        "--set",
+        "docker.tls.caKey=custom-ca",
+        "--set",
+        "docker.tls.certKey=custom-cert",
+        "--set",
+        "docker.tls.keyKey=custom-key",
+    )
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    assert set(deployments) == {"backend", "frontend", "saq-runner", "saq-system"}
+
+    expected_workloads = ("backend", "saq-runner", "saq-system")
+    for component in expected_workloads:
+        pod_spec = deployments[component]["spec"]["template"]["spec"]
+        container = _pod_container(deployments[component])
+        environment = {entry["name"]: entry.get("value") for entry in container["env"]}
+        assert environment["DOCKER_TLS_VERIFY"] == "1"
+        assert environment["DOCKER_CERT_PATH"] == "/custom/docker/certs"
+        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+        assert mounts["docker-tls"] == {
+            "name": "docker-tls",
+            "mountPath": "/custom/docker/certs",
+            "readOnly": True,
+        }
+        volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+        assert volumes["docker-tls"] == {
+            "name": "docker-tls",
+            "secret": {
+                "secretName": "custom-docker-secret",
+                "defaultMode": 0o440,
+                "items": [
+                    {"key": "custom-ca", "path": "ca.pem"},
+                    {"key": "custom-cert", "path": "cert.pem"},
+                    {"key": "custom-key", "path": "key.pem"},
+                ],
+            },
+        }
+
+    frontend = _pod_container(deployments["frontend"])
+    frontend_environment = {entry["name"] for entry in frontend.get("env", [])}
+    frontend_mounts = {mount["name"] for mount in frontend.get("volumeMounts", [])}
+    frontend_volumes = {volume["name"] for volume in deployments["frontend"]["spec"]["template"]["spec"].get("volumes", [])}
+    assert not {"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} & frontend_environment
+    assert "docker-tls" not in frontend_mounts
+    assert "docker-tls" not in frontend_volumes
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in {entry["name"] for component in expected_workloads for entry in _pod_container(deployments[component])["env"]}
+
+
+def test_chart_tls_values_stay_absent_when_disabled() -> None:
+    returncode, documents = _render_helm_chart()
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    for deployment in deployments.values():
+        container = _pod_container(deployment)
+        environment = {entry["name"] for entry in container.get("env", [])}
+        mounts = {mount["name"] for mount in container.get("volumeMounts", [])}
+        volumes = {volume["name"] for volume in deployment["spec"]["template"]["spec"].get("volumes", [])}
+        assert "DOCKER_TLS_VERIFY" not in environment
+        assert "DOCKER_CERT_PATH" not in environment
+        assert "docker-tls" not in mounts
+        assert "docker-tls" not in volumes
+
+
+def test_chart_tls_values_require_existing_secret_when_enabled() -> None:
+    returncode, documents = _render_helm_chart("--set", "docker.tls.enabled=true")
+    assert returncode != 0
+    assert not documents
 
 
 def test_chart_values_support_non_default_ports() -> None:
@@ -728,6 +877,7 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
         assert "backend/src/farna/core/saq_worker.py" in paths
         assert "backend/src/farna/core/bundled_runner/**" in paths
         assert "backend/src/farna/core/workspace_labels.py" in paths
+        assert "backend/src/farna/core/runtime_provider/**" in paths
         assert "frontend/Dockerfile.prod" in paths
         assert ".github/workflows/helm-runner-replicas.yml" in paths
     assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
@@ -751,12 +901,32 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert upload.get("if") == "always()"
     assert "continue-on-error" not in raw
-    for step in steps:
-        uses = step.get("uses")
-        if uses is not None:
-            _, _, ref = uses.partition("@")
-            assert len(ref) == 40
-            int(ref, 16)
+    tls_job = workflow["jobs"]["runner-tls"]
+    assert tls_job["timeout-minutes"] == 75
+    tls_steps = tls_job["steps"]
+    tls_names = [step.get("name", "") for step in tls_steps]
+    assert "Run the TLS Helm runner proof" in tls_names
+    tls_render = next(step for step in tls_steps if step.get("name") == "Verify TLS chart render")
+    assert "docker.tls.enabled=true" in tls_render["run"]
+    assert "docker.tls.existingSecret=docker-tls-client" in tls_render["run"]
+    assert "secretName: docker-tls-client" in tls_render["run"]
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" in tls_render["run"]
+    tls_proof = next(step for step in tls_steps if step.get("name") == "Run the TLS Helm runner proof")
+    assert "--mode tls --evidence-dir evidence-tls --cluster-name helm-runner-tls-proof" in tls_proof["run"]
+    assert tls_proof["timeout-minutes"] == 65
+    tls_cleanup = next(step for step in tls_steps if step.get("name") == "Delete the TLS kind cluster")
+    assert tls_cleanup.get("if") == "always()"
+    assert "kind delete cluster --name helm-runner-tls-proof" in tls_cleanup["run"]
+    tls_upload = next(step for step in tls_steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert tls_upload.get("if") == "always()"
+    assert tls_upload["with"]["name"] == "helm-runner-tls-evidence"
+    for job_definition in workflow["jobs"].values():
+        for step in job_definition["steps"]:
+            uses = step.get("uses")
+            if uses is not None:
+                _, _, ref = uses.partition("@")
+                assert len(ref) == 40
+                int(ref, 16)
 
 
 def test_shell_entrypoint_dispatches_the_python_entrypoint() -> None:
@@ -1079,3 +1249,315 @@ def test_cleanup_injected_containers_reports_remaining_containers_when_list_fail
     )
     assert cleanup["injected_remaining_after_cleanup"] == -1
     assert cleanup["cleanup_errors"] == ["list remaining: RuntimeError: list failed"]
+
+
+def _valid_tls_evidence() -> dict[str, Any]:
+    evidence = _valid_evidence()
+    evidence["endpoint_mode"] = "tls"
+    evidence["socket_proxy_denied_path"] = PROXY_DENIED_PROBE_PATH
+    evidence["socket_proxy_denied_status"] = PROXY_DENIED_EXPECTED_STATUS
+    evidence["tls"] = {
+        "endpoint_mode": "mtls",
+        "docker_host": DOCKER_TLS_ENDPOINT,
+        "server_host": DOCKER_TLS_SERVICE,
+        "server_port": 2376,
+        "tls_verify_env": "1",
+        "cert_path": DOCKER_TLS_MOUNT_PATH,
+        "cert_files": {"ca.pem": True, "cert.pem": True, "key.pem": True},
+        "verified_status": 200,
+        "verified_version": "29.9.0",
+        "no_client_cert_rejected": True,
+        "no_client_cert_reason": "ClientOSError: [SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required",
+        "untrusted_ca_rejected": True,
+        "untrusted_ca_reason": "ClientConnectorCertificateError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
+        "cleartext_rejected": True,
+        "cleartext_reason": "status 400",
+        "insecure_endpoint_escape_hatch_set": False,
+    }
+    return evidence
+
+
+def test_valid_tls_evidence_passes() -> None:
+    assert validate_tls_evidence(_valid_tls_evidence()) is None
+
+
+def test_tls_evidence_requires_tls_endpoint_mode() -> None:
+    broken = _mutate(_valid_tls_evidence(), "endpoint_mode", "socket_proxy")
+    with pytest.raises(EvidenceError, match="endpoint_mode"):
+        validate_tls_evidence(broken)
+
+
+def test_tls_evidence_rejects_unverified_endpoint_or_cleartext() -> None:
+    unverified = _valid_tls_evidence()
+    unverified["tls"] = {**unverified["tls"], "verified_status": 500}
+    with pytest.raises(EvidenceError, match="verified TLS"):
+        validate_tls_evidence(unverified)
+    cleartext = _valid_tls_evidence()
+    cleartext["tls"] = {**cleartext["tls"], "cleartext_rejected": False}
+    with pytest.raises(EvidenceError, match="cleartext"):
+        validate_tls_evidence(cleartext)
+
+
+def test_tls_evidence_rejects_missing_client_cert_or_insecure_escape_hatch() -> None:
+    no_client = _valid_tls_evidence()
+    no_client["tls"] = {**no_client["tls"], "no_client_cert_rejected": False}
+    with pytest.raises(EvidenceError, match="without the chart-mounted client certificate"):
+        validate_tls_evidence(no_client)
+    insecure = _valid_tls_evidence()
+    insecure["tls"] = {**insecure["tls"], "insecure_endpoint_escape_hatch_set": True}
+    with pytest.raises(EvidenceError, match="ALLOW_INSECURE_ENDPOINT"):
+        validate_tls_evidence(insecure)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("no_client_cert_reason", None, "not a string"),
+        ("no_client_cert_reason", "client certificate required", "TLSV13_ALERT_CERTIFICATE_REQUIRED"),
+        ("untrusted_ca_reason", None, "not a string"),
+        ("untrusted_ca_reason", "certificate verify failed", "CERTIFICATE_VERIFY_FAILED"),
+        ("cleartext_reason", None, "not a string"),
+        ("cleartext_reason", "status 200", "status 400"),
+        ("cleartext_reason", "status 401", "status 400"),
+    ],
+)
+def test_tls_evidence_rejects_wrong_failure_reasons(field: str, value: Any, match: str) -> None:
+    broken = _valid_tls_evidence()
+    broken["tls"] = {**broken["tls"], field: value}
+    with pytest.raises(EvidenceError, match=match):
+        validate_tls_evidence(broken)
+
+
+def test_render_dind_tls_manifest_is_tls_only_and_mounts_the_server_secret() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_tls_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
+    services = [doc for doc in docs if doc.get("kind") == "Service"]
+    assert len(deployments) == 1
+    assert len(services) == 2
+    pod_spec = deployments[0]["spec"]["template"]["spec"]
+    containers = {container["name"]: container for container in pod_spec["containers"]}
+    assert set(containers) == {"dind"}
+    dind = containers["dind"]
+    assert "--tlsverify" in dind["args"]
+    assert "--host=tcp://0.0.0.0:2376" in dind["args"]
+    assert "--host=unix:///shared/docker.sock" in dind["args"]
+    assert not any("2375" in str(arg) for arg in dind["args"])
+    ports = dind["ports"]
+    assert [port["containerPort"] for port in ports] == [2376]
+    mounts = {mount["name"]: mount for mount in dind["volumeMounts"]}
+    assert mounts["docker-tls-server"]["mountPath"] == "/certs"
+    assert mounts["docker-tls-server"]["readOnly"] is True
+    volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+    assert volumes["docker-tls-server"]["secret"]["secretName"] == "docker-tls-server"
+    dind_service = next(service for service in services if service["metadata"]["namespace"] == DIND_NAMESPACE)
+    alias_service = next(service for service in services if service["metadata"]["namespace"] == APP_NAMESPACE)
+    assert dind_service["spec"]["ports"][0]["port"] == 2376
+    assert alias_service["spec"]["externalName"] == f"{DOCKER_TLS_SERVICE}.{DIND_NAMESPACE}.svc.cluster.local"
+
+
+def test_tls_extensions_and_commands_use_server_sans_and_client_auth(tmp_path: Path) -> None:
+    server_ext = render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="server")
+    client_ext = render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="client")
+    assert "extendedKeyUsage = serverAuth" in server_ext
+    assert f"DNS:{DOCKER_TLS_SERVICE}.{DIND_NAMESPACE}.svc.cluster.local" in server_ext
+    assert "IP:127.0.0.1" in server_ext
+    assert "extendedKeyUsage = clientAuth" in client_ext
+    assert "serverAuth" not in client_ext
+    commands = tls_cert_commands(tmp_path)
+    assert len(commands) == 5
+    assert all(command[0] == "openssl" for command in commands)
+    assert sum(1 for command in commands if "-x509" in command) == 1
+    assert sum(1 for command in commands if "x509" in command and "-req" in command) == 2
+    ca_command = next(command for command in commands if "-x509" in command)
+    assert "basicConstraints=critical,CA:TRUE" in ca_command
+    assert "keyUsage=critical,keyCertSign,cRLSign" in ca_command
+    with pytest.raises(HarnessError, match="unsupported TLS certificate usage"):
+        render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="bogus")
+
+
+def _tls_pod(component: str, *, env_override: dict[str, str] | None = None, secret_name: str = DOCKER_TLS_SECRET) -> dict[str, Any]:
+    env = {
+        "DOCKER_TLS_VERIFY": "1",
+        "DOCKER_CERT_PATH": DOCKER_TLS_MOUNT_PATH,
+    }
+    if env_override:
+        env.update(env_override)
+    return {
+        "metadata": {"name": f"farna-control-{component}-pod"},
+        "spec": {
+            "nodeName": "worker-1",
+            "containers": [
+                {
+                    "name": component,
+                    "env": [{"name": name, "value": value} for name, value in env.items()],
+                    "volumeMounts": [{"name": "docker-tls", "mountPath": DOCKER_TLS_MOUNT_PATH, "readOnly": True}],
+                }
+            ],
+            "volumes": [
+                {
+                    "name": "docker-tls",
+                    "secret": {
+                        "secretName": secret_name,
+                        "items": [
+                            {"key": "ca.pem", "path": "ca.pem"},
+                            {"key": "cert.pem", "path": "cert.pem"},
+                            {"key": "key.pem", "path": "key.pem"},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+
+
+def test_validate_tls_pod_spec_accepts_chart_tls_contract() -> None:
+    evidence = validate_tls_pod_spec("saq-runner", _tls_pod("saq-runner"))
+    assert evidence["component"] == "saq-runner"
+    assert evidence["docker_tls_verify"] == "1"
+    assert evidence["docker_cert_path"] == DOCKER_TLS_MOUNT_PATH
+    assert evidence["secret_name"] == DOCKER_TLS_SECRET
+    assert evidence["read_only"] is True
+    assert evidence["secret_items"] == {"ca.pem": "ca.pem", "cert.pem": "cert.pem", "key.pem": "key.pem"}
+
+
+@pytest.mark.parametrize(
+    ("pod", "match"),
+    [
+        (_tls_pod("backend", env_override={"DOCKER_TLS_VERIFY": "0"}), "DOCKER_TLS_VERIFY"),
+        (_tls_pod("backend", env_override={"DOCKER_CERT_PATH": "/wrong"}), "DOCKER_CERT_PATH"),
+        (_tls_pod("backend", env_override={"FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT": "true"}), "ALLOW_INSECURE_ENDPOINT"),
+        (_tls_pod("backend", secret_name="wrong-secret"), "docker-tls secret"),
+    ],
+)
+def test_validate_tls_pod_spec_rejects_broken_chart_delivery(pod: dict[str, Any], match: str) -> None:
+    with pytest.raises(HarnessError, match=match):
+        validate_tls_pod_spec("backend", pod)
+
+
+def test_render_chart_values_tls_mode_uses_tls_endpoint_without_insecure_escape_hatch() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="example/backend",
+        backend_tag="proof",
+        frontend_repository="example/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+        docker_tls=True,
+    )
+    values = yaml.safe_load(rendered)
+    assert values["docker"]["tls"]["enabled"] is True
+    assert values["docker"]["tls"]["existingSecret"] == DOCKER_TLS_SECRET
+    assert values["docker"]["tls"]["mountPath"] == DOCKER_TLS_MOUNT_PATH
+    for section in ("backend", "saqRunner", "saqSystem"):
+        env = values[section]["env"]
+        assert env["FARNA_CONTROL_DOCKER_HOST"] == DOCKER_TLS_ENDPOINT
+        assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
+
+
+def _valid_crash_evidence() -> dict[str, Any]:
+    return {
+        "crash_run_id": "crash-run",
+        "crash_org_id": "crash-org",
+        "crash_workspace_container_id": "cid-crash",
+        "crash_machine_id": EXPECTED_MACHINE_ID,
+        "crash_expected_machine_id": EXPECTED_MACHINE_ID,
+        "crash_foreign_container_id": "cid-foreign",
+        "crash_foreign_run_id": "foreign-run",
+        "crash_foreign_machine_id": FOREIGN_MACHINE_ID,
+        "crash_worker_id": "worker-a",
+        "crash_worker_hostname": "farna-control-saq-runner-a",
+        "crash_killed_pod": "farna-control-saq-runner-a",
+        "crash_pod_deleted": True,
+        "crash_orphan_initial_exists": True,
+        "crash_abandoned_after_kill": True,
+        "crash_foreign_initial_exists": True,
+        "crash_orphan_destroyed": True,
+        "crash_foreign_survived": True,
+        "crash_reconciler_stats_after_terminalize": True,
+        "crash_run_api_keys_revoked_by_harness": 1,
+        "crash_reconciler_stats": {
+            "last_run_at": "2026-12-23T00:00:00+00:00",
+            "scanned": 2,
+            "orphans_destroyed": 1,
+        },
+        "crash_orphan_age_at_reclamation_seconds": float(ORPHAN_GRACE_SECONDS + 5),
+        "crash_cleanup_errors": [],
+        "crash_injected_remaining_after_cleanup": 0,
+    }
+
+
+def test_valid_crash_evidence_passes() -> None:
+    assert validate_crash_evidence(_valid_crash_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("crash_run_id", ""),
+        ("crash_org_id", ""),
+        ("crash_workspace_container_id", ""),
+        ("crash_machine_id", "other-machine"),
+        ("crash_foreign_machine_id", EXPECTED_MACHINE_ID),
+        ("crash_worker_hostname", "other-pod"),
+        ("crash_pod_deleted", False),
+        ("crash_orphan_initial_exists", False),
+        ("crash_abandoned_after_kill", False),
+        ("crash_foreign_initial_exists", False),
+        ("crash_orphan_destroyed", False),
+        ("crash_foreign_survived", False),
+        ("crash_reconciler_stats_after_terminalize", False),
+        ("crash_reconciler_stats", None),
+        ("crash_reconciler_stats", {"last_run_at": "2026-12-23T00:00:00+00:00", "scanned": 1, "orphans_destroyed": 0}),
+        ("crash_orphan_age_at_reclamation_seconds", float(ORPHAN_GRACE_SECONDS - 1)),
+        ("crash_orphan_age_at_reclamation_seconds", "305"),
+        ("crash_run_api_keys_revoked_by_harness", -1),
+        ("crash_run_api_keys_revoked_by_harness", True),
+        ("crash_cleanup_errors", ["delete failed"]),
+        ("crash_injected_remaining_after_cleanup", 1),
+    ],
+    ids=(
+        "missing-run-id",
+        "missing-org-id",
+        "missing-container-id",
+        "machine-id-mismatch",
+        "foreign-machine-id-is-deployment-id",
+        "hostname-differs-from-killed-pod",
+        "pod-not-deleted",
+        "workspace-not-observed",
+        "workspace-not-abandoned",
+        "foreign-not-observed",
+        "orphan-not-destroyed",
+        "foreign-destroyed",
+        "stats-not-after-terminalize",
+        "missing-stats",
+        "no-destroyed-orphan-in-stats",
+        "reclaimed-before-grace-age",
+        "non-numeric-reclamation-age",
+        "negative-revoked-api-key-count",
+        "boolean-revoked-api-key-count",
+        "cleanup-errors",
+        "crash-containers-remain",
+    ),
+)
+def test_broken_crash_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_crash_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_crash_evidence(broken)
+
+
+def test_crash_evidence_rejects_zero_revoked_api_keys() -> None:
+    broken = _mutate(_valid_crash_evidence(), "crash_run_api_keys_revoked_by_harness", 0)
+    with pytest.raises(EvidenceError, match="at least 1"):
+        validate_crash_evidence(broken)
+
+
+def test_parse_args_supports_socket_proxy_default_and_tls_mode() -> None:
+    default = parse_args([])
+    assert default.mode == "socket-proxy"
+    tls = parse_args(["--mode", "tls"])
+    assert tls.mode == "tls"
+    assert CRASH_EVIDENCE_PREFIX.startswith("HELM_RUNNER_CRASH_")
