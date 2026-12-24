@@ -20,16 +20,29 @@ def test_login_lockout_migration_keeps_a_single_linear_head() -> None:
 
 
 def test_login_lockout_migration_declares_its_identity_and_parent() -> None:
-    source = (_VERSIONS_DIR / "0390_login_lockouts.py").read_text(encoding="utf-8")
-    assert 'revision: str = "0390_login_lockouts"' in source
+    source = (_VERSIONS_DIR / "0393_login_lockouts.py").read_text(encoding="utf-8")
+    assert 'revision: str = "0393_login_lockouts"' in source
+    assert 'down_revision: str | None = "0392_agent_catalogue_source"' in source
+
+
+def test_login_lockout_migration_runs_when_upgrading_from_previous_heads() -> None:
+    script = script_directory()
+    for prior_head in ("0391_scim_deleted_at", "0392_agent_catalogue_source"):
+        pending = [revision.revision for revision in script.iterate_revisions("head", prior_head)]
+        assert "0393_login_lockouts" in pending
+
+
+def test_login_lockout_migration_does_not_rewire_the_scim_migration() -> None:
+    source = (_VERSIONS_DIR / "0391_scim_deleted_at.py").read_text(encoding="utf-8")
     assert 'down_revision: str | None = "0390_org_api_keys_revocation_reason"' in source
 
 
 def test_login_lockout_migration_creates_the_table_and_grants_the_app_roles() -> None:
-    source = (_VERSIONS_DIR / "0390_login_lockouts.py").read_text(encoding="utf-8")
+    source = (_VERSIONS_DIR / "0393_login_lockouts.py").read_text(encoding="utf-8")
     assert '_TABLE = "login_lockouts"' in source
     assert "op.create_table(" in source
     assert "ix_login_lockouts_last_failed_at" in source
+    assert "if not _table_exists():" in source
     assert "farna_control_app" in source
     assert "farna_control_system" in source
 

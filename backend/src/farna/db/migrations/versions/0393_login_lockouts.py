@@ -34,9 +34,18 @@ Downgrade
 Drops ``login_lockouts``. **DATA LOSS** for every failure record and active
 lockout at downgrade time.
 
-Revision ID: 0390_login_lockouts
-Revises: 0390_org_api_keys_revocation_reason
+Revision ID: 0393_login_lockouts
+Revises: 0392_agent_catalogue_source
 Create Date: 2026-12-22
+
+Rechain note
+------------
+This migration appends to the existing head instead of being inserted between
+already-applied revisions. A database that recorded ``0391_scim_deleted_at``
+before this migration existed would skip an inserted ancestor on upgrade and
+miss ``login_lockouts`` while reporting the chain at head (staging login 501).
+The table-exists guard also keeps fresh databases built from the earlier
+inserted chain safe when this revision runs.
 """
 
 from __future__ import annotations
@@ -44,8 +53,8 @@ from __future__ import annotations
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0390_login_lockouts"
-down_revision: str | None = "0390_org_api_keys_revocation_reason"
+revision: str = "0393_login_lockouts"
+down_revision: str | None = "0392_agent_catalogue_source"
 branch_labels = None
 depends_on = None
 
@@ -69,23 +78,30 @@ def _grant(table: str) -> None:
         op.execute(_GRANT_IF_ROLE_EXISTS.replace("__ROLE__", role).replace("__TABLE__", table))
 
 
+def _table_exists() -> bool:
+    # migration-gate: data-only
+    return op.get_bind().execute(sa.text("SELECT to_regclass('public.login_lockouts')::text")).scalar() is not None
+
+
 def upgrade() -> None:
-    op.create_table(
-        _TABLE,
-        sa.Column("email_hash", sa.String(length=64), nullable=False),
-        sa.Column("failure_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
-        sa.Column("strike_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
-        sa.Column("window_started_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("locked_until", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("last_failed_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
-        sa.PrimaryKeyConstraint("email_hash", name="pk_login_lockouts"),
-    )
-    op.create_index("ix_login_lockouts_last_failed_at", _TABLE, ["last_failed_at"])
+    if not _table_exists():
+        op.create_table(
+            _TABLE,
+            sa.Column("email_hash", sa.String(length=64), nullable=False),
+            sa.Column("failure_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
+            sa.Column("strike_count", sa.Integer(), server_default=sa.text("0"), nullable=False),
+            sa.Column("window_started_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("locked_until", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("last_failed_at", sa.DateTime(timezone=True), nullable=True),
+            sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
+            sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
+            sa.PrimaryKeyConstraint("email_hash", name="pk_login_lockouts"),
+        )
+        op.create_index("ix_login_lockouts_last_failed_at", _TABLE, ["last_failed_at"])
     _grant(_TABLE)
 
 
 def downgrade() -> None:
-    op.drop_index("ix_login_lockouts_last_failed_at", table_name=_TABLE)
-    op.drop_table(_TABLE)
+    if _table_exists():
+        op.drop_index("ix_login_lockouts_last_failed_at", table_name=_TABLE)
+        op.drop_table(_TABLE)
