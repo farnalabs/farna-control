@@ -59,6 +59,7 @@ def mcp_env(engine: AsyncEngine) -> Any:
         patch("farna.api.mcp_server._session", new=fake_session),
         patch("farna.api.mcp_server._ctx_org_id_val", return_value=ORG_ID),
         patch("farna.api.mcp_server._ctx_user_id_val", return_value=ACCOUNT_ID),
+        patch("farna.api.mcp_server._ctx_role_val", return_value="operator"),
         patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
         patch("farna.api.mcp_server._check_agent_tool_scope", new=lambda *_a, **_k: None),
     ]
@@ -431,3 +432,57 @@ async def test_mcp_agent_version_malformed_nested_shapes_are_validation_failed(m
     for updates in bad_definitions:
         result = await farna_agent_versions.update_agent_version(str(agent.id), draft["id"], updates)
         assert result["error"] == "validation_failed", result
+
+
+async def test_mcp_agent_version_secret_refs_require_secret_use_permission(mcp_env: Any, registry: None) -> None:
+    from farna.api.mcp_server import _ctx_key_grants
+
+    factory = mcp_env
+    async with factory() as session, session.begin():
+        agent = await seed_agent(session, name="Secret Gate MCP", slug="secret-gate-mcp")
+        await seed_secret(session, "OPENAI_KEY")
+    definition = {
+        "harness": "opencodev1",
+        "model_class": "builder",
+        "permissions_json": {"read": "allow"},
+        "required_environment_capabilities": ["harness:opencodev1"],
+        "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
+    }
+
+    token = _ctx_key_grants.set(frozenset({"agent.update"}))
+    try:
+        denied_create = await farna_agent_versions.create_agent_version(str(agent.id), definition)
+        assert denied_create["error"] == "insufficient_scope"
+        assert "secret.use" in denied_create["detail"]
+        listed = await farna_agent_versions.list_agent_versions(str(agent.id))
+        assert listed["total"] == 0
+    finally:
+        _ctx_key_grants.reset(token)
+
+    token = _ctx_key_grants.set(frozenset({"agent.update", "secret.use"}))
+    try:
+        created = await farna_agent_versions.create_agent_version(str(agent.id), definition)
+        assert created["status"] == "draft"
+        assert created["secret_refs"][0]["env_var"] == "OPENAI_API_KEY"
+        version_id = created["id"]
+    finally:
+        _ctx_key_grants.reset(token)
+
+    token = _ctx_key_grants.set(frozenset({"agent.update"}))
+    try:
+        denied_update = await farna_agent_versions.update_agent_version(
+            str(agent.id),
+            version_id,
+            {"secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY", "purpose": "changed"}]},
+        )
+        assert denied_update["error"] == "insufficient_scope"
+        assert "secret.use" in denied_update["detail"]
+    finally:
+        _ctx_key_grants.reset(token)
+
+    token = _ctx_key_grants.set(frozenset({"agent.update", "secret.use"}))
+    try:
+        fetched = await farna_agent_versions.get_agent_version(str(agent.id), version_id)
+        assert fetched["secret_refs"][0]["purpose"] is None
+    finally:
+        _ctx_key_grants.reset(token)

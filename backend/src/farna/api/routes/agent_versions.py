@@ -16,6 +16,7 @@ from farna.api.pagination_params import invalid_cursor_http_exception
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SECRET_USE_PERMISSION, has_effective_permission
 from farna.core.agent_version_service import (
     archive_agent_version_service,
     create_draft_version_service,
@@ -245,6 +246,16 @@ class AgentExportResponse(BaseModel):
     snippets: list[AgentExportSnippet]
 
 
+def _secret_use_allowed(principal: TenantPrincipal) -> bool:
+    """Whether the caller effectively holds ``secret.use`` for secret refs."""
+    return has_effective_permission(
+        principal.org_role,
+        principal.key_grants,
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
+
+
 def _version_response(version: AgentVersion, children: AgentVersionChildren) -> AgentVersionResponse:
     resolved, secret_rows = mask_version_artifacts(version, children)
     return AgentVersionResponse(
@@ -375,6 +386,7 @@ async def create_agent_version_endpoint(
             account_id=principal.account_id,
             agent_id=agent_id,
             payload=payload,
+            secret_use_allowed=_secret_use_allowed(principal),
         )
         await session.refresh(version)
         return _version_response(version, children)
@@ -425,6 +437,7 @@ async def update_agent_version_endpoint(
             agent_id=agent_id,
             version_id=version_id,
             payload=payload,
+            secret_use_allowed=_secret_use_allowed(principal),
         )
         await session.refresh(version)
         return _version_response(version, children)

@@ -8,6 +8,7 @@ from typing import Any
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
     _RETRY_DB,
+    _ctx_key_grants,
     mcp,
 )
 from farna.api.mcp_tools._farna_agents import agent_mcp_tool
@@ -18,6 +19,7 @@ from farna.api.mcp_tools._patch_surface import (
     _parse_uuid_param,
     _session,
 )
+from farna.auth.permissions import SECRET_USE_PERMISSION, has_effective_permission
 from farna.core.agent_version_service import (
     archive_agent_version_service,
     create_draft_version_service,
@@ -42,6 +44,16 @@ from farna.db.crud.agent_version import (
     list_agent_versions as db_list_agent_versions,
 )
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
+
+
+def _secret_use_allowed() -> bool:
+    """Whether the caller effectively holds ``secret.use`` for secret refs."""
+    return has_effective_permission(
+        _ctx_role_val(),
+        _ctx_key_grants.get(None),
+        SECRET_USE_PERMISSION,
+        kill_switch_eligible=False,
+    )
 
 
 def _agent_version_iso(value: Any) -> str | None:
@@ -180,6 +192,7 @@ async def create_agent_version(agent_id: str, definition: dict[str, Any]) -> dic
             account_id=account_id,
             agent_id=aid,
             payload=definition,
+            secret_use_allowed=_secret_use_allowed(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)
@@ -208,6 +221,7 @@ async def update_agent_version(agent_id: str, version_id: str, updates: dict[str
             agent_id=aid,
             version_id=vid,
             payload=updates,
+            secret_use_allowed=_secret_use_allowed(),
         )
         await s.refresh(version)
         return _agent_version_dict(version, children)

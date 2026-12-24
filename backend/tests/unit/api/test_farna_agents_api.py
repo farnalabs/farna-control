@@ -762,3 +762,60 @@ def test_extended_child_export_endpoint_flattens_inherited_snippets(
     exported_paths = {item["path"] for item in exported["files"]}
     assert "resources/skills/review/SKILL.md" in exported_paths
     assert "resources/guidance/parent-guidance.md" in exported_paths
+
+
+def test_agent_version_secret_refs_require_secret_use_permission(api: tuple[TestClient, AsyncEngine, Any], registry: None) -> None:
+    client, engine, _factory = api
+    agent = _create_harness_agent(client, engine, slug="secret-gate")
+    agent_id = agent["id"]
+    secret_refs = [{"env_var": "SERVICE_KEY", "secret_key": "secretref://SERVICE_KEY", "purpose": "model"}]
+
+    denied = TenantPrincipal(
+        username="grantless-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update"}),
+    )
+    allowed = TenantPrincipal(
+        username="secret-operator",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="operator",
+        key_grants=frozenset({"agent.update", "secret.use"}),
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_create = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=secret_refs))
+    assert denied_create.status_code == 403, denied_create.text
+    assert "secret.use" in denied_create.json()["detail"]
+
+    admin = TenantPrincipal(
+        username="secret-admin",
+        organisation_id=ORG_ID,
+        account_id=ACCOUNT_ID,
+        org_role="admin",
+    )
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: admin
+    listed_after_denial = client.get(f"/api/v1/agents/{agent_id}/versions")
+    assert listed_after_denial.status_code == 200, listed_after_denial.text
+    assert listed_after_denial.json()["total"] == 0
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: allowed
+    created = client.post(f"/api/v1/agents/{agent_id}/versions", json=_version_payload(secret_refs=secret_refs))
+    assert created.status_code == 201, created.text
+    version = created.json()
+    assert version["secret_refs"][0]["purpose"] == "model"
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: denied
+    denied_update = client.patch(
+        f"/api/v1/agents/{agent_id}/versions/{version['id']}",
+        json={"secret_refs": [{"env_var": "SERVICE_KEY", "secret_key": "secretref://OTHER_KEY", "purpose": "changed"}]},
+    )
+    assert denied_update.status_code == 403, denied_update.text
+    assert "secret.use" in denied_update.json()["detail"]
+
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: admin
+    fetched = client.get(f"/api/v1/agents/{agent_id}/versions/{version['id']}")
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["secret_refs"][0]["secret_key"] == "\u2022" * 6
+    assert fetched.json()["secret_refs"][0]["purpose"] == "model"

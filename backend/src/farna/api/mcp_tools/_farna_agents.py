@@ -13,7 +13,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy.exc import ProgrammingError
 
-from farna.auth.permissions import resolve_required
+from farna.auth.permissions import PermissionDenied, resolve_required
 from farna.core.agent_bundle import AgentBundleError
 from farna.core.agent_composition import AgentCompositionError
 from farna.core.audit_denials import append_permission_denied_fresh, permission_denied_payload
@@ -31,6 +31,8 @@ def agent_mcp_error(exc: Exception) -> dict[str, Any] | None:
         return {"error": "conflict", "detail": str(exc)}
     if isinstance(exc, (AgentValidationError, AgentCompositionError, AgentBundleError)):
         return {"error": "validation_failed", "detail": str(exc)}
+    if isinstance(exc, PermissionDenied):
+        return {"error": "insufficient_scope", "detail": str(exc)}
     if isinstance(exc, HTTPException):
         code = "validation_failed" if exc.status_code < 500 else "server_error"
         detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)

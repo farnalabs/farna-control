@@ -392,6 +392,7 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH, "allowed_tools": ["list_issues"]}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "{{ secrets.OPENAI_KEY }}", "purpose": "model"}],
             ),
+            secret_use_allowed=True,
         )
         assert parent.version_no == 1
         assert len(parent_children.snippets) == 2
@@ -460,6 +461,7 @@ async def test_publish_parent_child_preview_and_export(engine: AsyncEngine, regi
                 files=[{"path": "skill/review/SKILL.md", "content": "---\nkind: skill\nid: review\ndescription: Reviews\n---\n\nRead the diff and tests.\n"}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
+            secret_use_allowed=True,
         )
         assert child.version_no == 1
         child_preview = await preview_agent_version_service(session, org_id=ORG_ID, agent_id=child_agent.id, version_id=child.id)
@@ -639,6 +641,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
             ),
+            secret_use_allowed=True,
         )
         await publish_agent_version_service(session, org_id=ORG_ID, account_id=ACCOUNT_ID, agent_id=agent.id, version_id=parent.id)
         draft, children = await create_draft_version_service(
@@ -650,6 +653,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                 parent_version_id=str(parent.id),
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
+            secret_use_allowed=True,
         )
         masked_rows = mask_version_artifacts(draft, children)[1]
         assert masked_rows == [{"env_var": "OPENAI_API_KEY", "mode": "include", "secret_key": "\u2022" * 6, "purpose": None}]
@@ -668,6 +672,7 @@ async def test_draft_edit_mask_roundtrip_and_child_replacement(engine: AsyncEngi
                     {"mode": "remove", "target_key": "role", "ordinal": 0},
                 ],
             },
+            secret_use_allowed=True,
         )
         assert updated.model_class == "builder"
         assert updated_children.secret_refs[0].secret_key == "secretref://OPENAI_KEY"
@@ -1100,6 +1105,7 @@ async def test_validation_failures_and_versions_listing(engine: AsyncEngine, reg
             account_id=ACCOUNT_ID,
             agent_id=harness.id,
             payload=_version_payload(secret_refs=[{"env_var": "API_KEY", "secret_key": "secretref://NOT_IN_VAULT"}]),
+            secret_use_allowed=True,
         )
         with pytest.raises(AgentValidationError):
             await publish_agent_version_service(session, org_id=ORG_ID, account_id=ACCOUNT_ID, agent_id=harness.id, version_id=missing_secret_version.id)
@@ -1961,6 +1967,7 @@ async def test_remove_modes_for_files_mcp_and_secret_refs(engine: AsyncEngine, r
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
+            secret_use_allowed=True,
         )
         await publish_agent_version_service(
             session,
@@ -1980,6 +1987,7 @@ async def test_remove_modes_for_files_mcp_and_secret_refs(engine: AsyncEngine, r
                 mcp_servers=[{"mcp_server_id": str(server.id), "mode": "remove"}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "mode": "remove"}],
             ),
+            secret_use_allowed=True,
         )
         assert children.files[0].mode == "remove"
         assert children.files[0].content is None
@@ -2023,6 +2031,7 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 mcp_servers=[{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 secret_refs=[{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             ),
+            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
@@ -2036,6 +2045,7 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "\u2022" * 6}],
             },
+            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 1
@@ -2046,6 +2056,7 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
             agent_id=agent.id,
             version_id=draft.id,
             payload={"mcp_servers": [], "secret_refs": []},
+            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_unbound")) == 1
         assert len(await audit_events_for(session, event_type="agent_secret_ref_unbound")) == 1
@@ -2061,6 +2072,7 @@ async def test_update_draft_emits_unbound_and_additions_only(engine: AsyncEngine
                 "mcp_servers": [{"mcp_server_id": str(server.id), "tools_hash": TOOLS_HASH}],
                 "secret_refs": [{"env_var": "OPENAI_API_KEY", "secret_key": "secretref://OPENAI_KEY"}],
             },
+            secret_use_allowed=True,
         )
         assert len(await audit_events_for(session, event_type="agent_mcp_bound")) == 2
         assert len(await audit_events_for(session, event_type="agent_secret_ref_bound")) == 2

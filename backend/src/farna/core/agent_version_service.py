@@ -16,6 +16,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.agent_bundle import AgentBundleError, verify_bundle_bytes
 from farna.core.agent_composition import (
     CAPABILITY_RE,
@@ -616,6 +617,20 @@ async def _prepare_children(
     return prepared
 
 
+def _enforce_secret_use_permission(
+    prepared: Mapping[str, list[dict[str, Any]]],
+    secret_use_allowed: bool,
+) -> None:
+    """Fail closed when secret references are written without effective ``secret.use``."""
+    if "secret_refs" in prepared and not secret_use_allowed:
+        raise PermissionDenied(
+            permission=SECRET_USE_PERMISSION,
+            required_role=resolve_required(SECRET_USE_PERMISSION),
+            actual_role=None,
+            reason="not_granted",
+        )
+
+
 async def _audit(
     session: AsyncSession,
     *,
@@ -766,6 +781,7 @@ async def create_draft_version_service(
     agent_id: uuid.UUID,
     payload: Mapping[str, Any],
     source: str = "authored",
+    secret_use_allowed: bool = False,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Create a new draft agent version with validated composition children."""
     agent = await lock_agent(session, agent_id, org_id=org_id)
@@ -793,6 +809,7 @@ async def create_draft_version_service(
     cleaned["source"] = source
     parent_id = cleaned.get("parent_version_id")
     prepared = await _prepare_children(session, org_id=org_id, parent_version_id=parent_id, payload=payload)
+    _enforce_secret_use_permission(prepared, secret_use_allowed)
     version_no = await next_version_no(session, org_id=org_id, agent_id=agent_id)
     created = await create_agent_version(
         session,
@@ -838,6 +855,7 @@ async def update_draft_version_service(
     agent_id: uuid.UUID,
     version_id: uuid.UUID,
     payload: Mapping[str, Any],
+    secret_use_allowed: bool = False,
 ) -> tuple[AgentVersion, AgentVersionChildren]:
     """Edit a draft agent version and replace any supplied child-row collections."""
     agent = await lock_agent(session, agent_id, org_id=org_id)
@@ -858,6 +876,7 @@ async def update_draft_version_service(
         payload=payload,
         existing_children=existing_children,
     )
+    _enforce_secret_use_permission(prepared, secret_use_allowed)
     if cleaned:
         updates = {key: value for key, value in cleaned.items() if key != "kind"}
         await update_agent_version_fields(version, updates)
