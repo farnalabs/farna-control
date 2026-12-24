@@ -14,12 +14,13 @@ checks that the matrix, its cited tests and this companion agree.
 
 | Standard | implemented | partial | not_supported | total |
 |---|---:|---:|---:|---:|
-| RFC 7643 | 2 | 2 | 0 | 4 |
-| RFC 7644 | 13 | 1 | 7 | 21 |
-| Deployment | 1 | 1 | 0 | 2 |
-| **Total** | 16 | 4 | 7 | 27 |
+| RFC 7643 | 4 | 0 | 0 | 4 |
+| RFC 7644 | 14 | 0 | 7 | 21 |
+| Deployment | 2 | 0 | 0 | 2 |
+| **Total** | 20 | 0 | 7 | 27 |
 
 ## Non-goals
+
 
 - `bulk` (`rfc7644-bulk`): No /Bulk endpoint; bulk.supported is false.
 - `sorting` (`rfc7644-sorting`): No sortBy or sortOrder support; sort.supported is false.
@@ -31,10 +32,7 @@ checks that the matrix, its cited tests and this companion agree.
 
 ## Known gaps
 
-- `emails-filter-secondary` (`rfc7644-filtering`): Additional stored emails are echoed on the User resource, but emails.value filters only the primary account email.
-- `manager-ref-not-echoed` (`rfc7643-extension`): The enterprise manager echoes value and a resolved displayName, but manager.$ref is not echoed.
-- `mixed-case-keys-not-remapped` (`rfc7643-attributes`): Mixed-case attribute keys are honoured case-insensitively, but write payloads are not rewritten to canonical attribute-name case.
-- `single-port-spa-fallback` (`deployment-native-single-port`): On the native single-port installer, an unmatched /scim path falls through to the SPA fallback when SCIM is disabled.
+None. All previously documented known gaps are closed.
 
 ## RFC 7643
 
@@ -49,7 +47,7 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_discovery.py::TestDiscoveryWalk::test_service_provider_config_resource_types_then_schemas`
 - **Note:** Schemas advertise User, Group and the EnterpriseUser extension from farna.scim.schema; schema and resource-type discovery are registry-derived.
 
-### rfc7643-attributes (partial)
+### rfc7643-attributes (implemented)
 
 - **Section:** RFC 7643 §2.2, §3.1, §4.1-§4.2
 - **Requirement:** Core User and Group attributes, common attributes, attribute types and mutability rules are honoured.
@@ -61,16 +59,33 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace`
   - `backend/tests/unit/scim/test_scim_patch_engine.py::test_every_registry_attribute_remove_obeys_required_and_mutability`
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_omits_explicitly_unassigned_attributes`
-- **Note:** Core attributes, readOnly handling, case-insensitive attribute lookup and PATCH remove-to-unassigned semantics (required/readOnly attributes return 400 mutability) are implemented; known gap: mixed-case attribute keys are not remapped to canonical keys on write.
+  - `backend/tests/unit/scim/test_scim_validation.py::test_canonicalize_resource_payload_canonicalises_user_and_extension_keys`
+  - `backend/tests/unit/scim/test_scim_validation.py::test_canonicalize_resource_payload_canonicalises_group_member_keys`
+  - `backend/tests/unit/scim/test_scim_validation.py::test_canonicalize_helpers_prefer_a_populated_duplicate_over_an_empty_one`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_normalize_emails_accepts_mixed_case_entry_keys_and_returns_canonical_keys`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_attributes_from_payload_extracts_mixed_case_nested_and_extension_keys`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_mixed_case_paths_and_value_objects_are_canonicalised`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_create_user_mixed_case_payload_persists_canonical_attributes`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_replace_user_mixed_case_payload_persists_canonical_attributes`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_patch_user_mixed_case_envelope_and_value_objects_persist_canonical_attributes`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_create_group_mixed_case_payload_persists_canonical_values`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_replace_group_mixed_case_payload_updates_canonical_values`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestMixedCaseWritePayloads::test_patch_group_mixed_case_envelope_and_member_value_objects`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_mixed_case_write_payloads_round_trip_canonical`
+- **Note:** Core attributes, readOnly handling, case-insensitive attribute lookup, canonical response attribute-name case and PATCH remove-to-unassigned semantics (required/readOnly attributes return 400 mutability) are implemented. Create, replace and PATCH accept mixed-case attribute keys (including name/emails/members entries and extension objects/attributes) and persist and render canonical attribute names while leaving values unchanged.
 
-### rfc7643-extension (partial)
+### rfc7643-extension (implemented)
 
 - **Section:** RFC 7643 §4.3
 - **Requirement:** Enterprise User extension attributes and manager reference are supported.
 - **Proving tests:**
   - `backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_extension_declares_the_supported_subset`
+  - `backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_manager_matches_rfc_7643_mutability_and_types`
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
-  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_omits_display_name_when_unresolved_and_never_echoes_ref`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_projection_accepts_the_manager_ref_sub_attribute`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_extension_manager_ref_sets_the_stored_manager_value`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_round_trips_attributes_and_extension_paths`
   - `backend/tests/unit/scim/test_scim_patch_engine.py::test_path_grammar_expands_the_extension_root_schema_urn`
   - `backend/tests/unit/scim/test_scim_patch_engine.py::test_extension_root_rejects_invalid_embedded_schemas`
@@ -78,7 +93,8 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_patch_engine.py::test_http_extension_root_patch_add_replace_remove_renders_consistently`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_add_replace_remove_round_trips`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_after_manager_removes_display_name`
-- **Note:** department, division, organization, employeeNumber, manager.value and a resolved manager.displayName are stored and echoed; the exact extension schema URN is accepted as a PATCH path for add/replace/remove (remove unassigns the extension and its URN leaves schemas); known gap: manager.$ref is not echoed.
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member`
+- **Note:** department, division, organization, employeeNumber, manager.value, manager.$ref and a resolved manager.displayName are stored and echoed; manager.$ref is the URI of the manager User resource whenever a manager value is stored and displayName is resolved only for an organisation member; the exact extension schema URN is accepted as a PATCH path for add/replace/remove (remove unassigns the extension and its URN leaves schemas).
 
 ### rfc7643-meta (implemented)
 
@@ -90,7 +106,6 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get`
   - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_each_schema_document_is_an_rfc_7643_schema_resource`
 - **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported.
-
 
 ## RFC 7644
 
@@ -118,7 +133,7 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after`
 - **Note:** One shared boot-configured bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
 
-### rfc7644-filtering (partial)
+### rfc7644-filtering (implemented)
 
 - **Section:** RFC 7644 §3.4.2.2
 - **Requirement:** The SCIM filter grammar is parsed and evaluated for the supported User and Group attributes.
@@ -127,10 +142,17 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_filter.py::TestRejectedGrammar::test_malformed_filter_raises`
   - `backend/tests/unit/scim/test_scim_filter.py::TestUserFilterSemantics::test_user_filter_matches`
   - `backend/tests/unit/scim/test_scim_provisioning.py::TestFilterValidation::test_bad_user_filter_is_invalid_filter`
-  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_the_primary_account_email`
+  - `backend/tests/unit/scim/test_scim_filter.py::TestStoredEmailFilterSemantics::test_emails_value_filter_matches_stored_entries`
+  - `backend/tests/unit/scim/test_scim_filter.py::TestStoredEmailFilterSemantics::test_unassigned_emails_excludes_every_operator`
+  - `backend/tests/unit/scim/test_scim_filter.py::TestStoredEmailFilterSemantics::test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each`
+  - `backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_matches_stored_secondary_and_primary`
+  - `backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_presence_and_negation`
+  - `backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_respects_stored_list_fallback_and_unassigned`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_every_stored_email_value`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_unassigned_emails_match_no_emails_value_filter`
   - `backend/tests/unit/scim/test_scim_filter.py::TestUserFilterSemantics::test_unassigned_attributes_do_not_match_derived_or_lifecycle_fallbacks`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_removed_attributes_do_not_match_filters`
-- **Note:** eq, ne, co, sw, ew and pr combined with and, or, not and parentheses are evaluated on the allowed attributes, explicitly unassigned attributes do not match their former fallback values, and unsupported grammar is 400 invalidFilter; known gap: emails.value filters only the primary account email although additional stored emails are echoed.
+- **Note:** eq, ne, co, sw, ew and pr combined with and, or, not and parentheses are evaluated on the allowed attributes, explicitly unassigned attributes do not match their former fallback values, and unsupported grammar is 400 invalidFilter. emails.value matches every stored SCIM email value (case-insensitively, on PostgreSQL jsonb_array_elements and the SQLite test dialect json_each), falls back to the account email only when no email list is stored, and matches nothing when emails is unassigned.
 
 ### rfc7644-sorting (not_supported)
 
@@ -349,7 +371,6 @@ checks that the matrix, its cited tests and this companion agree.
 - **Proving tests:** none (capability is not supported)
 - **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
-
 ## Deployment
 
 ### deployment-frontdoor-routing (implemented)
@@ -363,12 +384,17 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_a_scim_404`
 - **Note:** Every shipped nginx and Caddy front door routes the bare /scim path and the /scim/ subtree to the backend with a dedicated rate-limit zone and body cap. The compose-backed front-door e2e (FAR-3237) is not present on this stacked branch; this row cites the parity gate and router tests that are present.
 
-### deployment-native-single-port (partial)
+### deployment-native-single-port (implemented)
 
 - **Section:** Deployment front door (native single-port installer)
-- **Requirement:** An unmatched /scim path does not fall through to the SPA when SCIM is disabled.
+- **Requirement:** An unmatched /scim path does not fall through to the SPA, including when SCIM is disabled.
 - **Proving tests:**
+  - `backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_is_a_json_404_not_the_spa_shell`
+  - `backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_when_scim_disabled_is_the_problem_404`
+  - `backend/tests/unit/api/test_spa_serving.py::test_non_api_paths_still_fall_back_to_the_spa_shell`
+  - `backend/tests/unit/api/test_spa_static_files_405.py::test_scim_paths_are_not_served_the_spa_shell`
+  - `backend/tests/unit/api/test_spa_static_files_405.py::test_root_deep_links_and_scim_lookalikes_still_serve_index`
   - `backend/tests/unit/api/test_spa_static_files_405.py::test_spa_deep_link_still_serves_index_html_for_get`
   - `backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_absent_by_default`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestSurfaceLevelErrors::test_unknown_scim_path_is_problem_details_when_feature_off`
-- **Note:** Shipped reverse proxies route /scim to the API, but on the native single-port installer the SCIM router is absent by default when disabled and an unmatched /scim path can be served by the SPA fallback index.html.
+- **Note:** Shipped reverse proxies route /scim to the API; on the native single-port installer the SPA fallback is excluded from the /scim path space (first segment equal to scim, not /scimfoo), so an unmatched /scim path answers 404 JSON/SCIM error rather than index.html whether SCIM is enabled or disabled, while / and ordinary SPA deep links still serve the shell.
