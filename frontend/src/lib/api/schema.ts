@@ -20676,6 +20676,11 @@ export interface components {
              * @description Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.
              */
             environment_profile_id?: string | null;
+            /**
+             * Agent Version Id
+             * @description Optional exact published agent version pin for a sandbox_agent (harness version) or agent (inline_llm version) node. There is no runtime 'latest' resolution.
+             */
+            agent_version_id?: string | null;
             /** Parameter Set Id */
             parameter_set_id?: string | null;
             /** Parameter Overrides */
@@ -20923,6 +20928,8 @@ export interface components {
             description?: string | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
+            /** Agent Version Id */
+            agent_version_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -24382,6 +24389,10 @@ export interface components {
             }[] | null;
             /** Environment Profile Pins Json */
             environment_profile_pins_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Agent Pins Json */
+            agent_pins_json?: {
                 [key: string]: unknown;
             } | null;
             /** Default Autonomy Level */

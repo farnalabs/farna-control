@@ -79,6 +79,13 @@ BUNDLED_RUNNER_LEGACY_IMAGE_NAME = "modulo-runner:opencode"
 
 BUNDLED_RUNNER_PROVIDER_TYPE = "runner_docker"
 
+BUNDLED_RUNNER_HARNESS_CAPABILITY = "harness:opencodev1"
+BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY = "bootstrapper:farna-bootstrapper"
+BUNDLED_RUNNER_CAPABILITIES: tuple[str, ...] = (
+    BUNDLED_RUNNER_HARNESS_CAPABILITY,
+    BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY,
+)
+
 #: The dedicated bridge network every workspace container joins at
 #: create-time (ADR 029 / FAR-1020). Compose installs declare it in
 #: ``deploy/compose/runner.yml``; the native launcher ensures it exists at
@@ -204,7 +211,7 @@ def build_bundled_runner_profile_values() -> dict[str, Any]:
         "description": ("The Bundled Runner: first-party ghcr.io/farnalabs/farna-control/runner-opencode workspace executed on this deployment's Docker engine via the filtered socket proxy. Persistence is locked to ephemeral."),
         "provider_type": BUNDLED_RUNNER_PROVIDER_TYPE,
         "image_ref": BUNDLED_RUNNER_IMAGE_REF,
-        "capabilities_json": [],
+        "capabilities_json": list(BUNDLED_RUNNER_CAPABILITIES),
         "config_json": TEMPLATE_CONFIG_JSON,
         "network_policy": "outbound",
         "initialisation_strategy": "git_clone",

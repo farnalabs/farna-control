@@ -1682,7 +1682,7 @@ async def _replace_pipeline_graph_txn(
         # existence, team visibility) as the REST graph writer before persist.
         # The shared helper raises HTTP 422; translate to the MCP envelope
         # before any Agent-row sync or graph write, so the transaction stays clean.
-        from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+        from farna.api.routes.pipelines import _validate_node_agent_version_bindings, _validate_node_environment_profile_bindings
 
         try:
             await _validate_node_environment_profile_bindings(
@@ -1690,6 +1690,11 @@ async def _replace_pipeline_graph_txn(
                 nodes,
                 org_id,
                 locked_pipeline.owner_team_id,
+            )
+            await _validate_node_agent_version_bindings(
+                s,
+                nodes,
+                org_id,
             )
         except FastAPIHTTPException as exc:
             return {"error": "validation_failed", "detail": str(exc.detail)}

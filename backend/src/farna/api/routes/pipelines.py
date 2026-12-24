@@ -93,6 +93,7 @@ from farna.core.agent_command_sync import (
     extract_agent_command_sync_updates,
     sync_agent_row_commands,
 )
+from farna.core.agent_resolution import validate_node_agent_version_bindings
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.capability_scope import (
@@ -1543,6 +1544,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         default=None,
         description="Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.",
     )
+    agent_version_id: uuid.UUID | None = Field(
+        default=None,
+        description="Optional exact published agent version pin for a sandbox_agent (harness version) or agent (inline_llm version) node. There is no runtime 'latest' resolution.",
+    )
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -1827,6 +1832,8 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def _reject_resolved_environment_profile_stamp(cls, data: Any) -> Any:
         if isinstance(data, dict) and "_resolved_environment_profile_id" in data:
             raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        if isinstance(data, dict) and "_resolved_agent_version_id" in data:
+            raise ValueError("_resolved_agent_version_id is server-reserved and cannot be supplied by clients")
         return data
 
     # ``arg-type`` is required: pydantic's mypy plugin marks a
@@ -1887,6 +1894,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         self._validate_dispatch_binding_non_idempotent()
         self._validate_fan_out_cross_checks()
         self._validate_environment_profile_binding()
+        self._validate_agent_version_binding()
         self._validate_sandbox_only_fields()
         self._validate_stdout_retention()
         self._validate_agent_only_fields()
@@ -1897,6 +1905,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def _validate_environment_profile_binding(self) -> None:
         if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
             raise ValueError("environment_profile_id is only allowed on sandbox_agent and composite nodes")
+
+    def _validate_agent_version_binding(self) -> None:
+        if self.agent_version_id is not None and self.node_type not in ("sandbox_agent", "agent"):
+            raise ValueError("agent_version_id is only allowed on sandbox_agent and agent nodes")
 
     def _validate_fan_out_cross_checks(self) -> None:
         """FAR-402 P3 / FAR-417: fan_out / collect / aggregate cross-checks."""
@@ -3332,6 +3344,21 @@ async def _validate_node_environment_profile_bindings(
         ) from None
 
 
+async def _validate_node_agent_version_bindings(
+    session: AsyncSession,
+    nodes: list[Any],
+    org_id: uuid.UUID,
+) -> None:
+    """REST adapter for the shared per-node agent-version pin binding check."""
+    try:
+        await validate_node_agent_version_bindings(session, nodes, org_id)
+    except EnvironmentProfileBindingError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from None
+
+
 async def _resolve_graph_references(
     session: AsyncSession,
     nodes: list[PipelineGraphNode],
@@ -3374,6 +3401,11 @@ async def _resolve_graph_references(
         list(nodes),
         org_id,
         pipeline_owner_team_id,
+    )
+    await _validate_node_agent_version_bindings(
+        session,
+        list(nodes),
+        org_id,
     )
     await _load_existing_schema_ids(session, org_id, _collect_schema_ids(nodes))
     schema_pins, model_backend_pins = _build_schema_and_backend_pins(nodes, agents_by_id)
@@ -3815,6 +3847,7 @@ class PipelineGraphNodePatch(BaseModel):
     label: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     environment_profile_id: uuid.UUID | None = None
+    agent_version_id: uuid.UUID | None = None
     timeout_seconds: int | None = Field(
         default=None,
         ge=60,
@@ -5967,9 +6000,17 @@ async def save_as_composite_endpoint(
             # FAR-3512: saving a sub-graph as a composite template is a
             # template graph writer; run the shared node-binding validation
             # (feature flag, node type, same-org existence) before persisting.
-            from farna.api.routes.composite_templates import _validate_sub_graph_environment_profiles
+            from farna.api.routes.composite_templates import (
+                _validate_sub_graph_agent_versions,
+                _validate_sub_graph_environment_profiles,
+            )
 
             await _validate_sub_graph_environment_profiles(
+                session,
+                org_id=principal.organisation_id,
+                graph={"nodes": sub_graph_nodes, "edges": sub_edges},
+            )
+            await _validate_sub_graph_agent_versions(
                 session,
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
@@ -6148,6 +6189,7 @@ class SnapshotDetailResponse(SnapshotResponse):
     prompt_pins_json: list[dict[str, Any]] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
     environment_profile_pins_json: dict[str, Any] | None = None
+    agent_pins_json: dict[str, Any] | None = None
     default_autonomy_level: str | None = None
     max_autonomy_level: str | None = None
     run_context_defaults: dict[str, Any] | None = None
@@ -6162,6 +6204,11 @@ class SnapshotDetailResponse(SnapshotResponse):
     @field_validator("environment_profile_pins_json", mode="before")
     @classmethod
     def _coerce_environment_profile_pins(cls, value: Any) -> dict[str, Any] | None:
+        return value if isinstance(value, dict) else None
+
+    @field_validator("agent_pins_json", mode="before")
+    @classmethod
+    def _coerce_agent_pins(cls, value: Any) -> dict[str, Any] | None:
         return value if isinstance(value, dict) else None
 
 
@@ -6286,6 +6333,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         prompt_pins_json=s.prompt_pins_json,
         model_backend_pins_json=s.model_backend_pins_json,
         environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
+        agent_pins_json=getattr(s, "agent_pins_json", None),
         default_autonomy_level=s.default_autonomy_level,
         max_autonomy_level=getattr(s, "max_autonomy_level", None),
         run_context_defaults=s.run_context_defaults,

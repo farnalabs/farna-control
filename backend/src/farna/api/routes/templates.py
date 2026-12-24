@@ -394,13 +394,21 @@ async def create_pipeline_from_template_endpoint(
             # must run the same node environment-profile validation (flag, type,
             # same-org existence, team visibility) as every pipeline graph writer
             # BEFORE creating the pipeline row.
-            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+            from farna.api.routes.pipelines import (
+                _validate_node_agent_version_bindings,
+                _validate_node_environment_profile_bindings,
+            )
 
             await _validate_node_environment_profile_bindings(
                 session,
                 resolved_nodes,
                 principal.organisation_id,
                 None,
+            )
+            await _validate_node_agent_version_bindings(
+                session,
+                resolved_nodes,
+                principal.organisation_id,
             )
 
             pipeline = await create_pipeline(

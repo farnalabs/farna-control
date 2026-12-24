@@ -109,6 +109,7 @@ from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
 from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
 from farna.db.models.secret import Secret
+from farna.db.models.snapshot_agent_pin import SnapshotAgentPin
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.models.snippet import Snippet, SnippetFolder, SnippetTag, SnippetVersion, Tag
 from farna.db.models.spend_anomaly import SpendAnomaly
@@ -243,6 +244,7 @@ __all__ = [
     "SchemaRelease",
     "SchemaVersion",
     "Secret",
+    "SnapshotAgentPin",
     "SnapshotSchemaPin",
     "Snippet",
     "SnippetFolder",

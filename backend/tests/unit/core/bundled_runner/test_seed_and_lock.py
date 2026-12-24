@@ -87,6 +87,23 @@ async def test_seed_inserts_template_profile_for_new_org() -> None:
     session.flush.assert_awaited_once()
 
 
+async def test_seed_profile_advertises_harness_and_bootstrapper_capabilities() -> None:
+    from farna.db.bundled_runner_template import (
+        BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY,
+        BUNDLED_RUNNER_CAPABILITIES,
+        BUNDLED_RUNNER_HARNESS_CAPABILITY,
+    )
+
+    session = _session(existing=False)
+
+    await seed_bundled_runner_profile(session, _ORG, _ACCOUNT)
+
+    profile = session.add.call_args.args[0]
+    assert profile.capabilities_json == list(BUNDLED_RUNNER_CAPABILITIES)
+    assert BUNDLED_RUNNER_HARNESS_CAPABILITY in profile.capabilities_json
+    assert BUNDLED_RUNNER_BOOTSTRAPPER_CAPABILITY in profile.capabilities_json
+
+
 async def test_seed_is_idempotent_when_org_already_has_one() -> None:
     session = _session(existing=True)
 

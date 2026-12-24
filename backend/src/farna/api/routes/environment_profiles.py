@@ -33,6 +33,7 @@ from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.composition_root.execution_environment import execution_environment_refusal_message
 from farna.composition_root.installation import mint_installation_bindings
+from farna.core.agent_validation import validate_profile_capability_tokens
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
@@ -320,6 +321,7 @@ async def create_profile(
             if _is_local_provider_type(req.provider_type) and "network_policy" not in req.model_fields_set:
                 network_policy = "none"
             _assert_local_profile_config(req.provider_type, req.config_json, network_policy)
+            validate_profile_capability_tokens(req.capabilities, subject=f"environment profile '{req.name}'")
             # FAR-2919: a client-supplied ``owner_team_id`` is an ASSIGNMENT and
             # must pass the shared owner-team gate before it is persisted —
             # same validator every other owner-team resource uses (issue #1793,
@@ -665,6 +667,8 @@ async def update_profile(
                 updates=updates,
             )
             await _revalidate_local_profile_update(session, profile_id=profile_id, updates=updates)
+            if updates.get("capabilities_json") is not None:
+                validate_profile_capability_tokens(updates["capabilities_json"], subject=f"environment profile '{profile_id}'")
             profile = await update_environment_profile(session, profile_id, updates)
             if profile is not None:
                 # Refresh IN-TRANSACTION: ``updated_at`` is DB-computed
