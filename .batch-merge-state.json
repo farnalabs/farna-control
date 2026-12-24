@@ -1,5 +1,134 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-24T08:31:46Z",
+  "attempt": 0,
+  "base_sha": "a4bfc509374a7affde03e8d194926b4b392567a9",
+  "batch_head_sha": "a4bfc509374a7affde03e8d194926b4b392567a9",
+  "batch_id": "1798101928-e01df4c6",
+  "branch": "batch/1798101928-e01df4c6",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-24T08:45:28Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
+      "number": 4584,
+      "reason": "base is not main",
+      "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
+    },
+    {
+      "head_sha": "fb41a8af04ed70361d6daa8251430d21d1a5abae",
+      "number": 4604,
+      "reason": "base is not main",
+      "title": "feat(FAR-3515): per-node and composite runner selector"
+    },
+    {
+      "head_sha": "87d95c5de07262d0af2d54972078ef345eef7a3b",
+      "number": 4605,
+      "reason": "base is not main",
+      "title": "feat(FAR-3516): backfill existing agents as published v1"
+    },
+    {
+      "head_sha": "4e9a75f1a70dd8da4460b4723286f9c61c57dcc9",
+      "number": 4606,
+      "reason": "base is not main",
+      "title": "feat(FAR-3517): agent composition resolver, canonical bundle and digests"
+    },
+    {
+      "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
+      "number": 4623,
+      "reason": "base is not main",
+      "title": "feat(FAR-3518): agent and snippet API surfaces, publish/export, permissions and audit"
+    },
+    {
+      "head_sha": "57369459a36f03c6662d58601639fdecb49a1004",
+      "number": 4624,
+      "reason": "base is not main",
+      "title": "feat(FAR-3519): snapshot agent version pinning and pinned materialisation"
+    },
+    {
+      "head_sha": "01f02f31fd3e3fef3eaf36665751c60a5ddd9ef1",
+      "number": 4650,
+      "reason": "base is not main",
+      "title": "feat(FAR-3520): harness, model and runner capability validation"
+    },
+    {
+      "head_sha": "035adea438b41c22bb57ff8dd55c30191170c9af",
+      "number": 4651,
+      "reason": "base is not main",
+      "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
+    },
+    {
+      "head_sha": "a052f3602b3d8a77917deb76e1467f4781620c03",
+      "number": 4652,
+      "reason": "base is not main",
+      "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
+    },
+    {
+      "head_sha": "7a08a71fda870f68a60bffae65c0b7bb7a229c5d",
+      "number": 4653,
+      "reason": "base is not main",
+      "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
+    },
+    {
+      "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
+      "number": 4654,
+      "reason": "base is not main",
+      "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
+    },
+    {
+      "head_sha": "8f549df0e97cdaa13ba3c45fe0a84daac7c29eb0",
+      "number": 4656,
+      "reason": "not approved",
+      "title": "feat(FAR-3546): provision host workspace folder and runner allowlist"
+    },
+    {
+      "head_sha": "c07caf2bcd325f229c2e7678f5eb84f9c4b11c09",
+      "number": 4676,
+      "reason": "base is not main",
+      "title": "feat(FAR-3526): snippet library UI with folders, tags, search and safe editor"
+    },
+    {
+      "head_sha": "6b98c9d8362cfdc90c5cfccc21a12624f4d12299",
+      "number": 4677,
+      "reason": "base is not main",
+      "title": "feat(FAR-3527): agent management UI part A: list, detail, editor, versions and publish"
+    },
+    {
+      "head_sha": "ece1a3353bda0ca13abaa29510edcca0f2adfa17",
+      "number": 4681,
+      "reason": "base is not main",
+      "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
+    },
+    {
+      "head_sha": "6a695b708f9aaae041cc3e8457daf4c1a4bd7452",
+      "number": 4690,
+      "reason": "base is not main",
+      "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3432-env-secrets",
+      "head_sha": "b75430d4604221c6910d2894f68ae576adaeb47f",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "risk: high",
+        "area: backend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4695,
+      "title": "feat(FAR-3432): move release signing secrets into protected environments"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-24T08:45:28Z",
   "version": 1
 }
