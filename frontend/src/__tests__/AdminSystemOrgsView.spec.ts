@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+import { defineComponent, nextTick } from 'vue'
 
 const { mockGet, mockPost, mockPatch, mockPut, mockDelete } = vi.hoisted(() => ({
   mockGet: vi.fn(),
@@ -83,6 +83,25 @@ function cloneMembers(): typeof MEMBERS_RESPONSE {
   return { ...MEMBERS_RESPONSE, items: MEMBERS_RESPONSE.items.map((item) => ({ ...item })) }
 }
 
+const SelectStub = defineComponent({
+  props: {
+    modelValue: { type: [String, Number], default: '' },
+    options: { type: Array, default: () => [] },
+    optionLabel: { type: String, default: '' },
+    optionValue: { type: String, default: '' },
+  },
+  emits: ['update:modelValue'],
+  methods: {
+    onChange(event: Event) {
+      const target = event.target as HTMLSelectElement
+      this.$emit('update:modelValue', target.value)
+      target.value = String(this.modelValue)
+    },
+  },
+  template:
+    '<select :value="modelValue" @change="onChange"><option v-for="option in options" :key="option.value" :value="option.value">{{ option.label }}</option></select>',
+})
+
 function mountView() {
   return mount(AdminSystemOrgsView, {
     global: {
@@ -90,6 +109,7 @@ function mountView() {
         Dialog: {
           template: '<div class="p-dialog"><slot name="header" /><slot /><slot name="footer" /></div>',
         },
+        Select: SelectStub,
       },
     },
   })
@@ -257,6 +277,33 @@ describe('AdminSystemOrgsView create', () => {
     await wrapper.find('[data-testid="admin-system-orgs-create-slug"]').setValue('only-name')
     expect((submit.element as HTMLButtonElement).disabled).toBe(false)
   })
+
+  it('disables cancel while the create request is in flight', async () => {
+    let resolvePost: (value: { data: object }) => void = () => {}
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise<{ data: object }>((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-create"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-create-name"]').setValue('Gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-slug"]').setValue('gamma')
+    await wrapper.find('[data-testid="admin-system-orgs-create-submit"]').trigger('click')
+    await nextTick()
+
+    const cancel = wrapper.find('[data-testid="admin-system-orgs-create-cancel"]')
+    expect((cancel.element as HTMLButtonElement).disabled).toBe(true)
+
+    resolvePost({ data: { id: 'org-3' } })
+    await settle()
+    expect(wrapper.find('[data-testid="admin-system-orgs-create-submit"]').exists()).toBe(false)
+  })
 })
 
 describe('AdminSystemOrgsView rename', () => {
@@ -305,6 +352,21 @@ describe('AdminSystemOrgsView rename', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('beta')
     expect(wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').exists()).toBe(true)
+  })
+
+  it('keeps save disabled while a changed field is blank', async () => {
+    const wrapper = mountView()
+    await settle()
+
+    await wrapper.find('[data-testid="admin-system-orgs-rename-org-1"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-rename-name"]').setValue('')
+
+    const submit = wrapper.find('[data-testid="admin-system-orgs-rename-submit"]')
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true)
+
+    await wrapper.find('[data-testid="admin-system-orgs-rename-slug"]').setValue('acme-two')
+    expect((submit.element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('cancels the rename dialog without saving', async () => {
@@ -482,11 +544,35 @@ describe('AdminSystemOrgsView members panel', () => {
     expect((select.element as HTMLSelectElement).value).toBe('admin')
   })
 
-  it('removes a member and refreshes the org counts', async () => {
+  it('asks for confirmation before removing a member', async () => {
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').exists()).toBe(true)
+    expect(mockDelete).not.toHaveBeenCalled()
+
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-cancel-acct-2"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').exists()).toBe(false)
+    expect(mockDelete).not.toHaveBeenCalled()
+  })
+
+  it('removes a member after confirmation and refreshes the org counts', async () => {
     mockDelete.mockResolvedValueOnce({})
 
     const wrapper = await openMembersPanel()
+    const updatedOrgs = cloneOrgs()
+    updatedOrgs[0].member_count = 1
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: updatedOrgs })
+      return Promise.resolve({ data: cloneMembers() })
+    })
+
     await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
     await settle()
 
     expect(mockDelete).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
@@ -497,6 +583,23 @@ describe('AdminSystemOrgsView members panel', () => {
       params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
     })
     expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
+    const cells = wrapper.find('[data-testid="admin-system-orgs-row-org-1"]').findAll('td')
+    expect(cells[4].text()).toBe('1')
+  })
+
+  it('shows the removal error and keeps the confirmation open when the API fails', async () => {
+    mockDelete.mockResolvedValueOnce({ error: { detail: 'Cannot remove the last admin.' } })
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').trigger('click')
+    await settle()
+
+    const error = wrapper.find('[data-testid="admin-system-orgs-members-action-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('last admin')
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-remove-confirm-acct-2"]').exists()).toBe(true)
   })
 
   it('adds a member through the existing provision endpoint', async () => {

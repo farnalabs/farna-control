@@ -21,6 +21,7 @@ from farna.api.dependencies import (
     get_db_session,
     get_system_db_session,
     require_system_permission,
+    require_system_permission_any_credential,
     require_target_org_role,
     resolve_audit_principal,
     system_engine_is_fallback,
@@ -30,7 +31,6 @@ from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_license import invalidate_license_status_cache
 from farna.auth.api_key import REVOCATION_REASON_OPERATOR
-from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.core.audit_coverage import audited
@@ -399,10 +399,8 @@ async def admin_rename_org(
             member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
             return _list_org_item(org, member_count)
     except IntegrityError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail=f"An organisation with slug '{req.slug}' already exists",
-        ) from None
+        detail = f"An organisation with slug '{req.slug}' already exists" if req.slug is not None else "Organisation update conflicted with a concurrent change"
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_RENAME_ORG, MSG_FEATURE_NOT_AVAILABLE, exc)
     except SQLAlchemyError as exc:
@@ -663,17 +661,6 @@ def _reject_non_human_member(account: Any) -> None:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_SERVICE_ACCOUNT_MEMBER_REFUSED)
 
 
-def _require_system_admin_any_credential(
-    principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
-) -> TenantPrincipal:
-    if not principal.is_system_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Permission '{_CODE_SYSTEM_ORG_MANAGE}' requires system admin role",
-        )
-    return principal
-
-
 class OrgMemberItem(BaseModel):
     account_id: str
     email: str | None = None
@@ -710,7 +697,7 @@ def _guard_member_refusal(exc: Exception) -> NoReturn:
 @handle_db_errors("admin.orgs.admin_list_org_members")
 async def admin_list_org_members(
     org_id: uuid.UUID,
-    _principal: TenantPrincipal = Depends(_require_system_admin_any_credential),
+    _principal: Annotated[TenantPrincipal, require_system_permission_any_credential(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),

@@ -1,11 +1,3 @@
-"""Admin org rename + member management tests (FAR-3578).
-
-These drive the real ``admin_orgs`` routes through the FastAPI app against a
-real in-memory SQLite database (no mocked query results), so member counts,
-pagination, the last-admin guard and the slug-uniqueness conflict are proven
-against real rows.
-"""
-
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
@@ -53,7 +45,6 @@ ORG_ADMIN = AuthenticatedPrincipal(
 
 @pytest.fixture
 async def sqlite_session() -> AsyncGenerator[AsyncSession, None]:
-    """A real in-memory SQLite session configured like the production DI session."""
     engine = create_async_engine("sqlite+aiosqlite://", echo=False)
     tables = [
         Organisation.__table__,
@@ -181,7 +172,6 @@ async def test_regular_org_admin_is_forbidden(
 
 @pytest.mark.anyio
 async def test_members_read_rejects_an_api_key_principal(sqlite_session: AsyncSession) -> None:
-    """An ``mk_`` API-key principal is never a system admin, so the read refuses it."""
     api_key_principal = AuthenticatedPrincipal(
         username="org-api-key",
         organisation_id=ORG_A,
@@ -316,6 +306,27 @@ async def test_rename_org_slug_race_returns_409(sqlite_session: AsyncSession, mo
         resp = await client.patch(f"/api/v1/admin/orgs/{ORG_A}", json={"slug": "acme-two"})
 
     assert resp.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_rename_org_name_only_conflict_uses_generic_message(
+    sqlite_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+
+    monkeypatch.setattr(
+        admin_orgs,
+        "update_organisation",
+        AsyncMock(side_effect=IntegrityError("stmt", {}, Exception("dup"))),
+    )
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.patch(f"/api/v1/admin/orgs/{ORG_A}", json={"name": "New Name"})
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == "Organisation update conflicted with a concurrent change"
 
 
 @pytest.mark.anyio
@@ -730,7 +741,9 @@ async def test_delete_member_refuses_last_admin(sqlite_session: AsyncSession) ->
     assert resp.status_code == 422
     async with _client(sqlite_session, SYS_ADMIN) as client:
         listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
-    assert listed.json()["total"] == 1
+    items = listed.json()["items"]
+    assert len(items) == 1
+    assert items[0]["is_active"] is True
 
 
 @pytest.mark.anyio

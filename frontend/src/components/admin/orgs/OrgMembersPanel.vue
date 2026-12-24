@@ -44,7 +44,7 @@
     <TableSkeleton
       v-if="loading"
       class="mt-4"
-      :columns="4"
+      :columns="5"
       :rows="3"
       :aria-label="$t('views.AdminSystemOrgsView.loading_members')"
       data-testid="admin-system-orgs-members-loading"
@@ -61,6 +61,7 @@
       variant="bare"
       class="mt-4"
       :title="$t('views.AdminSystemOrgsView.no_members')"
+      :description="$t('views.AdminSystemOrgsView.no_members_description')"
       data-testid="admin-system-orgs-members-empty"
     />
     <div v-else class="table-wrapper mt-4">
@@ -75,51 +76,77 @@
           </tr>
         </thead>
         <tbody class="divide-y divide-border">
-          <tr
-            v-for="member in members"
-            :key="member.account_id"
-            :data-testid="`admin-system-orgs-member-${member.account_id}`"
-          >
-            <td class="table-cell">{{ member.email || '—' }}</td>
-            <td class="table-cell">{{ member.display_name }}</td>
-            <td class="table-cell">
-              <select
-                :value="member.role"
-                :aria-label="`${$t('views.AdminSystemOrgsView.col_member_role')} — ${member.email || member.display_name}`"
-                :disabled="busyAccountId === member.account_id"
-                class="rounded-lg border border-input bg-background px-2 py-1 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring disabled:opacity-50"
-                :data-testid="`admin-system-orgs-member-role-${member.account_id}`"
-                @change="onRoleChange(member, $event)"
-              >
-                <option v-for="r in ORG_ROLES" :key="r" :value="r">{{ roleLabels[r] }}</option>
-              </select>
-            </td>
-            <td class="table-cell">
-              <span
-                v-if="member.is_active"
-                class="inline-flex items-center rounded-full bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success-text"
-              >
-                {{ $t('views.AdminSystemOrgsView.member_active') }}
-              </span>
-              <span
-                v-else
-                class="inline-flex items-center rounded-full bg-destructive/10 px-2.5 py-0.5 text-xs font-medium text-destructive-text"
-              >
-                {{ $t('views.AdminSystemOrgsView.member_inactive') }}
-              </span>
-            </td>
-            <td class="table-cell-numeric">
-              <Button
-                variant="danger-text"
-                size="sm"
-                :loading="busyAccountId === member.account_id"
-                :data-testid="`admin-system-orgs-member-remove-${member.account_id}`"
-                @click="removeMember(member)"
-              >
-                {{ $t('views.AdminSystemOrgsView.remove_member') }}
-              </Button>
-            </td>
-          </tr>
+          <template v-for="member in members" :key="member.account_id">
+            <tr :data-testid="`admin-system-orgs-member-${member.account_id}`">
+              <td class="table-cell">{{ member.email || '—' }}</td>
+              <td class="table-cell">{{ member.display_name }}</td>
+              <td class="table-cell">
+                <AppSelect
+                  :aria-label="`${$t('views.AdminSystemOrgsView.col_member_role')} — ${member.email || member.display_name}`"
+                  :model-value="member.role"
+                  :options="roleOptions"
+                  option-label="label"
+                  option-value="value"
+                  append-to="body"
+                  :disabled="busyAccountId === member.account_id"
+                  class="min-w-[8rem]"
+                  :data-testid="`admin-system-orgs-member-role-${member.account_id}`"
+                  @update:model-value="onRoleChange(member, $event)"
+                />
+              </td>
+              <td class="table-cell">
+                <span
+                  v-if="member.is_active"
+                  class="inline-flex items-center rounded-full bg-success/10 px-2.5 py-0.5 text-xs font-medium text-success-text"
+                >
+                  {{ $t('views.AdminSystemOrgsView.member_active') }}
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center rounded-full bg-destructive/10 px-2.5 py-0.5 text-xs font-medium text-destructive-text"
+                >
+                  {{ $t('views.AdminSystemOrgsView.member_inactive') }}
+                </span>
+              </td>
+              <td class="table-cell-numeric">
+                <Button
+                  variant="danger-text"
+                  size="sm"
+                  :data-testid="`admin-system-orgs-member-remove-${member.account_id}`"
+                  @click="askRemove(member)"
+                >
+                  {{ $t('views.AdminSystemOrgsView.remove_member') }}
+                </Button>
+              </td>
+            </tr>
+            <tr v-if="removeConfirmId === member.account_id" class="bg-destructive/5">
+              <td colspan="5" class="table-cell">
+                <div class="flex flex-wrap items-center gap-3">
+                  <span class="text-sm text-destructive-text">
+                    {{ $t('views.AdminSystemOrgsView.remove_member_confirm') }}
+                  </span>
+                  <Button
+                    variant="danger"
+                    size="sm"
+                    :loading="busyAccountId === member.account_id"
+                    :data-testid="`admin-system-orgs-member-remove-confirm-${member.account_id}`"
+                    @click="removeMember(member)"
+                  >
+                    {{ $t('views.AdminSystemOrgsView.confirm_remove_member') }}
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    :disabled="busyAccountId === member.account_id"
+                    :data-testid="`admin-system-orgs-member-remove-cancel-${member.account_id}`"
+                    @click="removeConfirmId = null"
+                  >
+                    {{ $t('common.cancel') }}
+                  </Button>
+                </div>
+              </td>
+            </tr>
+          </template>
         </tbody>
       </table>
       <div v-if="total > pageSize" class="mt-3 flex justify-center">
@@ -152,15 +179,11 @@ import ErrorAlert from '../../shared/ErrorAlert.vue'
 import TableSkeleton from '../../shared/TableSkeleton.vue'
 import EmptyState from '../../shared/EmptyState.vue'
 import Pagination from '../../shared/Pagination.vue'
+import AppSelect from '../../shared/AppSelect.vue'
 import OrgAddMemberDialog from './OrgAddMemberDialog.vue'
 import { api } from '../../../lib/api/client'
 import { throwOnError } from '../../../lib/api/formatError'
-import {
-  ORG_ROLES,
-  orgErrorMessage,
-  type OrgListItem,
-  type OrgMemberItem,
-} from './types'
+import { ORG_ROLES, orgErrorMessage, type OrgListItem, type OrgMemberItem } from './types'
 
 const props = defineProps<{ org: Pick<OrgListItem, 'id' | 'name' | 'slug'> }>()
 const emit = defineEmits<{
@@ -179,16 +202,16 @@ const loadError = ref('')
 const actionError = ref('')
 const actionMessage = ref('')
 const busyAccountId = ref<string | null>(null)
+const removeConfirmId = ref<string | null>(null)
 const addOpen = ref(false)
+let loadSequence = 0
 
-const roleLabels = computed<Record<string, string>>(() => ({
-  admin: t('views.AdminSystemOrgsView.role_admin'),
-  operator: t('views.AdminSystemOrgsView.role_operator'),
-  runner: t('views.AdminSystemOrgsView.role_runner'),
-  viewer: t('views.AdminSystemOrgsView.role_viewer'),
-}))
+const roleOptions = computed(() =>
+  ORG_ROLES.map((value) => ({ value, label: t(`views.AdminSystemOrgsView.role_${value}`) })),
+)
 
 async function loadMembers(): Promise<void> {
+  const sequence = ++loadSequence
   loading.value = true
   loadError.value = ''
   try {
@@ -200,12 +223,15 @@ async function loadMembers(): Promise<void> {
         },
       }),
     )
+    if (sequence !== loadSequence) return
     members.value = response?.items ?? []
     total.value = response?.total ?? 0
   } catch (err) {
-    loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    if (sequence === loadSequence) {
+      loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    }
   } finally {
-    loading.value = false
+    if (sequence === loadSequence) loading.value = false
   }
 }
 
@@ -217,6 +243,7 @@ watch(
     page.value = 1
     actionError.value = ''
     actionMessage.value = ''
+    removeConfirmId.value = null
     void loadMembers()
   },
 )
@@ -226,14 +253,12 @@ function goToPage(next: number): void {
   void loadMembers()
 }
 
-function onRoleChange(member: OrgMemberItem, event: Event): void {
-  const select = event.target as HTMLSelectElement
-  const role = select.value
-  if (role === member.role) return
-  void updateRole(member, role, select)
+function onRoleChange(member: OrgMemberItem, role: unknown): void {
+  if (typeof role !== 'string' || role === member.role) return
+  void updateRole(member, role)
 }
 
-async function updateRole(member: OrgMemberItem, role: string, select: HTMLSelectElement): Promise<void> {
+async function updateRole(member: OrgMemberItem, role: string): Promise<void> {
   busyAccountId.value = member.account_id
   actionError.value = ''
   actionMessage.value = ''
@@ -249,11 +274,16 @@ async function updateRole(member: OrgMemberItem, role: string, select: HTMLSelec
     )
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_role_updated')
   } catch (err) {
-    select.value = member.role
     actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
   } finally {
     busyAccountId.value = null
   }
+}
+
+function askRemove(member: OrgMemberItem): void {
+  actionError.value = ''
+  actionMessage.value = ''
+  removeConfirmId.value = member.account_id
 }
 
 async function removeMember(member: OrgMemberItem): Promise<void> {
@@ -266,6 +296,7 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
         params: { path: { org_id: props.org.id, account_id: member.account_id } },
       }),
     )
+    removeConfirmId.value = null
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_removed')
     if (members.value.length === 1 && page.value > 1) {
       page.value -= 1

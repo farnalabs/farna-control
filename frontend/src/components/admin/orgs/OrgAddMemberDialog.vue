@@ -46,16 +46,22 @@
           data-testid="admin-system-orgs-add-member-password"
         />
       </Field>
-      <Field :label="$t('views.AdminSystemOrgsView.field_role')">
-        <select
+      <div>
+        <label for="admin-system-orgs-add-member-role" class="mb-1 block text-sm font-medium">
+          {{ $t('views.AdminSystemOrgsView.field_role') }}
+        </label>
+        <AppSelect
+          id="admin-system-orgs-add-member-role"
           v-model="role"
+          :options="roleOptions"
+          option-label="label"
+          option-value="value"
+          append-to="body"
           :aria-label="$t('views.AdminSystemOrgsView.field_role')"
-          class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          class="w-full"
           data-testid="admin-system-orgs-add-member-role"
-        >
-          <option v-for="r in ORG_ROLES" :key="r" :value="r">{{ roleLabels[r] }}</option>
-        </select>
-      </Field>
+        />
+      </div>
     </div>
   </FormDialog>
 </template>
@@ -65,6 +71,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
+import AppSelect from '../../shared/AppSelect.vue'
 import Field from '../../ui/Field.vue'
 import Input from '../../ui/Input.vue'
 import { api } from '../../../lib/api/client'
@@ -89,12 +96,9 @@ const role = ref('runner')
 const saving = ref(false)
 const error = ref('')
 
-const roleLabels = computed<Record<string, string>>(() => ({
-  admin: t('views.AdminSystemOrgsView.role_admin'),
-  operator: t('views.AdminSystemOrgsView.role_operator'),
-  runner: t('views.AdminSystemOrgsView.role_runner'),
-  viewer: t('views.AdminSystemOrgsView.role_viewer'),
-}))
+const roleOptions = computed(() =>
+  ORG_ROLES.map((value) => ({ value, label: t(`views.AdminSystemOrgsView.role_${value}`) })),
+)
 
 const canSubmit = computed(
   () => email.value.trim().length > 0 && displayName.value.trim().length > 0 && password.value.length > 0,

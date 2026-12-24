@@ -135,11 +135,11 @@ const renameTarget = ref<OrgListItem | null>(null)
 const deleteTarget = ref<OrgListItem | null>(null)
 
 const columns = computed<Column[]>(() => [
-  { key: 'name', label: t('views.AdminSystemOrgsView.col_name'), sortable: true },
-  { key: 'slug', label: t('views.AdminSystemOrgsView.col_slug'), sortable: true },
+  { key: 'name', label: t('views.AdminSystemOrgsView.col_name') },
+  { key: 'slug', label: t('views.AdminSystemOrgsView.col_slug') },
   { key: 'plan', label: t('views.AdminSystemOrgsView.col_plan') },
   { key: 'status', label: t('views.AdminSystemOrgsView.col_status') },
-  { key: 'members', label: t('views.AdminSystemOrgsView.col_members'), numeric: true, sortable: true },
+  { key: 'members', label: t('views.AdminSystemOrgsView.col_members'), numeric: true },
   { key: 'created', label: t('views.AdminSystemOrgsView.col_created') },
   { key: 'actions', label: t('views.AdminSystemOrgsView.col_actions') },
 ])

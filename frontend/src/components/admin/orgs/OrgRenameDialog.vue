@@ -76,12 +76,14 @@ watch(
   },
 )
 
-const hasChanges = computed(
-  () => name.value.trim() !== props.org.name || slug.value.trim() !== props.org.slug,
-)
-const canSubmit = computed(
-  () => hasChanges.value && (name.value.trim().length > 0 || slug.value.trim().length > 0),
-)
+const nameChanged = computed(() => name.value.trim() !== props.org.name)
+const slugChanged = computed(() => slug.value.trim() !== props.org.slug)
+const canSubmit = computed(() => {
+  if (!nameChanged.value && !slugChanged.value) return false
+  if (nameChanged.value && name.value.trim().length === 0) return false
+  if (slugChanged.value && slug.value.trim().length === 0) return false
+  return true
+})
 
 function onOpenChange(open: boolean | undefined): void {
   if (!saving.value) emit('update:open', Boolean(open))
@@ -96,8 +98,8 @@ async function submit(): Promise<void> {
       await api.PATCH('/api/v1/admin/orgs/{org_id}', {
         params: { path: { org_id: props.org.id } },
         body: {
-          name: name.value.trim() || undefined,
-          slug: slug.value.trim() || undefined,
+          name: nameChanged.value ? name.value.trim() : undefined,
+          slug: slugChanged.value ? slug.value.trim() : undefined,
         },
       }),
     )
