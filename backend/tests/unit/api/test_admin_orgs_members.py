@@ -15,19 +15,22 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.api.routes.admin_orgs as admin_orgs
-from farna.api.dependencies import get_db_session, get_plan_context
+from farna.api.dependencies import get_db_session, get_plan_context, get_system_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.db.crud.last_admin_guard import LastAdminLockoutUnavailableError
 from farna.db.models.account import Account
+from farna.db.models.api_key import OrgApiKey
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
+from farna.db.models.token_family import TokenFamily
 
 ORG_A = UUID("11111111-1111-1111-1111-111111111111")
 ORG_B = UUID("22222222-2222-2222-2222-222222222222")
@@ -52,7 +55,13 @@ ORG_ADMIN = AuthenticatedPrincipal(
 async def sqlite_session() -> AsyncGenerator[AsyncSession, None]:
     """A real in-memory SQLite session configured like the production DI session."""
     engine = create_async_engine("sqlite+aiosqlite://", echo=False)
-    tables = [Organisation.__table__, Account.__table__, OrgMembership.__table__]
+    tables = [
+        Organisation.__table__,
+        Account.__table__,
+        OrgMembership.__table__,
+        TokenFamily.__table__,
+        OrgApiKey.__table__,
+    ]
     async with engine.begin() as conn:
         await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=tables))
     maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
@@ -72,6 +81,7 @@ async def _client(session: AsyncSession, principal: AuthenticatedPrincipal) -> A
     mock_plan.feature_enabled.return_value = True
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
     app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_system_db_session] = override_session
     app.dependency_overrides[get_current_user] = lambda: principal
     app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: principal
     client = AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
@@ -106,18 +116,22 @@ async def _seed_org(
 async def _seed_account(
     session: AsyncSession,
     *,
-    email: str,
+    email: str | None,
     display_name: str = "Test User",
     active: bool = True,
     offset_seconds: int = 0,
+    kind: str = "human",
+    is_break_glass: bool = False,
 ) -> Account:
     account = Account(
         id=uuid4(),
         email=email,
         display_name=display_name,
         active=active,
+        kind=kind,
         is_system_admin=False,
-        is_break_glass=False,
+        is_break_glass=is_break_glass,
+        break_glass_expires_at=datetime(2027, 1, 1, tzinfo=UTC) if is_break_glass else None,
         created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=offset_seconds),
     )
     session.add(account)
@@ -142,9 +156,6 @@ async def _seed_member(
     session.add(membership)
     await session.flush()
     return membership
-
-
-# ── Authorization: every new endpoint is system-admin only ────────────────
 
 
 @pytest.mark.anyio
@@ -188,9 +199,6 @@ async def test_members_read_rejects_an_api_key_principal(sqlite_session: AsyncSe
     assert resp.status_code == 403
 
 
-# ── GET /api/v1/admin/orgs (member_count) ─────────────────────────────────
-
-
 @pytest.mark.anyio
 async def test_list_orgs_reports_active_member_counts(sqlite_session: AsyncSession) -> None:
     async with sqlite_session.begin():
@@ -201,10 +209,14 @@ async def test_list_orgs_reports_active_member_counts(sqlite_session: AsyncSessi
         first = await _seed_account(sqlite_session, email="a@example.com")
         second = await _seed_account(sqlite_session, email="b@example.com")
         departed = await _seed_account(sqlite_session, email="c@example.com")
+        disabled = await _seed_account(sqlite_session, email="d@example.com", active=False)
+        service = await _seed_account(sqlite_session, email=None, kind="service")
         system_user = await _seed_account(sqlite_session, email="s@example.com")
         await _seed_member(sqlite_session, org_id=ORG_A, account=first, role="admin")
         await _seed_member(sqlite_session, org_id=ORG_A, account=second, role="runner")
         await _seed_member(sqlite_session, org_id=ORG_A, account=departed, role="viewer", deactivated=True)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=disabled, role="viewer")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=service, role="runner")
         await _seed_member(sqlite_session, org_id=SYSTEM_ORG_ID, account=system_user, role="admin")
 
     async with _client(sqlite_session, SYS_ADMIN) as client:
@@ -218,6 +230,19 @@ async def test_list_orgs_reports_active_member_counts(sqlite_session: AsyncSessi
 
 
 @pytest.mark.anyio
+async def test_list_orgs_fails_loud_when_system_role_is_unavailable(
+    sqlite_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(admin_orgs, "system_engine_is_fallback", lambda: True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.get("/api/v1/admin/orgs")
+
+    assert resp.status_code == 503
+
+
+@pytest.mark.anyio
 async def test_list_orgs_with_only_reserved_orgs_returns_empty(sqlite_session: AsyncSession) -> None:
     async with sqlite_session.begin():
         await _seed_org(sqlite_session, org_id=SYSTEM_ORG_ID, name="System", slug="system")
@@ -227,9 +252,6 @@ async def test_list_orgs_with_only_reserved_orgs_returns_empty(sqlite_session: A
 
     assert resp.status_code == 200
     assert not resp.json()
-
-
-# ── PATCH /api/v1/admin/orgs/{org_id} (rename) ─────────────────────────────
 
 
 @pytest.mark.anyio
@@ -431,9 +453,6 @@ async def test_delete_org_member_db_error_mapping(
     assert resp.status_code == expected_status
 
 
-# ── GET /api/v1/admin/orgs/{org_id}/members ────────────────────────────────
-
-
 @pytest.mark.anyio
 async def test_list_members_returns_account_fields_and_liveness(sqlite_session: AsyncSession) -> None:
     async with sqlite_session.begin():
@@ -441,9 +460,11 @@ async def test_list_members_returns_account_fields_and_liveness(sqlite_session: 
         active = await _seed_account(sqlite_session, email="active@example.com", display_name="Active User", offset_seconds=0)
         departed = await _seed_account(sqlite_session, email="departed@example.com", display_name="Departed User", offset_seconds=1)
         disabled = await _seed_account(sqlite_session, email="disabled@example.com", display_name="Disabled User", active=False, offset_seconds=2)
+        service = await _seed_account(sqlite_session, email=None, display_name="Service Bot", kind="service", offset_seconds=3)
         await _seed_member(sqlite_session, org_id=ORG_A, account=active, role="admin")
         await _seed_member(sqlite_session, org_id=ORG_A, account=departed, role="runner", deactivated=True)
         await _seed_member(sqlite_session, org_id=ORG_A, account=disabled, role="viewer")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=service, role="runner")
 
     async with _client(sqlite_session, SYS_ADMIN) as client:
         resp = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
@@ -496,9 +517,6 @@ async def test_list_members_reserved_org_returns_404(sqlite_session: AsyncSessio
         resp = await client.get(f"/api/v1/admin/orgs/{SYSTEM_ORG_ID}/members")
 
     assert resp.status_code == 404
-
-
-# ── PUT /api/v1/admin/orgs/{org_id}/members/{account_id} ───────────────────
 
 
 @pytest.mark.anyio
@@ -586,6 +604,38 @@ async def test_update_member_role_refuses_last_admin_demotion(sqlite_session: As
 
 
 @pytest.mark.anyio
+async def test_update_member_role_rejects_service_account(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        service = await _seed_account(sqlite_session, email=None, display_name="Service Bot", kind="service", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=service, role="runner")
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.put(f"/api/v1/admin/orgs/{ORG_A}/members/{service.id}", json={"role": "operator"})
+
+    assert resp.status_code == 422
+    assert "Service accounts" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
+async def test_update_member_role_rejects_break_glass_account(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        recovery = await _seed_account(sqlite_session, email="recovery@example.com", is_break_glass=True, offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=recovery, role="operator")
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.put(f"/api/v1/admin/orgs/{ORG_A}/members/{recovery.id}", json={"role": "admin"})
+
+    assert resp.status_code == 422
+    assert "Break-glass" in resp.json()["detail"]
+
+
+@pytest.mark.anyio
 async def test_update_member_role_guard_unavailable_returns_503(
     sqlite_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
@@ -607,17 +657,27 @@ async def test_update_member_role_guard_unavailable_returns_503(
     assert resp.status_code == 503
 
 
-# ── DELETE /api/v1/admin/orgs/{org_id}/members/{account_id} ────────────────
-
-
 @pytest.mark.anyio
-async def test_delete_member_removes_membership(sqlite_session: AsyncSession) -> None:
+async def test_delete_member_deactivates_and_revokes_access(sqlite_session: AsyncSession) -> None:
     async with sqlite_session.begin():
         await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
         admin = await _seed_account(sqlite_session, email="admin@example.com")
         member = await _seed_account(sqlite_session, email="member@example.com", offset_seconds=1)
         await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
         await _seed_member(sqlite_session, org_id=ORG_A, account=member, role="runner")
+        family = TokenFamily(family_id=uuid4(), account_id=member.id, organisation_id=ORG_A, is_blacklisted=False)
+        api_key = OrgApiKey(
+            id=uuid4(),
+            account_id=member.id,
+            organisation_id=ORG_A,
+            name="member-key",
+            lookup_prefix="abc12345",
+            hashed_secret="h" * 64,
+            role="operator",
+            scope="org",
+            expires_at=datetime(2027, 1, 1, tzinfo=UTC),
+        )
+        sqlite_session.add_all([family, api_key])
 
     async with _client(sqlite_session, SYS_ADMIN) as client:
         resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{member.id}")
@@ -625,11 +685,36 @@ async def test_delete_member_removes_membership(sqlite_session: AsyncSession) ->
     assert resp.status_code == 204
     async with _client(sqlite_session, SYS_ADMIN) as client:
         listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
-    assert listed.json()["total"] == 1
-    assert [item["email"] for item in listed.json()["items"]] == ["admin@example.com"]
+    assert listed.json()["total"] == 2
+    by_email = {item["email"]: item for item in listed.json()["items"]}
+    assert by_email["member@example.com"]["is_active"] is False
+    assert by_email["admin@example.com"]["is_active"] is True
     async with _client(sqlite_session, SYS_ADMIN) as client:
         orgs = await client.get("/api/v1/admin/orgs")
     assert orgs.json()[0]["member_count"] == 1
+
+    async with sqlite_session.begin():
+        blacklisted = (await sqlite_session.execute(select(TokenFamily.is_blacklisted).where(TokenFamily.family_id == family.family_id))).scalar_one()
+        revoked = (await sqlite_session.execute(select(OrgApiKey.revoked_at, OrgApiKey.revocation_reason).where(OrgApiKey.id == api_key.id))).one()
+    assert blacklisted is True
+    assert revoked[0] is not None
+    assert revoked[1] == "operator"
+
+
+@pytest.mark.anyio
+async def test_delete_member_rejects_service_account(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        service = await _seed_account(sqlite_session, email=None, display_name="Service Bot", kind="service", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=service, role="runner")
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{service.id}")
+
+    assert resp.status_code == 422
+    assert "Service accounts" in resp.json()["detail"]
 
 
 @pytest.mark.anyio

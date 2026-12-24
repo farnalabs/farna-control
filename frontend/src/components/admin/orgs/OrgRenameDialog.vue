@@ -6,10 +6,11 @@
     :confirm-text="$t('views.AdminSystemOrgsView.rename_submit')"
     :confirm-loading-text="$t('views.AdminSystemOrgsView.rename_submitting')"
     :loading="saving"
-    :confirm-disabled="!hasAnyField"
+    :cancel-disabled="saving"
+    :confirm-disabled="!canSubmit"
     confirm-test-id="admin-system-orgs-rename-submit"
     cancel-test-id="admin-system-orgs-rename-cancel"
-    @update:open="emit('update:open', Boolean($event))"
+    @update:open="onOpenChange"
     @confirm="submit"
   >
     <div class="space-y-4">
@@ -46,7 +47,8 @@ import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import Field from '../../ui/Field.vue'
 import Input from '../../ui/Input.vue'
-import { useApi } from '../../../composables/useApi'
+import { api } from '../../../lib/api/client'
+import { throwOnError } from '../../../lib/api/formatError'
 import { orgErrorMessage, type OrgListItem } from './types'
 
 const props = defineProps<{
@@ -59,7 +61,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { patch } = useApi()
 
 const name = ref(props.org.name)
 const slug = ref(props.org.slug)
@@ -75,17 +76,31 @@ watch(
   },
 )
 
-const hasAnyField = computed(() => name.value.trim().length > 0 || slug.value.trim().length > 0)
+const hasChanges = computed(
+  () => name.value.trim() !== props.org.name || slug.value.trim() !== props.org.slug,
+)
+const canSubmit = computed(
+  () => hasChanges.value && (name.value.trim().length > 0 || slug.value.trim().length > 0),
+)
+
+function onOpenChange(open: boolean | undefined): void {
+  if (!saving.value) emit('update:open', Boolean(open))
+}
 
 async function submit(): Promise<void> {
-  if (!hasAnyField.value || saving.value) return
+  if (!canSubmit.value || saving.value) return
   error.value = ''
   saving.value = true
   try {
-    await patch(`/api/v1/admin/orgs/${props.org.id}`, {
-      name: name.value.trim() || undefined,
-      slug: slug.value.trim() || undefined,
-    })
+    throwOnError(
+      await api.PATCH('/api/v1/admin/orgs/{org_id}', {
+        params: { path: { org_id: props.org.id } },
+        body: {
+          name: name.value.trim() || undefined,
+          slug: slug.value.trim() || undefined,
+        },
+      }),
+    )
     emit('update:open', false)
     emit('renamed')
   } catch (err) {

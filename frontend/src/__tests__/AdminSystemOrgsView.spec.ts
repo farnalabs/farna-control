@@ -10,8 +10,14 @@ const { mockGet, mockPost, mockPatch, mockPut, mockDelete } = vi.hoisted(() => (
   mockDelete: vi.fn(),
 }))
 
-vi.mock('../composables/useApi', () => ({
-  useApi: () => ({ get: mockGet, post: mockPost, patch: mockPatch, put: mockPut, delete: mockDelete }),
+vi.mock('../lib/api/client', () => ({
+  api: {
+    GET: mockGet,
+    POST: mockPost,
+    PATCH: mockPatch,
+    PUT: mockPut,
+    DELETE: mockDelete,
+  },
 }))
 
 import AdminSystemOrgsView from '../views/AdminSystemOrgsView.vue'
@@ -81,8 +87,6 @@ function mountView() {
   return mount(AdminSystemOrgsView, {
     global: {
       stubs: {
-        // PrimeVue Dialog teleports to <body>; render it inline so dialog
-        // content is reachable in jsdom (same stub AdminUsersView.spec.ts uses).
         Dialog: {
           template: '<div class="p-dialog"><slot name="header" /><slot /><slot name="footer" /></div>',
         },
@@ -99,23 +103,23 @@ async function settle(): Promise<void> {
 
 beforeEach(() => {
   vi.clearAllMocks()
-  mockGet.mockImplementation((path: string) => {
-    if (path === '/api/v1/admin/orgs') {
-      return Promise.resolve(cloneOrgs())
+  mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
+    if (url === '/api/v1/admin/orgs') {
+      return Promise.resolve({ data: cloneOrgs() })
     }
-    if (path.startsWith('/api/v1/admin/orgs/') && path.includes('/members?')) {
-      return Promise.resolve(cloneMembers())
+    if (url === '/api/v1/admin/orgs/{org_id}/members' && options?.params?.path?.org_id) {
+      return Promise.resolve({ data: cloneMembers() })
     }
-    return Promise.reject(new Error(`unexpected GET ${path}`))
+    return Promise.reject(new Error(`unexpected GET ${url}`))
   })
 })
 
 describe('AdminSystemOrgsView list', () => {
   it('shows the loading state then the organisation table', async () => {
-    let resolveOrgs: (value: OrgFixture[]) => void = () => {}
+    let resolveOrgs: (value: { data: OrgFixture[] }) => void = () => {}
     mockGet.mockImplementationOnce(
       () =>
-        new Promise<OrgFixture[]>((resolve) => {
+        new Promise<{ data: OrgFixture[] }>((resolve) => {
           resolveOrgs = resolve
         }),
     )
@@ -124,7 +128,7 @@ describe('AdminSystemOrgsView list', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="admin-system-orgs-loading"]').exists()).toBe(true)
 
-    resolveOrgs(cloneOrgs())
+    resolveOrgs({ data: cloneOrgs() })
     await settle()
 
     expect(wrapper.find('[data-testid="admin-system-orgs-loading"]').exists()).toBe(false)
@@ -136,7 +140,7 @@ describe('AdminSystemOrgsView list', () => {
   })
 
   it('shows the error state and retries the list fetch', async () => {
-    mockGet.mockRejectedValueOnce(new Error('Database unavailable'))
+    mockGet.mockResolvedValueOnce({ error: { detail: 'Database unavailable' } })
 
     const wrapper = mountView()
     await settle()
@@ -154,7 +158,7 @@ describe('AdminSystemOrgsView list', () => {
   })
 
   it('shows the empty state when there are no organisations', async () => {
-    mockGet.mockResolvedValueOnce([])
+    mockGet.mockResolvedValueOnce({ data: [] })
 
     const wrapper = mountView()
     await settle()
@@ -174,7 +178,7 @@ describe('AdminSystemOrgsView list', () => {
       created_at: '2026-01-01T00:00:00Z',
       member_count: index,
     }))
-    mockGet.mockResolvedValueOnce(manyOrgs)
+    mockGet.mockResolvedValueOnce({ data: manyOrgs })
 
     const wrapper = mountView()
     await settle()
@@ -192,7 +196,7 @@ describe('AdminSystemOrgsView list', () => {
 
 describe('AdminSystemOrgsView create', () => {
   it('creates an organisation from the dialog and reloads the list', async () => {
-    mockPost.mockResolvedValueOnce({ id: 'org-3' })
+    mockPost.mockResolvedValueOnce({ data: { id: 'org-3' } })
 
     const wrapper = mountView()
     await settle()
@@ -210,9 +214,7 @@ describe('AdminSystemOrgsView create', () => {
     await settle()
 
     expect(mockPost).toHaveBeenCalledWith('/api/v1/admin/orgs', {
-      name: 'Gamma',
-      slug: 'gamma',
-      plan_id: 'enterprise',
+      body: { name: 'Gamma', slug: 'gamma', plan_id: 'enterprise' },
     })
     expect(wrapper.find('[data-testid="admin-system-orgs-create-submit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-status"]').text()).toContain('Organization created')
@@ -220,7 +222,7 @@ describe('AdminSystemOrgsView create', () => {
   })
 
   it('keeps the create dialog open and shows the error when the API rejects', async () => {
-    mockPost.mockRejectedValueOnce(new Error("An organisation with slug 'acme' already exists"))
+    mockPost.mockResolvedValueOnce({ error: { detail: "An organisation with slug 'acme' already exists" } })
 
     const wrapper = mountView()
     await settle()
@@ -259,7 +261,7 @@ describe('AdminSystemOrgsView create', () => {
 
 describe('AdminSystemOrgsView rename', () => {
   it('renames an organisation and reloads the list', async () => {
-    mockPatch.mockResolvedValueOnce({ id: 'org-1', name: 'Acme Two', slug: 'acme-two' })
+    mockPatch.mockResolvedValueOnce({ data: { id: 'org-1', name: 'Acme Two', slug: 'acme-two' } })
 
     const wrapper = mountView()
     await settle()
@@ -271,15 +273,16 @@ describe('AdminSystemOrgsView rename', () => {
     const slugInput = wrapper.find('[data-testid="admin-system-orgs-rename-slug"]')
     expect((nameInput.element as HTMLInputElement).value).toBe('Acme')
     expect((slugInput.element as HTMLInputElement).value).toBe('acme')
+    expect((wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').element as HTMLButtonElement).disabled).toBe(true)
 
     await nameInput.setValue('Acme Two')
     await slugInput.setValue('acme-two')
     await wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').trigger('click')
     await settle()
 
-    expect(mockPatch).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1', {
-      name: 'Acme Two',
-      slug: 'acme-two',
+    expect(mockPatch).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}', {
+      params: { path: { org_id: 'org-1' } },
+      body: { name: 'Acme Two', slug: 'acme-two' },
     })
     expect(wrapper.find('[data-testid="admin-system-orgs-rename-submit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-status"]').text()).toContain('Organization updated')
@@ -287,7 +290,7 @@ describe('AdminSystemOrgsView rename', () => {
   })
 
   it('shows the slug conflict error inside the rename dialog', async () => {
-    mockPatch.mockRejectedValueOnce(new Error("An organisation with slug 'beta' already exists"))
+    mockPatch.mockResolvedValueOnce({ error: { detail: "An organisation with slug 'beta' already exists" } })
 
     const wrapper = mountView()
     await settle()
@@ -320,7 +323,7 @@ describe('AdminSystemOrgsView rename', () => {
 
 describe('AdminSystemOrgsView delete', () => {
   it('requires the typed slug before deleting an organisation', async () => {
-    mockDelete.mockResolvedValueOnce(undefined)
+    mockDelete.mockResolvedValueOnce({})
 
     const wrapper = mountView()
     await settle()
@@ -343,14 +346,16 @@ describe('AdminSystemOrgsView delete', () => {
     await submit.trigger('click')
     await settle()
 
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1')
+    expect(mockDelete).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}', {
+      params: { path: { org_id: 'org-1' } },
+    })
     expect(wrapper.find('[data-testid="admin-system-orgs-delete-submit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-status"]').text()).toContain('Organization deleted')
     expect(mockGet).toHaveBeenCalledTimes(2)
   })
 
   it('shows a delete failure and keeps the dialog open', async () => {
-    mockDelete.mockRejectedValueOnce(new Error('You cannot delete the organisation you are signed in to'))
+    mockDelete.mockResolvedValueOnce({ error: { detail: 'You cannot delete the organisation you are signed in to' } })
 
     const wrapper = mountView()
     await settle()
@@ -397,7 +402,9 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-panel"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Bob Runner')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1/members?page=1&page_size=20')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
+      params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
+    })
 
     await wrapper.find('[data-testid="admin-system-orgs-members-close"]').trigger('click')
     await nextTick()
@@ -405,19 +412,20 @@ describe('AdminSystemOrgsView members panel', () => {
   })
 
   it('shows the members empty state and members load error retry', async () => {
-    mockGet.mockImplementation((path: string) => {
-      if (path === '/api/v1/admin/orgs') return Promise.resolve(cloneOrgs())
-      if (path.includes('/members?')) return Promise.resolve({ items: [], total: 0, page: 1, page_size: 20 })
+    mockGet.mockImplementation((url: string, options?: { params?: { path?: { org_id?: string } } }) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      if (url === '/api/v1/admin/orgs/{org_id}/members' && options?.params?.path?.org_id) {
+        return Promise.resolve({ data: { items: [], total: 0, page: 1, page_size: 20 } })
+      }
       return Promise.reject(new Error('unexpected'))
     })
 
     const wrapper = await openMembersPanel()
     expect(wrapper.find('[data-testid="admin-system-orgs-members-empty"]').exists()).toBe(true)
 
-    mockGet.mockImplementation((path: string) => {
-      if (path === '/api/v1/admin/orgs') return Promise.resolve(cloneOrgs())
-      if (path.includes('/members?')) return Promise.reject(new Error('members down'))
-      return Promise.reject(new Error('unexpected'))
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      return Promise.resolve({ error: { detail: 'members down' } })
     })
     await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
     await settle()
@@ -426,10 +434,9 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(error.exists()).toBe(true)
     expect(error.text()).toContain('members down')
 
-    mockGet.mockImplementation((path: string) => {
-      if (path === '/api/v1/admin/orgs') return Promise.resolve(cloneOrgs())
-      if (path.includes('/members?')) return Promise.resolve(cloneMembers())
-      return Promise.reject(new Error('unexpected'))
+    mockGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/admin/orgs') return Promise.resolve({ data: cloneOrgs() })
+      return Promise.resolve({ data: cloneMembers() })
     })
     await error.find('[data-testid="error-alert-retry"]').trigger('click')
     await settle()
@@ -439,23 +446,30 @@ describe('AdminSystemOrgsView members panel', () => {
 
   it('changes a member role inline', async () => {
     mockPut.mockResolvedValueOnce({
-      account_id: 'acct-2',
-      email: 'bob@acme.test',
-      display_name: 'Bob Runner',
-      role: 'operator',
-      is_active: true,
+      data: {
+        account_id: 'acct-2',
+        email: 'bob@acme.test',
+        display_name: 'Bob Runner',
+        role: 'operator',
+        is_active: true,
+      },
     })
 
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-member-role-acct-2"]').setValue('operator')
     await settle()
 
-    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1/members/acct-2', { role: 'operator' })
+    expect(mockPut).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
+      params: { path: { org_id: 'org-1', account_id: 'acct-2' } },
+      body: { role: 'operator' },
+    })
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member role updated')
   })
 
   it('reverts the role select and shows the last-admin refusal', async () => {
-    mockPut.mockRejectedValueOnce(new Error('Cannot remove the last admin. Promote another user to admin first.'))
+    mockPut.mockResolvedValueOnce({
+      error: { detail: 'Cannot remove the last admin. Promote another user to admin first.' },
+    })
 
     const wrapper = await openMembersPanel()
     const select = wrapper.find('[data-testid="admin-system-orgs-member-role-acct-1"]')
@@ -469,21 +483,24 @@ describe('AdminSystemOrgsView members panel', () => {
   })
 
   it('removes a member and refreshes the org counts', async () => {
-    mockDelete.mockResolvedValueOnce(undefined)
+    mockDelete.mockResolvedValueOnce({})
 
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-member-remove-acct-2"]').trigger('click')
     await settle()
 
-    expect(mockDelete).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1/members/acct-2')
+    expect(mockDelete).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
+      params: { path: { org_id: 'org-1', account_id: 'acct-2' } },
+    })
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member removed')
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1/members?page=1&page_size=20')
-    // Parent reloads the org list so the member_count column updates.
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
+      params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
+    })
     expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
   })
 
   it('adds a member through the existing provision endpoint', async () => {
-    mockPost.mockResolvedValueOnce({ id: 'acct-3' })
+    mockPost.mockResolvedValueOnce({ data: { id: 'acct-3' } })
 
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-members-add"]').trigger('click')
@@ -501,11 +518,14 @@ describe('AdminSystemOrgsView members panel', () => {
     await submit.trigger('click')
     await settle()
 
-    expect(mockPost).toHaveBeenCalledWith('/api/v1/admin/orgs/org-1/users', {
-      email: 'carol@acme.test',
-      display_name: 'Carol New',
-      password: 'Sup3rSecret!',
-      org_role: 'operator',
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/users', {
+      params: { path: { org_id: 'org-1' } },
+      body: {
+        email: 'carol@acme.test',
+        display_name: 'Carol New',
+        password: 'Sup3rSecret!',
+        org_role: 'operator',
+      },
     })
     expect(wrapper.find('[data-testid="admin-system-orgs-add-member-submit"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('User added')
@@ -513,9 +533,9 @@ describe('AdminSystemOrgsView members panel', () => {
   })
 
   it('shows the provision error (e.g. cross-tenant email conflict) in the add-user dialog', async () => {
-    mockPost.mockRejectedValueOnce(
-      new Error('A user with this email already exists in this organisation'),
-    )
+    mockPost.mockResolvedValueOnce({
+      error: { detail: 'A user with this email already exists in this organisation' },
+    })
 
     const wrapper = await openMembersPanel()
     await wrapper.find('[data-testid="admin-system-orgs-members-add"]').trigger('click')

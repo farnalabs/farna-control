@@ -2,7 +2,7 @@
   <div class="page-wide">
     <PageHeader
       :title="$t('views.AdminSystemOrgsView.system_admin_organisations')"
-      :subtitle="$t('views.AdminSystemOrgsView.crosstenant_organisation_management_system_admin_only')"
+      :subtitle="$t('views.AdminSystemOrgsView.subtitle')"
     >
       <template #right>
         <Button data-testid="admin-system-orgs-create" @click="showCreate = true">
@@ -11,15 +11,12 @@
       </template>
     </PageHeader>
 
-    <p
+    <output
       v-if="statusMessage"
-      class="mt-4 text-sm text-success-text"
-      role="status"
+      class="mt-4 block text-sm text-success-text"
       aria-live="polite"
       data-testid="admin-system-orgs-status"
-    >
-      {{ statusMessage }}
-    </p>
+    >{{ statusMessage }}</output>
 
     <TableSkeleton
       v-if="loading"
@@ -52,31 +49,8 @@
         data-testid="admin-system-orgs-table"
       >
         <template #cell-actions="{ row }">
-          <div class="flex items-center justify-end gap-1">
-            <button
-              type="button"
-              class="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :data-testid="`admin-system-orgs-members-${row.id}`"
-              @click="openMembers(String(row.id))"
-            >
-              {{ $t('views.AdminSystemOrgsView.action_members') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :data-testid="`admin-system-orgs-rename-${row.id}`"
-              @click="openRename(String(row.id))"
-            >
-              {{ $t('views.AdminSystemOrgsView.action_rename') }}
-            </button>
-            <button
-              type="button"
-              class="rounded-md px-2 py-1 text-xs font-medium text-destructive-text transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              :data-testid="`admin-system-orgs-delete-${row.id}`"
-              @click="openDelete(String(row.id))"
-            >
-              {{ $t('views.AdminSystemOrgsView.action_delete') }}
-            </button>
+          <div class="flex justify-end">
+            <TableActions :actions="actionsFor(String(row.id))" />
           </div>
         </template>
       </DataTable>
@@ -132,6 +106,7 @@ import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
 import DataTable, { type Column } from '../components/ui/data-table/DataTable.vue'
+import TableActions from '../components/shared/TableActions.vue'
 import Pagination from '../components/shared/Pagination.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -140,12 +115,12 @@ import OrgCreateDialog from '../components/admin/orgs/OrgCreateDialog.vue'
 import OrgRenameDialog from '../components/admin/orgs/OrgRenameDialog.vue'
 import OrgDeleteDialog from '../components/admin/orgs/OrgDeleteDialog.vue'
 import OrgMembersPanel from '../components/admin/orgs/OrgMembersPanel.vue'
-import { useApi } from '../composables/useApi'
+import { api } from '../lib/api/client'
+import { throwOnError } from '../lib/api/formatError'
 import { formatDateShort } from '../lib/formatDate'
 import { orgErrorMessage, type OrgListItem } from '../components/admin/orgs/types'
 
 const { t } = useI18n()
-const { get } = useApi()
 
 const PAGE_SIZE = 10
 
@@ -196,7 +171,7 @@ async function loadOrgs(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const result = await get<OrgListItem[]>('/api/v1/admin/orgs')
+    const result = throwOnError(await api.GET('/api/v1/admin/orgs'))
     orgs.value = Array.isArray(result) ? result : []
   } catch (err) {
     loadError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
@@ -221,6 +196,30 @@ function openRename(id: string): void {
 
 function openDelete(id: string): void {
   deleteTarget.value = findOrg(id)
+}
+
+function actionsFor(id: string) {
+  return [
+    {
+      key: 'members',
+      label: t('views.AdminSystemOrgsView.action_members'),
+      testid: `admin-system-orgs-members-${id}`,
+      onClick: () => openMembers(id),
+    },
+    {
+      key: 'rename',
+      label: t('views.AdminSystemOrgsView.action_rename'),
+      testid: `admin-system-orgs-rename-${id}`,
+      onClick: () => openRename(id),
+    },
+    {
+      key: 'delete',
+      label: t('views.AdminSystemOrgsView.action_delete'),
+      testid: `admin-system-orgs-delete-${id}`,
+      onClick: () => openDelete(id),
+      danger: true,
+    },
+  ]
 }
 
 function closeRename(open: boolean): void {

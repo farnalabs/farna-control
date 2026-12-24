@@ -225,6 +225,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/orgs",
+        "method": "get",
+        "operation_id": "admin_list_orgs_api_v1_admin_orgs_get",
+        "system_admin": True,
+    },
+    {
         "path": "/api/v1/agents/catalogue",
         "method": "get",
         "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
@@ -1424,6 +1430,21 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/orgs/{org_id}/license",
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}",
+        "method": "patch",
+        "operation_id": "admin_rename_org_api_v1_admin_orgs__org_id__patch",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members",
+        "method": "get",
+        "operation_id": "admin_list_org_members_api_v1_admin_orgs__org_id__members_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "put",
+        "operation_id": "admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put",
     },
 )
 
@@ -2764,6 +2785,47 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "features": ["sso"],
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
+    },
+    "/api/v1/admin/orgs": [
+        {
+            "id": "00000000-0000-0000-0000-000000000001",
+            "name": "Contract Org",
+            "slug": "contract-org",
+            "plan_id": "team",
+            "status": "active",
+            "created_at": "2026-01-01T00:00:00Z",
+            "member_count": 2,
+        }
+    ],
+    "/api/v1/admin/orgs/{org_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Org Renamed",
+        "slug": "contract-org-renamed",
+        "plan_id": None,
+        "status": "active",
+        "created_at": "2026-01-01T00:00:00Z",
+        "member_count": 2,
+    },
+    "/api/v1/admin/orgs/{org_id}/members": {
+        "items": [
+            {
+                "account_id": "00000000-0000-0000-0000-000000000002",
+                "email": "member@example.com",
+                "display_name": "Contract Member",
+                "role": "runner",
+                "is_active": True,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "operator",
+        "is_active": True,
     },
     "get /api/v1/agents": {
         "items": [],
@@ -5442,6 +5504,15 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "environment_profile",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "request_path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete",
+        "response_shape": "empty",
+        "seed": "org_member",
+        "system_admin": True,
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -5888,7 +5959,7 @@ async def test_live_shaped_response_matches_its_contract(
     from farna.api.main import app
 
     org_id, account_id = write_org
-    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     url = sample.get("request_path", sample["path"])
     if sample.get("seed") == "user_skill":
         # A 204 delete needs the row it deletes. Create it through the same real
@@ -5981,6 +6052,19 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "org_member":
+        seeded = await integration_client.post(
+            f"/api/v1/admin/orgs/{org_id}/users",
+            json={
+                "email": f"contract-member-{uuid.uuid4().hex[:8]}@example.com",
+                "display_name": "Contract Member",
+                "password": f"Contract-{uuid.uuid4().hex}!Aa1",
+                "org_role": "runner",
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/orgs/{{org_id}}/users -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{org_id}", str(org_id)).replace("{account_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

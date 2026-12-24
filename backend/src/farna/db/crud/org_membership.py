@@ -4,13 +4,16 @@ OrgMemberships are org-scoped: they link an Account to an Organisation.
 """
 
 import uuid
+from datetime import datetime
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.break_glass_deny import denied_predicate
-from farna.db.models.account import Account
+from farna.db.models.account import KIND_HUMAN, Account
+from farna.db.models.api_key import OrgApiKey
 from farna.db.models.org_membership import OrgMembership
+from farna.db.models.token_family import TokenFamily
 
 
 async def get_membership_by_account_and_org(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> OrgMembership | None:
@@ -46,19 +49,16 @@ async def count_active_members_by_org(
     session: AsyncSession,
     org_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, int]:
-    """Count live (non-deactivated) memberships per organisation in ONE query.
-
-    A single grouped query serves the whole admin listing, so the org table's
-    ``member_count`` column never issues a per-org N+1 query. Orgs with no
-    live membership are absent from the mapping; callers default them to 0.
-    """
     if not org_ids:
         return {}
     result = await session.execute(
         select(OrgMembership.organisation_id, func.count())
+        .join(Account, Account.id == OrgMembership.account_id)
         .where(
             OrgMembership.organisation_id.in_(org_ids),
             OrgMembership.deactivated_at.is_(None),
+            Account.active.is_(True),
+            Account.kind == KIND_HUMAN,
         )
         .group_by(OrgMembership.organisation_id)
     )
@@ -72,14 +72,11 @@ async def list_members_for_org_page(
     limit: int,
     offset: int,
 ) -> tuple[list[tuple[OrgMembership, Account]], int]:
-    """Return one deterministic page of an org's memberships + the total count.
-
-    Every membership in the org is returned (deactivated ones included, so the
-    caller can surface ``is_active`` for them); ordering is by account
-    ``created_at`` then ``id`` so pages are stable across calls.
-    """
-    conditions = (OrgMembership.organisation_id == org_id,)
-    count_result = await session.execute(select(func.count()).select_from(OrgMembership).where(*conditions))
+    conditions = (
+        OrgMembership.organisation_id == org_id,
+        Account.kind == KIND_HUMAN,
+    )
+    count_result = await session.execute(select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions))
     total = int(count_result.scalar_one() or 0)
     page_result = await session.execute(select(OrgMembership, Account).join(Account, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at, Account.id).offset(offset).limit(limit))
     return [(row[0], row[1]) for row in page_result.all()], total
@@ -91,7 +88,6 @@ async def get_org_member(
     account_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> tuple[OrgMembership, Account] | None:
-    """Return one (membership, account) pair for an account in one org, or None."""
     result = await session.execute(
         select(OrgMembership, Account)
         .join(Account, Account.id == OrgMembership.account_id)
@@ -104,6 +100,43 @@ async def get_org_member(
     if row is None:
         return None
     return row[0], row[1]
+
+
+async def deactivate_org_membership(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    now: datetime,
+    revocation_reason: str,
+) -> None:
+    await session.execute(
+        update(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+            OrgMembership.deactivated_at.is_(None),
+        )
+        .values(deactivated_at=now)
+    )
+    await session.execute(
+        update(TokenFamily)
+        .where(
+            TokenFamily.account_id == account_id,
+            TokenFamily.organisation_id == org_id,
+            TokenFamily.is_blacklisted.is_(False),
+        )
+        .values(is_blacklisted=True, blacklisted_at=now)
+    )
+    await session.execute(
+        update(OrgApiKey)
+        .where(
+            OrgApiKey.account_id == account_id,
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=now, revocation_reason=revocation_reason)
+    )
 
 
 async def create_membership(

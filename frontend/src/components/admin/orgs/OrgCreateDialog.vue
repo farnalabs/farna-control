@@ -6,10 +6,11 @@
     :confirm-text="$t('views.AdminSystemOrgsView.create_submit')"
     :confirm-loading-text="$t('views.AdminSystemOrgsView.create_submitting')"
     :loading="saving"
+    :cancel-disabled="saving"
     :confirm-disabled="!canSubmit"
     confirm-test-id="admin-system-orgs-create-submit"
     cancel-test-id="admin-system-orgs-create-cancel"
-    @update:open="emit('update:open', Boolean($event))"
+    @update:open="onOpenChange"
     @confirm="submit"
   >
     <div class="space-y-4">
@@ -57,7 +58,8 @@ import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import Field from '../../ui/Field.vue'
 import Input from '../../ui/Input.vue'
-import { useApi } from '../../../composables/useApi'
+import { api } from '../../../lib/api/client'
+import { throwOnError } from '../../../lib/api/formatError'
 import { orgErrorMessage } from './types'
 
 defineProps<{ open: boolean }>()
@@ -67,7 +69,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { post } = useApi()
 
 const name = ref('')
 const slug = ref('')
@@ -77,16 +78,24 @@ const error = ref('')
 
 const canSubmit = computed(() => name.value.trim().length > 0 && slug.value.trim().length > 0)
 
+function onOpenChange(open: boolean | undefined): void {
+  if (!saving.value) emit('update:open', Boolean(open))
+}
+
 async function submit(): Promise<void> {
   if (!canSubmit.value || saving.value) return
   error.value = ''
   saving.value = true
   try {
-    await post('/api/v1/admin/orgs', {
-      name: name.value.trim(),
-      slug: slug.value.trim(),
-      plan_id: planId.value.trim() || null,
-    })
+    throwOnError(
+      await api.POST('/api/v1/admin/orgs', {
+        body: {
+          name: name.value.trim(),
+          slug: slug.value.trim(),
+          plan_id: planId.value.trim() || null,
+        },
+      }),
+    )
     emit('update:open', false)
     emit('created')
   } catch (err) {

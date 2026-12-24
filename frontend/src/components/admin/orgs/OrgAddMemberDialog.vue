@@ -6,10 +6,11 @@
     :confirm-text="$t('views.AdminSystemOrgsView.add_member_submit')"
     :confirm-loading-text="$t('views.AdminSystemOrgsView.add_member_submitting')"
     :loading="saving"
+    :cancel-disabled="saving"
     :confirm-disabled="!canSubmit"
     confirm-test-id="admin-system-orgs-add-member-submit"
     cancel-test-id="admin-system-orgs-add-member-cancel"
-    @update:open="emit('update:open', Boolean($event))"
+    @update:open="onOpenChange"
     @confirm="submit"
   >
     <div class="space-y-4">
@@ -66,7 +67,8 @@ import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import Field from '../../ui/Field.vue'
 import Input from '../../ui/Input.vue'
-import { useApi } from '../../../composables/useApi'
+import { api } from '../../../lib/api/client'
+import { throwOnError } from '../../../lib/api/formatError'
 import { ORG_ROLES, orgErrorMessage } from './types'
 
 const props = defineProps<{
@@ -79,7 +81,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { post } = useApi()
 
 const email = ref('')
 const displayName = ref('')
@@ -99,17 +100,26 @@ const canSubmit = computed(
   () => email.value.trim().length > 0 && displayName.value.trim().length > 0 && password.value.length > 0,
 )
 
+function onOpenChange(open: boolean | undefined): void {
+  if (!saving.value) emit('update:open', Boolean(open))
+}
+
 async function submit(): Promise<void> {
   if (!canSubmit.value || saving.value) return
   error.value = ''
   saving.value = true
   try {
-    await post(`/api/v1/admin/orgs/${props.orgId}/users`, {
-      email: email.value.trim(),
-      display_name: displayName.value.trim(),
-      password: password.value,
-      org_role: role.value,
-    })
+    throwOnError(
+      await api.POST('/api/v1/admin/orgs/{org_id}/users', {
+        params: { path: { org_id: props.orgId } },
+        body: {
+          email: email.value.trim(),
+          display_name: displayName.value.trim(),
+          password: password.value,
+          org_role: role.value,
+        },
+      }),
+    )
     emit('update:open', false)
     emit('added')
   } catch (err) {

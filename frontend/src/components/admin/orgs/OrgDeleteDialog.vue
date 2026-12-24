@@ -5,11 +5,12 @@
     :confirm-text="$t('views.AdminSystemOrgsView.delete_submit')"
     :confirm-loading-text="$t('views.AdminSystemOrgsView.deleting')"
     :loading="deleting"
+    :cancel-disabled="deleting"
     :confirm-disabled="!confirmed"
     confirm-severity="danger"
     confirm-test-id="admin-system-orgs-delete-submit"
     cancel-test-id="admin-system-orgs-delete-cancel"
-    @update:open="emit('update:open', Boolean($event))"
+    @update:open="onOpenChange"
     @confirm="submit"
   >
     <div class="space-y-4">
@@ -48,7 +49,8 @@ import FormDialog from '../../shared/FormDialog.vue'
 import ErrorAlert from '../../shared/ErrorAlert.vue'
 import Field from '../../ui/Field.vue'
 import Input from '../../ui/Input.vue'
-import { useApi } from '../../../composables/useApi'
+import { api } from '../../../lib/api/client'
+import { throwOnError } from '../../../lib/api/formatError'
 import { orgErrorMessage, type OrgListItem } from './types'
 
 const props = defineProps<{
@@ -61,7 +63,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { delete: httpDelete } = useApi()
 
 const typedSlug = ref('')
 const deleting = ref(false)
@@ -77,12 +78,20 @@ watch(
 
 const confirmed = computed(() => typedSlug.value === props.org.slug)
 
+function onOpenChange(open: boolean | undefined): void {
+  if (!deleting.value) emit('update:open', Boolean(open))
+}
+
 async function submit(): Promise<void> {
   if (!confirmed.value || deleting.value) return
   error.value = ''
   deleting.value = true
   try {
-    await httpDelete(`/api/v1/admin/orgs/${props.org.id}`)
+    throwOnError(
+      await api.DELETE('/api/v1/admin/orgs/{org_id}', {
+        params: { path: { org_id: props.org.id } },
+      }),
+    )
     emit('update:open', false)
     emit('deleted', props.org.id)
   } catch (err) {

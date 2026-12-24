@@ -138,7 +138,7 @@
       v-if="addOpen"
       :open="addOpen"
       :org-id="org.id"
-      @update:open="addOpen = $event"
+      @update:open="addOpen = Boolean($event)"
       @added="onMemberAdded"
     />
   </section>
@@ -153,13 +153,13 @@ import TableSkeleton from '../../shared/TableSkeleton.vue'
 import EmptyState from '../../shared/EmptyState.vue'
 import Pagination from '../../shared/Pagination.vue'
 import OrgAddMemberDialog from './OrgAddMemberDialog.vue'
-import { useApi } from '../../../composables/useApi'
+import { api } from '../../../lib/api/client'
+import { throwOnError } from '../../../lib/api/formatError'
 import {
   ORG_ROLES,
   orgErrorMessage,
   type OrgListItem,
   type OrgMemberItem,
-  type OrgMemberListResponse,
 } from './types'
 
 const props = defineProps<{ org: Pick<OrgListItem, 'id' | 'name' | 'slug'> }>()
@@ -169,7 +169,6 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
-const { get, put, delete: httpDelete } = useApi()
 
 const pageSize = 20
 const members = ref<OrgMemberItem[]>([])
@@ -193,8 +192,13 @@ async function loadMembers(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    const response = await get<OrgMemberListResponse>(
-      `/api/v1/admin/orgs/${props.org.id}/members?page=${page.value}&page_size=${pageSize}`,
+    const response = throwOnError(
+      await api.GET('/api/v1/admin/orgs/{org_id}/members', {
+        params: {
+          path: { org_id: props.org.id },
+          query: { page: page.value, page_size: pageSize },
+        },
+      }),
     )
     members.value = response?.items ?? []
     total.value = response?.total ?? 0
@@ -234,9 +238,11 @@ async function updateRole(member: OrgMemberItem, role: string, select: HTMLSelec
   actionError.value = ''
   actionMessage.value = ''
   try {
-    const updated = await put<OrgMemberItem>(
-      `/api/v1/admin/orgs/${props.org.id}/members/${member.account_id}`,
-      { role },
+    const updated = throwOnError(
+      await api.PUT('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
+        params: { path: { org_id: props.org.id, account_id: member.account_id } },
+        body: { role },
+      }),
     )
     members.value = members.value.map((item) =>
       item.account_id === member.account_id ? (updated ?? { ...item, role }) : item,
@@ -255,7 +261,11 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
   actionError.value = ''
   actionMessage.value = ''
   try {
-    await httpDelete(`/api/v1/admin/orgs/${props.org.id}/members/${member.account_id}`)
+    throwOnError(
+      await api.DELETE('/api/v1/admin/orgs/{org_id}/members/{account_id}', {
+        params: { path: { org_id: props.org.id, account_id: member.account_id } },
+      }),
+    )
     actionMessage.value = t('views.AdminSystemOrgsView.status_member_removed')
     if (members.value.length === 1 && page.value > 1) {
       page.value -= 1

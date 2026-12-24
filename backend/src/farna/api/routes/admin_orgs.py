@@ -19,14 +19,17 @@ from farna.api.db_error_handling import handle_db_errors, raise_lock_timeout_con
 from farna.api.dependencies import (
     deny_break_glass_mint,
     get_db_session,
+    get_system_db_session,
     require_system_permission,
     require_target_org_role,
     resolve_audit_principal,
+    system_engine_is_fallback,
 )
 from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
 from farna.api.pagination_params import validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.admin_license import invalidate_license_status_cache
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
@@ -34,6 +37,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import license_claims_org, resolve_effective_license
 from farna.core.license import REASON_MALFORMED, LicenseValidation, refresh_persisted_system_license
+from farna.core.principals import is_service_account
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
 from farna.db.crud.last_admin_guard import (
@@ -44,6 +48,7 @@ from farna.db.crud.last_admin_guard import (
 from farna.db.crud.org_membership import (
     count_active_members_by_org,
     create_membership,
+    deactivate_org_membership,
     get_membership_by_account_and_org,
     get_org_member,
     list_members_for_org_page,
@@ -78,6 +83,8 @@ _CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER = "admin_orgs.admin_update_org_member"
 _CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER = "admin_orgs.admin_delete_org_member"
 
 _MSG_ORG_MEMBER_NOT_FOUND = "User is not a member of this organisation"
+_MSG_BREAK_GLASS_MEMBER_REFUSED = "Break-glass accounts cannot be managed via the admin API"
+_MSG_SERVICE_ACCOUNT_MEMBER_REFUSED = "Service accounts are managed at /api/v1/service-accounts — the user admin surface applies to human users only"
 
 
 _ALLOWED_ORG_ROLES = ("admin", "operator", "runner", "viewer")
@@ -161,7 +168,6 @@ def _list_org_item(org: Organisation, member_count: int) -> "ListOrgItem":
 
 
 def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
-    """Serialise one org membership; ``is_active`` is the org-scoped liveness view."""
     return OrgMemberItem(
         account_id=str(account.id),
         email=account.email,
@@ -316,15 +322,16 @@ RESERVED_ORG_IDS = frozenset({SYSTEM_ORG_ID, REGISTRY_ORG_ID})
 @handle_db_errors("admin.orgs.admin_list_orgs")
 async def admin_list_orgs(
     _: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
-    session: AsyncSession = Depends(get_db_session),
+    session: AsyncSession = Depends(get_system_db_session),
 ) -> list[ListOrgItem]:
+    if system_engine_is_fallback():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="System database role is not configured; cannot count organisation members.",
+        )
     try:
         async with session.begin():
             orgs = await list_organisations(session)
-            # Reserved sentinel orgs (nil-UUID public-error ingest,
-            # modulo-library registry) are infrastructure, never customer orgs
-            # — hide them, and count members for the visible orgs only in ONE
-            # grouped query (no per-org N+1).
             visible = [o for o in orgs if o.id not in RESERVED_ORG_IDS]
             member_counts = await count_active_members_by_org(session, [o.id for o in visible])
     except ProgrammingError as exc:
@@ -337,9 +344,6 @@ async def admin_list_orgs(
     except Exception as exc:
         _raise_internal_error("Unexpected error in admin_list_orgs", exc)
     return [_list_org_item(o, member_counts.get(o.id, 0)) for o in visible]
-
-
-# --- Rename Org ---
 
 
 class RenameOrgRequest(BaseModel):
@@ -364,8 +368,6 @@ async def admin_rename_org(
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
 ) -> ListOrgItem:
-    # Reserved orgs are infrastructure sentinels - hidden from the listing and
-    # never renameable.
     if org_id in RESERVED_ORG_IDS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
 
@@ -380,8 +382,6 @@ async def admin_rename_org(
             if req.name is not None:
                 updates["name"] = req.name
             if req.slug is not None and req.slug != org.slug:
-                # The requested slug differs from this org's current slug, so any
-                # live org already holding it is a different tenant.
                 existing = await get_organisation_by_slug(session, req.slug)
                 if existing is not None:
                     raise HTTPException(
@@ -399,8 +399,6 @@ async def admin_rename_org(
             member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
             return _list_org_item(org, member_count)
     except IntegrityError:
-        # A concurrent rename won the slug race between the read and the write
-        # (the partial unique index on organisations.slug caught it).
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"An organisation with slug '{req.slug}' already exists",
@@ -658,20 +656,16 @@ async def admin_delete_org(
         _raise_internal_error("Unexpected error in admin_delete_org", exc)
 
 
-# --- Org Members ---
+def _reject_non_human_member(account: Any) -> None:
+    if account.is_break_glass:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_BREAK_GLASS_MEMBER_REFUSED)
+    if is_service_account(account):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_SERVICE_ACCOUNT_MEMBER_REFUSED)
 
 
 def _require_system_admin_any_credential(
     principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
 ) -> TenantPrincipal:
-    """System-admin read gate accepting either a user JWT or an ``mk_`` API key.
-
-    Mirrors the assistant-capability read pattern: the any-credential
-    principal keeps this read mk_-capable per the read-credential contract,
-    while the ``is_system_admin`` check keeps the admin-only guarantee — an
-    org API-key principal is never a system admin, so it is refused with 403
-    here.
-    """
     if not principal.is_system_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -700,7 +694,6 @@ class UpdateOrgMemberRoleRequest(BaseModel):
 
 
 def _guard_member_refusal(exc: Exception) -> NoReturn:
-    """Map a last-admin refusal to its HTTP status; never proceeds unlocked."""
     if isinstance(exc, LastAdminLockoutError):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -775,6 +768,7 @@ async def admin_update_org_member(
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
+            _reject_non_human_member(account)
             await assert_not_last_admin(
                 session,
                 org_id=org_id,
@@ -821,7 +815,8 @@ async def admin_delete_org_member(
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
-            membership, _account = member
+            _membership, account = member
+            _reject_non_human_member(account)
             await assert_not_last_admin(
                 session,
                 org_id=org_id,
@@ -829,7 +824,13 @@ async def admin_delete_org_member(
                 target_role_after=None,
                 target_active_after=False,
             )
-            await session.delete(membership)
+            await deactivate_org_membership(
+                session,
+                org_id=org_id,
+                account_id=account_id,
+                now=datetime.now(UTC),
+                revocation_reason=REVOCATION_REASON_OPERATOR,
+            )
             await session.flush()
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)

@@ -23,7 +23,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
 import farna.api.routes.admin_orgs as admin_orgs
-from farna.api.dependencies import _get_engine, get_db_session
+from farna.api.dependencies import _get_engine, get_db_session, get_system_db_session
 from farna.api.main import app
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
@@ -168,6 +168,7 @@ def _build_client(session: AsyncMock, role: str = "admin") -> TestClient:
 
     app.dependency_overrides[get_settings] = _make_settings
     app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_system_db_session] = override_session
     app.dependency_overrides[_get_engine] = lambda: MagicMock()
     app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
         username=role,
