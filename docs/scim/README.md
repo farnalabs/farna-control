@@ -214,7 +214,6 @@ other `ERROR` or `DEVIATION` fails the gate. Do not add a blanket tag skip.
 |---|---|
 | FAR-3549 | `active=false` lifecycle: deactivated resources must stay readable; deactivation is not DELETE |
 | FAR-3550 | `attributes` / `excludedAttributes` response projection on `/Users`, `/Users/{id}`, `/Groups`, `/Groups/{id}` |
-| FAR-3551 | extension-root PATCH paths and PATCH remove-to-unassigned semantics (including the derived primary email add nuance) |
 | FAR-3552 | POST `/.search` must answer 501 when unsupported and malformed-JSON / required-remove `scimType` codes |
 
 When a ticket lands, delete its marker entries from `KNOWN_FAILURE_MARKERS` (the

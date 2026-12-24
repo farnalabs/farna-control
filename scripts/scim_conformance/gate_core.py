@@ -17,12 +17,9 @@ SKIPPED_STATUS = "SKIPPED"
 SCIM_MEDIA_TYPE = "application/scim+json"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
 LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
-EXTENSION_USER_URN = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
-
 KNOWN_TICKETS: dict[str, str] = {
     "FAR-3549": "active=false lifecycle: deactivation must stay readable, separate from DELETE",
     "FAR-3550": "attributes / excludedAttributes response projection",
-    "FAR-3551": "extension-root PATCH paths and PATCH remove-to-unassigned semantics",
     "FAR-3552": "POST /.search must answer 501 (not 404) and scimType error codes",
 }
 
@@ -124,23 +121,6 @@ KNOWN_FAILURE_MARKERS: tuple[ExpectedFailureMarker, ...] = (
         ticket="FAR-3550",
         titles=_PROJECTION_TITLES | _SEARCH_TITLES,
         reason_any=(": unexpected ", ": missing "),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3551",
-        titles=_PATCH_TITLES,
-        attributes=frozenset({EXTENSION_USER_URN}),
-        reason_any=("invalid attribute path", "invalidpath"),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3551",
-        titles=frozenset({"check_add_attribute"}),
-        attributes=frozenset({"emails"}),
-        reason_any=("unexpected value",),
-    ),
-    ExpectedFailureMarker(
-        ticket="FAR-3551",
-        titles=frozenset({"check_remove_attribute"}),
-        reason_any=("did not remove attribute", "was not removed"),
     ),
     ExpectedFailureMarker(
         ticket="FAR-3552",
