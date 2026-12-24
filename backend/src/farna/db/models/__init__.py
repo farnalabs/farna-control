@@ -1,6 +1,13 @@
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.agent_version import (
+    AgentVersion,
+    AgentVersionFile,
+    AgentVersionMcpServer,
+    AgentVersionSecretRef,
+    AgentVersionSnippet,
+)
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.assistant_context_source import AssistantContextSource
 from farna.db.models.assistant_message import ChatMessage
@@ -105,6 +112,7 @@ from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
 from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
 from farna.db.models.secret import Secret
 from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
+from farna.db.models.snippet import Snippet, SnippetFolder, SnippetTag, SnippetVersion, Tag
 from farna.db.models.spend_anomaly import SpendAnomaly
 from farna.db.models.sso_provider import SsoProvider
 from farna.db.models.system_audit_event import SystemAuditEvent
@@ -137,6 +145,11 @@ __all__ = [
     "Account",
     "Agent",
     "AgentRunnerBinding",
+    "AgentVersion",
+    "AgentVersionFile",
+    "AgentVersionMcpServer",
+    "AgentVersionSecretRef",
+    "AgentVersionSnippet",
     "AssistantContextSource",
     "AssistantSkill",
     "AuditChainHead",
@@ -236,6 +249,10 @@ __all__ = [
     "SchemaVersion",
     "Secret",
     "SnapshotSchemaPin",
+    "Snippet",
+    "SnippetFolder",
+    "SnippetTag",
+    "SnippetVersion",
     "SpendAnomaly",
     "SsoProvider",
     "SystemAuditEvent",
@@ -248,6 +265,7 @@ __all__ = [
     "SystemMapNode",
     "SystemMapRelationship",
     "SystemMapRevision",
+    "Tag",
     "Team",
     "TeamMembership",
     "TicketToPrDelivery",
