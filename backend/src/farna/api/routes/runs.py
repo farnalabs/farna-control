@@ -915,7 +915,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     child_cost, child_count = ctx.child_rollup.get(run.id, (_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_cost_rollup(child_cost)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
-    error_code, error_detail = present_error(run.error_code, run.error_detail, limit=200)
+    error_code, error_detail = present_error(canonicalize_run_error_code(getattr(run, "error_code", None)), run.error_detail, limit=200)
     trigger_actor = _select_trigger_actor(run, ctx.account_labels, ctx.trigger_labels)
     capacity = {
         "active_runs": ctx.active_count,

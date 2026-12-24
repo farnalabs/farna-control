@@ -469,16 +469,6 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
 
 
 async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, PipelineSnapshot | None]:
-    """Load one run row under the ADR 070 background grant (org + contexts).
-
-    Shared by the complete and the redacted run-record builders so the DB read
-    and the 404-for-a-missing-run rule live in ONE place. The record is read
-    under the background grant (org scope, then the execution-context arm): the
-    dedicated audit session carries no end-user identity, so an org-only grant
-    would read the team-scoped run row team-blind and return zero rows. A run
-    that does not exist in this organisation is a 404, never a pack with a silent
-    gap.
-    """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
         await apply_background_grant(session, org_id)

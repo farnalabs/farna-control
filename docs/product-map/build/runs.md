@@ -507,9 +507,9 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       holds the agent's own `output.json` status/summary/PR URL with author
       `agent`, masked for secret values, and is never styled as observed. The
       evidence `run-record.json` carries the same derived pins and observed
-      bootstrap facts (omitted when the run has no pins so historical canonical
-      bytes are unchanged) and verifies offline; the release-evidence collector
-      hashes that same pinned record. The run detail "Dispatched with" card
+      bootstrap facts (omitted when the run has no pins) and the canonical run
+      error code, verifies offline, and the release-evidence collector hashes
+      that same pinned record. The run detail "Dispatched with" card
       renders the three classes with distinct provenance badges, links to the
       viewer-permitted Agent Version read view
       (`/agents/:id/versions?version=<agent_version_id>`, `agent.list`) when the

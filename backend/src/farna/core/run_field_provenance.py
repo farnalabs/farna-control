@@ -227,16 +227,16 @@ def _is_bootstrap_error_code(code: str) -> bool:
 
 
 def canonicalize_run_error_code(code: str | None) -> str | None:
-    if code is None:
+    if not isinstance(code, str):
+        return None
+    raw = code.strip()
+    if not raw:
         return None
     from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code, map_legacy_code
 
-    if not isinstance(code, str):
-        return map_legacy_code(None)
-    raw = code.strip()
     if _is_bootstrap_error_code(raw):
         return map_bootstrap_error_code(raw)
-    return map_legacy_code(code)
+    return map_legacy_code(raw)
 
 
 def bootstrap_failure_for_error_code(code: Any) -> AgentBootstrapFailure | None:

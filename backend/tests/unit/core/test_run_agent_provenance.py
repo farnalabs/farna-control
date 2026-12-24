@@ -540,11 +540,13 @@ def test_observed_error_code_is_canonicalised_with_bootstrap_mapping(raw: str, c
 
 def test_canonicalize_run_error_code_handles_none_and_legacy_domains() -> None:
     assert canonicalize_run_error_code(None) is None
+    assert canonicalize_run_error_code("") is None
+    assert canonicalize_run_error_code("   ") is None
+    assert canonicalize_run_error_code(123) is None  # type: ignore[arg-type]
     assert canonicalize_run_error_code("harness.unknown") == "harness.unknown"
-    assert canonicalize_run_error_code("digest_mismatch") == "bootstrap.digest_mismatch"
+    assert canonicalize_run_error_code(" digest_mismatch ") == "bootstrap.digest_mismatch"
     assert canonicalize_run_error_code("unmapped-raw-code") == "harness.unknown"
-    assert canonicalize_run_error_code("executor_stalled") == "agent.stall"
-    assert canonicalize_run_error_code(123) == "harness.unknown"  # type: ignore[arg-type]
+    assert canonicalize_run_error_code(" executor_stalled ") == "agent.stall"
 
 
 def test_reported_outputs_absent_for_missing_or_non_mapping_outputs() -> None:

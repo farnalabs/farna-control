@@ -142,5 +142,4 @@ def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = N
 
 
 def encode_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = None) -> bytes:
-    """Serialise the run/delivery record to canonical JSON bytes."""
     return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance))

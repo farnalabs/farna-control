@@ -21,7 +21,6 @@ export const RUN_SURFACE_PERMISSION_ROLES = {
   'hitl.approve': 'operator',
   // POST .../reject
   'hitl.reject': 'operator',
-  // GET /api/v1/agents/{agent_id}/versions/{version_id}
   'agent.list': 'viewer',
 } as const
 

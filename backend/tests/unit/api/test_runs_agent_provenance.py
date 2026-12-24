@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
@@ -13,6 +15,7 @@ import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.exc import TimeoutError as SA_TimeoutError
 
+from farna.api.mcp_tools import runs as mcp_runs_module
 from farna.api.routes import runs as runs_module
 from farna.auth.jwt import TenantPrincipal
 from farna.db.crud.run_node_outputs import OutputsRlsMismatch
@@ -265,3 +268,70 @@ async def test_get_run_status_skips_telemetry_when_snapshot_has_no_pins() -> Non
 
     telemetry_loader.assert_not_awaited()
     assert response.agent_provenance is None
+
+
+def test_build_list_item_canonicalises_legacy_bootstrap_error_code() -> None:
+    run = _run(error_code="digest_mismatch")
+    ctx = runs_module._ListPageContext(child_rollup={}, account_labels={}, trigger_labels={}, active_count=0, concurrency_limit=None)
+
+    item = runs_module._build_list_item(run, ctx)
+
+    assert item["error_code"] == "bootstrap.digest_mismatch"
+
+
+def test_mcp_run_surfaces_canonicalise_legacy_bootstrap_error_code() -> None:
+    run = SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=_PIPELINE,
+        status="failed",
+        trigger_type="manual",
+        execution_origin=None,
+        run_number=1,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        started_at=None,
+        completed_at=None,
+        error_code="digest_mismatch",
+        error_detail="boom",
+        total_cost_usd=None,
+        run_classification=None,
+    )
+
+    item = mcp_runs_module._mcp_run_item(run, {})
+    status = mcp_runs_module._run_status_base(run)
+
+    assert item["error_code"] == "bootstrap.digest_mismatch"
+    assert status["error_code"] == "bootstrap.digest_mismatch"
+
+
+async def test_mcp_run_resource_canonicalises_legacy_bootstrap_error_code() -> None:
+    run = SimpleNamespace(
+        id=uuid.uuid4(),
+        pipeline_id=_PIPELINE,
+        status="failed",
+        trigger_type="manual",
+        execution_origin=None,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        error_code="digest_mismatch",
+        error_detail="boom",
+        total_cost_usd=None,
+        cost_breakdown=None,
+    )
+    session = AsyncMock()
+
+    @asynccontextmanager
+    async def _fake_session(_org: Any) -> Any:
+        yield session
+
+    with (
+        patch.object(mcp_runs_module, "validate_current_auth", new=AsyncMock(return_value=True)),
+        patch.object(mcp_runs_module, "_resource_node_scope_error", return_value=None),
+        patch.object(mcp_runs_module, "_ctx_org_id_val", return_value=_ORG),
+        patch.object(mcp_runs_module, "_session", new=_fake_session),
+        patch.object(mcp_runs_module, "get_run", new=AsyncMock(return_value=run)),
+        patch.object(mcp_runs_module, "_run_owner_team_id", new=AsyncMock(return_value=None)),
+        patch.object(mcp_runs_module, "_team_scoped_key_mismatch", return_value=False),
+        patch("farna.db.crud.run.get_child_run_rollup", new=AsyncMock(return_value={})),
+    ):
+        text = await mcp_runs_module.resource_run(str(run.id))
+
+    assert "Error: bootstrap.digest_mismatch" in text
