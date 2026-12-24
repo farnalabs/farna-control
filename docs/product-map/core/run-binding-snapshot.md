@@ -4,6 +4,7 @@ prd: N/A
 adr: []
 code:
   - backend/src/farna/binding_slots.py
+  - backend/src/farna/policy_bundle_pin.py
   - backend/src/farna/binding_snapshot/
   - backend/src/farna/binding_snapshot_identity.py
   - backend/src/farna/canonical_json.py
@@ -78,7 +79,11 @@ source-host slots when the run's frozen graph has no active configured connector
 of the matching type; when one is bound, API-created runs resolve the concrete
 adapter through the composition root and core-originated runs build the same
 closed manifest and probe facts through the neutral shared binding module,
-feeding the core controller's binding decision), the model requested classes and
+feeding the core controller's binding decision; the `policy_decision` and
+`policy_enforcement` slots pin the read-only baked control-plane policy bundle's
+identity, version and canonical digest with its read-only marker, and the
+snapshot's policy rows stay unchanged when the bundle changes later), the model
+requested classes and
 identities (recorded as separate values, never joined into one string) with
 per-field provenance, served identity resolved at mint for requested model
 classes against the gateway's declared served classes (a served class records
@@ -169,6 +174,7 @@ mint leaves the pinned execution-environment snapshot unchanged.
 
 ## QA History
 
+- 2026-12-23: The `policy_decision` and `policy_enforcement` slots now pin the read-only baked control-plane policy bundle (identity, version, canonical digest and read-only marker) instead of recording an unbound state; the policy decision and enforcement boundary proof covers historical invariance after a bundle change and rejection of in-workspace writes (FAR-3361 / FLOOR-05 / FLOOR-06).
 - 2026-12-22: Pinned the execution-environment slot fields (adapter identity, digest, contract version, resolved capabilities and named degrades), added fail-closed dispatch capability checks for the pinned snapshot and the selected live provider with the named `SandboxCapabilityRefusedError`, and added the integration proof that a live environment-binding change after mint leaves the historical snapshot unchanged.
 - 2026-12-22: Added the snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and its per-field provenance to the rendered binding-snapshot payload (SNAP-05), sealed over the masked rendered snapshot bytes and resealed after evidence redaction; rendered the identity and provenance on the run record and first-run receipt; added the real-Postgres evidence-export + separate-process offline-verification proof (identity/provenance match the run record; tampering either fails offline verification; redacted pack stays verifiable and credential-free) plus unit proofs for the digest, masking and provenance classes.
 - 2026-12-22: Key lifecycle changes (rotation or revocation) leave a minted run's binding snapshot untouched: a real-Postgres integration proof rotates and revokes keys, denies new broker token minting, and asserts the historical run detail and signed evidence record still render the original snapshot provenance and model identity (KEYS-04).

@@ -76,6 +76,7 @@ from farna.core.egress_broker import (
     collect_provider_secret_values,
     decode_context_files_for_inspection,
 )
+from farna.core.policy_bundle import BAKED_CONTROL_PLANE_POLICY_BUNDLE, control_plane_policy_bundle_pin
 from farna.core.runtime_provider import (
     ExecProcess,
     ProviderNotConfiguredError,
@@ -846,6 +847,13 @@ def _workspace_spec_for_dispatch(
 async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, content: str) -> None:
     """Write a file into the workspace via a base64 exec (container archive
     endpoints stay outside the socket-proxy allowlist on purpose)."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        PolicyBundleImmutabilityError,
+        is_protected_policy_bundle_path,
+    )
+
+    if is_protected_policy_bundle_path(path):
+        raise PolicyBundleImmutabilityError(operation="write", reason=f"protected_policy_bundle_path:{path}")
     payload = base64.b64encode(content.encode("utf-8")).decode("ascii")
     parent = path.rsplit("/", 1)[0] or "/"
     cmd = [
@@ -1350,6 +1358,35 @@ class _ProvisionRequest:
     node_egress_policy: str | None = None
     node_egress_allowlist: list[dict[str, str | int]] | None = None
     secret_values: tuple[str, ...] = ()
+    policy_bundle_pin: Any = None
+
+
+async def _write_context_files(
+    provider: Any,
+    provider_ref: str,
+    request: _ProvisionRequest,
+    *,
+    session_factory: Callable[..., Any] | None,
+) -> None:
+    """Write the request's context files, refusing protected policy bundle paths."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        is_protected_policy_bundle_path,
+        reject_policy_bundle_modification,
+    )
+
+    for raw_path, raw_content in request.context_files.items():
+        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
+        if is_protected_policy_bundle_path(write_path):
+            await reject_policy_bundle_modification(
+                session_factory=session_factory,
+                org_id=request.org_uuid,
+                run_id=request.run_id,
+                pin=request.policy_bundle_pin,
+                operation="replace",
+                target_path=write_path,
+            )
+        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
+        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
 
 
 async def _provision_workspace(
@@ -1408,10 +1445,19 @@ async def _provision_workspace(
         provider=request.route.provider_type,
     )
 
-    for raw_path, raw_content in request.context_files.items():
-        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
-        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
-        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
+    from farna.core.bundled_runner.policy_bundle_guard import install_read_only_policy_bundle
+
+    await install_read_only_policy_bundle(
+        provider,
+        provider_ref,
+        pin=request.policy_bundle_pin,
+        bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+        session_factory=session_factory,
+        org_id=request.org_uuid,
+        run_id=request.run_id,
+    )
+
+    await _write_context_files(provider, provider_ref, request, session_factory=session_factory)
     if request.sandbox_mode == "script":
         await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
     else:
@@ -2147,9 +2193,6 @@ async def run_bundled_runner_node(
         if gate_result is not None:
             return gate_result
 
-        # FLOOR-01: enforce the control-plane policy decision recorded at run
-        # mint against the read-only baked policy bundle BEFORE any workspace
-        # or job starts. Absence or disagreement fails closed.
         from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
 
         await enforce_runner_dispatch_policy(
@@ -2157,6 +2200,7 @@ async def run_bundled_runner_node(
             org_id=org_uuid,
             run_id=run_id,
         )
+        policy_bundle_pin = control_plane_policy_bundle_pin()
 
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})
@@ -2227,6 +2271,7 @@ async def run_bundled_runner_node(
                 node_egress_policy=node_def.get("egress_policy"),
                 node_egress_allowlist=node_def.get("egress_allowlist"),
                 secret_values=_provider_secret_values,
+                policy_bundle_pin=policy_bundle_pin,
             ),
         )
         attempt_key = provision.attempt_key
@@ -2302,6 +2347,18 @@ async def run_bundled_runner_node(
         )
         stream_broker = _run_broker_for(run_id)
 
+        from farna.core.bundled_runner.policy_bundle_guard import verify_read_only_policy_bundle
+
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="pre_exec",
+        )
+
         start_time = time.monotonic()
         exec_process = await provider.exec_command_stream(
             provider_ref,
@@ -2327,6 +2384,15 @@ async def run_bundled_runner_node(
         )
         agent_stdout_raw = "".join(data for (stream_name, data) in collected if stream_name == "stdout")
         agent_stderr_raw = "".join(data for (stream_name, data) in collected if stream_name == "stderr")
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="post_exec",
+        )
         elapsed = time.monotonic() - start_time
         # FAR-792 + FAR-811: resolve the node's effective stdout/stderr retention
         # cap early so both the envelope artifacts AND the raw-output retention
