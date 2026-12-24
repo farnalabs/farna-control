@@ -58,7 +58,9 @@ from farna.core.evidence_pack.redaction import (
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
 from farna.core.evidence_pack.truncation import EventRetainer
 from farna.core.evidence_redaction import REDACTED_SENTINEL
+from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.background import apply_background_grant
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
 from farna.settings import Settings, get_settings
@@ -466,8 +468,8 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     return retainer.finish()
 
 
-async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run:
-    """Load one run row under the ADR 070 background grant (org + contexts).
+async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, PipelineSnapshot | None]:
+    """Load one run row and its frozen snapshot under the ADR 070 background grant.
 
     Shared by the complete and the redacted run-record builders so the DB read
     and the 404-for-a-missing-run rule live in ONE place. The record is read
@@ -476,6 +478,11 @@ async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run
     would read the team-scoped run row team-blind and return zero rows. A run
     that does not exist in this organisation is a 404, never a pack with a silent
     gap.
+
+    The run's frozen snapshot supplies the agent pin metadata and digests the
+    signed run record carries. It is optional: legacy/pre-snapshot runs and
+    test doubles without a snapshot row return ``None`` so the record omits
+    ``agent_provenance`` and keeps its historical canonical bytes.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
@@ -486,7 +493,13 @@ async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> Run
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Run {run_id} was not found in this organisation.",
             )
-        return run
+        snapshot: PipelineSnapshot | None = None
+        snapshot_id = getattr(run, "snapshot_id", None)
+        if snapshot_id is not None:
+            candidate = await session.get(PipelineSnapshot, snapshot_id)
+            if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
+                snapshot = candidate
+        return run, snapshot
 
 
 async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
@@ -496,8 +509,9 @@ async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_i
     delivery determination travel with the audit chain: an offline auditor sees
     the outcome the events describe, covered by the same manifest signature.
     """
-    run = await _load_run_row(settings, org_id, run_id)
-    return {RUN_RECORD_FILE: encode_run_record(run)}
+    run, snapshot = await _load_run_row(settings, org_id, run_id)
+    agent_provenance = serialize_run_agent_provenance(snapshot, run=run)
+    return {RUN_RECORD_FILE: encode_run_record(run, agent_provenance=agent_provenance)}
 
 
 async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID, classes: frozenset[str]) -> tuple[dict[str, bytes], set[str]]:
@@ -508,8 +522,8 @@ async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UU
     ``redaction`` descriptor. Uses the SAME any-depth walk as the event-payload
     redaction.
     """
-    run = await _load_run_row(settings, org_id, run_id)
-    record = build_run_record(run)
+    run, snapshot = await _load_run_row(settings, org_id, run_id)
+    record = build_run_record(run, agent_provenance=serialize_run_agent_provenance(snapshot, run=run))
     redacted, redacted_fields = redact_run_record(record, classes)
     return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields
 

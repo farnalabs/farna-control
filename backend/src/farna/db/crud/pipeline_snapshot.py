@@ -1538,6 +1538,14 @@ def _node_addendum_hash(node: dict[str, Any], version: AgentVersion) -> str | No
     return hashlib.sha256(addendum.encode()).hexdigest()
 
 
+def _version_agent_name(resolved: dict[str, Any]) -> str | None:
+    agent = resolved.get("agent")
+    if not isinstance(agent, dict):
+        return None
+    raw = agent.get("displayName")
+    return raw if isinstance(raw, str) and raw else None
+
+
 def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any]]:
     entries: dict[str, dict[str, Any]] = {}
     for node in source.nodes:
@@ -1549,6 +1557,7 @@ def _build_agent_pin_entries(source: _SnapshotSource) -> dict[str, dict[str, Any
         entries[node_id] = {
             "node_id": node_id,
             "agent_id": str(version.agent_id),
+            "agent_name": _version_agent_name(resolved),
             "agent_version_id": str(version.id),
             "agent_version_no": int(version.version_no),
             "resolved_digest": str(version.resolved_digest),

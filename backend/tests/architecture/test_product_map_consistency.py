@@ -639,6 +639,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunAgentProvenance.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
         "frontend/src/components/shared/ErrorAlert.vue",

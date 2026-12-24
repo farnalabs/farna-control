@@ -100,7 +100,7 @@ def _json_or_none(value: Any) -> Mapping[str, Any] | list[Any] | None:
     return None
 
 
-def build_run_record(run: Any) -> dict[str, Any]:
+def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
     The fields are the run's identity, outcome, timing, cost, error and — the
@@ -111,8 +111,13 @@ def build_run_record(run: Any) -> dict[str, Any]:
     serializer (FAR-1565 / ADR-042), never hand-written. Raw node
     outputs/telemetry are deliberately excluded: they are large, potentially
     sensitive, and already represented in the run's audit events.
+
+    ``agent_provenance`` carries the Farna Agent pin metadata and both digests
+    from the run's frozen snapshot, split into derived/observed/reported blocks.
+    It is included only when present so a run without agent pins keeps its
+    historical canonical bytes and manifest digest.
     """
-    return {
+    record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
         "run_id": _id_or_none(getattr(run, "id", None)),
         "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
@@ -136,13 +141,16 @@ def build_run_record(run: Any) -> dict[str, Any]:
         "owner_team_id": _id_or_none(getattr(run, "owner_team_id", None)),
         "run_classification": _json_or_none(getattr(run, "run_classification", None)),
     }
+    if agent_provenance is not None:
+        record["agent_provenance"] = dict(agent_provenance)
+    return record
 
 
-def encode_run_record(run: Any) -> bytes:
+def encode_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = None) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
     Canonical JSON (sorted keys, compact separators, UTF-8) makes the file
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run))
+    return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance))

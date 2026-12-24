@@ -1,0 +1,253 @@
+"""FAR-3530: run detail agent provenance and telemetry loader."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from decimal import Decimal
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as SA_TimeoutError
+
+from farna.api.routes import runs as runs_module
+from farna.auth.jwt import TenantPrincipal
+from farna.db.crud.run_node_outputs import OutputsRlsMismatch
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.run import Run
+
+_ORG = uuid.UUID("00000000-0000-4000-8000-000000000001")
+_ACCOUNT = uuid.UUID("00000000-0000-4000-8000-000000000002")
+_PIPELINE = uuid.UUID("00000000-0000-4000-8000-000000000003")
+_NODE = "44444444-4444-4444-8444-444444444444"
+_RESOLVED_DIGEST = "a" * 64
+_BUNDLE_DIGEST = "b" * 64
+
+
+def _principal() -> TenantPrincipal:
+    return TenantPrincipal(username="testuser", organisation_id=_ORG, account_id=_ACCOUNT, org_role="admin")
+
+
+class _BeginCtx:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _FakeSession:
+    def begin(self) -> _BeginCtx:
+        return _BeginCtx()
+
+
+class _SessionCtx:
+    def __init__(self, session: _FakeSession) -> None:
+        self._session = session
+
+    async def __aenter__(self) -> _FakeSession:
+        return self._session
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+def _factory() -> MagicMock:
+    return MagicMock(return_value=_SessionCtx(_FakeSession()))
+
+
+def _pins_nodes() -> dict[str, Any]:
+    return {
+        _NODE: {
+            "node_id": _NODE,
+            "agent_id": "11111111-1111-4111-8111-111111111111",
+            "agent_name": "PR Reviewer",
+            "agent_version_id": "22222222-2222-4222-8222-222222222222",
+            "agent_version_no": 3,
+            "kind": "harness",
+            "harness": "opencodev1",
+            "model_class": "builder",
+            "model_id": "router/builder",
+            "bootstrap_version_requirement": "farna-bootstrapper>=0.5.1",
+            "resolved_digest": _RESOLVED_DIGEST,
+            "bundle_digest": _BUNDLE_DIGEST,
+            "capabilities": ["harness:opencodev1"],
+            "snippets": [],
+            "files": [],
+            "mcp_servers": [],
+        }
+    }
+
+
+def _snapshot(*, pins: dict[str, Any] | None = None) -> PipelineSnapshot:
+    return PipelineSnapshot(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_version=2,
+        graph_json={"nodes": [], "edges": []},
+        agent_pins_json=None if pins is None else {"schemaVersion": 1, "nodes": pins},
+        environment_profile_pins_json=None,
+    )
+
+
+def _run(snapshot: PipelineSnapshot | None = None, **overrides: Any) -> Run:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "organisation_id": _ORG,
+        "pipeline_id": _PIPELINE,
+        "snapshot_id": snapshot.id if snapshot is not None else uuid.uuid4(),
+        "status": "failed",
+        "error_code": "bootstrap.digest_mismatch",
+        "error_detail": "runner bundle bytes did not match the pinned digest",
+        "langgraph_thread_id": "thread-1",
+        "trigger_type": "manual",
+        "run_number": 4,
+    }
+    values.update(overrides)
+    run = Run(**values)
+    if snapshot is not None:
+        run.snapshot = snapshot
+    return run
+
+
+async def test_do_get_run_telemetry_returns_telemetry() -> None:
+    with (
+        patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "read_run_telemetry", new=AsyncMock(return_value={_NODE: {"exit_code": 0}})),
+    ):
+        telemetry = await runs_module._do_get_run_telemetry(_factory(), _principal(), uuid.uuid4())
+
+    assert telemetry == {_NODE: {"exit_code": 0}}
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OperationalError("select 1", {}, Exception("db down")), id="operational-error"),
+        pytest.param(SA_TimeoutError("pool timeout"), id="pool-timeout"),
+    ],
+)
+async def test_do_get_run_telemetry_degrades_on_transient_db_error(error: Exception) -> None:
+    with (
+        patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "read_run_telemetry", new=AsyncMock(side_effect=error)),
+    ):
+        telemetry = await runs_module._do_get_run_telemetry(_factory(), _principal(), uuid.uuid4())
+
+    assert telemetry is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        pytest.param(OutputsRlsMismatch("tenant mismatch"), id="rls-mismatch"),
+        pytest.param(ProgrammingError("select 1", {}, Exception("bad query")), id="programming-error"),
+        pytest.param(asyncio.CancelledError(), id="cancelled"),
+    ],
+)
+async def test_do_get_run_telemetry_propagates_non_transient_faults(error: BaseException) -> None:
+    with (
+        patch.object(runs_module, "set_rls_org", new=AsyncMock()),
+        patch.object(runs_module, "read_run_telemetry", new=AsyncMock(side_effect=error)),
+        pytest.raises(type(error)),
+    ):
+        await runs_module._do_get_run_telemetry(_factory(), _principal(), uuid.uuid4())
+
+
+def test_attached_snapshot_returns_the_loaded_snapshot() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+
+    assert runs_module._attached_snapshot(run) is snapshot
+
+
+def test_attached_snapshot_is_none_for_non_orm_and_unloaded_snapshots() -> None:
+    assert runs_module._attached_snapshot(SimpleNamespace(snapshot_id=uuid.uuid4())) is None
+    assert runs_module._attached_snapshot(_run()) is None
+    assert runs_module._attached_snapshot(MagicMock()) is None
+    assert runs_module._attached_snapshot(_snapshot()) is None
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "expected"),
+    [
+        pytest.param(_snapshot(pins=_pins_nodes()), True, id="with-pins"),
+        pytest.param(_snapshot(), False, id="no-pin-json"),
+        pytest.param(SimpleNamespace(agent_pins_json={"nodes": []}), False, id="empty-nodes"),
+        pytest.param(SimpleNamespace(agent_pins_json={"nodes": ["bad"]}), False, id="non-mapping-nodes"),
+        pytest.param(SimpleNamespace(agent_pins_json=None), False, id="null-pin-json"),
+    ],
+)
+def test_snapshot_has_agent_pins_only_when_nodes_are_populated(snapshot: Any, expected: bool) -> None:
+    assert runs_module._snapshot_has_agent_pins(snapshot) is expected
+
+
+def test_build_run_response_exposes_agent_provenance_when_snapshot_has_pins() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+
+    response = runs_module._build_run_response(
+        run,
+        outputs_json={_NODE: {"status": "complete", "summary": "Opened PR", "pr_url": "https://github.com/farnalabs/farna-control/pull/7"}},
+        telemetry={_NODE: {"exit_code": 78}},
+    )
+
+    provenance = response.agent_provenance
+    assert provenance is not None
+    assert len(provenance.pins) == 1
+    pin = provenance.pins[0]
+    assert pin.agent_name == "PR Reviewer"
+    assert pin.bundle_digest == _BUNDLE_DIGEST
+    assert provenance.observed.exit_codes[0].exit_code == 78
+    assert provenance.observed.bootstrap_failure is not None
+    assert provenance.observed.bootstrap_failure.stage == "bootstrap"
+    assert provenance.reported.outputs[0].pr_url == "https://github.com/farnalabs/farna-control/pull/7"
+
+
+def test_build_run_response_omits_agent_provenance_without_pins() -> None:
+    response = runs_module._build_run_response(_run())
+
+    assert response.agent_provenance is None
+
+
+async def test_get_run_status_reads_telemetry_only_when_snapshot_has_pins() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot)
+    with (
+        patch.object(runs_module, "_do_get_run_with_gate", new=AsyncMock(return_value=(run, False))),
+        patch.object(runs_module, "_do_get_child_run_rollup", new=AsyncMock(return_value=(Decimal(0), 0))),
+        patch.object(runs_module, "_do_get_otel_endpoint", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_run_observability", new=AsyncMock(return_value=(None, None, None))),
+        patch.object(runs_module, "_do_get_workspace_inputs", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
+        patch.object(runs_module, "_do_get_run_telemetry", new=AsyncMock(return_value={_NODE: {"exit_code": 0}})),
+    ):
+        response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
+
+    assert response.agent_provenance is not None
+    assert response.agent_provenance.pins[0].agent_name == "PR Reviewer"
+    assert response.agent_provenance.observed.exit_codes[0].exit_code == 0
+
+
+async def test_get_run_status_skips_telemetry_when_snapshot_has_no_pins() -> None:
+    run = _run()
+    telemetry_loader = AsyncMock(return_value=None)
+    with (
+        patch.object(runs_module, "_do_get_run_with_gate", new=AsyncMock(return_value=(run, False))),
+        patch.object(runs_module, "_do_get_child_run_rollup", new=AsyncMock(return_value=(Decimal(0), 0))),
+        patch.object(runs_module, "_do_get_otel_endpoint", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_run_observability", new=AsyncMock(return_value=(None, None, None))),
+        patch.object(runs_module, "_do_get_workspace_inputs", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
+        patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
+        patch.object(runs_module, "_do_get_run_telemetry", new=telemetry_loader),
+    ):
+        response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
+
+    telemetry_loader.assert_not_awaited()
+    assert response.agent_provenance is None

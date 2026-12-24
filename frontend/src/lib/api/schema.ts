@@ -12330,6 +12330,16 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * AgentBootstrapFailure
+         * @description Observed typed bootstrap/agent-bundle failure code and its stage.
+         */
+        AgentBootstrapFailure: {
+            /** Code */
+            code: string;
+            /** Stage */
+            stage?: string | null;
+        };
         /** AgentCreate */
         AgentCreate: {
             /** Name */
@@ -12394,6 +12404,184 @@ export interface components {
             page: number;
             /** Page Size */
             page_size: number;
+        };
+        /**
+         * AgentObservedExit
+         * @description Observed runner exit code for one pinned node (from stored telemetry).
+         */
+        AgentObservedExit: {
+            /** Node Id */
+            node_id: string;
+            /** Exit Code */
+            exit_code: number;
+        };
+        /**
+         * AgentPinFileProvenance
+         * @description Derived snapshot fact: one resolved file pin (path and digest only).
+         */
+        AgentPinFileProvenance: {
+            /** Path */
+            path?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentPinMcpProvenance
+         * @description Derived snapshot fact: one pinned MCP server reference (never credentials).
+         */
+        AgentPinMcpProvenance: {
+            /** Mcp Server Id */
+            mcp_server_id?: string | null;
+            /** Tools Hash */
+            tools_hash?: string | null;
+            /** Allowed Tools */
+            allowed_tools?: string[];
+            /** Transport */
+            transport?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentPinProvenance
+         * @description Derived snapshot facts for one node's pinned agent version.
+         *
+         *     Every value comes from the run's frozen snapshot pin (``agent_pins_json``
+         *     plus ``environment_profile_pins_json``). Secret references, vault key names,
+         *     values and tokens are never part of this model: the pin summary carries
+         *     none, and the typed fields below are an allowlist.
+         */
+        AgentPinProvenance: {
+            /** Node Id */
+            node_id: string;
+            /** Agent Id */
+            agent_id: string;
+            /** Agent Name */
+            agent_name?: string | null;
+            /** Agent Version Id */
+            agent_version_id: string;
+            /** Agent Version No */
+            agent_version_no?: number | null;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Id */
+            model_id?: string | null;
+            /** Bootstrap Version Requirement */
+            bootstrap_version_requirement?: string | null;
+            /** Bootstrap Target */
+            bootstrap_target?: string | null;
+            /** Resolved Digest */
+            resolved_digest?: string | null;
+            /** Bundle Digest */
+            bundle_digest?: string | null;
+            /** Capabilities */
+            capabilities?: string[];
+            /** Snippets */
+            snippets?: components["schemas"]["AgentPinSnippetProvenance"][];
+            /** Files */
+            files?: components["schemas"]["AgentPinFileProvenance"][];
+            /** Mcp Servers */
+            mcp_servers?: components["schemas"]["AgentPinMcpProvenance"][];
+            /** Node Addendum Hash */
+            node_addendum_hash?: string | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
+            /** Environment Profile Scope Source */
+            environment_profile_scope_source?: string | null;
+            /** Environment Profile Runtime Digest */
+            environment_profile_runtime_digest?: string | null;
+            /**
+             * Provenance Class
+             * @default derived
+             */
+            provenance_class: string;
+        };
+        /**
+         * AgentPinSnippetProvenance
+         * @description Derived snapshot fact: one resolved snippet pin (no bodies, no secrets).
+         */
+        AgentPinSnippetProvenance: {
+            /** Field */
+            field?: string | null;
+            /** Target Key */
+            target_key?: string | null;
+            /** Snippet Id */
+            snippet_id?: string | null;
+            /** Snippet Version Id */
+            snippet_version_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Slug */
+            slug?: string | null;
+            /** Body Sha256 */
+            body_sha256?: string | null;
+            /** Origin */
+            origin?: string | null;
+            /** Version Id */
+            version_id?: string | null;
+        };
+        /**
+         * AgentProvenanceObserved
+         * @description Observed run/runner facts; never agent-reported output.
+         */
+        AgentProvenanceObserved: {
+            /**
+             * Provenance Class
+             * @default observed
+             */
+            provenance_class: string;
+            /** Run Status */
+            run_status?: string | null;
+            /** Error Code */
+            error_code?: string | null;
+            /** Bootstrap Outcome */
+            bootstrap_outcome?: string | null;
+            bootstrap_failure?: components["schemas"]["AgentBootstrapFailure"] | null;
+            /** Exit Codes */
+            exit_codes?: components["schemas"]["AgentObservedExit"][];
+        };
+        /**
+         * AgentProvenanceReported
+         * @description The agent-reported output block, with its author qualifier.
+         */
+        AgentProvenanceReported: {
+            /**
+             * Provenance Class
+             * @default reported
+             */
+            provenance_class: string;
+            /**
+             * Author
+             * @default agent
+             */
+            author: string;
+            /** Outputs */
+            outputs?: components["schemas"]["AgentReportedOutput"][];
+        };
+        /**
+         * AgentReportedOutput
+         * @description Agent-reported ``output.json`` fields (reported, never observed).
+         */
+        AgentReportedOutput: {
+            /** Node Id */
+            node_id: string;
+            /** Status */
+            status?: string | null;
+            /** Summary */
+            summary?: string | null;
+            /** Pr Url */
+            pr_url?: string | null;
         };
         /** AgentResponse */
         AgentResponse: {
@@ -22444,6 +22632,27 @@ export interface components {
             } | null;
         };
         /**
+         * RunAgentProvenance
+         * @description Run provenance for Farna Agent pins, split by provenance class.
+         *
+         *     ``pins`` are derived snapshot facts (the immutable pin the run executed),
+         *     ``observed`` holds runner/runtime facts recorded by Farna Control, and
+         *     ``reported`` holds the agent's own ``output.json`` claim. The classes are
+         *     separate blocks so a consumer can never present agent-reported output as
+         *     observed.
+         */
+        RunAgentProvenance: {
+            /**
+             * Schema Version
+             * @default 1
+             */
+            schema_version: number;
+            /** Pins */
+            pins?: components["schemas"]["AgentPinProvenance"][];
+            observed?: components["schemas"]["AgentProvenanceObserved"];
+            reported?: components["schemas"]["AgentProvenanceReported"];
+        };
+        /**
          * RunAttemptItem
          * @description One attempt of a run, as exposed on the read surface (FAR-2078).
          */
@@ -22748,6 +22957,7 @@ export interface components {
             provenance?: string | null;
             /** Field Provenance */
             field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            agent_provenance?: components["schemas"]["RunAgentProvenance"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */

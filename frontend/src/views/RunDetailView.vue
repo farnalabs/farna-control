@@ -173,6 +173,13 @@
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
 
+      <!-- Farna Agent pin provenance — derived snapshot pins, observed
+           runner/bootstrap facts and agent-reported output kept in separate
+           provenance blocks. -->
+      <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
+        <RunAgentProvenance :provenance="agentProvenance" :node-labels="runNodeLabels" />
+      </BaseCard>
+
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
@@ -1076,6 +1083,7 @@ import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunAgentProvenance from '../components/runs/RunAgentProvenance.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
@@ -1248,6 +1256,12 @@ const guardrailBuckets = computed(() => {
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
 
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
+
+const agentProvenance = computed(() => run.value?.agent_provenance ?? null)
+const runNodeLabels = computed<Record<string, string>>(() => {
+  const labels = runIO.value?.node_labels
+  return labels && typeof labels === 'object' ? (labels as Record<string, string>) : {}
+})
 
 function stateClass(state: string): string {
   const classes: Record<string, string> = {

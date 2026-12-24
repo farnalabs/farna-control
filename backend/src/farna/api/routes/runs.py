@@ -95,7 +95,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
-from farna.core.run_field_provenance import build_run_field_provenance
+from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
@@ -327,7 +327,17 @@ async def _do_get_run_with_gate(
         # lazy load (the factory runs autobegin=False). Applied HERE rather
         # than on the shared `_run_detail_statement` so the events /
         # schema-enforcement readers of `_do_get_run` do not pay for it.
-        run = (await session.execute(_run_detail_statement(principal, run_id).options(selectinload(Run.snapshot).load_only(PipelineSnapshot.snapshot_version)))).scalar_one_or_none()
+        run = (
+            await session.execute(
+                _run_detail_statement(principal, run_id).options(
+                    selectinload(Run.snapshot).load_only(
+                        PipelineSnapshot.snapshot_version,
+                        PipelineSnapshot.agent_pins_json,
+                        PipelineSnapshot.environment_profile_pins_json,
+                    )
+                )
+            )
+        ).scalar_one_or_none()
         if run is None:
             raise RunNotFoundError(run_id)
         # ADR 070 §4: same shared per-run clamp as ``_do_get_run`` — the detail
@@ -455,6 +465,36 @@ async def _do_get_run_outputs(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.outputs_unavailable",
+            extra={"run_id": str(run_id)},
+            exc_info=True,
+        )
+        return None
+
+
+async def _do_get_run_telemetry(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    """Load a run's reassembled per-node telemetry for observed provenance facts.
+
+    Best-effort for transient database failures only (``OperationalError`` and
+    the pool ``TimeoutError`` degrade to ``None``); tenant-integrity and
+    query-shape failures propagate, exactly like ``_do_get_run_outputs``.
+    """
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            return await read_run_telemetry(session, run_id=run_id, organisation_id=principal.organisation_id)
+    except asyncio.CancelledError:
+        raise
+    except OutputsRlsMismatch:
+        raise
+    except ProgrammingError:
+        raise
+    except (OperationalError, SA_TimeoutError):
+        _log.warning(
+            "runs.telemetry_unavailable",
             extra={"run_id": str(run_id)},
             exc_info=True,
         )
@@ -1299,6 +1339,11 @@ class RunResponse(BaseModel):
     # observed, derived with method, reported with author or unavailable with
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
+    # Farna Agent pin provenance for the run's frozen snapshot — derived
+    # snapshot pins, observed runner/bootstrap facts and the agent's reported
+    # output kept in separate blocks. Additive/nullable: None when the snapshot
+    # has no agent pins (legacy or non-agent runs).
+    agent_provenance: RunAgentProvenance | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
     heartbeat_at: datetime | None = None
@@ -1473,6 +1518,28 @@ def _attached_snapshot_version(run: Any) -> Any:
     return getattr(loaded, "snapshot_version", None)
 
 
+def _attached_snapshot(run: Any) -> Any | None:
+    """The snapshot object ALREADY loaded on *run* (never a lazy load), else None."""
+    state = sa_inspect(run, raiseerr=False)
+    if not isinstance(state, InstanceState):
+        return None
+    if "snapshot" not in state.attrs:
+        return None
+    loaded = state.attrs["snapshot"].loaded_value
+    if loaded is None or loaded is LoaderCallableStatus.NO_VALUE:
+        return None
+    return loaded
+
+
+def _snapshot_has_agent_pins(snapshot: Any) -> bool:
+    """True when the loaded snapshot carries at least one pinned agent node."""
+    raw = getattr(snapshot, "agent_pins_json", None)
+    if not isinstance(raw, dict):
+        return False
+    nodes = raw.get("nodes")
+    return isinstance(nodes, dict) and bool(nodes)
+
+
 def _resolve_known_fixes(error_detail: Any, run: Any) -> list[dict[str, Any]]:
     """Serialise the curated known-fixes KB matches for *error_detail* (FAR-706).
 
@@ -1525,6 +1592,7 @@ def _build_run_response(
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
+    telemetry: dict[str, Any] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1602,6 +1670,9 @@ def _build_run_response(
         # FAR-3410 / PROV-04: the per-field provenance table, built from the
         # stored run row so the API and signed evidence carry the same records.
         field_provenance=build_run_field_provenance(run),
+        # Farna Agent pin provenance from the run's frozen snapshot, kept split
+        # into derived/observed/reported blocks.
+        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
@@ -2072,6 +2143,11 @@ async def get_run_status(
         )
         # FAR-147: load outputs_json for legacy agent verdict extraction
         outputs_json = await _run_with_retry(lambda: _do_get_run_outputs(factory, principal, run_id))
+        # Observed exit codes live in stored node telemetry; read it only for
+        # snapshots that actually pin an agent version.
+        telemetry: dict[str, Any] | None = None
+        if _snapshot_has_agent_pins(_attached_snapshot(run)):
+            telemetry = await _run_with_retry(lambda: _do_get_run_telemetry(factory, principal, run_id))
     except IntegrityError:
         _log.exception(_CODE_RUNS_GET_RUN_STATUS)
         raise HTTPException(
@@ -2123,6 +2199,7 @@ async def get_run_status(
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
         outputs_json=outputs_json,
+        telemetry=telemetry,
     )
 
 
