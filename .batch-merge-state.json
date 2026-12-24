@@ -108,6 +108,57 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
+  "failed_at": "2026-12-24T03:15:58Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159142642391,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159142898774,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159142898788,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159151663791,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159142642391,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159142898774,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159142898788,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159151663791,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51495906221
+  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -209,10 +260,11 @@
     "batch_size": 7,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51495906221,
-  "updated_at": "2026-12-24T02:57:05Z",
+  "updated_at": "2026-12-24T03:15:58Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4689,
   "version": 1
 }
