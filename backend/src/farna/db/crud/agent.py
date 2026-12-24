@@ -122,10 +122,38 @@ async def get_agent(session: AsyncSession, agent_id: uuid.UUID) -> Agent | None:
     return result.scalar_one_or_none()
 
 
+async def _paginate_agents(
+    session: AsyncSession,
+    base: Any,
+    *,
+    cursor: str | None,
+    page: int,
+    page_size: int,
+) -> PageResult[Agent]:
+    paginator = CursorPaginator()
+    cp = await paginator.paginate(
+        session,
+        base,
+        cursor=cursor,
+        limit=page_size,
+        model=Agent,
+        compute_total=True,
+    )
+    return PageResult(
+        items=cp.items,
+        total=cp.total or 0,
+        page=page,
+        page_size=page_size,
+        next_cursor=cp.next_cursor,
+        has_more=cp.has_more,
+    )
+
+
 async def list_agents(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
@@ -137,30 +165,24 @@ async def list_agents(
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
     base = select(Agent).where(Agent.organisation_id == org_id)
+    if kind is not None:
+        base = base.where(Agent.kind == kind)
     if cursor is not None:
-        paginator = CursorPaginator()
-        cp = await paginator.paginate(
-            session,
-            base,
-            cursor=cursor,
-            limit=page_size,
-            model=Agent,
-            compute_total=True,
-        )
-        return PageResult(
-            items=cp.items,
-            total=cp.total or 0,
-            page=page,
-            page_size=page_size,
-            next_cursor=cp.next_cursor,
-            has_more=cp.has_more,
-        )
+        return await _paginate_agents(session, base, cursor=cursor, page=page, page_size=page_size)
+    if page <= 1:
+        try:
+            return await _paginate_agents(session, base, cursor=None, page=page, page_size=page_size)
+        except ProgrammingError:
+            return PageResult(items=[], total=0, page=page, page_size=page_size)
     offset = (page - 1) * page_size
+    count_query = select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id)
+    if kind is not None:
+        count_query = count_query.where(Agent.kind == kind)
     try:
-        total = (await session.execute(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id))).scalar_one()
+        total = (await session.execute(count_query)).scalar_one()
     except ProgrammingError:
         return PageResult(items=[], total=0, page=page, page_size=page_size)
-    items = list((await session.execute(select(Agent).where(Agent.organisation_id == org_id).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
+    items = list((await session.execute(base.order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 

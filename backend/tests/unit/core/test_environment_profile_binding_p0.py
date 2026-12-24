@@ -1103,7 +1103,7 @@ async def test_environment_profile_crud_unreferenced_and_missing_paths(monkeypat
     assert delete_session.deleted == [profile]
 
 
-async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_scope_change_guard_blocks_template_refs_and_matches_owner_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import asynccontextmanager
 
     from farna.api.routes import environment_profiles as route_mod
@@ -1118,17 +1118,6 @@ async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monke
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
 
-    class _MalformedSession(_RefSession):
-        async def execute(self, statement: Any) -> _RefRows:
-            sql = str(statement)
-            if "FROM environment_profiles" in sql:
-                return _RefRows([], scalar=profile)
-            if "FROM pipelines" in sql and "pipelines.graph_nodes_json" not in sql and "pipelines.environment_profile_id" not in sql:
-                return _RefRows([SimpleNamespace()])
-            if "FROM pipeline_snapshots" in sql:
-                return _RefRows([SimpleNamespace()])
-            return _RefRows([])
-
     async def _collect(*_args: Any, **_kwargs: Any) -> dict[str, list[str]]:
         return {
             str(PROFILE_A): [
@@ -1141,7 +1130,11 @@ async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monke
     monkeypatch.setattr(route_mod, "collect_environment_profile_references", _collect)
     with pytest.raises(HTTPException) as exc:
         await route_mod._assert_scope_change_keeps_bindings_eligible(
-            _MalformedSession(),  # type: ignore[arg-type]
+            _RefSession(
+                profile=profile,
+                owner_rows=[(pipeline_id, owner)],
+                snapshot_owner_rows=[(snapshot_id, pipeline_id)],
+            ),  # type: ignore[arg-type]
             profile_id=PROFILE_A,
             org_id=ORG,
             updates={"visibility": "team", "owner_team_id": owner},

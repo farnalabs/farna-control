@@ -205,9 +205,10 @@ describe('CommandPalette', () => {
     expect(resultLabels()).not.toContain(NEW_AGENT_LABEL)
   })
 
-  it('offers Agents and Snippets entries to a caller with their list permissions and navigates to them', async () => {
+  it('offers Agents and Snippets entries to a caller with their list permissions and dev mode on and navigates to them', async () => {
     authState.orgRole = 'viewer'
     authState.permissions = ['agent.list', 'snippet.list']
+    usePlanStore().$patch({ devMode: true })
     await openPalette()
 
     const labels = resultLabels()
@@ -235,6 +236,16 @@ describe('CommandPalette', () => {
 
   it('hides Agents and Snippets without their list permissions', async () => {
     authState.orgRole = 'viewer'
+    await openPalette()
+
+    const labels = resultLabels()
+    expect(labels).not.toContain('Agents')
+    expect(labels).not.toContain('Snippets')
+  })
+
+  it('hides the placeholder Agents and Snippets routes while dev mode is off', async () => {
+    authState.orgRole = 'viewer'
+    authState.permissions = ['agent.list', 'snippet.list']
     await openPalette()
 
     const labels = resultLabels()

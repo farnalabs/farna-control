@@ -941,6 +941,33 @@ class TestDeleteProfile:
         assert "hidden-template" in caplog.text
         delete.assert_not_awaited()
 
+    def test_delete_race_in_use_conflict_returns_generic_409(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        labels = ["pipeline:hidden-pipeline"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=[])),
+            patch(
+                f"{_ROUTES}.soft_delete_environment_profile",
+                new=AsyncMock(side_effect=EnvironmentProfileInUseError(_PROFILE_ID, labels)),
+            ),
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-pipeline" in caplog.text
+
 
 class TestRestoreProfile:
     URL = "/api/v1/environment-profiles"
