@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import type { Page } from '@playwright/test'
+import { chromium } from '@playwright/test'
+import type { LaunchOptions, Page } from '@playwright/test'
 
 export const CAPTURE_SCHEMA_VERSION = 1
 export const CAPTURE_SUITE_NAME = 'first-run-e2e-captures'
@@ -8,7 +9,45 @@ export const CAPTURE_MANIFEST_NAME = 'manifest.json'
 export const CAPTURE_VIEWPORT = { width: 1440, height: 900 } as const
 export const CAPTURE_COLOR_SCHEME = 'dark' as const
 export const CAPTURE_DATA_SOURCE = 'local mocked fixtures' as const
+export const CAPTURE_SCROLLBARS = 'visible' as const
 export const CAPTURE_FROZEN_TIME = '2026-01-15T12:00:00.000Z'
+
+/**
+ * FAR-3576: Playwright launches Chromium with `--hide-scrollbars`, so a
+ * screenshot taken on the default launch renders no native scrollbars while
+ * the real app does (`frontend/src/style.css` defines the custom scrollbar).
+ * Capture tests opt out of that default through `useCapturePage`; regression
+ * and smoke tests keep the default launch.
+ */
+export const CAPTURE_LAUNCH_OPTIONS: LaunchOptions = {
+  ignoreDefaultArgs: ['--hide-scrollbars'],
+}
+
+export interface CapturePageOptions {
+  baseURL?: string
+}
+
+/**
+ * Run a capture test body against a page from a Chromium launched with
+ * CAPTURE_LAUNCH_OPTIONS. `launchOptions` is a worker-scoped fixture option
+ * that Playwright refuses inside a `test.describe` group (it would force a new
+ * worker), and the onboarding and first-run golden-path spec files also hold
+ * `@regression` tests that must keep the default launch, so the capture tests
+ * request this test-scoped page fixture instead.
+ */
+export async function useCapturePage(
+  options: CapturePageOptions,
+  use: (page: Page) => Promise<void>,
+): Promise<void> {
+  const browser = await chromium.launch(CAPTURE_LAUNCH_OPTIONS)
+  try {
+    const context = await browser.newContext({ baseURL: options.baseURL })
+    const page = await context.newPage()
+    await use(page)
+  } finally {
+    await browser.close()
+  }
+}
 
 const FRONTEND_ROOT = path.resolve(__dirname, '..', '..', '..')
 const MANIFEST_LOCK_NAME = '.manifest.lock'
@@ -23,6 +62,7 @@ export interface CaptureManifest {
   viewport: { width: number; height: number }
   color_scheme: string
   data_source: string
+  scrollbars: string
   captures: string[]
 }
 
@@ -126,6 +166,7 @@ function buildManifest(captures: string[], options: CaptureRecordOptions): Captu
     viewport: { width: CAPTURE_VIEWPORT.width, height: CAPTURE_VIEWPORT.height },
     color_scheme: CAPTURE_COLOR_SCHEME,
     data_source: CAPTURE_DATA_SOURCE,
+    scrollbars: CAPTURE_SCROLLBARS,
     captures: [...captures].sort(),
   }
 }

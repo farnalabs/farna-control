@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import { test, expect, loginAsAdmin } from './setup/fixtures'
-import { captureScreen, prepareCapturePage } from './setup/capture'
+import { captureScreen, prepareCapturePage, useCapturePage } from './setup/capture'
 import type { Page, Route } from '@playwright/test'
 
 const FIRST_RUN_URL = '**/api/v1/onboarding/first-run'
@@ -229,10 +229,16 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
   })
 })
 
-test.describe('First-run onboarding screenshot captures', { tag: '@capture' }, () => {
-  test.skip(({ env }) => env.name !== 'local', 'Screenshot captures run only against the local mocked target')
+const captureTest = test.extend<{ page: Page }>({
+  page: async ({ baseURL }, use) => {
+    await useCapturePage({ baseURL }, use)
+  },
+})
 
-  test('captures the initial first-run wizard before model configuration', { tag: '@capture' }, async ({ page, env }) => {
+captureTest.describe('First-run onboarding screenshot captures', { tag: '@capture' }, () => {
+  captureTest.skip(({ env }) => env.name !== 'local', 'Screenshot captures run only against the local mocked target')
+
+  captureTest('captures the initial first-run wizard before model configuration', { tag: '@capture' }, async ({ page, env }) => {
     await prepareCapturePage(page)
     await loginAsAdmin(page, env)
     await stubFirstRunChrome(page, firstRunReadiness())
@@ -246,7 +252,7 @@ test.describe('First-run onboarding screenshot captures', { tag: '@capture' }, (
     expect(capture.manifest.captures).toContain('onboarding-initial.png')
   })
 
-  test('captures a successful first-run result receipt', { tag: '@capture' }, async ({ page, env }) => {
+  captureTest('captures a successful first-run result receipt', { tag: '@capture' }, async ({ page, env }) => {
     await prepareCapturePage(page)
     await loginAsAdmin(page, env)
     await stubSuccessfulFirstRun(page)
