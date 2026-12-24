@@ -20922,7 +20922,7 @@ export interface components {
              */
             config_json?: {
                 [key: string]: unknown;
-            } | null;
+            };
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */

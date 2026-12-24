@@ -43,7 +43,7 @@ from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.check import Check
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
@@ -1018,6 +1018,7 @@ class _CloneSourceSnapshot:
     # FAR-1883: nullable per-pipeline capacity-queue timeout (NULL = never).
     queue_timeout_seconds: int | None
     run_context_defaults: dict[str, Any]
+    config_json: dict[str, Any]
     graph_nodes_json: list[dict[str, Any]]
     default_autonomy_level: str
     max_autonomy_level: str | None
@@ -1171,6 +1172,7 @@ async def _clone_pipeline_config(
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
         queue_timeout_seconds=snapshot.queue_timeout_seconds,
         run_context_defaults=copy.deepcopy(snapshot.run_context_defaults),
+        config_json=copy.deepcopy(snapshot.config_json),
         # FAR-889: copying a stored snapshot replays its graph verbatim.  A
         # snapshot predating the guard may contain schema-less manual nodes, so
         # this duplicate path tolerates them (FAR-874) rather than running
@@ -1589,6 +1591,7 @@ async def _read_clone_source_snapshot(
                 pins = [_snapshot_pin_to_dict(p) for p in (await read_session.execute(select(SnapshotSchemaPin).where(SnapshotSchemaPin.snapshot_id == snap.id))).scalars()]
                 snapshots.append(_snapshot_to_dict(snap, pins))
 
+            source_config = read_pipeline_config(source)
             return _CloneSourceSnapshot(
                 name=source.name,
                 description=source.description,
@@ -1597,6 +1600,7 @@ async def _read_clone_source_snapshot(
                 max_concurrent_runs=source.max_concurrent_runs,
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
+                config_json=copy.deepcopy(source_config) if source_config is not None else {},
                 # getattr: stand-in rows built by tests (and any pre-0263
                 # materialisation) may lack the column — treat as no override.
                 hitl_review_window_seconds=getattr(source, "hitl_review_window_seconds", None),

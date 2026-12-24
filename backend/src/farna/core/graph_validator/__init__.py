@@ -60,6 +60,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
+from farna.db.models.pipeline import read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
 from farna.db.soft_delete import include_soft_deleted
@@ -153,20 +154,6 @@ _RETRY_POLICY_EVENTS = frozenset({"stall", "timeout", "failure", "check_failed",
 # SAME defaults, imported in _resolve_fanout_budget directly from the connector
 # module as the single source of truth, so it cannot diverge from what the
 # connector actually executes.
-
-
-def _snapshot_config(snapshot: Any) -> Any:
-    """Read a snapshot's config only when the stand-in actually declares one.
-
-    A real ``PipelineSnapshot`` declares ``config_json`` on its class, and a
-    test stand-in that set the attribute holds it in ``__dict__``. A partial
-    stand-in that never set it would otherwise auto-create a non-mapping
-    attribute; those read as absent, while a real corrupt value is returned
-    unchanged so the policy check fails closed.
-    """
-    if hasattr(type(snapshot), "config_json"):
-        return getattr(snapshot, "config_json", None)
-    return getattr(snapshot, "__dict__", {}).get("config_json")
 
 
 def _is_pre_existing(snapshot: PipelineSnapshot) -> bool:
@@ -1865,7 +1852,7 @@ class GraphValidator:
             environment_profile_pins_json=getattr(snapshot, "environment_profile_pins_json", None),
             pipeline_id=getattr(snapshot, "pipeline_id", None),
             org_id=getattr(snapshot, "organisation_id", None),
-            pipeline_config=_snapshot_config(snapshot),
+            pipeline_config=read_pipeline_config(snapshot),
         )
 
     async def validate_definition(
@@ -2097,7 +2084,7 @@ class GraphValidator:
         # Parameter schema / set validation.
         await self._check_parameter_references(snapshot.graph_json, session, result)
 
-        self._check_onboarding_job_policy(_snapshot_config(snapshot), result)
+        self._check_onboarding_job_policy(read_pipeline_config(snapshot), result)
 
         # FAR-3248: reject fields the runtime compiler rejects. Runs last (and
         # after the earlier early-returns, each of which already rejects the

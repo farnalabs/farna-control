@@ -45,7 +45,7 @@ def allowed_scopes_for(job: JobKind | str, *, open_pr: bool = True) -> frozenset
         return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
     if selected is JobKind.REVIEW_A_PR:
         return frozenset({"pr.review"})
-    return _READ_AND_LOCAL_WRITE | _PUBLISH_PAIR
+    return _READ_AND_LOCAL_WRITE | (_PUBLISH_PAIR if open_pr else frozenset())
 
 
 def validate_credential_scopes(

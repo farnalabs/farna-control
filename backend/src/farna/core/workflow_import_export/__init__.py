@@ -35,6 +35,7 @@ from farna.core.graph_validator import (
     validate_sandbox_command_overlay,
 )
 from farna.core.graph_validator._types import ValidationResult
+from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
 from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.runner_bindings import BindingValidationError, validate_binding_pair
@@ -57,7 +58,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.team import Team
@@ -596,6 +597,7 @@ async def export_pipeline_bundle(
                 "description": pipeline.description,
                 "graph_nodes_json": stripped_nodes,
                 "run_context_defaults": dict(pipeline.run_context_defaults or {}),
+                "config_json": copy.deepcopy(read_pipeline_config(pipeline) or {}),
                 "node_timeout_seconds": pipeline.node_timeout_seconds,
                 # FAR-1257: nullable override survives the round-trip (absent on
                 # bundles exported before this column existed -> import inherits
@@ -2517,6 +2519,12 @@ async def _create_imported_pipeline(
     # collisions must not re-run resolution); unresolvable/ineligible owners
     # are stripped with a disclosed warning, never failing the import.
     business_owner_id, reliability_owner_id = await _resolve_owner_emails_for_import(ctx, pipeline_info)
+    imported_config = pipeline_info.get("config_json")
+    try:
+        parse_onboarding_job_policy(imported_config)
+    except OnboardingJobPolicyError as exc:
+        raise ValueError(str(exc)) from exc
+    config_json = imported_config if imported_config is not None else {}
     attempt_p = 0
     while True:
         try:
@@ -2539,6 +2547,7 @@ async def _create_imported_pipeline(
                     # and an absent key on a pre-FAR-1883 bundle maps to NULL.
                     queue_timeout_seconds=pipeline_info.get("queue_timeout_seconds"),
                     run_context_defaults=pipeline_info.get("run_context_defaults"),
+                    config_json=config_json,
                     business_owner_id=business_owner_id,
                     reliability_owner_id=reliability_owner_id,
                 )

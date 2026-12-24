@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import ClassVar
+
 import pytest
 
 from farna.core.onboarding_jobs import (
@@ -9,12 +11,27 @@ from farna.core.onboarding_jobs import (
     OnboardingJobPolicyError,
     parse_onboarding_job_policy,
 )
+from farna.db.models.pipeline import read_pipeline_config
 
 
 def test_absent_policy_returns_none() -> None:
     assert parse_onboarding_job_policy(None) is None
     assert parse_onboarding_job_policy({}) is None
     assert parse_onboarding_job_policy({"unrelated": "value"}) is None
+
+
+def test_read_pipeline_config_reads_declared_and_explicit_attributes() -> None:
+    class Model:
+        config_json: ClassVar[dict[str, bool]] = {"declared": True}
+
+    class StandIn:
+        pass
+
+    standin = StandIn()
+    standin.config_json = ["corrupt"]
+    assert read_pipeline_config(Model()) == {"declared": True}
+    assert read_pipeline_config(standin) == ["corrupt"]
+    assert read_pipeline_config(object()) is None
 
 
 def test_explicit_null_declaration_and_non_mapping_config_are_rejected() -> None:

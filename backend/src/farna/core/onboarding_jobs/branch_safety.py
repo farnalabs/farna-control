@@ -29,7 +29,9 @@ def assert_valid_ref_name(branch: str) -> None:
     cannot smuggle ``refs/heads/main`` past a short-name default-branch check.
     """
     lowered = branch.lower()
-    if not branch or not _SAFE_REF.fullmatch(branch) or ".." in branch or lowered.startswith("refs/") or lowered == "head":
+    parts = branch.split("/")
+    unsafe_part = any(part.startswith(".") or part.endswith(".lock") for part in parts)
+    if not branch or not _SAFE_REF.fullmatch(branch) or ".." in branch or lowered.startswith("refs/") or lowered == "head" or branch.endswith(("/", ".")) or "//" in branch or unsafe_part:
         raise BranchSafetyError("branch name is not a safe repository ref")
 
 

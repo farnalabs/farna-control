@@ -191,6 +191,7 @@ async def _save(
         org_id=_ORG_ID,
         principal=_principal(),
         pipeline_owner_team_id=pipeline_owner_team,
+        pipeline_config=None,
         nodes=nodes if nodes is not None else [_converted_node()],
         edges=[],
     )

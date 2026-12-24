@@ -51,7 +51,7 @@ def test_audit_event_is_immutable() -> None:
     assert isinstance(event, AuditEvent)
     assert isinstance(event.details, tuple)
     with pytest.raises(dataclasses.FrozenInstanceError):
-        event.job = JobKind.REVIEW_A_PR  # type: ignore[misc]
+        event.job = JobKind.REVIEW_A_PR  # type: ignore[misc]  # asserting the frozen dataclass rejects assignment
     copied = dict(event.details)
     copied["tool"] = "changed"
     assert dict(event.details)["tool"] == "git"

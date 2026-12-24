@@ -1233,6 +1233,12 @@ class TestOnboardingJobPolicySaveGuard:
         )
         assert non_object.status_code == 422, non_object.text
 
+        explicit_null = await asgi_client.patch(
+            f"/api/v1/pipelines/{_PIPELINE_ID}",
+            json={"config_json": None},
+        )
+        assert explicit_null.status_code == 422, explicit_null.text
+
         accepted = await asgi_client.patch(
             f"/api/v1/pipelines/{_PIPELINE_ID}",
             json={"config_json": _VALID_ONBOARDING_POLICY},

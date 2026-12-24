@@ -66,5 +66,6 @@ graph routes pass the pipeline's persisted config and `GraphValidator.validate`
 invalid or over-scoped declaration produces the blocking
 `ONBOARDING_JOB_POLICY_INVALID` validation error. A config without
 `onboarding_job` is a no-op and behaves exactly as before; an explicit
-`onboarding_job: null`, a non-mapping config, or a non-mapping declaration is
-rejected as `invalid_shape` rather than treated as absent.
+`onboarding_job: null`, a non-mapping non-None config, or a non-mapping
+declaration is rejected as `invalid_shape` rather than treated as absent
+(`None` config itself means no declaration).

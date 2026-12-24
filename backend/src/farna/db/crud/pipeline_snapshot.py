@@ -39,7 +39,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
@@ -1217,17 +1217,6 @@ async def _policy_gate_pin_set(
     return policy_gate_pins, _fingerprint_policy_gate_pins(policy_gate_pins)
 
 
-def _persisted_pipeline_config(pipeline: Pipeline) -> dict[str, Any]:
-    """Read the pipeline's declared config for snapshot freezing.
-
-    Real rows declare ``config_json`` on the class; a partial stand-in that
-    explicitly set it holds it in ``__dict__``; one that never did reads as the
-    empty declaration instead of freezing a mock attribute.
-    """
-    value = getattr(pipeline, "config_json", None) if hasattr(type(pipeline), "config_json") else getattr(pipeline, "__dict__", {}).get("config_json")
-    return copy.deepcopy(value) if value is not None else {}
-
-
 async def _insert_snapshot_once(
     session: AsyncSession,
     source: _SnapshotSource,
@@ -1263,6 +1252,7 @@ async def _insert_snapshot_once(
     # Only live, enabled gates are pinned (criterion 14);
     # disabled gates are excluded from the pin set at creation.
     policy_gate_pins, policy_gate_pins_fingerprint = await _policy_gate_pin_set(session, pipeline)
+    pipeline_config = read_pipeline_config(pipeline)
 
     snapshot = PipelineSnapshot(
         organisation_id=pipeline.organisation_id,
@@ -1280,10 +1270,7 @@ async def _insert_snapshot_once(
         guardrail_pins_fingerprint=guardrail_pins_fingerprint,
         policy_gate_pins_json=policy_gate_pins,
         policy_gate_pins_fingerprint=policy_gate_pins_fingerprint,
-        # FAR-3570: freeze the pipeline's config declaration (including any
-        # onboarding_job safety contract) so a run evaluates the policy the
-        # snapshot was minted under, never the live row.
-        config_json=copy.deepcopy(_persisted_pipeline_config(pipeline)),
+        config_json=copy.deepcopy(pipeline_config) if pipeline_config is not None else {},
         run_context_defaults=copy.deepcopy(pipeline.run_context_defaults),
         default_autonomy_level=pipeline.default_autonomy_level,
         max_autonomy_level=pipeline.max_autonomy_level,
