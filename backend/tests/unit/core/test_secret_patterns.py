@@ -155,6 +155,8 @@ class TestFlatPatternFamilies:
         assert mask_secret_values_in_text("Basic HTTP auth") == "Basic HTTP auth"
         assert mask_secret_values_in_text("Basic 2024 release") == "Basic 2024 release"
         assert mask_secret_values_in_text("Basic 2FA required") == "Basic 2FA required"
+        assert mask_secret_values_in_text("Basic dGVzdA==") == "Basic dGVzdA=="
+        assert mask_secret_values_in_text("Basic AA==") == "Basic AA=="
 
 
 class TestPrivateKeys:

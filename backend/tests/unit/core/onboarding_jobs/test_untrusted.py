@@ -132,6 +132,10 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     for separator in ("\r", "\v", "\f", "\u00a0", "\u2028"):
         assert redact_secrets(f"password: {separator}secret") == f"password: {separator}[REDACTED]"
     assert redact_secrets("password: 'correct''horse'") == "password: '[REDACTED]'"
+    assert redact_secrets("password : hunter2") == "password : [REDACTED]"
+    assert redact_secrets(": value") == ": value"
+    assert redact_secrets('": value') == '": value'
+    assert redact_secrets("...: value") == "...: value"
     assert redact_secrets("A" * 5000) == "A" * 5000
 
 
