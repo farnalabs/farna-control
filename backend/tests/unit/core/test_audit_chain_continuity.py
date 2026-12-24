@@ -1,0 +1,700 @@
+"""Tests for audit-chain continuity evaluation and alerting (FAR-1465).
+
+These run against a real (in-memory SQLite) async session with seeded
+organisations, hash-chained audit events and runs, because the evaluator's job
+is to read real rows and recompute the real chain - a mocked session would only
+prove the mock.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from farna.core.audit_logger.continuity import (
+    DEFAULT_GAP_THRESHOLD_MINUTES,
+    STATUS_BROKEN_CHAIN,
+    STATUS_LAPSE_DETECTED,
+    STATUS_UNVERIFIED,
+    STATUS_VERIFIED,
+    audit_chain_state_key,
+    build_lapse_payload,
+    evaluate_audit_chain_continuity_alerts,
+    evaluate_chain_continuity,
+    resolve_gap_threshold_minutes,
+)
+from farna.core.audit_logger.hashing import compute_event_hash
+from farna.core.notifier import EVENT_AUDIT_CHAIN_LAPSE
+from farna.db.models.account import Account
+from farna.db.models.audit_event import AuditChainHead, AuditEvent
+from farna.db.models.base import Base
+from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.run import Run
+
+_NEEDED_TABLES = {
+    "accounts",
+    "organisations",
+    "pipelines",
+    "pipeline_snapshots",
+    "runs",
+    "audit_events",
+    "audit_chain_heads",
+}
+
+_NOW = datetime(2026, 3, 10, 12, 0, 0, tzinfo=UTC)
+
+
+def _tables() -> list[Any]:
+    return [table for table in Base.metadata.sorted_tables if table.name in _NEEDED_TABLES]
+
+
+@pytest.fixture
+async def session() -> AsyncGenerator[AsyncSession, None]:
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_tables()))
+        await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as db_session:
+        yield db_session
+    await engine.dispose()
+
+
+@pytest.fixture
+async def factory() -> AsyncGenerator[async_sessionmaker[AsyncSession], None]:
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False, poolclass=StaticPool)
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_tables()))
+        await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as seed_session, seed_session.begin():
+        await _make_org(seed_session, f"seed-{uuid.uuid4().hex[:8]}")
+    yield maker
+    await engine.dispose()
+
+
+async def _make_org(session: AsyncSession, slug: str) -> uuid.UUID:
+    org_id = uuid.uuid4()
+    session.add(Organisation(id=org_id, name=f"Org {slug}", slug=slug))
+    await session.flush()
+    return org_id
+
+
+async def _make_account(session: AsyncSession, email: str) -> uuid.UUID:
+    account_id = uuid.uuid4()
+    session.add(Account(id=account_id, email=email, display_name="Owner"))
+    await session.flush()
+    return account_id
+
+
+async def _make_run(session: AsyncSession, org_id: uuid.UUID, *, status: str, run_number: int = 1) -> uuid.UUID:
+    account_id = await _make_account(session, f"owner-{uuid.uuid4().hex[:8]}@example.com")
+    pipeline_id = uuid.uuid4()
+    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Pipeline", account_id=account_id))
+    await session.flush()
+    snapshot_id = uuid.uuid4()
+    session.add(
+        PipelineSnapshot(
+            id=snapshot_id,
+            organisation_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_version=1,
+            created_at=_NOW - timedelta(days=1),
+            graph_json={"nodes": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            config_json={},
+            run_context_defaults={},
+        )
+    )
+    await session.flush()
+    run_id = uuid.uuid4()
+    session.add(
+        Run(
+            id=run_id,
+            organisation_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            trigger_type="manual",
+            status=status,
+            run_number=run_number,
+            input_hash="a" * 64,
+            langgraph_thread_id=f"thread-{uuid.uuid4().hex}",
+            created_at=_NOW - timedelta(hours=1),
+        )
+    )
+    await session.flush()
+    return run_id
+
+
+async def _append_chained_event(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    event_type: str,
+    created_at: datetime,
+    previous_hash: str | None,
+) -> tuple[AuditEvent, str]:
+    event_id = uuid.uuid4()
+    payload: dict[str, Any] = {}
+    # SQLite loses the offset on DateTime(timezone=True), so store the naive
+    # UTC wall time and hash that exact string; Postgres keeps aware values.
+    stored_created_at = created_at.replace(tzinfo=None)
+    event = AuditEvent(
+        id=event_id,
+        organisation_id=org_id,
+        event_type=event_type,
+        payload_json=payload,
+        previous_hash=previous_hash,
+        created_at=stored_created_at,
+    )
+    event_hash = compute_event_hash(
+        event_type=event_type,
+        actor_user_id=None,
+        resource_type=None,
+        resource_id=None,
+        payload_json=payload,
+        request_id=None,
+        previous_hash=previous_hash,
+        event_id=event_id,
+        organisation_id=org_id,
+        created_at=stored_created_at.isoformat(),
+    )
+    session.add(event)
+    await session.flush()
+    return event, event_hash
+
+
+async def _seed_valid_chain(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    timestamps: tuple[datetime, ...],
+) -> list[AuditEvent]:
+    prev: str | None = None
+    events: list[AuditEvent] = []
+    last_hash = ""
+    for index, ts in enumerate(timestamps):
+        event, last_hash = await _append_chained_event(
+            session,
+            org_id,
+            event_type=f"run.event_{index}",
+            created_at=ts,
+            previous_hash=prev,
+        )
+        events.append(event)
+        prev = last_hash
+    session.add(
+        AuditChainHead(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            last_event_hash=last_hash,
+            last_event_id=events[-1].id,
+            event_count=len(events),
+        )
+    )
+    await session.flush()
+    return events
+
+
+async def _seed_broken_chain(session: AsyncSession, org_id: uuid.UUID, *, created_at: datetime) -> None:
+    first, first_hash = await _append_chained_event(
+        session,
+        org_id,
+        event_type="run.completed",
+        created_at=created_at - timedelta(minutes=5),
+        previous_hash=None,
+    )
+    second = AuditEvent(
+        id=uuid.uuid4(),
+        organisation_id=org_id,
+        event_type="run.started",
+        payload_json={},
+        previous_hash="tampered-previous-hash",
+        created_at=created_at.replace(tzinfo=None),
+    )
+    session.add(second)
+    await session.flush()
+    session.add(
+        AuditChainHead(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            last_event_hash=first_hash,
+            last_event_id=first.id,
+            event_count=2,
+        )
+    )
+    await session.flush()
+
+
+class TestEvaluateChainContinuity:
+    async def test_chain_continuity_reports_verified_for_intact_recent_chain(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "verified")
+        first = _NOW - timedelta(hours=3)
+        last = _NOW - timedelta(minutes=10)
+        await _seed_valid_chain(session, org_id, timestamps=(first, last))
+        await _make_run(session, org_id, status="running")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_VERIFIED
+        assert continuity["last_verified_at"] == _NOW.isoformat()
+        assert continuity["last_event_at"] == last.isoformat()
+        assert continuity["continuous_since"] == first.isoformat()
+        assert continuity["gap"] is None
+        assert continuity["reason"] is None
+        assert continuity["expected_activity"]["active_runs"] == 1
+        assert continuity["expected_activity"]["gap_threshold_minutes"] == DEFAULT_GAP_THRESHOLD_MINUTES
+
+    async def test_chain_continuity_flags_lapse_when_active_runs_have_no_recent_events(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "lapse")
+        last = _NOW - timedelta(hours=2)
+        await _seed_valid_chain(session, org_id, timestamps=(last - timedelta(hours=1), last))
+        await _make_run(session, org_id, status="running")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_LAPSE_DETECTED
+        assert continuity["continuous_since"] is None
+        gap = continuity["gap"]
+        assert gap is not None
+        assert gap["started_at"] == last.isoformat()
+        assert gap["ended_at"] == _NOW.isoformat()
+        assert "no new audit events" in gap["reason"]
+        assert continuity["reason"] == gap["reason"]
+
+    async def test_chain_continuity_does_not_flag_stale_events_without_active_runs(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "idle")
+        last = _NOW - timedelta(hours=2)
+        await _seed_valid_chain(session, org_id, timestamps=(last,))
+        await _make_run(session, org_id, status="complete")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_VERIFIED
+        assert continuity["gap"] is None
+        assert continuity["expected_activity"]["active_runs"] == 0
+
+    async def test_chain_continuity_flags_broken_chain_on_hash_mismatch(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "broken")
+        await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_BROKEN_CHAIN
+        assert continuity["continuous_since"] is None
+        gap = continuity["gap"]
+        assert gap is not None
+        assert "tampered-previous-hash" in gap["reason"]
+        assert continuity["reason"] == gap["reason"]
+
+    async def test_chain_continuity_reports_unverified_for_an_empty_chain(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "empty")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_UNVERIFIED
+        assert continuity["last_event_at"] is None
+        assert continuity["continuous_since"] is None
+        assert continuity["gap"] is None
+        assert "no audit events" in str(continuity["reason"])
+
+    async def test_chain_continuity_reports_unverified_when_verification_is_truncated(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "truncated")
+        await _seed_valid_chain(
+            session,
+            org_id,
+            timestamps=(_NOW - timedelta(minutes=30), _NOW - timedelta(minutes=10)),
+        )
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW, max_events=1)
+
+        assert continuity["status"] == STATUS_UNVERIFIED
+        assert continuity["continuous_since"] is None
+        assert continuity["gap"] is None
+        assert "truncated" in str(continuity["reason"])
+
+    async def test_chain_continuity_uses_env_gap_threshold(
+        self,
+        session: AsyncSession,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", "15")
+        org_id = await _make_org(session, "env-threshold")
+        await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=20),))
+        await _make_run(session, org_id, status="running")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW)
+
+        assert continuity["status"] == STATUS_LAPSE_DETECTED
+        assert continuity["expected_activity"]["gap_threshold_minutes"] == 15
+
+    def test_resolve_gap_threshold_minutes_ignores_invalid_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", "not-a-number")
+
+        assert resolve_gap_threshold_minutes() == DEFAULT_GAP_THRESHOLD_MINUTES
+
+    def test_resolve_gap_threshold_minutes_rejects_a_non_positive_explicit_value(self) -> None:
+        with pytest.raises(ValueError, match="at least 1"):
+            resolve_gap_threshold_minutes(0)
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict[str, str] = {}
+
+    async def get(self, key: str) -> str | None:
+        return self.store.get(key)
+
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        self.store[key] = value
+        return True
+
+    async def delete(self, key: str) -> int:
+        return 1 if self.store.pop(key, None) is not None else 0
+
+
+class _RecordingNotifier:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.calls: list[tuple[uuid.UUID, str, dict[str, Any]]] = []
+        self.fail = fail
+
+    async def dispatch_event(self, org_id: uuid.UUID, event_type: str, payload: dict[str, Any]) -> list[Any]:
+        if self.fail:
+            raise RuntimeError("notify exploded")
+        self.calls.append((org_id, event_type, payload))
+        return []
+
+
+class TestContinuityAlertSweep:
+    async def test_alert_sweep_dispatches_once_and_dedups_with_redis(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Alert Org", slug="alert-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        redis = _FakeRedis()
+        notifier = _RecordingNotifier()
+
+        first = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+            org_ids=[org_id],
+        )
+        second = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW + timedelta(minutes=1),
+            org_ids=[org_id],
+        )
+
+        assert first["alerts"] == 1
+        assert first["dispatched"] == 1
+        assert second["alerts"] == 0
+        assert len(notifier.calls) == 1
+        dispatched_org, event_type, payload = notifier.calls[0]
+        assert dispatched_org == org_id
+        assert event_type == EVENT_AUDIT_CHAIN_LAPSE
+        assert payload["status"] == STATUS_BROKEN_CHAIN
+        assert "tampered-previous-hash" in payload["reason"]
+        assert audit_chain_state_key(org_id) in redis.store
+
+    async def test_alert_sweep_retries_when_notifier_fails(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Retry Org", slug="retry-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        redis = _FakeRedis()
+        failing = _RecordingNotifier(fail=True)
+        first = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=failing,
+            now=_NOW,
+            org_ids=[org_id],
+        )
+        assert first["notify_failed"] == 1
+        assert audit_chain_state_key(org_id) not in redis.store
+
+        recovering = _RecordingNotifier()
+        second = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=recovering,
+            now=_NOW + timedelta(minutes=1),
+            org_ids=[org_id],
+        )
+        assert second["dispatched"] == 1
+        assert len(recovering.calls) == 1
+
+    async def test_alert_sweep_clears_state_when_chain_verified(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Clear Org", slug="clear-org"))
+            await session.flush()
+            await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        redis = _FakeRedis()
+        key = audit_chain_state_key(org_id)
+        redis.store[key] = '{"status":"broken_chain"}'
+        notifier = _RecordingNotifier()
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["cleared"] == 1
+        assert not notifier.calls
+        assert key not in redis.store
+
+    async def test_alert_sweep_skips_without_redis(self, factory: async_sessionmaker[AsyncSession]) -> None:
+        notifier = _RecordingNotifier()
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=None,
+            notifier=notifier,
+            now=_NOW,
+            org_ids=[],
+        )
+
+        assert result["state_unavailable"] == 1
+        assert not notifier.calls
+
+    async def test_alert_sweep_discovers_orgs_with_chain_heads(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Discovery Org", slug="discovery-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        redis = _FakeRedis()
+        notifier = _RecordingNotifier()
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+        )
+
+        assert result["orgs_evaluated"] >= 1
+        assert result["alerts"] == 1
+
+
+def test_build_lapse_payload_fills_every_template_key() -> None:
+    continuity = {
+        "status": STATUS_LAPSE_DETECTED,
+        "reason": "no new audit events",
+        "last_verified_at": _NOW.isoformat(),
+        "last_event_at": (_NOW - timedelta(hours=2)).isoformat(),
+        "continuous_since": None,
+        "gap": {"started_at": (_NOW - timedelta(hours=2)).isoformat(), "ended_at": _NOW.isoformat(), "reason": "gap"},
+        "expected_activity": {"active_runs": 2, "gap_threshold_minutes": 60},
+    }
+
+    payload = build_lapse_payload(continuity)
+
+    assert payload["status"] == STATUS_LAPSE_DETECTED
+    assert payload["active_runs"] == 2
+    assert payload["gap_threshold_minutes"] == 60
+    assert payload["gap_started_at"] != "unknown"
+
+
+def test_build_lapse_payload_defaults_missing_fields() -> None:
+    payload = build_lapse_payload({})
+
+    assert payload["status"] == STATUS_BROKEN_CHAIN
+    assert payload["last_event_at"] == "never"
+    assert payload["gap_started_at"] == "unknown"
+    assert payload["active_runs"] == 0
+    assert payload["gap_threshold_minutes"] == DEFAULT_GAP_THRESHOLD_MINUTES
+
+
+class _ReadFailingRedis(_FakeRedis):
+    async def get(self, key: str) -> str | None:
+        raise RuntimeError("redis read down")
+
+
+class _SetFailingRedis(_FakeRedis):
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        raise RuntimeError("redis write down")
+
+
+class _DeleteFailingRedis(_FakeRedis):
+    async def delete(self, key: str) -> int:
+        raise RuntimeError("redis delete down")
+
+
+class _RaisingContext:
+    async def __aenter__(self) -> Any:
+        raise RuntimeError("db down")
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _RaisingFactory:
+    def __call__(self) -> _RaisingContext:
+        return _RaisingContext()
+
+
+class TestContinuityFailClosedAndFailureArms:
+    async def test_chain_continuity_fails_closed_on_an_unclassified_verify_failure(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "unclassified")
+
+        continuity = await evaluate_chain_continuity(
+            session,
+            org_id,
+            now=_NOW,
+            verify_result={
+                "valid": False,
+                "total_events": 2,
+                "truncated": False,
+                "first_gap_index": None,
+                "chain_head_match": None,
+                "chain_count_mismatch": None,
+                "detail": None,
+            },
+        )
+
+        assert continuity["status"] == STATUS_BROKEN_CHAIN
+        assert "without a classified break" in str(continuity["reason"])
+
+    async def test_alert_sweep_reports_a_discovery_failure(self) -> None:
+        notifier = _RecordingNotifier()
+        redis = _FakeRedis()
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=_RaisingFactory(),  # type: ignore[arg-type]
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+        )
+
+        assert result["read_failed"] == 1
+        assert not notifier.calls
+
+    async def test_alert_sweep_counts_an_org_evaluation_failure(self) -> None:
+        notifier = _RecordingNotifier()
+        redis = _FakeRedis()
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=_RaisingFactory(),  # type: ignore[arg-type]
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=notifier,
+            now=_NOW,
+            org_ids=[uuid.uuid4()],
+        )
+
+        assert result["org_errors"] == 1
+        assert result["orgs_evaluated"] == 0
+
+    async def test_alert_sweep_marks_budget_exhausted(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=_FakeRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[uuid.uuid4()],
+            budget_seconds=0.0,
+        )
+
+        assert result["budget_exhausted"] is True
+
+    async def test_alert_sweep_handles_a_redis_read_failure(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Read Fail Org", slug="read-fail-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=_ReadFailingRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["state_unavailable"] == 1
+        assert result["alerts"] == 0
+
+    async def test_alert_sweep_handles_a_redis_write_failure(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Write Fail Org", slug="write-fail-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=_SetFailingRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["dispatched"] == 1
+        assert result["state_unavailable"] == 1
+
+    async def test_alert_sweep_handles_a_redis_delete_failure(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Delete Fail Org", slug="delete-fail-org"))
+            await session.flush()
+            await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        redis = _DeleteFailingRedis()
+        redis.store[audit_chain_state_key(org_id)] = '{"status":"broken_chain"}'
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["cleared"] == 0
+        assert result["state_unavailable"] == 1

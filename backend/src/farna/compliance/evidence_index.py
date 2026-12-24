@@ -68,6 +68,7 @@ from farna.compliance.artifacts import (
 )
 from farna.compliance.pack import MappingPack, load_mapping_pack
 from farna.core.audit_logger import get_chain_head
+from farna.core.audit_logger.continuity import STATUS_VERIFIED, evaluate_chain_continuity
 from farna.db.crud.hitl_review_config import human_only_effective
 
 # The single UTC normaliser used for naive timestamps; imported by its private
@@ -348,6 +349,7 @@ async def _collect_audit_chain(
             reason=("this instance holds no audit events for the organisation" + (_window_suffix(period_from, period_to) or " yet")),
             detail={"event_count": event_count},
         )
+    continuity = await evaluate_chain_continuity(session, organisation_id)
     if head is None:
         # Events exist but no chain head does. That is NOT "no events yet" -
         # saying so next to a positive event_count would be a provably false
@@ -358,7 +360,11 @@ async def _collect_audit_chain(
             artifact_type=ARTIFACT_AUDIT_CHAIN,
             location=location,
             reason=("audit events exist for the organisation" + _window_suffix(period_from, period_to) + " but no audit chain head is recorded, so chain integrity cannot be evidenced"),
-            detail={"event_count": event_count, "chain_head_present": False},
+            detail={
+                "event_count": event_count,
+                "chain_head_present": False,
+                **_continuity_marker(continuity),
+            },
         )
 
     identifiers = [f"audit-chain-head:{head.last_event_hash}"]
@@ -381,8 +387,24 @@ async def _collect_audit_chain(
             "event_count_scope": ("organisation-wide full history" if period_from is None and period_to is None else "organisation-wide, limited to the requested audit period"),
             "first_event_at": _iso(stats[1]),
             "last_event_at": _iso(stats[2]),
+            **_continuity_marker(continuity),
         },
     )
+
+
+def _continuity_marker(continuity: dict[str, Any]) -> dict[str, Any]:
+    """Additive gap marker: a non-continuous chain is never silently omitted.
+
+    ``continuity_gap`` is True whenever the chain is not ``verified`` (a broken
+    chain, a recency lapse, or an unverified chain), so the compliance export
+    carries an explicit attention signal alongside the full continuity block.
+    """
+    status = str(continuity.get("status") or "")
+    return {
+        "continuity": continuity,
+        "continuity_status": status,
+        "continuity_gap": status != STATUS_VERIFIED,
+    }
 
 
 async def _collect_run_snapshots(

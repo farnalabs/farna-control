@@ -1515,3 +1515,150 @@ describe('AdminAuditView — audit source guard', () => {
     expect(vm.auditSource).toBe('system')
   })
 })
+
+
+describe('AdminAuditView — chain health block (FAR-1465)', () => {
+  const continuityPayload = (continuity: Record<string, unknown>) => ({
+    data: {
+      valid: true,
+      total_events: 2,
+      checked_events: 2,
+      truncated: false,
+      first_gap_index: null,
+      first_tampered_id: null,
+      chain_head_match: true,
+      chain_count_mismatch: false,
+      detail: null,
+      continuity,
+    },
+    error: undefined,
+  })
+
+  it('renders the persistent chain-health block on mount for a verified chain', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return continuityPayload({
+          status: 'verified',
+          reason: null,
+          last_verified_at: '2026-08-20T10:30:00Z',
+          last_event_at: '2026-08-20T10:25:00Z',
+          continuous_since: '2026-08-19T10:00:00Z',
+          gap: null,
+          expected_activity: { active_runs: 0, gap_threshold_minutes: 60 },
+        })
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Verified')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-last-verified"]').text()).not.toBe('—')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-last-event"]').text()).not.toBe('—')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-continuous-since"]').text()).not.toBe('Not available')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toBe('No gap detected')
+  })
+
+  it('renders a detected lapse gap reason and no continuity claim', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return continuityPayload({
+          status: 'lapse_detected',
+          reason: 'no new audit events for 120 minutes while 1 run(s) are active',
+          last_verified_at: '2026-08-20T10:30:00Z',
+          last_event_at: '2026-08-20T08:30:00Z',
+          continuous_since: null,
+          gap: {
+            started_at: '2026-08-20T08:30:00Z',
+            ended_at: '2026-08-20T10:30:00Z',
+            reason: 'no new audit events for 120 minutes while 1 run(s) are active',
+          },
+          expected_activity: { active_runs: 1, gap_threshold_minutes: 60 },
+        })
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Lapse detected')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-continuous-since"]').text()).toBe('Not available')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toContain('no new audit events')
+  })
+
+  it('renders the broken-chain status', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return continuityPayload({
+          status: 'broken_chain',
+          reason: 'Audit chain break at event 1 (id evt-2): stored previous_hash (bad-hash)',
+          last_verified_at: '2026-08-20T10:30:00Z',
+          last_event_at: '2026-08-20T10:25:00Z',
+          continuous_since: null,
+          gap: {
+            started_at: null,
+            ended_at: '2026-08-20T10:25:00Z',
+            reason: 'Audit chain break at event 1 (id evt-2): stored previous_hash (bad-hash)',
+          },
+          expected_activity: { active_runs: 0, gap_threshold_minutes: 60 },
+        })
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Broken chain')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toContain('bad-hash')
+  })
+
+  it('renders an error state when chain health cannot be loaded', async () => {
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        return { data: undefined, error: { detail: 'health endpoint down' } }
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+
+    const error = wrapper.find('[data-testid="admin-audit-chain-health-error"]')
+    expect(error.exists()).toBe(true)
+    expect(error.text()).toContain('health endpoint down')
+  })
+
+  it('refreshes the chain-health block when Verify Chain is clicked', async () => {
+    let calls = 0
+    ;(api.GET as Mock).mockImplementation(async (url: string) => {
+      if (url === '/api/v1/admin/audit/verify') {
+        calls += 1
+        return continuityPayload({
+          status: calls === 1 ? 'lapse_detected' : 'verified',
+          reason: calls === 1 ? 'no new audit events for 120 minutes while 1 run(s) are active' : null,
+          last_verified_at: '2026-08-20T10:30:00Z',
+          last_event_at: '2026-08-20T08:30:00Z',
+          continuous_since: calls === 1 ? null : '2026-08-19T10:00:00Z',
+          gap: calls === 1
+            ? {
+                started_at: '2026-08-20T08:30:00Z',
+                ended_at: '2026-08-20T10:30:00Z',
+                reason: 'no new audit events for 120 minutes while 1 run(s) are active',
+              }
+            : null,
+          expected_activity: { active_runs: 1, gap_threshold_minutes: 60 },
+        })
+      }
+      return pagePayload([auditEvent('evt-1')])
+    })
+    const wrapper = mountView()
+    await nextTick()
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Lapse detected')
+
+    await wrapper.find('[data-testid="admin-audit-verify-chain"]').trigger('click')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-status"]').text()).toBe('Verified')
+    expect(wrapper.find('[data-testid="admin-audit-chain-health-gap"]').text()).toBe('No gap detected')
+  })
+})

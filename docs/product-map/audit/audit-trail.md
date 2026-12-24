@@ -8,6 +8,7 @@ code:
   - backend/src/farna/core/audit_logger/__init__.py
   - backend/src/farna/core/audit_logger/append_only.py
   - backend/src/farna/core/audit_logger/background.py
+  - backend/src/farna/core/audit_logger/continuity.py
   - backend/src/farna/core/audit_logger/hashing.py
   - backend/src/farna/core/evidence_pack/
   - backend/src/farna/cli/evidence.py
@@ -35,6 +36,8 @@ unit-tests:
   - backend/tests/unit/audit_logger/test_background_audit.py
   - backend/tests/architecture/test_background_audit_coverage.py
   - backend/tests/unit/api/test_audit.py
+  - backend/tests/unit/core/test_audit_chain_continuity.py
+  - backend/tests/unit/notifier/test_audit_chain_lapse_events.py
   - backend/tests/unit/api/test_audit_evidence_pack_route.py
   - backend/tests/unit/core/evidence_pack/test_evidence_pack.py
   - backend/tests/unit/api/test_audit_bdd.py
@@ -96,8 +99,10 @@ guarded against tampering at both the ORM and the database layer.
       user, and resource
       <!-- behaviour: audit-trail-04 | tests: backend/tests/unit/api/test_audit.py::test_list_returns_paginated_events, backend/tests/unit/api/test_audit.py::test_list_with_cursor_pagination, backend/tests/unit/api/test_audit.py::test_list_with_event_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_user_id_filter, backend/tests/unit/api/test_audit.py::test_list_with_entity_type_filter, backend/tests/unit/api/test_audit.py::test_list_with_date_range -->
 - [x] `GET /api/v1/admin/audit/verify` recomputes and reports per-org chain
-      integrity with an event count
-      <!-- behaviour: audit-trail-05 | tests: backend/tests/unit/api/test_audit.py::test_verify_returns_valid, backend/tests/unit/api/test_audit.py::test_verify_event_count_field, backend/tests/unit/api/test_audit.py::test_verify_surfaces_chain_break_detail -->
+      integrity with an event count, and carries an additive `continuity` block
+      (status / last_verified_at / last_event_at / continuous_since / gap /
+      expected_activity) produced by the single server-side continuity evaluator
+      <!-- behaviour: audit-trail-05 | tests: backend/tests/unit/api/test_audit.py::test_verify_returns_valid, backend/tests/unit/api/test_audit.py::test_verify_event_count_field, backend/tests/unit/api/test_audit.py::test_verify_surfaces_chain_break_detail, backend/tests/unit/api/test_audit.py::test_verify_includes_the_additive_continuity_block -->
 - [x] `GET /api/v1/admin/audit/export` streams a paginated CSV export
       (items/total/page/page_size) honoring the same filters – compliance
       evidence surface
@@ -293,6 +298,20 @@ guarded against tampering at both the ORM and the database layer.
       `frontend/src/views/AdminAuditView.vue`, `test_admin_system_audit.py`,
       `test_system_audit_event.py`)
       <!-- behaviour: audit-trail-16 | tests: backend/tests/unit/api/test_admin_system_audit.py, backend/tests/unit/crud/test_system_audit_event.py -->
+
+- [x] Audit-chain continuity is detected, alerted and surfaced (FAR-1465):
+      one evaluator (`core/audit_logger/continuity.py::evaluate_chain_continuity`)
+      classifies the chain as `verified` / `lapse_detected` / `broken_chain` /
+      `unverified` by recomputing the chain, checking the newest event's recency
+      against the expected-activity threshold (`FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES`,
+      default 60 minutes) while runs are active, and never reporting an
+      unverified chain as verified; the same evaluator feeds the `/admin/audit`
+      persistent chain-health block, the `dispatcher_reconcile` alert sweep
+      (one `audit_chain_lapse` notification per incident through the Notifier,
+      Redis-deduped), and the compliance evidence index's `audit_chain` artifact
+      detail (`continuity` block plus an explicit `continuity_gap` marker, so a
+      gap is never silently omitted)
+      <!-- behaviour: audit-trail-17 | tests: backend/tests/unit/core/test_audit_chain_continuity.py::test_chain_continuity_flags_lapse_when_active_runs_have_no_recent_events, backend/tests/unit/core/test_audit_chain_continuity.py::test_chain_continuity_flags_broken_chain_on_hash_mismatch, backend/tests/unit/core/test_audit_chain_continuity.py::test_chain_continuity_reports_verified_for_intact_recent_chain, backend/tests/unit/core/test_audit_chain_continuity.py::test_alert_sweep_dispatches_once_and_dedups_with_redis, backend/tests/unit/notifier/test_audit_chain_lapse_events.py::test_event_has_render_config, backend/tests/unit/compliance/test_evidence_index.py::test_a_broken_chain_carries_a_gap_marker, frontend/src/__tests__/AdminAuditView.spec.ts::renders the persistent chain-health block on mount for a verified chain -->
 
 ## Known Gaps
 

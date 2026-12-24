@@ -280,9 +280,14 @@ so a Community deployment records the trail too. **Reading the org-wide trail
 through the product is Team-tier**: browsing, exporting and scanning it need the
 Team-tier `audit_viewer` feature plus the `audit.manage` permission. The chain
 verifier (`GET /api/v1/admin/audit/verify`, which checks up to 10,000 events per
-call and reports `truncated` when it stops short) and a single run's
+call, reports `truncated` when it stops short, and includes a `continuity`
+block showing `verified` / `lapse_detected` / `broken_chain` / `unverified`
+with last-verified and continuous-since timestamps) and a single run's
 offline-verifiable, Ed25519-signed evidence pack need only `audit.manage` and
-are available on Community. The pack is signed by the key the install mints on
+are available on Community. Chain continuity is also alarmed: a broken chain or
+a silence longer than the expected-activity threshold while runs are active
+raises an `audit_chain_lapse` admin notification, and the compliance evidence
+index marks the `audit_chain` artifact with an explicit `continuity_gap` flag. The pack is signed by the key the install mints on
 first boot, so no manual key is required; signing returns HTTP 503 only when no
 key is configured and no persistent key directory was available. On a Community
 install an admin can verify the chain and export one run's pack, while browsing

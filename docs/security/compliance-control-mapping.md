@@ -221,6 +221,15 @@ deployed at the time.
    cap, verify through the chain export instead (step 3), which carries the
    events under a signature the auditor checks offline - do not read
    `valid: false` alone as an integrity failure.
+   The same response carries an additive `continuity` block (`status` of
+   `verified` / `lapse_detected` / `broken_chain` / `unverified`,
+   `last_verified_at`, `last_event_at`, `continuous_since`, and any detected
+   `gap`): continuity means the chain verified intact and the newest event is
+   not older than the expected-activity threshold (default 60 minutes,
+   `FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES`) while runs are active. The
+   `/admin/audit` page renders this persistently, and a detected lapse or
+   broken chain pages admins once per incident through the `audit_chain_lapse`
+   notification.
 3. A single run's signed pack needs no Team licence and no manual key:
    `GET /api/v1/admin/audit/evidence-pack` (with its required `run_id`) and the
    verification key (`GET /api/v1/admin/audit/verification-key`) need only
@@ -230,7 +239,10 @@ deployed at the time.
    is configured and no persistent key directory was available.
 4. Generate the evidence index (`GET /api/v1/compliance/evidence-index`) and
    retain it with the pack. Treat any entry with `status: absent` as a finding
-   to explain, not a blank to fill in.
+   to explain, not a blank to fill in. The `audit_chain` entry's `detail`
+   carries the `continuity` block and an explicit `continuity_gap` marker
+   (`true` whenever continuity is not `verified`), so a gap is never silently
+   omitted from the compliance evidence.
 5. For each `customer-responsibility` row (see the list above), attach the
    customer's own record - policy, risk assessment, restore test, incident
    report, SBOM. The pack names the responsibility, so the split between

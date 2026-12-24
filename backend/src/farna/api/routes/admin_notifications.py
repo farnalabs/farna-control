@@ -29,6 +29,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.audit_coverage import audited
 from farna.core.notifier import (
+    EVENT_AUDIT_CHAIN_LAPSE,
     EVENT_BUDGET_EXCEEDED,
     EVENT_CAPACITY_BACKPRESSURE,
     EVENT_CAPACITY_RECOVERED,
@@ -99,6 +100,8 @@ AVAILABLE_EVENTS = [
     # most of the time" without reading the Actions tab.
     EVENT_PIPELINE_DECAY,
     EVENT_PIPELINE_DECAY_RECOVERED,
+    # FAR-1465 — audit-chain continuity lapse alert (core/audit_logger/continuity.py).
+    EVENT_AUDIT_CHAIN_LAPSE,
 ]
 
 

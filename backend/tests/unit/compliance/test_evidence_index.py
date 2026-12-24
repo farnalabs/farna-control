@@ -49,6 +49,8 @@ from farna.compliance.evidence_index import (
     build_evidence_index,
 )
 from farna.compliance.pack import load_mapping_pack
+from farna.core.audit_logger.continuity import STATUS_BROKEN_CHAIN, STATUS_VERIFIED
+from farna.core.audit_logger.hashing import compute_event_hash
 from farna.core.check_engine import CheckType
 from farna.db.crud.hitl_review_config import human_only_effective
 from farna.db.models.account import Account
@@ -1271,3 +1273,72 @@ class TestNormaliseAuditPeriod:
                 datetime(2026, 1, 16, tzinfo=UTC),
                 datetime(2026, 1, 15, tzinfo=UTC),
             )
+
+
+class TestAuditChainContinuityMarker:
+    async def _seed_verified_chain(self, session: AsyncSession, slug: str) -> uuid.UUID:
+        org_id = await _make_org(session, slug)
+        previous: str | None = None
+        last_event: AuditEvent | None = None
+        last_hash = ""
+        for index in range(2):
+            created_at = (_BASE_TIME + timedelta(minutes=5 * index)).replace(tzinfo=None)
+            event = AuditEvent(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                event_type=f"run.event_{index}",
+                payload_json={},
+                previous_hash=previous,
+                created_at=created_at,
+            )
+            last_hash = compute_event_hash(
+                event_type=event.event_type,
+                actor_user_id=None,
+                resource_type=None,
+                resource_id=None,
+                payload_json={},
+                request_id=None,
+                previous_hash=previous,
+                event_id=event.id,
+                organisation_id=org_id,
+                created_at=created_at.isoformat(),
+            )
+            session.add(event)
+            await session.flush()
+            previous = last_hash
+            last_event = event
+        session.add(
+            AuditChainHead(
+                id=uuid.uuid4(),
+                organisation_id=org_id,
+                last_event_hash=last_hash,
+                last_event_id=last_event.id if last_event is not None else None,
+                event_count=2,
+            )
+        )
+        await session.flush()
+        return org_id
+
+    async def test_a_broken_chain_carries_a_gap_marker(self, session: AsyncSession) -> None:
+        seeded = await _seed_full_org(session)
+        await session.commit()
+
+        index = await build_evidence_index(session, seeded["org_id"])
+        entry = _by_type(index)[ARTIFACT_AUDIT_CHAIN]
+
+        assert entry.status == STATUS_PRESENT
+        assert entry.detail["continuity_gap"] is True
+        assert entry.detail["continuity_status"] == STATUS_BROKEN_CHAIN
+        assert entry.detail["continuity"]["gap"]["reason"]
+
+    async def test_a_verified_chain_has_no_gap_marker(self, session: AsyncSession) -> None:
+        org_id = await self._seed_verified_chain(session, "verified-chain")
+        await session.commit()
+
+        index = await build_evidence_index(session, org_id)
+        entry = _by_type(index)[ARTIFACT_AUDIT_CHAIN]
+
+        assert entry.status == STATUS_PRESENT
+        assert entry.detail["continuity_gap"] is False
+        assert entry.detail["continuity_status"] == STATUS_VERIFIED
+        assert entry.detail["continuity"]["continuous_since"] is not None
