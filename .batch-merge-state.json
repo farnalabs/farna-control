@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "2eb6394f7d9efdb00ee5a1a9a27770228b34f868",
   "batch_head_sha": "6091eaef2a2840d3891c39ac307601d9804ffecb",
   "batch_id": "1798067009-5d5ecf97",
@@ -26,9 +26,8 @@
   "checkpointed_at": "2026-12-23T23:03:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "0ca18f4a-a00e-4c4e-b3c8-4b8f07e2e9d8",
   "created_at": "2026-12-23T23:03:29Z",
-  "dispatched_at": "2026-12-24T00:57:00Z",
+  "dispatched_at": "2026-12-24T01:22:48Z",
   "excluded": [
     {
       "head_sha": "e3e63373ad4fb7fd9df35406b5d2663e1d9a7dda",
@@ -163,37 +162,6 @@
       "title": "feat(FAR-543): re-enable Browser Monitoring"
     }
   ],
-  "failed_at": "2026-12-24T01:17:02Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159082880202,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159092726176,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159082880202,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159092726176,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51477774938
-  },
   "included": [
     {
       "head_ref": "dist/far-3371-agents-catalogue",
@@ -264,10 +232,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     51467112779,
-    51471799158
+    51471799158,
+    51477774938
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -300,25 +269,8 @@
     }
   ],
   "repair_commit": "6091eaef2a2840d3891c39ac307601d9804ffecb",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)"
-    ],
-    "run_id": 51477774938
-  },
-  "run_id": 51477774938,
-  "updated_at": "2026-12-24T01:22:45Z",
-  "validation_conclusion": "failure",
+  "run_id": 51481826203,
+  "updated_at": "2026-12-24T01:23:19Z",
   "validation_pr_number": 4685,
   "version": 1
 }
