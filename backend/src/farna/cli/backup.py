@@ -2832,6 +2832,7 @@ def _run_restore(opts: _RestoreOptions) -> None:
     # (``--app-db-url`` / ``DATABASE_URL``), so a typo or an unset value must
     # fail BEFORE the safety dump and the cluster wipe — never after them.
     app_url = _resolve_restore_app_url(None, opts.app_db_url, data_dir=opts.data_dir)
+    admin_url = os.environ.get("DATABASE_ADMIN_URL") or raw_url
     bundled_target = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(opts.data_dir))
     from farna.launcher.env_safety import scrub_os_environment
 
@@ -2875,10 +2876,9 @@ def _run_restore(opts: _RestoreOptions) -> None:
             if data_dir is not None and bundled_target:
                 window.enter_context(_bundled_cluster_for_restore(data_dir, raw_url))
             _safety_dump(opts, raw_url)
-            marker_id = _begin_restore_protocol(opts, manifest, raw_url=raw_url, app_url=app_url, keys=keys)
+            marker_id = _begin_restore_protocol(opts, manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, keys=keys)
             _restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)
 
-            admin_url = os.environ.get("DATABASE_ADMIN_URL") or raw_url
             _ensure_restore_posture(admin_url, app_url, restore_url=raw_url)
             _mark_restore_step(data_dir, "posture_rerun")
 
@@ -3138,10 +3138,14 @@ def _restore_cluster(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: s
     _mark_restore_step(opts.data_dir, "checkpoint_reinsertion")
 
     _re_encrypt_credentials_if_needed(opts, manifest, raw_url, keys)
-    _mark_restore_step(opts.data_dir, "credential_reencryption")
 
     if db_sql.exists():
         _check_collation_versions_sync(raw_url)
+    # The collation refusal is part of the credential step: mark it complete
+    # only after the check passes, so a refusal (or a crash before the mark)
+    # leaves the step pending and the next start re-runs it instead of booting
+    # past the refusal.
+    _mark_restore_step(opts.data_dir, "credential_reencryption")
 
 
 def _restore_checkpoint_json_exports(backup_dir: Path, raw_url: str) -> None:  # NOSONAR S2083 - fixed checkpoint JSON export filenames under the validated backup dir
@@ -3248,6 +3252,7 @@ def _begin_restore_protocol(
     manifest: dict[str, Any],
     *,
     raw_url: str,
+    admin_url: str,
     app_url: str,
     keys: _RestoreKeys,
 ) -> str | None:
@@ -3269,6 +3274,7 @@ def _begin_restore_protocol(
             marker_id=marker_id,
             previous_fernet_key=opts.previous_fernet_key if reencryption_required else None,
             db_url=raw_url,
+            admin_url=admin_url,
             app_url=app_url,
             reencryption_required=reencryption_required,
             target_fernet_key_hash=_fernet_key_hash(keys.fernet_key),
@@ -3340,6 +3346,7 @@ def _run_restore_protocol_step(
     backup_dir: Path,
     manifest: dict[str, Any],
     raw_url: str,
+    admin_url: str,
     app_url: str,
     marker: dict[str, Any],
 ) -> None:
@@ -3349,9 +3356,11 @@ def _run_restore_protocol_step(
         return
     if step == "credential_reencryption":
         _resume_credential_reencryption(data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, marker=marker)
+        if (backup_dir / _DB_SQL_FILE).exists():
+            _check_collation_versions_sync(raw_url)
         return
     if step == "posture_rerun":
-        _ensure_restore_posture(raw_url, app_url)
+        _ensure_restore_posture(admin_url, app_url, restore_url=raw_url)
         return
     if step == "data_dir_adoption":
         _adopt_launcher_files(backup_dir, data_dir, manifest)
@@ -3386,35 +3395,39 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
         raise click.ClickException(f"Cannot complete the pending restore recorded in {restore_protocol.marker_path(data_dir)}: its archive directory {backup_dir} is not present. Restore the archive directory and run `farna-control start` again, or re-run `farna-control restore`.")
     manifest = _read_and_validate_manifest(backup_dir)
     raw_url: str = marker["db_url"]
+    admin_url: str = marker["admin_url"]
     app_url: str = marker["app_url"]
-    if marker["phase"] == restore_protocol.RESTORE_PHASE_REPLAYING:
-        # The marker cannot be written atomically with the replay commit: the
-        # commit sentinel the replay wrote INSIDE its transaction decides.
-        if not _restore_commit_recorded(raw_url, marker["marker_id"]):
-            restore_protocol.discard_restore_marker(data_dir)
-            _log.warning("restore.replay_not_committed_discarded path=%s marker_id=%s", restore_protocol.marker_path(data_dir), marker["marker_id"])  # NOSONAR S5145 - marker_id comes from the validated local marker
-            click.echo("An interrupted restore was found whose database replay never committed; the database is unchanged and the restore record is discarded.")
-            return False
-        try:
-            restore_protocol.mark_replay_committed(data_dir)
-        except restore_protocol.RestoreProtocolError as exc:
-            raise click.ClickException(str(exc)) from exc
-        marker["phase"] = restore_protocol.RESTORE_PHASE_POST_COMMIT
-        _log.info("restore.replay_committed_marker_recovered path=%s", restore_protocol.marker_path(data_dir))
-    remaining = restore_protocol.pending_steps(marker)
-    db_steps = [step for step in remaining if step != "data_dir_adoption"]
-    if db_steps:
-        bundled = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(data_dir))
-        with contextlib.ExitStack() as window:
-            if bundled:
-                window.enter_context(_bundled_cluster_for_restore(data_dir, raw_url, bin_dir=bin_dir))
-            for step in db_steps:
-                _run_restore_protocol_step(step, data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, app_url=app_url, marker=marker)
-                _mark_restore_step(data_dir, step)
+    replaying = marker["phase"] == restore_protocol.RESTORE_PHASE_REPLAYING
+    needs_db_window = replaying or any(step != "data_dir_adoption" for step in restore_protocol.pending_steps(marker))
+    bundled = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(data_dir))
+    with contextlib.ExitStack() as window:
+        # The crashed restore's window stopped the bundled PostgreSQL, so the
+        # sentinel check itself needs the cluster up before psycopg connects.
+        if needs_db_window and bundled:
+            window.enter_context(_bundled_cluster_for_restore(data_dir, raw_url, bin_dir=bin_dir))
+        if replaying:
+            # The marker cannot be written atomically with the replay commit: the
+            # commit sentinel the replay wrote INSIDE its transaction decides.
+            if not _restore_commit_recorded(raw_url, marker["marker_id"]):
+                restore_protocol.discard_restore_marker(data_dir)
+                _log.warning("restore.replay_not_committed_discarded path=%s marker_id=%s", restore_protocol.marker_path(data_dir), marker["marker_id"])  # NOSONAR S5145 - marker_id comes from the validated local marker
+                click.echo("An interrupted restore was found whose database replay never committed; the database is unchanged and the restore record is discarded.")
+                return False
+            try:
+                restore_protocol.mark_replay_committed(data_dir)
+            except restore_protocol.RestoreProtocolError as exc:
+                raise click.ClickException(str(exc)) from exc
+            marker["phase"] = restore_protocol.RESTORE_PHASE_POST_COMMIT
+            _log.info("restore.replay_committed_marker_recovered path=%s", restore_protocol.marker_path(data_dir))
+        remaining = restore_protocol.pending_steps(marker)
+        db_steps = [step for step in remaining if step != "data_dir_adoption"]
+        for step in db_steps:
+            _run_restore_protocol_step(step, data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
+            _mark_restore_step(data_dir, step)
     # Adoption is the LAST post-commit step, and a validated marker's pending
     # steps are always a suffix of POST_COMMIT_STEPS: an incomplete marker
     # therefore always still has it pending (a completed one returned above).
-    _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, app_url=app_url, marker=marker)
+    _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
     _mark_restore_step(data_dir, "data_dir_adoption")
     click.echo(f"Completed the pending restore from {backup_dir}.")
     return True

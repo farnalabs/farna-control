@@ -27,6 +27,7 @@ def _valid_payload(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
         "target_fernet_key_hash": "h",
         "previous_fernet_key": None,
         "db_url": "postgresql://x/y",
+        "admin_url": "postgresql://owner@localhost/db",
         "app_url": "postgresql://a/b",
     }
     payload.update(overrides)
@@ -47,6 +48,7 @@ def _begin(tmp_path: Path, *, previous_key: str | None = "old-key") -> Path:
         marker_id=_MARKER_ID,
         previous_fernet_key=previous_key,
         db_url="postgresql://owner@localhost/db",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app@localhost/db",
         reencryption_required=previous_key is not None,
         target_fernet_key_hash="target-hash",
@@ -83,6 +85,7 @@ def test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data(t
     assert marker["previous_fernet_key"] is None
     assert marker["db_url"] is None
     assert marker["app_url"] is None
+    assert marker["admin_url"] is None
     status = restore.restore_status(tmp_path)
     assert status is not None
     assert status["credentials_reencrypted"] is True
@@ -90,6 +93,7 @@ def test_every_post_commit_step_is_idempotent_and_clears_sensitive_marker_data(t
     assert "previous_fernet_key" not in status
     assert "db_url" not in status
     assert "app_url" not in status
+    assert "admin_url" not in status
 
 
 def test_restore_marker_rejects_out_of_order_post_commit_step(tmp_path: Path) -> None:
@@ -156,6 +160,8 @@ def test_replay_commit_sentinel_is_validated_and_contains_the_marker_id() -> Non
         ({"db_url": 5}, "non-string db_url"),
         ({"db_url": ""}, "an incomplete restore needs db_url"),
         ({"app_url": ""}, "an incomplete restore needs app_url"),
+        ({"admin_url": 5}, "non-string admin_url"),
+        ({"admin_url": ""}, "an incomplete restore needs admin_url"),
     ],
     ids=[
         "schema-2",
@@ -177,6 +183,8 @@ def test_replay_commit_sentinel_is_validated_and_contains_the_marker_id() -> Non
         "db-url-int",
         "db-url-empty",
         "app-url-empty",
+        "admin-url-int",
+        "admin-url-empty",
     ],
 )
 def test_invalid_restore_markers_fail_closed(tmp_path: Path, overrides: dict[str, Any], match: str) -> None:
@@ -249,6 +257,7 @@ def test_begin_restore_requires_the_previous_key_for_reencryption(tmp_path: Path
             marker_id=_MARKER_ID,
             previous_fernet_key=None,
             db_url="postgresql://x/y",
+            admin_url="postgresql://owner@localhost/db",
             app_url="postgresql://a/b",
             reencryption_required=True,
             target_fernet_key_hash="h",
@@ -297,6 +306,7 @@ def test_pending_restore_is_completed_before_secrets_and_state(monkeypatch: pyte
         marker_id="d" * 32,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash="hash",
@@ -397,6 +407,7 @@ def test_a_pending_restore_that_turns_out_rolled_back_lets_the_boot_continue(mon
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://x/y",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://a/b",
         reencryption_required=False,
         target_fernet_key_hash="h",
@@ -405,3 +416,74 @@ def test_a_pending_restore_that_turns_out_rolled_back_lets_the_boot_continue(mon
 
     monkeypatch.setattr(backup_mod, "complete_pending_restore", lambda *_a, **_k: False)
     assert _complete_pending_restore_before_boot(data_dir, tmp_path) is False
+
+
+def test_restore_marker_records_admin_url_and_clears_it_on_completion(tmp_path: Path) -> None:
+    _begin(tmp_path, previous_key=None)
+    marker = restore.load_restore_marker(tmp_path)
+    assert marker is not None
+    assert marker["admin_url"] == "postgresql://owner@localhost/db"
+    restore.mark_replay_committed(tmp_path)
+    for step in restore.POST_COMMIT_STEPS:
+        restore.mark_post_commit_step_completed(tmp_path, step)
+    completed = restore.load_restore_marker(tmp_path)
+    assert completed is not None
+    assert completed["admin_url"] is None
+
+
+def test_restore_marker_applies_and_verifies_owner_only_windows_acl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.launcher.win_acl as win_acl
+    from farna.launcher.win_acl import ACCESS_ALLOWED_ACE_TYPE, DaclEntry, SecurityInfo
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    monkeypatch.setattr(restore, "is_windows", lambda: True)
+    fake = install_fake_win_acl(monkeypatch)
+    _begin(tmp_path, previous_key=None)
+
+    path = tmp_path / restore.RESTORE_MARKER_FILENAME
+    assert len(fake.set_calls) == 1
+    staged_path, staged_sid = fake.set_calls[0]
+    assert staged_path.endswith(f".{restore.RESTORE_MARKER_FILENAME}.staged")
+    assert staged_sid == fake.sid
+    assert path.exists()
+    # A rename preserves the security descriptor on Windows; mirror that in the fake.
+    fake.security[str(path)] = fake.security[staged_path]
+    assert restore.load_restore_marker(tmp_path) is not None
+
+    fake.seed(
+        path,
+        SecurityInfo(
+            owner_sid=fake.sid,
+            dacl_protected=True,
+            dacl=(
+                DaclEntry(sid=fake.sid, access_mask=win_acl._FILE_ALL_ACCESS, ace_type=ACCESS_ALLOWED_ACE_TYPE),
+                DaclEntry(sid="S-1-1-0", access_mask=win_acl._FILE_ALL_ACCESS, ace_type=ACCESS_ALLOWED_ACE_TYPE),
+            ),
+        ),
+    )
+    with pytest.raises(restore.RestoreProtocolError, match="unsafe Windows ACL"):
+        restore.load_restore_marker(tmp_path)
+
+
+def test_restore_marker_hardening_failure_fails_closed_and_removes_the_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.launcher.win_acl as win_acl
+    from tests.unit.launcher.test_win_acl import install_fake_win_acl
+
+    monkeypatch.setattr(restore, "is_windows", lambda: True)
+    fake = install_fake_win_acl(monkeypatch)
+    fake.set_raises = win_acl.WindowsAclError("denied")
+
+    with pytest.raises(restore.RestoreProtocolError, match="could not enforce an owner-only Windows ACL"):
+        _begin(tmp_path, previous_key=None)
+    assert not (tmp_path / restore.RESTORE_MARKER_FILENAME).exists()
+
+    # An update that fails hardening keeps the previously written marker intact.
+    fake.set_raises = None
+    _begin(tmp_path, previous_key=None)
+    staged_path, _ = fake.set_calls[-1]
+    fake.security[str(tmp_path / restore.RESTORE_MARKER_FILENAME)] = fake.security[staged_path]
+    before = (tmp_path / restore.RESTORE_MARKER_FILENAME).read_bytes()
+    fake.set_raises = win_acl.WindowsAclError("denied")
+    with pytest.raises(restore.RestoreProtocolError, match="could not enforce an owner-only Windows ACL"):
+        restore.mark_replay_committed(tmp_path)
+    assert (tmp_path / restore.RESTORE_MARKER_FILENAME).read_bytes() == before

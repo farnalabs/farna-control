@@ -503,13 +503,19 @@ Either way the process to stop is named for you:
 ### A restore is resumable: the next `farna-control start` completes it
 
 With `--data-dir`, `farna-control restore` records its progress in
-`<data-dir>/restore.json` (0600) so a crash between two post-commit steps does
-not leave a half-restored database:
+`<data-dir>/restore.json` (0600 on POSIX; an owner-only, inheritance-disabled
+Windows DACL that is verified on read, failing closed when widened) so a crash
+between two post-commit steps does not leave a half-restored database:
 
 - the marker is written **before** the replay commit (`phase: replaying`),
   updated to `post_commit` immediately after the replay commit, and updated
   after each post-commit step: checkpoint JSON re-insertion, credential
-  re-encryption, role posture re-run and launcher-data-dir adoption;
+  re-encryption (including the collation-version compatibility check, so an
+  incompatible collation leaves that step pending and the next `start` refuses
+  again), role posture re-run and launcher-data-dir adoption;
+- the marker records both the raw restore URL and the resolved admin URL, so a
+  resumed posture re-run uses the same admin connection the initial restore
+  used even when `--db-url` differs from `DATABASE_ADMIN_URL`;
 - the replay transaction itself writes a commit sentinel inside the same
   `psql -1` transaction as the dump, so a crash in the window between the
   commit and the marker update is decided by that sentinel (committed or rolled
@@ -517,9 +523,9 @@ not leave a half-restored database:
   restore leaves no bookkeeping table behind;
 - **the next `farna-control start --data-dir <data-dir>` reads the marker and
   completes the remaining steps** before it loads any launcher state: it brings
-  up only the bundled PostgreSQL for the database steps when the target is
-  that data dir's own cluster, runs the pending steps in order and then boots
-  normally. A restore whose replay transaction never committed is discarded and
+  up only the bundled PostgreSQL for the database steps (and the replay-commit
+  sentinel check) when the target is that data dir's own cluster, runs the
+  pending steps in order and then boots normally. A restore whose replay transaction never committed is discarded and
   `start` proceeds against the unchanged database;
 - every post-commit step is idempotent and re-runnable: checkpoint re-insertion
   truncates and re-inserts the same archive rows; credential re-encryption

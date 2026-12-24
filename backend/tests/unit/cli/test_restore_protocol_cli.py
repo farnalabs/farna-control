@@ -105,6 +105,7 @@ def test_run_restore_writes_replaying_before_psql_and_completes_the_marker(tmp_p
     assert marker["previous_fernet_key"] is None
     assert marker["db_url"] is None
     assert marker["app_url"] is None
+    assert marker["admin_url"] is None
 
 
 def test_run_restore_without_a_data_dir_writes_no_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -117,6 +118,7 @@ def test_run_restore_without_a_data_dir_writes_no_marker(tmp_path: Path, monkeyp
             _options(archive, None),
             {"fernet_key_hash": backup_mod._fernet_key_hash(_FERNET_KEY)},
             raw_url="postgresql://owner@localhost/db",
+            admin_url="postgresql://owner@localhost/db",
             app_url="postgresql://app@localhost/db",
             keys=backup_mod._RestoreKeys(fernet_key=_FERNET_KEY),
         )
@@ -133,6 +135,7 @@ def _pending_marker(tmp_path: Path, *, completed: list[str], previous_key: str |
         marker_id=_MARKER_ID,
         previous_fernet_key=previous_key,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=previous_key is not None,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -186,6 +189,7 @@ def test_complete_pending_restore_discards_a_replay_that_never_committed(tmp_pat
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -208,6 +212,7 @@ def test_complete_pending_restore_recovers_a_committed_replay_from_the_sentinel(
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -255,6 +260,7 @@ def test_restore_protocol_step_rejects_an_unknown_step(tmp_path: Path) -> None:
             backup_dir=tmp_path,
             manifest={},
             raw_url="postgresql://x",
+            admin_url="postgresql://owner@x",
             app_url="postgresql://y",
             marker={"phase": restore_protocol.RESTORE_PHASE_POST_COMMIT, "steps_completed": []},
         )
@@ -448,6 +454,7 @@ def test_protocol_marker_write_failures_surface_as_click_exceptions(tmp_path: Pa
             options,
             {"fernet_key_hash": backup_mod._fernet_key_hash(_FERNET_KEY)},
             raw_url="postgresql://x",
+            admin_url="postgresql://owner@x",
             app_url="postgresql://y",
             keys=backup_mod._RestoreKeys(fernet_key=_FERNET_KEY),
         )
@@ -478,6 +485,7 @@ def test_resume_reencryption_refuses_when_previous_key_was_not_recorded(tmp_path
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -513,6 +521,7 @@ def test_complete_pending_restore_uses_the_bundled_window_and_adoption_only(tmp_
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -570,6 +579,7 @@ def test_complete_pending_restore_wraps_a_commit_marker_failure(tmp_path: Path, 
         marker_id=_MARKER_ID,
         previous_fernet_key=None,
         db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
         app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
         reencryption_required=False,
         target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
@@ -591,3 +601,99 @@ def test_cli_restore_still_reports_missing_previous_key(tmp_path: Path, monkeypa
     assert result.exit_code != 0
     assert "--previous-fernet-key" in result.output
     psql.assert_not_called()
+
+
+def test_begin_restore_protocol_records_the_admin_url_for_resume(tmp_path: Path) -> None:
+    archive = _archive(tmp_path)
+    data_dir = tmp_path / "data"
+
+    backup_mod._begin_restore_protocol(
+        _options(archive, data_dir),
+        {"fernet_key_hash": backup_mod._fernet_key_hash(_FERNET_KEY)},
+        raw_url="postgresql://restore@localhost/db",
+        admin_url="postgresql://admin@localhost/db",
+        app_url="postgresql://app@localhost/db",
+        keys=backup_mod._RestoreKeys(fernet_key=_FERNET_KEY),
+    )
+
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["db_url"] == "postgresql://restore@localhost/db"
+    assert marker["admin_url"] == "postgresql://admin@localhost/db"
+
+
+def test_resume_posture_uses_the_recorded_admin_url_and_raw_restore_url(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[tuple[str, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *args, **kwargs: calls.append((args, kwargs)))
+
+    backup_mod._run_restore_protocol_step(
+        "posture_rerun",
+        data_dir=tmp_path,
+        backup_dir=tmp_path,
+        manifest={},
+        raw_url="postgresql://restore@localhost/db",
+        admin_url="postgresql://admin@localhost/db",
+        app_url="postgresql://app@localhost/db",
+        marker={"phase": restore_protocol.RESTORE_PHASE_POST_COMMIT, "steps_completed": []},
+    )
+
+    assert calls == [(("postgresql://admin@localhost/db", "postgresql://app@localhost/db"), {"restore_url": "postgresql://restore@localhost/db"})]
+
+
+def test_collation_refusal_leaves_the_credential_step_pending_on_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _archive(tmp_path)
+    data_dir = tmp_path / "data"
+    _patch_restore_phases(monkeypatch)
+    monkeypatch.setattr(backup_mod, "_run_psql", lambda *_a, **_k: None)
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: False)
+    monkeypatch.setattr(backup_mod, "_resolve_fernet_key", lambda _d: _FERNET_KEY)
+
+    def _refuse(_url: str) -> None:
+        raise click.ClickException("COLLATION VERSION INCOMPATIBLE on collation 'C'")
+
+    monkeypatch.setattr(backup_mod, "_check_collation_versions_sync", _refuse)
+
+    with pytest.raises(click.ClickException, match="COLLATION VERSION INCOMPATIBLE"):
+        backup_mod._run_restore(_options(archive, data_dir))
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["steps_completed"] == ["checkpoint_reinsertion"]
+
+    with pytest.raises(click.ClickException, match="COLLATION VERSION INCOMPATIBLE"):
+        backup_mod.complete_pending_restore(data_dir)
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["steps_completed"] == ["checkpoint_reinsertion"]
+    assert "credential_reencryption" in restore_protocol.pending_steps(marker)
+
+
+def test_complete_pending_restore_opens_bundled_window_before_sentinel_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    order = _resume_env(tmp_path, monkeypatch, archive_key=_FERNET_KEY)
+    archive = tmp_path / "archive"
+    data_dir = tmp_path / "data"
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=archive,
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://admin:pw@127.0.0.1:5432/farna_control",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: True)
+
+    @contextlib.contextmanager
+    def _window(_data_dir: Path, _raw_url: str, *, bin_dir: Path | None = None) -> Any:
+        order.append("window")
+        yield
+
+    monkeypatch.setattr(backup_mod, "_bundled_cluster_for_restore", _window)
+    monkeypatch.setattr(backup_mod, "_restore_commit_recorded", lambda *_a, **_k: order.append("sentinel") or True)
+
+    assert backup_mod.complete_pending_restore(data_dir) is True
+    assert order[0] == "window"
+    assert order[1] == "sentinel"

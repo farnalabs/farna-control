@@ -478,3 +478,75 @@ def test_each_post_commit_step_rerun_twice_is_idempotent(restore_env: dict[str, 
 
 
 _POSTURE_SNAPSHOT_SQL = "SELECT rolname, rolsuper, rolinherit, rolcreaterole, rolcreatedb, rolcanlogin, rolbypassrls FROM pg_roles WHERE rolname LIKE 'farna_control%' ORDER BY rolname"
+
+
+def test_bundled_window_is_opened_before_the_sentinel_resume_check(
+    restore_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The stopped bundled cluster must be up before the sentinel psycopg query."""
+    env = restore_env
+    with monkeypatch.context() as crash:
+        crash.setattr(restore_protocol, "mark_replay_committed", lambda *_a, **_k: (_ for _ in ()).throw(_InjectedCrashError("marker")))
+        with pytest.raises(click.ClickException, match="marker"):
+            backup_mod._run_restore(_options(env["archive"], env["data_dir"]))
+
+    marker = restore_protocol.load_restore_marker(env["data_dir"])
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_REPLAYING
+
+    state = {"up": False}
+    events: list[str] = []
+
+    @contextlib.contextmanager
+    def _window(_data_dir: Path, _raw_url: str, *, bin_dir: Path | None = None) -> Any:
+        state["up"] = True
+        events.append("window-open")
+        try:
+            yield
+        finally:
+            state["up"] = False
+            events.append("window-close")
+
+    real_sentinel = backup_mod._restore_commit_recorded
+
+    def _checked_sentinel(url: str, marker_id: str) -> bool:
+        assert state["up"], "the sentinel check ran against a stopped bundled cluster"
+        events.append("sentinel")
+        return real_sentinel(url, marker_id)
+
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: True)
+    monkeypatch.setattr(backup_mod, "_bundled_cluster_for_restore", _window)
+    monkeypatch.setattr(backup_mod, "_restore_commit_recorded", _checked_sentinel)
+
+    assert backup_mod.complete_pending_restore(env["data_dir"]) is True
+    assert events[0] == "window-open"
+    assert "sentinel" in events
+    _assert_restore_complete(env)
+
+
+def test_a_collation_refusal_keeps_the_credential_step_pending_on_resume(
+    restore_env: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env = restore_env
+
+    def _refuse(_url: str) -> None:
+        raise click.ClickException("COLLATION VERSION INCOMPATIBLE on collation 'C' (provider c)")
+
+    monkeypatch.setattr(backup_mod, "_check_collation_versions_sync", _refuse)
+
+    with pytest.raises(click.ClickException, match="COLLATION VERSION INCOMPATIBLE"):
+        backup_mod._run_restore(_options(env["archive"], env["data_dir"]))
+    marker = restore_protocol.load_restore_marker(env["data_dir"])
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_POST_COMMIT
+    assert marker["steps_completed"] == ["checkpoint_reinsertion"]
+
+    with pytest.raises(click.ClickException, match="COLLATION VERSION INCOMPATIBLE"):
+        backup_mod.complete_pending_restore(env["data_dir"])
+    marker = restore_protocol.load_restore_marker(env["data_dir"])
+    assert marker is not None
+    assert marker["steps_completed"] == ["checkpoint_reinsertion"]
+    assert "credential_reencryption" in restore_protocol.pending_steps(marker)
+    assert restore_protocol.restore_is_pending(env["data_dir"]) is True
