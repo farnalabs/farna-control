@@ -150,13 +150,6 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
     "token_families": "refresh-token rotation and credential-change revocation, pinned to (family_id, account_id)",
 }
 
-# The tenant-table census is deliberate: if a table drops out of RLS (or a new
-# tenant table appears without one), the count changes and this gate must be
-# updated as a reviewed act rather than silently drifting. Migration 0386's R1
-# expand-only Eval->Check migration adds six org-scoped Check tables alongside
-# the retained legacy tables (111 = 105 + 6); 0389 adds policy_decisions and
-# 0393 adds ticket_to_pr_deliveries (113 = 111 + 2); 0397_farna_agent_schema
-# adds the ten Farna Agents tables, all org-scoped with RLS (123 = 113 + 10).
 _EXPECTED_TENANT_TABLE_COUNT = 123
 
 # The exception list is now only the two deliberate global-asset catalogues.

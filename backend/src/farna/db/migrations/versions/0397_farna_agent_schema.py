@@ -97,8 +97,6 @@ _TENANT_GUARDS: tuple[tuple[str, str, str, str], ...] = (
     ("trg_snippets_folder_id_tenant", "snippets", "folder_id", "snippet_folders"),
     ("trg_agent_versions_model_backend_id_tenant", "agent_versions", "model_backend_id", "model_backends"),
     ("trg_agent_versions_parameter_schema_id_tenant", "agent_versions", "parameter_schema_id", "parameter_schemas"),
-    ("trg_agent_versions_input_schema_id_tenant", "agent_versions", "input_schema_id", "schemas"),
-    ("trg_agent_versions_output_schema_id_tenant", "agent_versions", "output_schema_id", "schemas"),
 )
 
 _AGENTS_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_id_organisation_id ON public.agents (id, organisation_id)"
@@ -130,12 +128,23 @@ BEGIN
     IF OLD.status = 'draft' THEN
         RETURN NEW;
     END IF;
-    IF OLD.status = 'published' AND NEW.status = 'archived'
-       AND (to_jsonb(NEW) - 'status' - 'updated_at') = (to_jsonb(OLD) - 'status' - 'updated_at') THEN
-        IF EXISTS (SELECT 1 FROM public.agent_versions WHERE parent_version_id = OLD.id) THEN
-            RAISE EXCEPTION 'agent version % is referenced by a child version and cannot be archived', OLD.id;
+    IF (to_jsonb(NEW) - 'status' - 'updated_at' - 'created_by' - 'published_by')
+       = (to_jsonb(OLD) - 'status' - 'updated_at' - 'created_by' - 'published_by')
+       AND (NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+            OR (NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.created_by)))
+       AND (NEW.published_by IS NOT DISTINCT FROM OLD.published_by
+            OR (NEW.published_by IS NULL AND OLD.published_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.published_by))) THEN
+        IF NEW.status = OLD.status THEN
+            RETURN NEW;
         END IF;
-        RETURN NEW;
+        IF OLD.status = 'published' AND NEW.status = 'archived' THEN
+            IF EXISTS (SELECT 1 FROM public.agent_versions WHERE parent_version_id = OLD.id) THEN
+                RAISE EXCEPTION 'agent version % is referenced by a child version and cannot be archived', OLD.id;
+            END IF;
+            RETURN NEW;
+        END IF;
     END IF;
     RAISE EXCEPTION 'agent_versions are immutable once published: only the published -> archived status transition is permitted';
 END;
@@ -170,6 +179,13 @@ LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
         RETURN OLD;
+    END IF;
+    IF TG_OP = 'UPDATE'
+       AND (to_jsonb(NEW) - 'created_by' - 'updated_at') = (to_jsonb(OLD) - 'created_by' - 'updated_at')
+       AND (NEW.created_by IS NOT DISTINCT FROM OLD.created_by
+            OR (NEW.created_by IS NULL AND OLD.created_by IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM public.accounts WHERE id = OLD.created_by))) THEN
+        RETURN NEW;
     END IF;
     RAISE EXCEPTION 'snippet_versions are immutable once created: % is not permitted', TG_OP;
 END;
@@ -329,6 +345,7 @@ def _create_snippet_tables() -> None:
         sa.CheckConstraint("length(body_sha256) = 64", name="ck_snippet_versions_body_sha256_len"),
     )
     op.create_index("ix_snippet_versions_organisation_id", "snippet_versions", ["organisation_id"])
+    op.create_index("ix_snippet_versions_created_by", "snippet_versions", ["created_by"])
 
     op.create_table(
         "tags",
@@ -463,6 +480,13 @@ def _create_agent_version_tables() -> None:
     )
     op.create_index("ix_agent_versions_organisation_id", "agent_versions", ["organisation_id"])
     op.create_index("ix_agent_versions_org_agent_status", "agent_versions", ["organisation_id", "agent_id", "status"])
+    op.create_index("ix_agent_versions_parent_version_id", "agent_versions", ["parent_version_id"])
+    op.create_index("ix_agent_versions_model_backend_id", "agent_versions", ["model_backend_id"])
+    op.create_index("ix_agent_versions_parameter_schema_id", "agent_versions", ["parameter_schema_id"])
+    op.create_index("ix_agent_versions_input_schema_pin", "agent_versions", ["input_schema_id", "input_schema_version", "organisation_id"])
+    op.create_index("ix_agent_versions_output_schema_pin", "agent_versions", ["output_schema_id", "output_schema_version", "organisation_id"])
+    op.create_index("ix_agent_versions_created_by", "agent_versions", ["created_by"])
+    op.create_index("ix_agent_versions_published_by", "agent_versions", ["published_by"])
 
     op.create_table(
         "agent_version_snippets",
@@ -518,7 +542,7 @@ def _create_agent_version_tables() -> None:
         ),
         sa.CheckConstraint("length(sha256) = 64", name="ck_agent_version_files_sha256_len"),
         sa.CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..'",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
     )

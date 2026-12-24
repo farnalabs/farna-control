@@ -447,7 +447,7 @@ async def test_agent_version_file_path_shape_check_rejects_traversal(db: AsyncEn
         org_id, account_id = await _seed_org_and_account(conn)
         agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
         version_id = await _seed_agent_version(conn, org_id, agent_id, 1)
-    for bad_path in ("/absolute", "../escape", "a/../b", "a/.."):
+    for bad_path in ("/absolute", "../escape", "a/../b", "a/..", "..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file"):
         with pytest.raises(IntegrityError):
             async with db.begin() as conn:
                 await conn.execute(
@@ -689,6 +689,16 @@ def test_unique_indexes_exist_in_metadata() -> None:
     assert "uq_snippet_folders_live_name" in folder_indexes
     file_indexes = {index.name for index in Base.metadata.tables["agent_version_files"].indexes}
     assert "uq_agent_version_files_version_path" in file_indexes
+    version_indexes = {index.name for index in Base.metadata.tables["agent_versions"].indexes}
+    assert "ix_agent_versions_parent_version_id" in version_indexes
+    assert "ix_agent_versions_model_backend_id" in version_indexes
+    assert "ix_agent_versions_parameter_schema_id" in version_indexes
+    assert "ix_agent_versions_input_schema_pin" in version_indexes
+    assert "ix_agent_versions_output_schema_pin" in version_indexes
+    assert "ix_agent_versions_created_by" in version_indexes
+    assert "ix_agent_versions_published_by" in version_indexes
+    snippet_version_indexes = {index.name for index in Base.metadata.tables["snippet_versions"].indexes}
+    assert "ix_snippet_versions_created_by" in snippet_version_indexes
 
 
 async def test_agents_identity_columns_exist(db: AsyncEngine) -> None:
@@ -710,6 +720,25 @@ async def test_agent_kind_check_rejects_null(db: AsyncEngine) -> None:
                     "VALUES (:id, :oid, :aid, 'Null kind', 'prompt', 1, 0, '[]', '[]', '[]', '{}', NULL)"
                 ),
                 {"id": uuid.uuid4().hex, "oid": org_id.hex, "aid": account_id.hex},
+            )
+
+
+async def test_agent_kind_check_rejects_invalid_value(db: AsyncEngine) -> None:
+    async with db.begin() as conn:
+        org_id, account_id = await _seed_org_and_account(conn)
+    with pytest.raises(IntegrityError):
+        async with db.begin() as conn:
+            await conn.execute(
+                Base.metadata.tables["agents"]
+                .insert()
+                .values(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    account_id=account_id,
+                    name="Bad kind",
+                    prompt_template="prompt",
+                    kind="other",
+                )
             )
 
 

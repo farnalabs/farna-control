@@ -95,6 +95,13 @@ class AgentVersion(OrgScoped):
             name="ck_agent_versions_published_artifacts",
         ),
         Index("ix_agent_versions_org_agent_status", "organisation_id", "agent_id", "status"),
+        Index("ix_agent_versions_parent_version_id", "parent_version_id"),
+        Index("ix_agent_versions_model_backend_id", "model_backend_id"),
+        Index("ix_agent_versions_parameter_schema_id", "parameter_schema_id"),
+        Index("ix_agent_versions_input_schema_pin", "input_schema_id", "input_schema_version", "organisation_id"),
+        Index("ix_agent_versions_output_schema_pin", "output_schema_id", "output_schema_version", "organisation_id"),
+        Index("ix_agent_versions_created_by", "created_by"),
+        Index("ix_agent_versions_published_by", "published_by"),
     )
 
     agent_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
@@ -198,7 +205,7 @@ class AgentVersionFile(OrgScoped):
         ),
         CheckConstraint("length(sha256) = 64", name="ck_agent_version_files_sha256_len"),
         CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..'",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
         Index("uq_agent_version_files_version_path", "agent_version_id", text("lower(path)"), unique=True),

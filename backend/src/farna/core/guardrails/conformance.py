@@ -549,9 +549,10 @@ def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step 
     This is the run-scoped twin of :func:`build_live_manifest`: environment
     profile capabilities/status/network policy/provider, agent required
     capabilities and connector allowlists/type/status are read from the run's
-    immutable snapshot minted before the first node. ``effective_profile``
-    supplies the live profile only when the snapshot has no matching frozen
-    execution-environment slot.
+    immutable snapshot minted before the first node. ``effective_profile`` is
+    supplied only when the snapshot's frozen execution-environment profile is
+    missing or its id differs from the pinned ``environment_profile_id``; a
+    snapshot with no execution_environment slot raises ``ValueError``.
     """
     from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
 

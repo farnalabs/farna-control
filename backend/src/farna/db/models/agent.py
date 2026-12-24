@@ -11,7 +11,6 @@ from sqlalchemy import (
     String,
     Text,
     Uuid,
-    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -63,14 +62,7 @@ class Agent(OrgScoped):
             name="ck_agents_kind",
         ),
         Index("uq_agents_id_organisation_id", "id", "organisation_id", unique=True),
-        Index(
-            "uq_agents_org_slug_live",
-            "organisation_id",
-            "slug",
-            unique=True,
-            postgresql_where=text("slug IS NOT NULL AND deleted_at IS NULL"),
-            sqlite_where=text("slug IS NOT NULL"),
-        ),
+        Index("uq_agents_org_slug_live", "organisation_id", "slug", unique=True),
     )
 
     is_executable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

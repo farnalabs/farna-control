@@ -104,6 +104,7 @@ class SnippetVersion(OrgScoped):
         ),
         CheckConstraint("version_no > 0", name="ck_snippet_versions_version_no"),
         CheckConstraint("length(body_sha256) = 64", name="ck_snippet_versions_body_sha256_len"),
+        Index("ix_snippet_versions_created_by", "created_by"),
     )
 
     snippet_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
