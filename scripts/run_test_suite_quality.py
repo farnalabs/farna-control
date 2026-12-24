@@ -11,6 +11,22 @@ fabricates the HTTP response/status it later asserts on without invoking
 the app is reported as a file:line violation, so the self-asserting-step
 pattern (FAR-1578) cannot silently return.
 
+FAR-3481 local-invocation defaults: the per-test timeout is 600s and the
+Windows auto job count is capped at 2. In ``--changed-files`` mode the
+dead-fixture lens resolves fixture requesters by parsing the WHOLE test tree
+inside the test body (70s on the Linux dev box, ~122s on Windows with
+antivirus per-open overhead), while the module's import-time cache warm only
+covers the scoped files. At the previous 120s default that test crossed its
+timeout on Windows; pytest-timeout's no-SIGALRM ``thread`` method there ends a
+timed-out test with ``os._exit(1)``, so under xdist the worker vanished and
+pytest reported ``[gw1] node down: Not properly terminated`` / ``worker ...
+crashed`` instead of the scanner verdict. 600s matches the local pre-push
+architecture runner's FAR-2836 policy and leaves the whole-tree scan ample
+headroom; the Windows job cap avoids eight workers each parsing the whole tree
+at once (CI's architecture job runs with 2 workers for the same reason). If a
+worker still crashes, the wrapper now recognises the xdist crash signature and
+prints a diagnostic naming the timeout instead of leaving the opaque crash.
+
 Usage:
     python scripts/run_test_suite_quality.py [--changed-files [REF]]
                                              [--lenses EXPR]
@@ -33,6 +49,26 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BACKEND = REPO_ROOT / "backend"
 TEST_PATTERN = "backend/tests/**/*.py"
+
+# Per-test timeout default (FAR-3481). Local dev boxes are shared/loaded and
+# the scoped dead-fixture lens parses the whole test tree inside the test; the
+# previous 120s default timed out on Windows and pytest-timeout's thread method
+# then os._exit(1)ed the xdist worker. Matches the FAR-2836 local pre-push
+# policy (>= 600s) while keeping a finite hang bound.
+_DEFAULT_TIMEOUT_SECONDS = 600
+
+# Auto job ceilings: Linux keeps the historical min(8, cpu); Windows caps at 2
+# so xdist workers do not all parse the whole test tree under antivirus load
+# simultaneously (FAR-3481; CI's architecture job also runs 2 workers).
+_AUTO_MAX_JOBS = 8
+_WINDOWS_AUTO_MAX_JOBS = 2
+
+# pytest-xdist worker-death signatures emitted when a worker exits abruptly
+# (on Windows a pytest-timeout timeout calls os._exit(1)).
+_XDIST_CRASH_MARKERS = (
+    "node down: Not properly terminated",
+    "crashed while running",
+)
 
 # Characters that are safe in each operator-supplied value. Anything else is
 # stripped (not rejected) so a crafted value can never be interpreted as a git
@@ -120,9 +156,7 @@ def _build_scope_env(scope_files: list[str]) -> str:
     pass. Strip the leading ``backend/`` prefix so the resolved scope entries
     match the paths ``_iter_test_modules`` actually yields.
     """
-    return os.pathsep.join(
-        str(BACKEND / f[len("backend/") :]) if f.startswith("backend/") else str(BACKEND / f) for f in scope_files
-    )
+    return os.pathsep.join(str(BACKEND / f[len("backend/") :]) if f.startswith("backend/") else str(BACKEND / f) for f in scope_files)
 
 
 def _scope_has_real_files(env_scope: str) -> bool:
@@ -153,7 +187,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--jobs",
         default="auto",
         metavar="N",
-        help="Parallelism for pytest-xdist (default: auto, capped at 8).",
+        help=(f"Parallelism for pytest-xdist (default: auto, capped at 8; capped at {_WINDOWS_AUTO_MAX_JOBS} on Windows)."),
     )
     parser.add_argument(
         "--full",
@@ -168,20 +202,50 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--timeout",
-        default=120,
+        default=_DEFAULT_TIMEOUT_SECONDS,
         type=int,
         metavar="SECS",
-        help="Per-test timeout in seconds (default: 120).",
+        help=(f"Per-test timeout in seconds (default: {_DEFAULT_TIMEOUT_SECONDS}; the whole-tree dead-fixture scan needs headroom on Windows/loaded boxes)."),
     )
     return parser
 
 
-def _resolve_jobs(jobs: str) -> str:
-    """Sanitize an explicit job count or derive one from the CPU count."""
+def _resolve_jobs(jobs: str, *, cpu_count: int | None = None, platform_name: str | None = None) -> str:
+    """Sanitize an explicit job count or derive one from CPU count/platform.
+
+    Windows auto mode is capped at ``_WINDOWS_AUTO_MAX_JOBS`` (FAR-3481): each
+    xdist worker parses the whole test tree in the scoped dead-fixture lens, so
+    the higher Linux default oversubscribes a Windows box and pushes that test
+    past its timeout. ``cpu_count`` / ``platform_name`` are injectable so the
+    platform default is unit-testable on any host.
+    """
     if jobs != "auto":
         return _sanitize_jobs(jobs)
-    cpu = os.cpu_count() or 4
-    return str(min(8, cpu))
+    cpu = cpu_count if cpu_count is not None else (os.cpu_count() or 4)
+    platform = platform_name if platform_name is not None else sys.platform
+    ceiling = _WINDOWS_AUTO_MAX_JOBS if platform == "win32" else _AUTO_MAX_JOBS
+    return str(max(1, min(ceiling, cpu)))
+
+
+def _xdist_crash_diagnostic(output: str, timeout: int) -> str | None:
+    """Return a clear diagnostic when *output* carries the xdist crash signature.
+
+    pytest-timeout's ``thread`` method (the default on Windows, where SIGALRM
+    is unavailable) terminates a timed-out test with ``os._exit(1)``. Under
+    xdist that kills the worker process, so pytest reports an opaque
+    ``node down`` / ``crashed while running`` failure instead of the scanner
+    verdict. Recognise that signature and name the likely timeout cause so the
+    failure is actionable rather than looking like a scanner defect (FAR-3481).
+    """
+    if not any(marker in output for marker in _XDIST_CRASH_MARKERS):
+        return None
+    return (
+        "ERROR: a pytest-xdist worker exited abruptly (node down / worker crashed).\n"
+        "On platforms without SIGALRM (Windows) pytest-timeout terminates a timed-out test "
+        "with os._exit(1), which xdist reports as a worker crash. This is most likely a "
+        f"per-test timeout (current --timeout={timeout}s), not a scanner violation.\n"
+        "Retry with a larger --timeout (default 600) or fewer workers (--jobs 2 or --jobs 1)."
+    )
 
 
 def _print_scope(scope_files: list[str]) -> None:
@@ -207,8 +271,7 @@ def _resolve_scope_or_exit(scope_files: list[str] | None, full: bool) -> tuple[s
         # loudly rather than silently passing.
         if not _scope_has_real_files(env_scope):
             print(
-                "ERROR: scoped test files were provided but none resolve to real "
-                "files on disk — aborting to avoid a vacuous pass.",
+                "ERROR: scoped test files were provided but none resolve to real files on disk — aborting to avoid a vacuous pass.",
                 file=sys.stderr,
             )
             return "", 1
@@ -255,9 +318,9 @@ def _build_run_env(env_scope: str) -> dict[str, str]:
     return env
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     # Sanitize operator-supplied inputs before they reach subprocess (S8705):
     # strip disallowed characters so a crafted value cannot be parsed as a git
@@ -289,11 +352,20 @@ def main() -> int:
     # argv is a pinned list; operator-supplied tokens (ref/lens/jobs) are
     # stripped via _sanitize_* before they reach cmd, and shell is never used.
     result = subprocess.run(  # nosec B603  # NOSONAR
-        cmd, cwd=str(BACKEND), env=env, check=False
+        cmd, cwd=str(BACKEND), env=env, check=False, capture_output=True, text=True
     )
     elapsed = time.monotonic() - t0
 
+    if result.stdout:
+        sys.stdout.write(result.stdout)
+    if result.stderr:
+        sys.stderr.write(result.stderr)
     print(f"\nElapsed: {elapsed:.1f}s")
+
+    if result.returncode != 0:
+        diagnostic = _xdist_crash_diagnostic(f"{result.stdout or ''}\n{result.stderr or ''}", args.timeout)
+        if diagnostic is not None:
+            print(f"\n{diagnostic}", file=sys.stderr)
     return result.returncode
 
 
