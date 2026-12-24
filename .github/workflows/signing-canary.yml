@@ -9,9 +9,12 @@
 # Windows system executable every night and checks the Authenticode result, so
 # a failure here means signing or the identity validation has broken.
 #
-# Authentication is OIDC federation (no client secret). The federated
-# credential is bound to the `main` branch only, so the job is gated on
-# refs/heads/main; scheduled runs always use the default branch, and a manual
+# Authentication is OIDC federation (no client secret). The job declares the
+# `release-automation` GitHub Environment (main-only, no required reviewers) so
+# the nightly scheduled run never waits for manual approval and it reads the
+# environment-scoped Azure signing secrets; its Azure federated credential must
+# match that environment's OIDC subject. The job is still gated on
+# refs/heads/main: scheduled runs always use the default branch, and a manual
 # dispatch from any other branch is skipped instead of failing at login.
 #
 # Renewal: the identity validation for the FARNA LABS LTD certificate profile
@@ -66,6 +69,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: windows-latest
     timeout-minutes: 15
+    environment: release-automation
     permissions:
       id-token: write # OIDC token for azure/login
       contents: read

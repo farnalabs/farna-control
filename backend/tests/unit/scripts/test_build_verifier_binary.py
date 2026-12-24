@@ -4,9 +4,10 @@ These checks are deliberately fast and offline: the real proof is the local
 build and the per-platform workflow run. They pin the build entry, that the
 PyInstaller spec packages the ONE canonical verifier script, that the reusable
 workflow matrix covers all five supported targets and runs the golden-fixture
-smoke on each, that the release approval gate is a separate job bound to the
-`verifier-release` environment while the build/sign job keeps the main-branch
-OIDC subject, that the verifier release is keyed by the verifier's TOOL_VERSION
+smoke on each, that the release approval gate is bound to
+`verifier-release-approval` and the signing jobs to `verifier-release` (while
+unsigned CI binds `verifier-ci`), that the verifier release is keyed by the
+verifier's TOOL_VERSION
 and built from an immutable SHA resolved once, and that code signing is
 secret-gated with all-empty/warn-or-fail, partial/fail and complete/sign-and-
 verify behaviour.
@@ -61,7 +62,8 @@ MACOS_SECRETS = (
     "MACOS_NOTARY_ISSUER_ID",
 )
 EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS)
-PROTECTED_ENVIRONMENT = "verifier-release"
+APPROVAL_ENVIRONMENT = "verifier-release-approval"
+SIGNING_ENVIRONMENT = "verifier-release"
 PYPI_ENVIRONMENT = "pypi"
 ATTEST_ACTION_SHA = "4d101475d8b20a2381f78447822ac1eab6504dd8"
 AZURE_LOGIN_ACTION_SHA = "dd104cccd42cbd608de2c6d3d0c5822097a29b4e"
@@ -491,7 +493,7 @@ def test_the_release_tag_is_the_verifier_version_and_a_mismatch_fails() -> None:
 
 
 def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_signing_secrets() -> None:
-    """No pull_request trigger; ref and require_signing are required, no environment, no caller-sha fallback."""
+    """No pull_request trigger; ref and require_signing are required, environment is conditional, no caller-sha fallback."""
     workflow = _workflow()
     triggers = _triggers(workflow)
     assert set(triggers) == {"workflow_call"}
@@ -500,9 +502,10 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_si
 
     call = triggers["workflow_call"]
     inputs = call["inputs"]
-    # The approval gate is a separate job in verifier-release.yml; the reusable
-    # workflow takes no environment so its Azure OIDC subject stays the
-    # main-branch binding the existing federated credential matches.
+    # The approval gate is separate; the signing environment is verifier-release
+    # (main-only, no required reviewers). The reusable workflow binds
+    # require_signing=true runs to it and require_signing=false runs to the
+    # unprotected verifier-ci environment.
     assert set(inputs) == {"ref", "require_signing"}
     assert inputs["ref"]["required"] is True
     assert inputs["ref"]["type"] == "string"
@@ -518,7 +521,7 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_si
         assert secrets[name]["required"] is False, f"{name} must stay optional so an absent credential warns rather than failing the call"
 
     job = workflow["jobs"]["build-and-smoke"]
-    assert "environment" not in job
+    assert job["environment"] == {"name": "${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}"}
     # No permissions declared anywhere in the reusable workflow: it inherits the
     # caller's granted permissions (release grants id-token: write; CI grants
     # contents: read only, so its Azure login/signing steps never run).
@@ -564,7 +567,7 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -
 
 
 def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job() -> None:
-    """The PR path supplies NO secrets; the release's approval gate is the environment-bound `approve` job, not the build job."""
+    """The PR path supplies NO secrets; one approval gate precedes the main-only reviewer-free signing environment."""
     ci_workflow = _load_workflow(CI_WORKFLOW)
     for job in ci_workflow["jobs"].values():
         assert isinstance(job, dict)
@@ -574,10 +577,10 @@ def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job()
     release_workflow = _load_workflow(RELEASE_WORKFLOW)
     jobs = release_workflow["jobs"]
 
-    # The approval gate: a lightweight job bound to verifier-release, with no
-    # secrets and no Azure/OIDC login.
+    # The approval gate: a lightweight job bound to verifier-release-approval,
+    # with no secrets and no Azure/OIDC login.
     approve_job = jobs["approve"]
-    assert approve_job["environment"] == PROTECTED_ENVIRONMENT
+    assert approve_job["environment"] == APPROVAL_ENVIRONMENT
     assert approve_job["needs"] == "verify-version"
     assert approve_job["permissions"] == {"contents": "read"}
     assert "secrets" not in approve_job
@@ -586,9 +589,10 @@ def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job()
     assert all("azure/login" not in uses for uses in approve_uses)
     assert all("id-token" not in str(key) for key in approve_job["permissions"])
 
-    # The build call receives the resolved SHA and require_signing, never an
-    # environment (which would change the Azure OIDC subject). Explicit secret
-    # mapping, never `inherit`.
+    # The build call receives the resolved SHA and require_signing. A
+    # reusable-workflow caller job cannot declare `environment`, so it passes the
+    # secret names and the called build job declares verifier-release when
+    # require_signing is true (FAR-3432).
     build_job = jobs["build"]
     assert set(build_job["needs"]) == {"verify-version", "approve"}
     assert build_job["secrets"] == {name: f"${{{{ secrets.{name} }}}}" for name in sorted(EXPECTED_CALL_SECRETS)}
@@ -599,20 +603,28 @@ def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job()
     }
     assert "environment" not in build_job["with"]
     assert "environment" not in build_job
+    assert "uses" in build_job
 
-    # The release job needs the approval gate too and declares no environment.
+    # The release job signs with the environment-scoped MINISIGN_SECRET_KEY, so
+    # it declares verifier-release (main-only, no required reviewers, so it adds
+    # no second approval prompt after approve).
     release_job = jobs["release"]
     assert set(release_job["needs"]) == {"verify-version", "approve", "build"}
-    assert "environment" not in release_job
+    assert release_job["environment"] == SIGNING_ENVIRONMENT
 
-    # Exactly one job declares verifier-release (the approval gate); the PyPI
-    # job declares its own product `pypi` environment.
+    # The approval gate and the release job declare their separate environments;
+    # the PyPI job declares its own product `pypi` environment.
     environments = {job_id: job["environment"] for job_id, job in jobs.items() if "environment" in job}
-    assert environments == {"approve": PROTECTED_ENVIRONMENT, "publish-pypi": PYPI_ENVIRONMENT}
+    assert environments == {
+        "approve": APPROVAL_ENVIRONMENT,
+        "release": SIGNING_ENVIRONMENT,
+        "publish-pypi": PYPI_ENVIRONMENT,
+    }
 
-    # The reusable workflow's build job carries no environment either.
+    # The reusable workflow's build job binds signed runs to verifier-release and
+    # unsigned PR CI to the unprotected verifier-ci environment.
     build_and_smoke = _workflow()["jobs"]["build-and-smoke"]
-    assert "environment" not in build_and_smoke
+    assert build_and_smoke["environment"] == {"name": "${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}"}
 
     # verifier-ci passes no environment and never the protected one.
     ci_job = ci_workflow["jobs"]["verifier-binaries"]
@@ -1144,19 +1156,22 @@ def test_the_release_workflow_resolves_and_proves_the_tag_before_checking_it_out
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
     # The build job receives the resolved SHA, never the mutable tag ref, and
-    # needs the approval gate (approve is bound to verifier-release).
+    # needs the approval gate (approve is bound to verifier-release-approval).
+    # The caller job cannot declare `environment`; the called build job declares
+    # verifier-release.
     assert set(build["needs"]) == {"verify-version", "approve"}
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "refs/tags" not in build["with"]["ref"]
     assert "needs.verify-version.outputs.ref" not in str(build["with"]["ref"])
     assert "environment" not in build["with"]
+    assert "environment" not in build
 
     release = workflow["jobs"]["release"]
     assert release["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
     assert release["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert release["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
     assert set(release["needs"]) == {"verify-version", "approve", "build"}
-    assert "environment" not in release
+    assert release["environment"] == SIGNING_ENVIRONMENT
     release_checkout = next(step for step in release["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "needs.verify-version.outputs.ref" not in str(release_checkout["with"]["ref"])

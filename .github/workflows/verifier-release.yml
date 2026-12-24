@@ -34,26 +34,26 @@
 #      mutable tag) and run the repository helper against it.
 # The build and release jobs receive that verified SHA as `ref`, never the tag.
 #
-# Operator requirements (approval gate + reused signing credentials):
+# Operator requirements (approval gate + environment-scoped signing credentials):
+#   * Create the GitHub Environment `verifier-release-approval` RESTRICTED TO THE
+#     `main` BRANCH with REQUIRED REVIEWERS (mandatory: the release's
+#     lightweight `approve` job is bound to it, so a release pauses once for
+#     human approval before the build and release jobs start).
 #   * Create the GitHub Environment `verifier-release` RESTRICTED TO THE `main`
-#     BRANCH (deployment branch rule: main only) with REQUIRED REVIEWERS
-#     (mandatory: the release's lightweight `approve` job is bound to it, so a
-#     release pauses for human approval before the build and release jobs
-#     start). That environment is the release APPROVAL GATE, not a secret
-#     boundary.
+#     BRANCH with NO required reviewers; it holds the verifier release's signing
+#     secrets (FAR-3432). Every signing job declares `verifier-release`, so the
+#     secrets are never repository-scoped and a same-repo pull_request workflow
+#     cannot read them, but the build and release jobs do not add a second and
+#     third approval prompt after the approve job.
 #   * No new signing credentials are needed: the verifier release reuses the
-#     repository's existing release signing credentials (the same repository
-#     secrets the product release workflows read - see docs/release-process.md),
-#     and `PYPI_TOKEN` publishes the farna-verifier wheel. The build/sign job
-#     deliberately declares NO environment so its Azure OIDC subject stays the
-#     product signing jobs' existing main-branch binding
-#     (repo:farnalabs/farna-control:ref:refs/heads/main), which the existing
-#     federated credential matches.
-#   * The signing credentials are shared repository secrets today; a same-repo
-#     pull_request workflow that edits a workflow file can read repository
-#     secrets (fork pull requests receive none). Moving shared secrets to a
-#     protected environment for every release workflow is tracked under
-#     FAR-3432.
+#     existing release signing credential values (the same names the product
+#     release workflows read, scoped there to the `release` and
+#     `release-automation` environments - see docs/release-process.md), and
+#     `PYPI_TOKEN` publishes the farna-verifier wheel from the `pypi`
+#     environment. Because the signing jobs declare `verifier-release`, their
+#     Azure OIDC subject is that environment's subject; the operator must add
+#     the matching Azure federated credential before a signed verifier release
+#     can log in.
 #   * Recommended hardening: a repository tag ruleset (or immutable releases)
 #     blocking force-push and deletion of refs/tags/verifier-v* is the closure
 #     for a force-moved tag. The two `git ls-remote` tag-SHA rechecks in the
@@ -76,9 +76,10 @@
 # PyPI (FAR-3448): built from packaging/farna-verifier at the verified SHA,
 # `twine check`ed, resumable by an exact published-set match or a strict subset
 # (skip-existing), published with the pinned pypa/gh-action-pypi-publish and the
-# repository secret PYPI_TOKEN (attestations off while the token is the
-# publisher, per FAR-3011), then verified against the published file set and
-# SHA-256 digests on EVERY path, including when the upload is skipped.
+# environment secret PYPI_TOKEN from the `pypi` environment (attestations off
+# while the token is the publisher, per FAR-3011), then verified against the
+# published file set and SHA-256 digests on EVERY path, including when the
+# upload is skipped.
 #
 # Finally, the `dispatch-container` job dispatches verifier-container.yml on
 # refs/heads/main AFTER `publish-pypi` has verified the wheel is on PyPI
@@ -269,13 +270,14 @@ jobs:
     needs: verify-version
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # The release APPROVAL GATE. Bound to `verifier-release` (the operator
-    # creates it restricted to `main` with required reviewers), so a release
-    # pauses for human approval before the build and release jobs start. This
-    # job carries no secrets and no Azure/OIDC login; the environment is not a
-    # secret boundary - the signing credentials are repository secrets shared
-    # with the product release workflows (FAR-3432 tracks moving them).
-    environment: verifier-release
+    # The release APPROVAL GATE. Bound to `verifier-release-approval` (the
+    # operator creates it restricted to `main` with required reviewers), so a
+    # release pauses ONCE for human approval before the build and release jobs
+    # start. This job carries no secrets and no Azure/OIDC login; the signing
+    # jobs declare `verifier-release` (main-only, no required reviewers) to read
+    # the environment-scoped signing secrets without extra approval prompts
+    # (FAR-3432).
+    environment: verifier-release-approval
     permissions:
       contents: read
     steps:
@@ -311,11 +313,11 @@ jobs:
       # A verifier release must be signed: an all-empty platform credential
       # group is a hard failure, not a warning.
       require_signing: true
-    # Explicit mapping of every secret the reusable workflow consumes. These are
-    # the repository's existing release signing secrets, reused here unchanged
-    # (FAR-3448). The reusable workflow's build job deliberately carries NO
-    # environment, so its Azure OIDC subject remains the main-branch binding the
-    # existing federated credential matches; the approval gate is `approve`.
+    # Explicit mapping of the secret names the reusable workflow consumes
+    # (FAR-3448). A reusable-workflow caller job cannot declare `environment`,
+    # so this call passes the names; verifier-binaries.yml's build job declares
+    # `verifier-release` (`require_signing: true`), where the environment value
+    # takes precedence (FAR-3432). The approval gate is `approve`.
     secrets:
       AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
       AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
@@ -345,10 +347,9 @@ jobs:
     concurrency:
       group: verifier-release-publish-${{ needs.verify-version.outputs.version }}
       cancel-in-progress: false
-    # No `environment:` here: the approval gate is the `approve` job (bound to
-    # `verifier-release`). This job reads MINISIGN_SECRET_KEY, which remains
-    # repository-scoped today like the product release workflows; moving shared
-    # secrets to a protected environment is tracked under FAR-3432.
+    # Reads MINISIGN_SECRET_KEY, which is scoped to the `verifier-release`
+    # environment (FAR-3432), so this job declares it to receive the secret.
+    environment: verifier-release
     timeout-minutes: 30
     permissions:
       contents: write
