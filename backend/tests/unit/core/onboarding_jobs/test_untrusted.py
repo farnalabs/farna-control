@@ -106,6 +106,13 @@ def test_redact_secrets_redacts_json_serialised_secrets() -> None:
     assert "hunter2" not in yaml_block
     assert "password: [REDACTED]" in yaml_block
     assert "next: visible" in yaml_block
+    nested_container = redact_secrets(json.dumps({"tokens": [{"a": "secretvalue"}]}))
+    assert "secretvalue" not in nested_container
+    assert "unterminated" not in redact_secrets('password="unterminated')
+    assert 'a\\"b' not in redact_secrets('password="a\\"b"')
+    assert redact_secrets("password: |") == "password: [REDACTED]"
+    assert "hunter2" not in redact_secrets("password: |\n  hunter2")
+    assert redact_secrets("password:") == "password:[REDACTED]"
 
 
 def test_redact_secrets_redacts_bare_token_prefixes() -> None:
