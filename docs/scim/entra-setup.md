@@ -182,9 +182,9 @@ Mapping notes:
   extension attributes); attribute values keep their supplied case.
 - **`manager.$ref` is echoed.** The manager echoes `value` plus `$ref` (the URI
   of the manager User resource `<public-base-url>/scim/v2/Users/<manager-id>`);
-  `displayName` is resolved only when the manager is an organisation member with
-  a display name of its own (not merely the userName fallback) not explicitly
-  removed.
+  `displayName` is resolved only when the manager is an organisation member,
+  has a display name of its own (not merely the userName fallback), and has not
+  explicitly removed its displayName.
 
 ## 5. PATCH forms Entra sends
 

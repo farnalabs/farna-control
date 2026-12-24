@@ -1134,14 +1134,6 @@ async def _drop_user_name_fallback_manager_display_names(
     org_id: uuid.UUID,
     manager_map: dict[str, str],
 ) -> dict[str, str]:
-    """Drop resolved manager display names that are only the userName fallback.
-
-    A SCIM User with no displayName or name of its own renders its account
-    display name from the userName (email) fallback. Echoing that fallback as
-    the manager's read-only displayName adds no information and makes the
-    manager object differ from the manager value a client supplied; only a
-    manager with its own display name resolves one.
-    """
     if not manager_map:
         return manager_map
     manager_ids: list[uuid.UUID] = []

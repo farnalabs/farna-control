@@ -670,12 +670,6 @@ GROUP_SCHEMA = ScimSchema(
 
 
 # ── Enterprise User extension (RFC 7643 section 4.3) ─────────────────
-#
-# The scalar extension attributes and the manager value are stored on the org
-# membership and echoed inside the extension object. The manager's displayName
-# is resolved read-only when the manager is an organisation member with a
-# display name of its own (not merely the userName fallback); the manager's
-# $ref is echoed as the URI of the manager User resource.
 
 ENTERPRISE_USER_SCHEMA = ScimSchema(
     urn=ENTERPRISE_USER_SCHEMA_URN,
