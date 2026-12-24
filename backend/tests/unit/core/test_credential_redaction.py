@@ -380,3 +380,22 @@ def test_real_secret_shapes_still_masked_at_token_boundaries(secret: str) -> Non
     assert changed is True
     assert secret not in scrubbed
     assert SENSITIVE_VALUE_MASK in scrubbed
+
+
+@pytest.mark.parametrize(
+    ("text", "secret"),
+    [
+        ("prefix_sk-proj-" + ("A" * 24), "sk-proj-" + ("A" * 24)),
+        ("prefix-AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("MY_N8N_API_KEY=" + ("H" * 24), "H" * 24),
+        ("APP_SENTRY_AUTH_TOKEN=" + ("J" * 34), "J" * 34),
+        ("MY_DD-API-KEY: " + ("a1" * 16), "a1" * 16),
+    ],
+    ids=["underscore-before-sk", "hyphen-before-aws", "prefixed-n8n-label", "prefixed-sentry-label", "prefixed-dd-label"],
+)
+def test_secrets_after_identifier_separators_and_prefixed_labels_are_masked(text: str, secret: str) -> None:
+    scrubbed, changed = scrub_credentials(text)
+
+    assert changed is True
+    assert secret not in scrubbed
+    assert SENSITIVE_VALUE_MASK in scrubbed

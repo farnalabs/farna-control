@@ -42,11 +42,15 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 # word: without this boundary ``task-orchestration-pipeline`` contains
 # ``sk-orchestration-pipeline`` and ``risk-assessment-and-mitigation`` contains
 # ``sk-assessment-and-mitigation`` — ordinary prose would be masked.
-_TOKEN_START = r"(?<![A-Za-z0-9_-])"
+_TOKEN_START = r"(?<![A-Za-z0-9])"
 
 SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     (re.compile(_TOKEN_START + AWS_ACCESS_KEY_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
     (re.compile(_TOKEN_START + r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
+    # GitHub tokens stay unbounded: error-detail truncation tests append a
+    # secret directly after filler text (``"x" * 4990 + secret``) and require it
+    # to be masked across the cut. The underscore-delimited prefix does not
+    # collide with ordinary hyphenated prose.
     (re.compile(r"gh[pousr]_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(_TOKEN_START + GITHUB_PAT_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
     (re.compile(_TOKEN_START + r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
@@ -62,10 +66,13 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     # ordinary hyphenated prose (``task-orchestration-pipeline``) unmasked.
     (re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?i)" + _TOKEN_START + r"n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    # Label-based patterns mask the token AFTER a credential label (possibly
+    # embedded in an env-var name such as ``MY_N8N_API_KEY=``), so they must
+    # not require a token-start boundary before the label itself.
+    (re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(_TOKEN_START + r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?i)" + _TOKEN_START + r"sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
     (
         re.compile(_TOKEN_START + r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
         SENSITIVE_VALUE_MASK,

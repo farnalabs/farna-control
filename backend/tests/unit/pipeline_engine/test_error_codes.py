@@ -420,6 +420,19 @@ def test_sanitize_still_redacts_real_sk_and_rk_shapes_at_token_start():
         assert key not in sanitized, key
 
 
+def test_sanitize_still_redacts_secrets_after_identifier_separators_and_prefixed_labels():
+    cases = (
+        ("prefix_sk-proj-abcdefghij1234567890", "sk-proj-abcdefghij1234567890"),
+        ("MY_N8N_API_KEY=" + ("H" * 24), "H" * 24),
+        ("APP_SENTRY_AUTH_TOKEN=" + ("J" * 34), "J" * 34),
+        ("MY_DD-API-KEY: " + ("a1" * 16), "a1" * 16),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, text
+        assert secret not in sanitized, text
+
+
 def test_sanitize_redacts_slack_rotateable_token_shape():
     """The ``xox`` Slack pattern is aligned with the canonical shared list in
     ``farna.core.secret_patterns`` (``xox[baprs]-``) — the ``r`` (rotateable)
