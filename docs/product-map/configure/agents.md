@@ -19,12 +19,13 @@ status: gap
 
 Agents and Snippets navigation, routes and product-map scaffolding. `/agents` is
 the Agents list route in the CONFIGURATION sidebar group with Agents and
-Snippets tabs; `/agents/snippets` hosts the snippet library, and the existing
-agent create and edit routes are re-parented under `/agents` alongside the agent
-detail and version-history routes. The four placeholder routes (`/agents`,
-`/agents/snippets`, `/agents/:id`, `/agents/:id/versions`) are
-`visibility: unreleased` (dev-mode only) until FAR-3526/FAR-3527 deliver the
-UIs; `/agents/new` and `/agents/:id/edit` stay live.
+Snippets tabs; `/agents/snippets` hosts the snippet library, and the agent
+detail and version-history routes live under `/agents`. The four placeholder
+routes (`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`)
+are `visibility: unreleased` (dev-mode only) until FAR-3526/FAR-3527 deliver the
+UIs; `/agents/new` and `/agents/:id/edit` stay live and keep their live
+`/pipelines` parent so cancelling or following the breadcrumb never bounces a
+normal-mode user to the Dashboard.
 
 ## Known Gaps
 
