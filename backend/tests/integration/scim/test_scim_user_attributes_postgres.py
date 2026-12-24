@@ -734,6 +734,86 @@ async def test_patch_extension_root_add_replace_remove_round_trips(
     assert stored["scim_manager_value"] is None
 
 
+async def test_patch_extension_root_manager_ref_excludes_user_name_fallback_display_name(
+    scim_client: AsyncClient,
+) -> None:
+    manager_name = _unique_email("manager-derived")
+    manager = await scim_client.post(
+        "/scim/v2/Users",
+        json={"schemas": [_USER_SCHEMA], "userName": manager_name},
+        headers=scim_headers(),
+    )
+    assert manager.status_code == 201, manager.text
+    manager_id = manager.json()["id"]
+    assert manager.json()["displayName"] == manager_name
+
+    subordinate_name = _unique_email("subordinate-derived")
+    subordinate = await scim_client.post(
+        "/scim/v2/Users",
+        json={
+            "schemas": [_USER_SCHEMA, _ENTERPRISE_SCHEMA],
+            "userName": subordinate_name,
+            _ENTERPRISE_SCHEMA: {"manager": {"value": manager_id}},
+        },
+        headers=scim_headers(),
+    )
+    assert subordinate.status_code == 201, subordinate.text
+    subordinate_id = subordinate.json()["id"]
+    expected_manager = {
+        "value": manager_id,
+        "$ref": f"http://test/scim/v2/Users/{manager_id}",
+    }
+    assert subordinate.json()[_ENTERPRISE_SCHEMA]["manager"] == expected_manager
+
+    added = await scim_client.patch(
+        f"/scim/v2/Users/{subordinate_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {
+                    "op": "add",
+                    "path": _ENTERPRISE_SCHEMA,
+                    "value": {"department": "Platform", "manager": {"value": manager_id}},
+                }
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert added.status_code == 200, added.text
+    assert added.json()[_ENTERPRISE_SCHEMA]["manager"] == expected_manager
+
+    replaced = await scim_client.patch(
+        f"/scim/v2/Users/{subordinate_id}",
+        json={
+            "schemas": [_PATCH_SCHEMA],
+            "Operations": [
+                {
+                    "op": "replace",
+                    "path": _ENTERPRISE_SCHEMA,
+                    "value": {"department": "Platform", "manager": {"value": manager_id}},
+                }
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert replaced.json()[_ENTERPRISE_SCHEMA]["manager"] == expected_manager
+
+    fetched = await scim_client.get(f"/scim/v2/Users/{subordinate_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()[_ENTERPRISE_SCHEMA]["manager"] == expected_manager
+
+    named = await scim_client.patch(
+        f"/scim/v2/Users/{manager_id}",
+        json={"schemas": [_PATCH_SCHEMA], "Operations": [{"op": "replace", "path": "displayName", "value": "Real Manager"}]},
+        headers=scim_headers(),
+    )
+    assert named.status_code == 200, named.text
+    renamed = await scim_client.get(f"/scim/v2/Users/{subordinate_id}", headers=scim_headers())
+    assert renamed.status_code == 200, renamed.text
+    assert renamed.json()[_ENTERPRISE_SCHEMA]["manager"]["displayName"] == "Real Manager"
+
+
 async def test_patch_emails_add_without_stored_list_uses_only_added_values(
     scim_client: AsyncClient,
     scim_seed: ScimSeed,

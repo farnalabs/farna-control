@@ -25,6 +25,7 @@ from farna.api.routes.scim import (
     _account_display_name,
     _attributes_from_payload,
     _group_to_scim,
+    _load_user_projection,
     _manager_display_from_map,
     _parse_projection,
     _ScimProjectionError,
@@ -359,6 +360,46 @@ def test_manager_display_from_map_parses_uuid_and_rejects_invalid() -> None:
     assert _manager_display_from_map(str(USER_ID), {}) is None
     assert _manager_display_from_map("not-a-uuid", resolved) is None
     assert _manager_display_from_map(None, resolved) is None
+
+
+async def test_user_projection_omits_manager_display_name_derived_from_user_name() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "derived-manager@example.com", "derived-manager@example.com", None, None, None, None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    attributes = ScimUserAttributes(manager_value=str(USER_ID))
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={str(USER_ID): "derived-manager@example.com"}),
+        ),
+    ):
+        groups, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    assert not groups
+    assert manager_display_name is None
+
+
+async def test_user_projection_keeps_manager_display_name_with_its_own_name() -> None:
+    session = make_mock_session()
+    manager_row = MagicMock()
+    manager_row.all.return_value = [
+        (USER_ID, "named-manager@example.com", "Named Manager", None, None, None, None),
+    ]
+    session.execute = AsyncMock(return_value=manager_row)
+    attributes = ScimUserAttributes(manager_value=str(USER_ID))
+    with (
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch(
+            "farna.api.routes.scim.scim_user_manager_display_map",
+            new=AsyncMock(return_value={str(USER_ID): "Named Manager"}),
+        ),
+    ):
+        groups, manager_display_name = await _load_user_projection(session, ORG_ID, make_user(), attributes)
+    assert not groups
+    assert manager_display_name == "Named Manager"
 
 
 # ── Serialiser ───────────────────────────────────────────────────────
