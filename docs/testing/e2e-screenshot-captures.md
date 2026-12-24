@@ -40,7 +40,8 @@ never committed). `manifest.json` carries safe metadata only:
 `schema_version`, the capture suite name, `git_sha` from the public `GITHUB_SHA`
 environment variable, the real capture generation time (`generated_at`), the
 fixed viewport (`1440x900`), `color_scheme` (`dark`), the `data_source`
-indicator (`local mocked fixtures`) and the sorted capture filenames. Everything
+indicator (`local mocked fixtures`), `scrollbars` (`visible` when the capture
+launch keeps native scrollbars) and the sorted capture filenames. Everything
 except `generated_at` and `git_sha` is fixed per suite.
 
 ## Download the artifacts
@@ -57,14 +58,24 @@ gh run download <run-id> -n e2e-screenshot-report --dir ./e2e-screenshot-report
 
 The captured subset is selected by the `@capture` Playwright tag and runs in the
 `full` project, so each capture test runs exactly once. Playwright's local
-webServer starts the Vite dev server for the run; the test fixtures answer every
-API request from local mocks (see `frontend/tests/e2e/setup/capture.ts` for the
-capture helper and `frontend/tests/e2e/setup/capture.spec.ts` for its tests).
-The page uses a fixed `1440x900` desktop viewport, the app's dark default theme,
-reduced-motion emulation, animation-disabled screenshots and a frozen page
-clock, with mocked data, so repeat runs show the same screened content. The
-manifest's `generated_at` is the actual generation time, not a claimed
-deterministic timestamp.
+webServer starts the Vite dev server for the run. The shared API mocks live in
+`frontend/tests/e2e/setup/fixtures.ts` (`setupLocalMockApi`), and each capture
+spec adds its own `page.route` stubs where it needs workflow-specific responses
+(see `frontend/tests/e2e/setup/capture.ts` for the capture helper and
+`frontend/tests/e2e/setup/capture.spec.ts` for its tests). The page uses a fixed
+`1440x900` desktop viewport, the app's dark default theme, reduced-motion
+emulation, animation-disabled screenshots and a frozen page clock, with mocked
+data, so repeat runs show the same content. The manifest's `generated_at` is
+the actual generation time, not a claimed deterministic timestamp.
+
+The capture tests launch their own Chromium without Playwright's default
+`--hide-scrollbars` flag (through `CAPTURE_LAUNCH_OPTIONS`), so the captures
+render native scrollbars as Windows and Linux users see them, and only where
+content actually overflows. macOS users with overlay scrollbars set to "show
+when scrolling" will not see them at rest. The regression and smoke suites keep
+the default launch. Because capture tests use a dedicated browser, Playwright's
+automatic failure trace and screenshot do not attach to them; the PNG captures
+are their artefacts.
 
 ## Security and publication boundaries
 

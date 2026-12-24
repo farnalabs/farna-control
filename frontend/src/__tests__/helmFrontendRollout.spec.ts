@@ -52,6 +52,8 @@ describe('frontend Helm rollout contract (FAR-3337)', () => {
   it('gates the frontend PodDisruptionBudget on at least two replicas', () => {
     const pdb = chartFile('templates', 'pdb.yaml')
     expect(pdb).toContain('(dict "component" "frontend" "replicas" .Values.frontend.replicaCount)')
-    expect(pdb).toContain('if ge (int $workload.replicas) 2')
+    expect(pdb).toContain(
+      'if and (ge (int $workload.replicas) 2) (or (not $.Values.saqRunnerOnly) (eq $workload.component "saq-runner"))',
+    )
   })
 })

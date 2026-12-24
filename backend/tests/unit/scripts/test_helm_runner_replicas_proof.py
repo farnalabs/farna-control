@@ -12,10 +12,12 @@ from typing import Any
 
 import pytest
 import verify_helm_runner_replicas as proof
+import verify_helm_runner_replicas_distinct_engines as distinct
 import yaml
 from helm_runner_replicas_driver import (
     CRASH_EVIDENCE_PREFIX,
     CREATED_AT_LABEL,
+    DISTINCT_ENDPOINT_MODE,
     FOREIGN_MACHINE_ID,
     MACHINE_LABEL,
     ORPHAN_AGE_SECONDS,
@@ -28,10 +30,14 @@ from helm_runner_replicas_driver import (
     cleanup_injected_containers,
     inject_orphan_containers,
     observe_and_cleanup_orphans,
+    observe_peer_orphans_and_cleanup,
     probe_denied_proxy_path,
+    probe_engine_identity,
     validate_crash_evidence,
+    validate_distinct_engines_evidence,
     validate_evidence,
     validate_orphan_evidence,
+    validate_peer_orphan_evidence,
     validate_tls_evidence,
     wait_for_workspace_cleanup,
 )
@@ -43,8 +49,12 @@ from verify_helm_runner_replicas import (
     DOCKER_TLS_MOUNT_PATH,
     DOCKER_TLS_SECRET,
     DOCKER_TLS_SERVICE,
+    MACHINE_ID,
     WORKSPACE_NETWORK,
+    ChartImages,
+    ChartSecrets,
     HarnessError,
+    RunnerChartOptions,
     RunnerReplicaHarness,
     parse_args,
     preflight_cluster_name,
@@ -249,14 +259,18 @@ def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> Non
 def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="farna-helm-runner-proof/backend",
-        backend_tag="proof",
-        frontend_repository="farna-helm-runner-proof/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="farna-helm-runner-proof/backend",
+            backend_tag="proof",
+            frontend_repository="farna-helm-runner-proof/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
     )
     values = yaml.safe_load(rendered)
@@ -284,14 +298,18 @@ def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint
 def test_chart_values_keep_tls_disabled_by_default() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="example/backend",
-        backend_tag="proof",
-        frontend_repository="example/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="proof",
+            frontend_repository="example/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
     )
     values = yaml.safe_load(rendered)
@@ -419,14 +437,18 @@ def test_chart_tls_values_require_existing_secret_when_enabled() -> None:
 def test_chart_values_support_non_default_ports() -> None:
     rendered = render_chart_values(
         namespace="alpha",
-        backend_repository="example/backend",
-        backend_tag="t1",
-        frontend_repository="example/frontend",
-        frontend_tag="t1",
-        db_password="p",
-        secret_key="s",
-        fernet_key="f",
-        saq_password="q",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="t1",
+            frontend_repository="example/frontend",
+            frontend_tag="t1",
+        ),
+        secrets=ChartSecrets(
+            db_password="p",
+            secret_key="s",
+            fernet_key="f",
+            saq_password="q",
+        ),
         admin_users="a@example.com:p",
         postgres_port=5544,
         redis_port=6380,
@@ -920,6 +942,22 @@ def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() 
     tls_upload = next(step for step in tls_steps if step.get("uses", "").startswith("actions/upload-artifact@"))
     assert tls_upload.get("if") == "always()"
     assert tls_upload["with"]["name"] == "helm-runner-tls-evidence"
+    distinct_job = workflow["jobs"]["runner-distinct-engines"]
+    assert distinct_job["timeout-minutes"] == 90
+    distinct_steps = distinct_job["steps"]
+    distinct_render = next(step for step in distinct_steps if step.get("name") == "Verify distinct-engine chart renders")
+    assert "saqRunnerOnly=true" in distinct_render["run"]
+    assert "tcp://docker-socket-proxy:2375" in distinct_render["run"]
+    assert "docker-socket-proxy-a" not in distinct_render["run"]
+    distinct_proof = next(step for step in distinct_steps if step.get("name") == "Run the distinct-engine Helm runner proof")
+    assert distinct_proof["timeout-minutes"] == 80
+    assert "--mode distinct-engines --evidence-dir evidence-distinct-engines --cluster-name helm-runner-distinct-engines-proof" in distinct_proof["run"]
+    distinct_cleanup = next(step for step in distinct_steps if step.get("name") == "Delete the distinct-engine kind cluster")
+    assert distinct_cleanup.get("if") == "always()"
+    assert "kind delete cluster --name helm-runner-distinct-engines-proof" in distinct_cleanup["run"]
+    distinct_upload = next(step for step in distinct_steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert distinct_upload.get("if") == "always()"
+    assert distinct_upload["with"]["name"] == "helm-runner-distinct-engines-evidence"
     for job_definition in workflow["jobs"].values():
         for step in job_definition["steps"]:
             uses = step.get("uses")
@@ -1437,14 +1475,18 @@ def test_validate_tls_pod_spec_rejects_broken_chart_delivery(pod: dict[str, Any]
 def test_render_chart_values_tls_mode_uses_tls_endpoint_without_insecure_escape_hatch() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="example/backend",
-        backend_tag="proof",
-        frontend_repository="example/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="proof",
+            frontend_repository="example/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
         docker_tls=True,
     )
@@ -1560,4 +1602,460 @@ def test_parse_args_supports_socket_proxy_default_and_tls_mode() -> None:
     assert default.mode == "socket-proxy"
     tls = parse_args(["--mode", "tls"])
     assert tls.mode == "tls"
+    distinct_mode = parse_args(["--mode", "distinct-engines"])
+    assert distinct_mode.mode == "distinct-engines"
     assert CRASH_EVIDENCE_PREFIX.startswith("HELM_RUNNER_CRASH_")
+
+
+def _valid_distinct_evidence() -> dict[str, Any]:
+    evidence = _valid_evidence()
+    evidence.update(
+        {
+            "endpoint_mode": DISTINCT_ENDPOINT_MODE,
+            "engine_endpoints": {
+                "a": "tcp://docker-socket-proxy-a:2375",
+                "b": "tcp://docker-socket-proxy-b:2375",
+            },
+            "engine_creates": {
+                "a": {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 0, RUN_IDS[3]: 0},
+                "b": {RUN_IDS[0]: 0, RUN_IDS[1]: 0, RUN_IDS[2]: 1, RUN_IDS[3]: 1},
+            },
+            "engine_runs": {"a": [RUN_IDS[0], RUN_IDS[1]], "b": [RUN_IDS[2], RUN_IDS[3]]},
+            "workspace_engine_by_run": {
+                RUN_IDS[0]: ["a"],
+                RUN_IDS[1]: ["a"],
+                RUN_IDS[2]: ["b"],
+                RUN_IDS[3]: ["b"],
+            },
+            "engine_machine_ids": {"a": [EXPECTED_MACHINE_ID], "b": [EXPECTED_MACHINE_ID]},
+            "remaining_workspace_containers_by_engine": {"a": 0, "b": 0},
+            "socket_proxy_denied_path_b": PROXY_DENIED_PROBE_PATH,
+            "socket_proxy_denied_status_b": PROXY_DENIED_EXPECTED_STATUS,
+            "reset_capacity_attempts": 0,
+            "reset_error_codes": [],
+            "runs_claimed_more_than_once": 0,
+            "claim_counts": dict.fromkeys(RUN_IDS, 1),
+        }
+    )
+    return evidence
+
+
+def test_valid_distinct_engines_evidence_passes() -> None:
+    assert validate_distinct_engines_evidence(_valid_distinct_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("endpoint_mode", "socket_proxy"),
+        ("socket_proxy_denied_status", 200),
+        ("socket_proxy_denied_status_b", 200),
+        ("socket_proxy_denied_status_b", "403"),
+        ("socket_proxy_denied_path_b", "/volumes"),
+        ("engine_endpoints", {"a": "tcp://docker-socket-proxy-a:2375"}),
+        ("engine_endpoints", {"a": "tcp://same:2375", "b": "tcp://same:2375"}),
+        ("engine_endpoints", {"a": "", "b": "tcp://docker-socket-proxy-b:2375"}),
+        ("engine_creates", {"a": {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 0}, "b": {RUN_IDS[0]: 0, RUN_IDS[1]: 0, RUN_IDS[2]: 1, RUN_IDS[3]: 1}}),
+        ("engine_creates", {"a": {RUN_IDS[0]: 2, RUN_IDS[1]: 1, RUN_IDS[2]: 0, RUN_IDS[3]: 0}, "b": {RUN_IDS[0]: 0, RUN_IDS[1]: 0, RUN_IDS[2]: 1, RUN_IDS[3]: 1}}),
+        ("engine_creates", {"a": {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 0, RUN_IDS[3]: 0}, "b": {RUN_IDS[0]: 1, RUN_IDS[1]: 0, RUN_IDS[2]: 1, RUN_IDS[3]: 1}}),
+        ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1]], "b": [RUN_IDS[0], RUN_IDS[2], RUN_IDS[3]]}),
+        ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1], RUN_IDS[2], RUN_IDS[3]], "b": []}),
+        ("engine_runs", {"a": [RUN_IDS[0], RUN_IDS[1], RUN_IDS[2]], "b": [RUN_IDS[3]]}),
+        ("workspace_engine_by_run", {RUN_IDS[0]: ["a", "b"], RUN_IDS[1]: ["a"], RUN_IDS[2]: ["b"], RUN_IDS[3]: ["b"]}),
+        ("workspace_engine_by_run", {RUN_IDS[0]: ["a"], RUN_IDS[1]: ["a"], RUN_IDS[2]: ["b"]}),
+        ("engine_machine_ids", {"a": [EXPECTED_MACHINE_ID], "b": ["other-engine"]}),
+        ("remaining_workspace_containers_by_engine", {"a": 0, "b": 1}),
+        ("remaining_workspace_containers_by_engine", {"a": 0}),
+    ],
+    ids=(
+        "endpoint-mode-not-distinct",
+        "primary-proxy-denied-status-not-403",
+        "peer-proxy-denied-status-not-403",
+        "peer-proxy-denied-status-wrong-type",
+        "peer-proxy-denied-path-mismatch",
+        "engine-endpoints-missing-peer",
+        "engine-endpoints-identical",
+        "engine-endpoints-empty-primary",
+        "engine-creates-missing-run",
+        "engine-creates-multiple-primary",
+        "engine-creates-shared-run",
+        "engine-runs-overlap",
+        "engine-runs-peer-empty",
+        "engine-runs-uneven-split",
+        "workspace-engine-by-run-multiple-owners",
+        "workspace-engine-by-run-missing-run",
+        "engine-machine-ids-mismatch",
+        "remaining-containers-on-peer",
+        "remaining-containers-missing-engine",
+    ),
+)
+def test_broken_distinct_engines_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_distinct_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_distinct_engines_evidence(broken)
+
+
+def _valid_peer_orphan_evidence() -> dict[str, Any]:
+    return {
+        "orphan_container_id": "peer-orphan",
+        "foreign_container_id": "peer-foreign",
+        "orphan_run_id": "peer-orphan-run",
+        "foreign_run_id": "peer-foreign-run",
+        "orphan_initial_exists": True,
+        "foreign_initial_exists": True,
+        "expected_machine_id": EXPECTED_MACHINE_ID,
+        "orphan_machine_id": EXPECTED_MACHINE_ID,
+        "foreign_machine_id": FOREIGN_MACHINE_ID,
+        "peer_orphan_survived": True,
+        "peer_foreign_survived": True,
+        "peer_remaining_after_cleanup": 0,
+        "peer_cleanup_errors": [],
+    }
+
+
+def test_valid_peer_orphan_evidence_passes() -> None:
+    assert validate_peer_orphan_evidence(_valid_peer_orphan_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("orphan_container_id", ""),
+        ("foreign_container_id", ""),
+        ("orphan_run_id", ""),
+        ("foreign_run_id", ""),
+        ("expected_machine_id", ""),
+        ("orphan_machine_id", "other-machine"),
+        ("foreign_machine_id", EXPECTED_MACHINE_ID),
+        ("orphan_initial_exists", False),
+        ("foreign_initial_exists", False),
+        ("peer_orphan_survived", False),
+        ("peer_foreign_survived", False),
+        ("peer_remaining_after_cleanup", 1),
+        ("peer_remaining_after_cleanup", True),
+        ("peer_cleanup_errors", ["delete failed"]),
+    ],
+    ids=(
+        "missing-orphan-container-id",
+        "missing-foreign-container-id",
+        "missing-orphan-run-id",
+        "missing-foreign-run-id",
+        "missing-expected-machine-id",
+        "orphan-machine-id-mismatch",
+        "foreign-machine-id-equals-deployment",
+        "orphan-not-initial",
+        "foreign-not-initial",
+        "peer-orphan-not-survived",
+        "peer-foreign-not-survived",
+        "peer-container-remains",
+        "peer-remaining-not-int",
+        "peer-cleanup-errors",
+    ),
+)
+def test_broken_peer_orphan_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_peer_orphan_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_peer_orphan_evidence(broken)
+
+
+def test_peer_orphan_observation_reports_survival_and_cleans_up() -> None:
+    docker, injected = _injected_fake()
+    evidence = asyncio.run(
+        observe_peer_orphans_and_cleanup(
+            docker,
+            orphan_id=str(injected["orphan_container_id"]),
+            foreign_id=str(injected["foreign_container_id"]),
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+        )
+    )
+    assert evidence["peer_orphan_survived"] is True
+    assert evidence["peer_foreign_survived"] is True
+    assert evidence["peer_remaining_after_cleanup"] == 0
+    assert not evidence["peer_cleanup_errors"]
+    assert not docker.containers.by_id
+
+
+def test_peer_orphan_observation_reports_deleted_peer_orphan() -> None:
+    docker, injected = _injected_fake()
+    orphan_id = str(injected["orphan_container_id"])
+    foreign_id = str(injected["foreign_container_id"])
+
+    async def delete_orphan() -> None:
+        container = await docker.containers.get(orphan_id)
+        await container.delete(force=True)
+
+    asyncio.run(delete_orphan())
+    evidence = asyncio.run(
+        observe_peer_orphans_and_cleanup(
+            docker,
+            orphan_id=orphan_id,
+            foreign_id=foreign_id,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+        )
+    )
+    assert evidence["peer_orphan_survived"] is False
+    assert evidence["peer_foreign_survived"] is True
+    assert evidence["peer_remaining_after_cleanup"] == 0
+    assert not evidence["peer_cleanup_errors"]
+
+
+def test_render_dind_manifest_supports_distinct_engine_and_service_names() -> None:
+    docs = [
+        doc
+        for doc in yaml.safe_load_all(
+            render_dind_manifest(
+                DIND_NAMESPACE,
+                app_namespace=APP_NAMESPACE,
+                engine_name="docker-engine-a",
+                service_name="docker-socket-proxy-a",
+            )
+        )
+        if isinstance(doc, dict)
+    ]
+    deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
+    services = [doc for doc in docs if doc.get("kind") == "Service"]
+    assert len(deployments) == 1
+    assert deployments[0]["metadata"]["name"] == "docker-engine-a"
+    assert deployments[0]["spec"]["template"]["metadata"]["labels"]["app"] == "docker-engine-a"
+    assert len(services) == 2
+    dind_service = next(doc for doc in services if doc["metadata"]["namespace"] == DIND_NAMESPACE)
+    alias_service = next(doc for doc in services if doc["metadata"]["namespace"] == APP_NAMESPACE)
+    assert dind_service["metadata"]["name"] == "docker-socket-proxy-a"
+    assert dind_service["spec"]["selector"]["app"] == "docker-engine-a"
+    assert alias_service["metadata"]["name"] == "docker-socket-proxy-a"
+    assert alias_service["spec"]["type"] == "ExternalName"
+    assert alias_service["spec"]["externalName"] == f"docker-socket-proxy-a.{DIND_NAMESPACE}.svc.cluster.local"
+
+
+def test_chart_values_render_distinct_engines_primary_and_runner_only_secondary() -> None:
+    primary = yaml.safe_load(
+        render_chart_values(
+            namespace=APP_NAMESPACE,
+            images=ChartImages(
+                backend_repository="farna-helm-runner-proof/backend",
+                backend_tag="proof",
+                frontend_repository="farna-helm-runner-proof/frontend",
+                frontend_tag="proof",
+            ),
+            secrets=ChartSecrets(
+                db_password="db-password",
+                secret_key="s" * 40,
+                fernet_key="f" * 44,
+                saq_password="saq-password",
+            ),
+            admin_users="admin@proof.test:proof-password",
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=distinct.DOCKER_HOST_PROXY,
+                extra_backend_env={distinct.PEER_DOCKER_HOST_ENV: distinct.PEER_ENGINE_ENDPOINT},
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": "worker1"},
+            ),
+        )
+    )
+    secondary = yaml.safe_load(
+        render_chart_values(
+            namespace=APP_NAMESPACE,
+            images=ChartImages(
+                backend_repository="farna-helm-runner-proof/backend",
+                backend_tag="proof",
+                frontend_repository="farna-helm-runner-proof/frontend",
+                frontend_tag="proof",
+            ),
+            secrets=ChartSecrets(
+                db_password="db-password",
+                secret_key="s" * 40,
+                fernet_key="f" * 44,
+                saq_password="saq-password",
+            ),
+            admin_users="",
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=distinct.DOCKER_HOST_PROXY,
+                saq_runner_only=True,
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": "worker2"},
+            ),
+        )
+    )
+    assert "saqRunnerOnly" not in primary
+    assert primary["saqRunner"]["replicaCount"] == 1
+    assert primary["saqRunner"]["env"]["FARNA_CONTROL_DOCKER_HOST"] == distinct.DOCKER_HOST_PROXY
+    assert primary["saqRunner"]["env"]["FARNA_CONTROL_RUNNER_MACHINE_ID"] == MACHINE_ID
+    assert primary["saqRunner"]["env"]["SAQ_WORKER_CONCURRENCY"] == "1"
+    assert primary["saqRunner"]["nodeSelector"] == {"kubernetes.io/hostname": "worker1"}
+    assert primary["backend"]["env"][distinct.PEER_DOCKER_HOST_ENV] == distinct.PEER_ENGINE_ENDPOINT
+    assert secondary["saqRunnerOnly"] is True
+    assert secondary["saqRunner"]["replicaCount"] == 1
+    assert secondary["saqRunner"]["env"]["FARNA_CONTROL_DOCKER_HOST"] == distinct.DOCKER_HOST_PROXY
+    assert secondary["saqRunner"]["env"]["FARNA_CONTROL_RUNNER_MACHINE_ID"] == MACHINE_ID
+    assert secondary["saqRunner"]["env"]["SAQ_WORKER_CONCURRENCY"] == "1"
+    assert secondary["saqRunner"]["nodeSelector"] == {"kubernetes.io/hostname": "worker2"}
+    assert secondary["migration"]["enabled"] is False
+
+
+async def _start_json_server(body: str, seen: list[str]) -> tuple[asyncio.Server, int]:
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_line = await reader.readline()
+        seen.append(request_line.decode("utf-8", errors="replace").split(" ")[1])
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+        payload = body.encode("utf-8")
+        writer.write(f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(payload)}\r\nConnection: close\r\n\r\n".encode() + payload)
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    assert server.sockets is not None
+    port = int(server.sockets[0].getsockname()[1])
+    return server, port
+
+
+def test_probe_engine_identity_reads_engine_id_from_info() -> None:
+    async def run() -> tuple[dict[str, Any], list[str]]:
+        seen: list[str] = []
+        server, port = await _start_json_server(json.dumps({"ID": "engine-a-id", "ServerVersion": "28.5.2", "Name": "engine-a"}), seen)
+        try:
+            evidence = await probe_engine_identity(f"tcp://127.0.0.1:{port}")
+        finally:
+            server.close()
+            await server.wait_closed()
+        return evidence, seen
+
+    evidence, seen = asyncio.run(run())
+    assert evidence["engine_id"] == "engine-a-id"
+    assert evidence["server_version"] == "28.5.2"
+    assert evidence["name"] == "engine-a"
+    assert seen == ["/info"]
+
+
+def test_probe_engine_identity_rejects_non_tcp_endpoint() -> None:
+    with pytest.raises(EvidenceError, match="tcp://"):
+        asyncio.run(probe_engine_identity("unix:///var/run/docker.sock"))
+
+
+def test_distinct_cleanup_runs_docker_rm_on_the_engine_pod(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="cleanup-cluster", context="kind-cleanup-cluster")
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_kube(name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, list(args)))
+        return subprocess.CompletedProcess(["kubectl", *args], 0, b"", b"")
+
+    monkeypatch.setattr(harness, "kube", fake_kube)
+    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1", "", "cid-2"])
+    assert error is None
+    assert len(calls) == 1
+    assert calls[0][0] == "cleanup-engine-containers"
+    assert calls[0][1][1] == distinct.DIND_NAMESPACE_B
+    assert "engine-b-pod" in calls[0][1]
+    assert calls[0][1][-5:] == ["docker", "rm", "-f", "cid-1", "cid-2"]
+    assert "cid-2" in calls[0][1]
+
+
+def test_distinct_cleanup_failure_is_logged_and_returned(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    harness = RunnerReplicaHarness(cluster="cleanup-fail-cluster", context="kind-cleanup-fail-cluster")
+    harness._redactions.add("top-secret")
+
+    def failing_kube(name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise HarnessError(f"docker rm failed for top-secret on {name}")
+
+    monkeypatch.setattr(harness, "kube", failing_kube)
+    error = distinct._cleanup_engine_containers(harness, distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])
+    assert error is not None
+    assert "docker rm failed" in error
+    assert "top-secret" not in error
+    assert "docker rm failed" in capsys.readouterr().err
+
+
+def test_distinct_finalize_records_cleanup_failure_and_fails_proof(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    harness = RunnerReplicaHarness(cluster="cleanup-finalize-cluster", context="kind-cleanup-finalize-cluster")
+
+    def failing_kube(name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        raise HarnessError("docker rm failed")
+
+    monkeypatch.setattr(harness, "kube", failing_kube)
+    matrix: dict[str, Any] = {"passed": True}
+    distinct._finalize_distinct(
+        harness,
+        matrix,
+        tmp_path / "evidence",
+        temp_dir=tmp_path / "temp",
+        cleanup_targets=[(distinct.DIND_NAMESPACE_B, "engine-b-pod", ["cid-1"])],
+        started=0.0,
+    )
+    assert matrix["passed"] is False
+    assert "docker rm failed" in matrix["error"]
+    assert len(matrix["cleanup_errors"]) == 1
+    written = json.loads((tmp_path / "evidence" / "matrix.json").read_text(encoding="utf-8"))
+    assert written["passed"] is False
+    assert len(written["cleanup_errors"]) == 1
+
+
+def _placement_harness(monkeypatch: pytest.MonkeyPatch, primary_components: list[str] | None = None) -> RunnerReplicaHarness:
+    harness = RunnerReplicaHarness(cluster="placement-distinct", context="kind-placement-distinct")
+    components = primary_components or list(distinct.PRIMARY_DEPLOYMENT_COMPONENTS)
+
+    def pod(name: str, node: str, release: str, component: str = "saq-runner") -> dict[str, Any]:
+        env = (
+            [
+                {"name": "FARNA_CONTROL_DOCKER_HOST", "value": distinct.DOCKER_HOST_PROXY},
+                {"name": "FARNA_CONTROL_RUNNER_MACHINE_ID", "value": MACHINE_ID},
+            ]
+            if component == "saq-runner"
+            else []
+        )
+        return {
+            "metadata": {
+                "name": name,
+                "labels": {
+                    "app.kubernetes.io/instance": release,
+                    "app.kubernetes.io/component": component,
+                },
+            },
+            "spec": {"nodeName": node, "containers": [{"name": component, "env": env}]},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+        }
+
+    def fake_kube_text(name: str, *args: str, **kwargs: Any) -> str:
+        namespace = args[args.index("-n") + 1]
+        resource = args[args.index("get") + 1]
+        selector = args[args.index("-l") + 1] if "-l" in args else ""
+        if resource == "pods":
+            if namespace == APP_NAMESPACE and "component=saq-runner" in selector:
+                return json.dumps({"items": [pod("primary-runner", "worker", distinct.PRIMARY_RELEASE)]})
+            if namespace == APP_NAMESPACE and "component=saq-system" in selector:
+                return json.dumps({"items": [pod("primary-system", "worker", distinct.PRIMARY_RELEASE, "saq-system")]})
+            if namespace == distinct.SECONDARY_NAMESPACE and "component=saq-runner" in selector:
+                return json.dumps({"items": [pod("secondary-runner", "worker2", distinct.SECONDARY_RELEASE)]})
+            if namespace == distinct.SECONDARY_NAMESPACE and "component=saq-system" in selector:
+                return json.dumps({"items": []})
+            if namespace == distinct.SECONDARY_NAMESPACE:
+                return json.dumps({"items": [pod("secondary-runner", "worker2", distinct.SECONDARY_RELEASE)]})
+        if resource == "deployments":
+            if namespace == distinct.SECONDARY_NAMESPACE:
+                return json.dumps({"items": [{"metadata": {"name": distinct.SECONDARY_DEPLOYMENT}}]})
+            if namespace == APP_NAMESPACE:
+                return json.dumps({"items": [{"metadata": {"labels": {"app.kubernetes.io/component": component}}} for component in components]})
+        raise AssertionError(f"unexpected kube query {args}")
+
+    monkeypatch.setattr(harness, "kube_text", fake_kube_text)
+    return harness
+
+
+def test_distinct_placement_asserts_primary_release_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    placement = distinct._placement(_placement_harness(monkeypatch))
+    assert placement["primary_release_components"] == distinct.PRIMARY_DEPLOYMENT_COMPONENTS
+    assert placement["secondary_release_deployments"] == [distinct.SECONDARY_DEPLOYMENT]
+
+
+def test_distinct_placement_rejects_unexpected_primary_components(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(HarnessError, match="primary release deployments were"):
+        distinct._placement(_placement_harness(monkeypatch, ["backend", "frontend", "saq-runner"]))
