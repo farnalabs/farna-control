@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core import guardrails as guardrails_module
@@ -30,15 +30,17 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -56,16 +58,18 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
-        Eval.__table__,
+        CheckResult.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -88,9 +92,28 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -111,29 +134,29 @@ async def _seed_guardrail(
     if config:
         cfg.update(config)
     guardrail_id = uuid.uuid4()
-    eval_row = Eval(
+    check_row = Check(
         id=guardrail_id,
         organisation_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=None,
         name=name,
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json=cfg,
         account_id=_ACCOUNT,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
     return guardrail_id
 
 
-async def _get_guardrail_row(session: AsyncSession, guardrail_id: uuid.UUID) -> Eval:
-    return (await session.execute(select(Eval).where(Eval.id == guardrail_id))).scalar_one()
+async def _get_guardrail_row(session: AsyncSession, guardrail_id: uuid.UUID) -> Check:
+    return (await session.execute(select(Check).where(Check.id == guardrail_id))).scalar_one()
 
 
 async def _seed_snapshot_with_pins(
     session: AsyncSession,
     *,
-    guardrail_defs: list[Eval],
+    guardrail_defs: list[Check],
     fingerprint: str | None = None,
     tamper: bool = False,
     zero_pins: bool = False,
@@ -153,6 +176,10 @@ async def _seed_snapshot_with_pins(
         stored_fingerprint = fingerprint_guardrail_pins([serialize_guardrail_pin(d) for d in guardrail_defs])
     else:
         stored_fingerprint = fingerprint if fingerprint is not None else fingerprint_guardrail_pins(pins)
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    await session.execute(delete(PipelineSnapshot).where(PipelineSnapshot.id == _SNAPSHOT))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -167,6 +194,7 @@ async def _seed_snapshot_with_pins(
             guardrail_pins_json=pins,
             guardrail_pins_fingerprint=stored_fingerprint,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -207,7 +235,7 @@ async def test_create_run_persists_guardrail_summary_violation(session: AsyncSes
     await _seed(session)
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
     s = _summary(run)
     assert s["bound"] == 1
     assert s["evaluated"] == 1
@@ -274,7 +302,7 @@ async def test_create_run_cap_violation_errored_absorbs_bound(session: AsyncSess
     for i in range(9):
         await _seed_guardrail(session, name=f"g-{i}", action="observe")
     run = await _create(session, input_payload={"body": "clean"})
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
     s = _summary(run)
     assert s["bound"] == 9
     assert s["evaluated"] == 0
@@ -301,7 +329,7 @@ async def test_create_run_expected_skip_no_unexpected_alert(session: AsyncSessio
     pinned = await _seed_guardrail(session, name="ghost-block", action="block")
     pinned_row = await _get_guardrail_row(session, pinned)
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned_row])
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     session.expire_all()
     await session.flush()
 
@@ -362,7 +390,7 @@ async def test_create_run_emits_fired_signature_log(session: AsyncSession, caplo
     await _seed_guardrail(session, name="no-secrets", action="block")
     caplog.set_level(logging.INFO, logger="farna.core.guardrails")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
     records = [r for r in caplog.records if r.message == "guardrails.fired_signature"]
     assert len(records) == 1
     assert records[0].guardrail == "no-secrets"
@@ -382,8 +410,8 @@ async def test_create_run_summary_derive_failure_fails_open(session: AsyncSessio
     monkeypatch.setattr(guardrails_module, "build_guardrail_summary", _boom)
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
     # The enforcement outcome is unaffected — the run is still blocked.
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert run.guardrail_summary_json is None
 
 
@@ -413,7 +441,7 @@ async def test_create_run_replay_clean_fingerprint_evaluates_pinned_set(session:
 async def test_create_run_replay_fingerprint_mismatch_fails_closed(session: AsyncSession):
     """A replay whose snapshot's CURRENT pins no longer match the SAVED
     fingerprint (tampered/drifted) FAILS CLOSED: the run is a terminal
-    eval_failed mechanism error, the tampered pins are NEVER evaluated, and the
+    check_failed mechanism error, the tampered pins are NEVER evaluated, and the
     live rows are NEVER silently used."""
     await _seed(session)
     gid = await _seed_guardrail(session, name="no-secrets", action="block")
@@ -422,8 +450,8 @@ async def test_create_run_replay_fingerprint_mismatch_fails_closed(session: Asyn
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned], tamper=True)
 
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "fingerprint mismatch" in (run.error_detail or "")
     # Nothing evaluated and nothing skipped — the tampered set is not trusted.
     s = _summary(run)
@@ -444,8 +472,8 @@ async def test_create_run_replay_pins_zeroed_with_saved_fingerprint_fails_closed
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned], zero_pins=True)
 
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "fingerprint mismatch" in (run.error_detail or "")
     # Nothing evaluated and the live rows are NOT silently bound.
     s = _summary(run)

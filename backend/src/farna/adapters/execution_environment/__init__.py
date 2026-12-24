@@ -2,63 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
+from farna.core.capability_manifest.manifest import CapabilityManifest
 from farna.core.runtime_provider import RuntimeProvider
+from farna.core.runtime_provider.execution_environment_capabilities import (
+    EXECUTION_ENVIRONMENT_CONTRACT_VERSION,
+    EXECUTION_ENVIRONMENT_PORT,
+    ExecutionEnvironmentCapabilityManifest,
+    build_execution_environment_capability_manifest,
+    build_execution_environment_manifest,
+    build_execution_environment_probe,
+)
 from farna.ports import CapabilityProbeResult
-from farna.ports.execution_environment import (
-    CAPABILITY_ISOLATION_ENFORCE,
-    CAPABILITY_LOG_TAIL,
-    CAPABILITY_WORKSPACE_CREATE,
-    CAPABILITY_WORKSPACE_EXEC,
-    CAPABILITY_WORKSPACE_FILE_READ,
-    CAPABILITY_WORKSPACE_FILE_WRITE,
-    CAPABILITY_WORKSPACE_TEARDOWN,
-)
 
-EXECUTION_ENVIRONMENT_PORT = "execution_environment"
-EXECUTION_ENVIRONMENT_CONTRACT_VERSION = "1.0"
-
-_WORKING_BASE_METHODS: frozenset[str] = frozenset({"read_file", "write_file", "list_files", "get_info"})
-
-_PORT_CONTRACT_BASELINE: frozenset[str] = frozenset(
-    {
-        CAPABILITY_WORKSPACE_CREATE,
-        CAPABILITY_WORKSPACE_EXEC,
-        CAPABILITY_WORKSPACE_FILE_READ,
-        CAPABILITY_WORKSPACE_FILE_WRITE,
-        CAPABILITY_WORKSPACE_TEARDOWN,
-    },
-)
-
-_CAPABILITY_METHODS: dict[str, tuple[str, ...]] = {
-    CAPABILITY_WORKSPACE_CREATE: ("create_workspace",),
-    CAPABILITY_WORKSPACE_EXEC: ("exec_command", "exec_command_stream"),
-    CAPABILITY_WORKSPACE_FILE_READ: ("read_file", "list_files", "get_info"),
-    CAPABILITY_WORKSPACE_FILE_WRITE: ("write_file",),
-    CAPABILITY_WORKSPACE_TEARDOWN: ("destroy_workspace", "destroy_workspace_by_ref"),
-    CAPABILITY_LOG_TAIL: ("read_log_tail",),
-    CAPABILITY_ISOLATION_ENFORCE: ("apply_isolation",),
-}
-
-_OPTIONAL_CAPABILITY_METHODS: tuple[tuple[str, str], ...] = (
-    (CAPABILITY_LOG_TAIL, "read_log_tail"),
-    (CAPABILITY_ISOLATION_ENFORCE, "apply_isolation"),
-)
-
-
-@dataclass
-class ExecutionEnvironmentCapabilityManifest:
-    """Capability manifest declared by the execution-environment adapter."""
-
-    port: str
-    contract_version: str
-    adapter_identity: str
-    adapter_version: str
-    adapter_digest: str
-    required_capabilities: tuple[str, ...]
-    optional_capabilities: tuple[str, ...]
-    supported_capabilities: frozenset[str]
+__all__ = [
+    "EXECUTION_ENVIRONMENT_CONTRACT_VERSION",
+    "EXECUTION_ENVIRONMENT_PORT",
+    "ExecutionEnvironmentCapabilityManifest",
+    "RuntimeProviderAdapter",
+]
 
 
 class RuntimeProviderAdapter:
@@ -83,65 +44,41 @@ class RuntimeProviderAdapter:
     def adapter_identity(self) -> str:
         return self._adapter_identity
 
+    async def create_workspace(self, spec: object) -> str:
+        """Provision a workspace through the bound runtime provider."""
+        return await self._provider.create_workspace(spec)  # type: ignore[arg-type]
+
+    async def exec_command(self, provider_ref: str, command: list[str], **kwargs: object) -> object:
+        """Execute a command through the bound runtime provider."""
+        return await self._provider.exec_command(provider_ref, command, **kwargs)  # type: ignore[arg-type]
+
+    async def destroy_workspace(self, provider_ref: str) -> None:
+        """Destroy a workspace through the bound runtime provider."""
+        await self._provider.destroy_workspace(provider_ref)
+
     def manifest(self) -> ExecutionEnvironmentCapabilityManifest:
-        optional = tuple(sorted(_declared_optional_capabilities(self._provider)))
-        supported = _PORT_CONTRACT_BASELINE | frozenset(optional)
-        return ExecutionEnvironmentCapabilityManifest(
-            port=EXECUTION_ENVIRONMENT_PORT,
-            contract_version=self._contract_version,
+        return build_execution_environment_manifest(
+            self._provider,
             adapter_identity=self._adapter_identity,
+            contract_version=self._contract_version,
             adapter_version=self._adapter_version,
             adapter_digest=self._adapter_digest,
-            required_capabilities=tuple(sorted(_PORT_CONTRACT_BASELINE)),
-            optional_capabilities=optional,
-            supported_capabilities=supported,
+        )
+
+    def capability_manifest(self) -> CapabilityManifest:
+        """Return the closed, validated capability manifest for this adapter."""
+        return build_execution_environment_capability_manifest(
+            self._provider,
+            adapter_identity=self._adapter_identity,
+            contract_version=self._contract_version,
+            adapter_version=self._adapter_version,
+            adapter_digest=self._adapter_digest,
         )
 
     def probe(self) -> CapabilityProbeResult:
-        declared = self.manifest().supported_capabilities
-        try:
-            observed = frozenset(capability for capability in declared if _capability_available(self._provider, capability))
-        except Exception as exc:
-            return CapabilityProbeResult(
-                port=EXECUTION_ENVIRONMENT_PORT,
-                contract_version=self._contract_version,
-                observed_capabilities=frozenset(),
-                succeeded=False,
-                detail=f"provider capability probe raised {type(exc).__name__}: {exc}",
-            )
-        succeeded = bool(observed) or isinstance(self._provider, RuntimeProvider)
-        detail = "" if succeeded else "provider exposes no execution-environment capability method"
-        return CapabilityProbeResult(
-            port=EXECUTION_ENVIRONMENT_PORT,
+        manifest = self.manifest()
+        return build_execution_environment_probe(
+            self._provider,
             contract_version=self._contract_version,
-            observed_capabilities=observed,
-            succeeded=succeeded,
-            detail=detail,
+            manifest=manifest,
         )
-
-
-def _declared_optional_capabilities(provider: object) -> frozenset[str]:
-    return frozenset(capability for capability, method_name in _OPTIONAL_CAPABILITY_METHODS if _class_overrides(provider, method_name))
-
-
-def _capability_available(provider: object, capability: str) -> bool:
-    return any(_implements(provider, method_name) for method_name in _CAPABILITY_METHODS[capability])
-
-
-def _class_overrides(provider: object, method_name: str) -> bool:
-    subclass_attr = getattr(type(provider), method_name, None)
-    if subclass_attr is None:
-        return False
-    return subclass_attr is not getattr(RuntimeProvider, method_name)
-
-
-def _implements(provider: object, method_name: str) -> bool:
-    instance_attr = getattr(provider, method_name, None)
-    if not callable(instance_attr):
-        return False
-    if method_name in _WORKING_BASE_METHODS:
-        return True
-    subclass_attr = getattr(type(provider), method_name, None)
-    if subclass_attr is None:
-        return True
-    return subclass_attr is not getattr(RuntimeProvider, method_name)

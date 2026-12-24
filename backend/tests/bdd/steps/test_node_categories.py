@@ -1,9 +1,8 @@
-"""BDD step definitions for node-category deletion referential integrity.
+"""BDD step definitions for node-category deletion.
 
 Supports ``features/admin/node-categories.feature`` — the delete contract:
-an unreferenced category is deleted (204), a category still referenced by a
-pipeline node is refused (409 with the referencing pipeline named), and a
-viewer is forbidden (403).
+a category is deleted (204) even when a legacy pipeline node still carries the
+retired ``node_category_id`` field, and a viewer is forbidden (403).
 """
 
 import contextlib
@@ -31,7 +30,7 @@ _CATEGORY_PATH = f"/api/v1/node-categories/{CATEGORY_ID}"
 @pytest.fixture
 def nc_ctx() -> dict[str, Any]:
     """Shared mutable context for the node-categories step definitions."""
-    return {"role": "admin", "referencing": []}
+    return {"role": "admin"}
 
 
 def _make_session(ctx: dict[str, Any]) -> AsyncMock:
@@ -105,24 +104,14 @@ def _given_category_exists(nc_ctx: dict[str, Any]) -> None:
     nc_ctx["category_exists"] = True
 
 
-@given("a node category exists that is not referenced by any pipeline node")
-def _given_unreferenced_category(nc_ctx: dict[str, Any]) -> None:
-    nc_ctx["category_exists"] = True
-    nc_ctx["referencing"] = []
-
-
 @given(parsers.parse('pipeline "{name}" has a node using the node category'))
 def _given_pipeline_uses_category(name: str, nc_ctx: dict[str, Any]) -> None:
-    nc_ctx["referencing"] = [{"id": str(uuid.uuid4()), "name": name}]
+    nc_ctx["legacy_pipeline"] = name
 
 
 @when("I delete the node category")
 def _when_delete_category(nc_ctx: dict[str, Any], request) -> None:
-    from farna.db.crud.node_category import NodeCategoryInUseError
-
     def _soft_delete(*_args: object, **_kwargs: object) -> bool:
-        if nc_ctx.get("referencing"):
-            raise NodeCategoryInUseError(category_id=CATEGORY_ID, pipelines=nc_ctx["referencing"])
         nc_ctx["deleted"] = True
         return True
 
@@ -143,12 +132,6 @@ def _then_status(code: int, request) -> None:
     assert request.node._resp.status_code == code
 
 
-@then(parsers.parse('the response detail lists the referencing pipeline "{name}"'))
-def _then_detail_lists_pipeline(name: str, request) -> None:
-    body = request.node._resp.json()
-    assert name in body["detail"]
-
-
-@then("the node category still exists")
-def _then_category_still_exists(nc_ctx: dict[str, Any]) -> None:
-    assert nc_ctx.get("deleted") is not True
+@then("the node category is deleted")
+def _then_category_deleted(nc_ctx: dict[str, Any]) -> None:
+    assert nc_ctx.get("deleted") is True

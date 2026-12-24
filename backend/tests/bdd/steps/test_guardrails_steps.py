@@ -5,7 +5,7 @@ Exercises the pure engine functions in ``farna.core.guardrails`` directly:
 two-phase), ``apply_redaction_masks`` (masks-only), ``derive_conformance_state``
 (fail-closed three-state), and the misrouting/retry guardrails. Detection is
 deterministic (regex / json_schema) and never routes through the generic
-``EvalEngine``.
+``CheckEngine``.
 """
 
 import contextlib
@@ -19,7 +19,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.guardrails import (
     REDACTION_MASK,
     GuardrailBlockedError,
@@ -34,22 +34,24 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 
 with contextlib.suppress(FileNotFoundError, OSError):
-    scenarios("../features/evals/guardrails.feature")
+    scenarios("../features/checks/guardrails.feature")
 
 
 @pytest.fixture
@@ -58,12 +60,12 @@ def ctx() -> dict[str, Any]:
     return {}
 
 
-def _make_guardrail(name: str, *, action: str, failure_behaviour: str = "block") -> EvalDefinition:
-    return EvalDefinition(
+def _make_guardrail(name: str, *, action: str, failure_behaviour: str = "block") -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={
             "action": action,
             "interception_point": "input",
@@ -111,7 +113,7 @@ def engine_evaluates(payload_json: str, ctx: dict[str, Any]) -> None:
     payload = json.loads(payload_json)
     ctx["error"] = None
     try:
-        evaluate_guardrails(EvalEngine(), [ctx["guardrail"]], payload, raise_on_block=True)
+        evaluate_guardrails(CheckEngine(), [ctx["guardrail"]], payload, raise_on_block=True)
         ctx["results"] = "clean"
     except GuardrailBlockedError as exc:
         ctx["error"] = exc
@@ -121,15 +123,15 @@ def engine_evaluates(payload_json: str, ctx: dict[str, Any]) -> None:
 def interception_pass(payload_json: str, ctx: dict[str, Any]) -> None:
     payload = json.loads(payload_json)
     ctx["original_payload"] = json.loads(payload_json)
-    outcome = run_interception_pass(EvalEngine(), [ctx["guardrail"]], payload)
+    outcome = run_interception_pass(CheckEngine(), [ctx["guardrail"]], payload)
     ctx["outcome"] = outcome
 
 
-@when("the generic eval engine evaluates the guardrail directly")
+@when("the generic check engine evaluates the guardrail directly")
 def generic_engine_evaluates(ctx: dict[str, Any]) -> None:
     ctx["error"] = None
     try:
-        EvalEngine().evaluate({"body": "clean"}, ctx["guardrail"])
+        CheckEngine().evaluate({"body": "clean"}, ctx["guardrail"])
     except GuardrailMisroutedError as exc:
         ctx["error"] = exc
 
@@ -141,7 +143,7 @@ def guardrail_forced_retry(behaviour: str, ctx: dict[str, Any]) -> None:
     object.__setattr__(ctx["guardrail"], "failure_behaviour", behaviour)
     ctx["error"] = None
     try:
-        evaluate_guardrails(EvalEngine(), [ctx["guardrail"]], {"body": "clean text"}, raise_on_block=True)
+        evaluate_guardrails(CheckEngine(), [ctx["guardrail"]], {"body": "clean text"}, raise_on_block=True)
     except GuardrailConfigError as exc:
         ctx["error"] = exc
 
@@ -157,7 +159,7 @@ def conformance_derived(ctx: dict[str, Any]) -> None:
 @then(parsers.parse('a GuardrailBlockedError is raised for guardrail "{name}"'))
 def blocked_raised_for(name: str, ctx: dict[str, Any]) -> None:
     assert isinstance(ctx.get("error"), GuardrailBlockedError), f"Expected GuardrailBlockedError, got {ctx.get('error')}"
-    assert ctx["error"].eval_name == name
+    assert ctx["error"].check_name == name
 
 
 @then("no GuardrailBlockedError is raised")
@@ -186,7 +188,7 @@ def original_not_mutated(ctx: dict[str, Any]) -> None:
 def outcome_blocked_by(name: str, ctx: dict[str, Any]) -> None:
     outcome = ctx["outcome"]
     assert outcome.blocked is True, "Expected interception outcome to report blocked"
-    assert outcome.blocking_eval_name == name
+    assert outcome.blocking_check_name == name
 
 
 @then("a GuardrailMisroutedError is raised")
@@ -220,6 +222,7 @@ def conformance_state(state: str, ctx: dict[str, Any]) -> None:
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
+_PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000e1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACTOR_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
 
@@ -231,17 +234,19 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
+        CheckResult.__table__,
         Evidence.__table__,
-        Eval.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -300,7 +305,21 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
         session = maker()
         session.add(Organisation(id=_ORG_ID, name="test org", slug="test-org"))
         session.add(Account(id=_ACCOUNT_ID, email="admin@example.com", display_name="admin"))
-        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org"))
+        session.add(
+            EnvironmentProfile(
+                id=_PROFILE_ID,
+                organisation_id=_ORG_ID,
+                name="bdd-bound-local",
+                provider_type="local",
+                account_id=_ACCOUNT_ID,
+                capabilities_json=[],
+                config_json={},
+                network_policy="none",
+                secret_refs_json=[],
+                visibility="org",
+            )
+        )
+        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org", environment_profile_id=_PROFILE_ID))
         session.add(
             PipelineSnapshot(
                 id=_SNAPSHOT_ID,
@@ -314,15 +333,16 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
                 model_backend_pins_json=[],
                 guardrail_pins_json=None,
                 run_context_defaults={},
+                environment_profile_id=_PROFILE_ID,
             )
         )
-        eval_def = Eval(
+        check_def = Check(
             id=uuid.uuid4(),
             organisation_id=_ORG_ID,
             pipeline_id=_PIPELINE_ID,
             node_id=None,
             name=name,
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json={
                 "action": "block",
                 "interception_point": "input",
@@ -332,7 +352,7 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
             },
             account_id=_ACCOUNT_ID,
         )
-        session.add(eval_def)
+        session.add(check_def)
         await session.commit()
         await session.close()
         await eng.dispose()
@@ -385,11 +405,11 @@ def bdd_create_run(payload_json: str, ctx: dict[str, Any]) -> None:
     ctx["run"] = asyncio.run(_create())
 
 
-@then("the run is terminal eval_failed with error_code eval_blocked")
+@then("the run is terminal check_failed with error_code check.blocked")
 def bdd_terminal_blocked(ctx: dict[str, Any]) -> None:
     run: Run = ctx["run"]
-    assert run.status == "eval_failed", f"expected eval_failed, got {run.status}"
-    assert run.error_code == "eval_blocked", f"expected eval_blocked, got {run.error_code}"
+    assert run.status == "check_failed", f"expected check_failed, got {run.status}"
+    assert run.error_code == "check.blocked", f"expected check.blocked, got {run.error_code}"
 
 
 @then("no node executed (no output, no telemetry, no claim)")
@@ -415,17 +435,17 @@ def bdd_pending_not_blocked(ctx: dict[str, Any]) -> None:
 @then("the run records an observe-mode violation")
 def bdd_observe_violation(ctx: dict[str, Any]) -> None:
     run: Run = ctx["run"]
-    rows = _bdd_eval_rows(run.id)
+    rows = _bdd_check_rows(run.id)
     assert len(rows) == 1
     # observe-mode result stamps observed=True and passed=True (regex matched = violation).
     assert rows[0]["observed"] is True
     assert rows[0]["passed"] is True
 
 
-def _bdd_eval_rows(run_id: uuid.UUID) -> list[dict[str, Any]]:
+def _bdd_check_rows(run_id: uuid.UUID) -> list[dict[str, Any]]:
     async def _read() -> list[dict[str, Any]]:
         session = await _bdd_open_session()
-        rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run_id))).scalars().all()
+        rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run_id))).scalars().all()
         out = [{"observed": r.observed, "passed": r.passed} for r in rows]
         await _bdd_close_session(session)
         return out

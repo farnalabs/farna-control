@@ -10,14 +10,14 @@ from sqlalchemy.sql import Select
 # authz_enforce column is stubbed by default to the enforce=True default.
 _AUTHZ_ENFORCE_SNIPPET = "authz_enforce"
 
-# FAR-223 PR A: the graph-save route loads the pipeline's guardrail eval rows
-# (select(Eval).where(pipeline_id=..., organisation_id=...,
-# eval_type="guardrail")) to enforce the per-node guardrail cap at authoring
-# time. FAR-1101 chunk 3b redirected the load to the ``evals`` table. The
-# strict mock raises on un-stubbed queries, so this SELECT on the evals table is
+# FAR-223 PR A: the graph-save route loads the pipeline's guardrail check rows
+# (select(Check).where(pipeline_id=..., organisation_id=...,
+# check_type="guardrail")) to enforce the per-node guardrail cap at authoring
+# time. FAR-1101 chunk 3b redirected the load to the ``checks`` table. The
+# strict mock raises on un-stubbed queries, so this SELECT on the checks table is
 # stubbed by default to no rows — no guardrail rows means no cap violation
 # (no 422).
-_GUARDRAIL_ROWS_SNIPPET = "FROM evals"
+_GUARDRAIL_ROWS_SNIPPET = "FROM checks"
 
 # FAR-526 Part A: the context-bound decrypt helper (decode_stored_secret_scoped)
 # (re-)applies the RLS org via set_rls_org, which issues a
@@ -59,6 +59,17 @@ _LIFECYCLE_MAP_ROW_SNIPPET = "FROM lifecycle_maps"
 # The strict mock raises on un-stubbed queries, so serve the default "no
 # entities recorded" shape; tests asserting real content stub it explicitly.
 _INSTALL_ENTITY_ROWS_SNIPPET = "FROM collection_install_entity"
+
+_LOGIN_LOCKOUT_SNIPPET = "login_lockouts"
+
+
+def _is_login_lockout_query(stmt: Any) -> bool:
+    return _LOGIN_LOCKOUT_SNIPPET in str(stmt).lower()
+
+
+def _is_account_break_glass_query(stmt: Any) -> bool:
+    rendered = str(stmt).lower()
+    return "accounts.email in" in rendered and "accounts.is_break_glass is true" in rendered
 
 
 def _is_install_entity_rows_query(stmt: Any) -> bool:
@@ -294,6 +305,10 @@ def configure_mock_session(session: AsyncMock, *, allow_empty_execute: bool = Fa
                 install_entity_result = MagicMock()
                 install_entity_result.scalars.return_value.all.return_value = []
                 return install_entity_result
+            if _is_login_lockout_query(args[0] if args else None):
+                return make_empty_execute_result()
+            if _is_account_break_glass_query(args[0] if args else None):
+                return make_empty_execute_result()
             raise AssertionError("Unexpected session.execute(); stub the expected result or opt in with allow_empty_execute=True")
 
         execute.side_effect = require_explicit_result

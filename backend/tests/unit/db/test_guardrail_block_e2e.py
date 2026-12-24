@@ -2,7 +2,7 @@
 
 Proves that when a block-action guardrail fires at the ingestion edge:
 
-* the run is created TERMINAL ``eval_failed`` (error_code ``eval_blocked``);
+* the run is created TERMINAL ``check_failed`` (error_code ``check_blocked``);
   NO node executes — the run is never dispatched: ``started_at`` is NULL, the
   per-node store (``run_node_outputs``) has NO rows for the run, and the run
   counters (``claim_count`` / ``node_attempt_count``) are untouched at 0;
@@ -29,16 +29,19 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
+from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -56,17 +59,20 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
+        CheckResult.__table__,
         Evidence.__table__,
-        Eval.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
+        ConnectorInstance.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -95,6 +101,8 @@ async def _seed(
     graph_json: dict[str, Any] | None = None,
     run_context_defaults: dict[str, Any] | None = None,
 ) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(
         Organisation(
             id=_ORG,
@@ -106,6 +114,7 @@ async def _seed(
     )
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -119,6 +128,7 @@ async def _seed(
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults=run_context_defaults or {},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -141,17 +151,17 @@ async def _seed_guardrail(
     if config:
         cfg.update(config)
     guardrail_id = uuid.uuid4()
-    eval_row = Eval(
+    check_row = Check(
         id=guardrail_id,
         organisation_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=None,
         name=name,
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json=cfg,
         account_id=_ACCOUNT,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
     return guardrail_id
 
@@ -174,8 +184,8 @@ async def test_block_e2e_node_effect_prevented(session: AsyncSession):
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
 
     # 1. Terminal, never dispatched.
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert run.started_at is None  # never dispatched — no execution start
 
     # 2. Node effect prevented: no output, no telemetry, no claim, no attempt.
@@ -190,7 +200,7 @@ async def test_block_e2e_node_effect_prevented(session: AsyncSession):
     # 3. The block evidence is persisted (guardrail result row) so the failure
     #    is visible without reaching the pipeline. The detail never embeds the
     #    raw payload (no-raw-persist contract).
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].passed is True  # regex matched = violation detected
     # FAR-2040: the guardrail write path sets the NOT NULL outcome. A missing
@@ -208,7 +218,7 @@ async def test_block_e2e_clean_input_dispatches_normally(session: AsyncSession):
     run = await _create(session, input_payload={"body": "clean text"})
     assert run.status == "pending"
     assert run.error_code is None
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     # A clean block-guardrail run still records the detection (passed=False,
     # no violation) so the pass is observable but never blocks.
     assert len(rows) == 1
@@ -219,18 +229,18 @@ async def test_block_e2e_clean_input_dispatches_normally(session: AsyncSession):
 async def test_kill_switch_downgrades_block_to_observe(session: AsyncSession):
     """Kill-switch ON downgrades a bound block guardrail to observe (shadow-only):
     a violating payload creates a PENDING run (never blocked, never dispatched as
-    eval_failed) with observe-mode evidence — the run is not created terminal."""
+    check_failed) with observe-mode evidence — the run is not created terminal."""
     await _seed(session, kill_switch=True)
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
 
-    # Downgrade: the run is pending, not terminal eval_failed.
+    # Downgrade: the run is pending, not terminal check_failed.
     assert run.status == "pending"
     assert run.error_code is None
 
     # Observe-mode evidence: the guardrail is marked observed and the regex
     # matched (passed=True = violation detected) but no block outcome.
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].observed is True
     assert rows[0].passed is True  # regex matched = violation detected in observe mode
@@ -271,7 +281,7 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
 
     The run is created terminal at the ingestion edge, committed, then passed
     through the REAL ``dispatch_run``: the terminal branch detects the
-    ``eval_failed`` / ``eval_blocked`` pair and publishes through the executor's
+    ``check_failed`` / ``check_blocked`` pair and publishes through the executor's
     ONE publisher. The config and binding come from the run's frozen SNAPSHOT
     (the live pipeline read is asserted not to happen), and the forced verdict
     overrides the binding's ``state: success`` placeholder.
@@ -287,8 +297,8 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
         input_payload={"body": "leak SECRET_ABC12345", "repo": "acme/thing", "sha": "deadbeef"},
     )
     await session.commit()
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
 
     connector = MagicMock()
     connector.write = AsyncMock(return_value={"state": "failure"})

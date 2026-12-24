@@ -18,6 +18,7 @@ from farna.core.conformance_kit import (
     KIT_COMPONENTS,
     KIT_CONTRACT_VERSION,
     MISSING_REQUIRED_CAPABILITY_ERROR_CODE,
+    SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
     EdgeOutcome,
     EdgeScenario,
@@ -29,6 +30,7 @@ from farna.core.conformance_kit import (
     ProvenanceClass,
     WireFixture,
     WireReplayResult,
+    build_governance_envelope,
     canonical_diff,
     check_capability_probe,
     check_captured_wire_fixtures,
@@ -37,14 +39,22 @@ from farna.core.conformance_kit import (
     check_governance_envelope_diff,
     check_negative_controls,
     check_provenance_table,
+    check_redaction_and_credentials,
     contract_reference_adapter,
     contract_reference_envelope,
     evaluate_component,
+    governance_envelope_diff,
     run_conformance_kit,
     validate_provenance_record,
 )
-from farna.core.conformance_kit.checks import _run_component
+from farna.core.conformance_kit.checks import (
+    _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC,
+    COMPONENT_CHECKS,
+    _negative_controls,
+    _run_component,
+)
 from farna.core.conformance_kit.errors import ConformanceKitComponentError
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 
 
 def _base_adapter() -> AdapterUnderTest:
@@ -116,6 +126,52 @@ def test_every_registered_port_reference_adapter_passes_kit() -> None:
         result = run_conformance_kit(contract_reference_adapter(port))
         assert result.passed is True
         assert result.port == port
+        component = next(item for item in result.components if item.component is KitComponent.GOVERNANCE_ENVELOPE_DIFF)
+        assert component.passed is True
+        assert not component.diagnostics
+
+
+def test_build_governance_envelope_normalizes_only_event_declaration_order() -> None:
+    events = tuple(port_contract(Port.TRACKER).governance_events)
+    forward = build_governance_envelope(Port.TRACKER, events)
+    reversed_order = build_governance_envelope(Port.TRACKER, tuple(reversed(events)))
+
+    assert reversed_order == forward
+    assert forward == contract_reference_envelope(Port.TRACKER)
+    assert {event.event_type for event in forward.events} == {"governance"}
+    assert forward.events[0].identifier == "tracker:event:00"
+    assert forward.causal_order == forward.identifiers
+
+    duplicated = build_governance_envelope(Port.TRACKER, (*events, events[0]))
+    duplicated_diff = governance_envelope_diff(forward, duplicated)
+    assert duplicated_diff
+    assert any("events" in diagnostic for diagnostic in duplicated_diff)
+
+
+def test_canonical_governance_envelope_diff_compares_every_field_without_normalizing() -> None:
+    base = contract_reference_envelope(Port.TRACKER)
+    assert not governance_envelope_diff(base, base)
+    events = base.events
+    renamed = (replace(events[0], name="renamed.event"), *events[1:])
+    dropped = (events[0], replace(events[1], causal_identifier=None), *events[2:])
+    reordered = (events[1], events[0], *events[2:])
+    mutations = (
+        (replace(base, schema="farna.governance-envelope/9.9"), "schema: expected"),
+        (replace(base, events=renamed), "events[0].name"),
+        (replace(base, events=(replace(events[0], event_type="adapter.private"), *events[1:])), "events[0].event_type"),
+        (replace(base, events=dropped), "events[1].causal_identifier"),
+        (replace(base, events=reordered), "events[0].identifier"),
+        (replace(base, policy_decisions=("allow",)), "policy_decisions"),
+        (replace(base, audit_events=("audit.event.recorded",)), "audit_events"),
+        (replace(base, provenance_labels=base.provenance_labels[:-1]), "provenance_labels"),
+        (replace(base, identifiers=base.identifiers[:-1]), "identifiers"),
+        (replace(base, causal_order=(*base.causal_order[1:], base.causal_order[0])), "causal_order"),
+        (replace(base, redaction_markers=("redacted",)), "redaction_markers"),
+    )
+    for mutated, expected_fragment in mutations:
+        diagnostics = governance_envelope_diff(base, mutated)
+        assert diagnostics
+        assert any(expected_fragment in diagnostic for diagnostic in diagnostics)
 
 
 def test_contract_reference_envelope_matches_port_contract() -> None:
@@ -196,6 +252,31 @@ def test_validate_provenance_record_rejects_unknown_class() -> None:
     record = FieldProvenance(field="x", provenance_class=cast("Any", "invented"))
     diagnostics = validate_provenance_record(record)
     assert diagnostics == ("provenance_table[x]: unknown provenance class 'invented'",)
+
+
+def test_provenance_table_check_rejects_zero_filled_missing_fact() -> None:
+    base = _base_adapter()
+    unavailable_index = next(index for index, record in enumerate(base.provenance_table) if record.provenance_class is ProvenanceClass.UNAVAILABLE)
+    records = list(base.provenance_table)
+    zero_filled_field = records[unavailable_index].field
+    records[unavailable_index] = replace(
+        records[unavailable_index],
+        provenance_class=ProvenanceClass.OBSERVED,
+        reason=None,
+    )
+    diagnostics = check_provenance_table(replace(base, provenance_table=tuple(records)))
+    assert diagnostics == (f"provenance_table[{zero_filled_field}]: observed provenance must not zero-fill a missing fact",)
+    unbacked_without_observation_context = replace(base, provenance_table=tuple(records), observed_fields=None)
+    unbacked_diagnostics = check_provenance_table(unbacked_without_observation_context)
+    assert f"provenance_table[{zero_filled_field}]: observed provenance requires observed_fields backing" in unbacked_diagnostics
+    assert "provenance_table[event.name]: observed provenance requires observed_fields backing" in unbacked_diagnostics
+    assert len(unbacked_diagnostics) == 2
+    backed = replace(
+        base,
+        provenance_table=tuple(records),
+        observed_fields=(*(base.observed_fields or ()), zero_filled_field),
+    )
+    assert not check_provenance_table(backed)
 
 
 def test_provenance_table_check_rejects_empty_malformed_and_duplicate_records() -> None:
@@ -415,3 +496,233 @@ def test_governance_envelope_canonical_shape_is_json_serialisable() -> None:
     ).to_canonical()
     assert not canonical["events"]
     assert canonical["schema"] == GOVERNANCE_ENVELOPE_SCHEMA
+
+
+def test_negative_control_expected_diagnostic_map_covers_every_control() -> None:
+    control_names = {name for name, _component, _mutated in _negative_controls(_base_adapter())}
+    assert set(_NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC) == control_names
+    for name, expected in _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC.items():
+        assert expected.strip(), f"empty expected diagnostic for {name}"
+
+
+def test_negative_controls_cover_every_conf_02_violation_with_named_diagnostics() -> None:
+    base = _base_adapter()
+    controls = _negative_controls(base)
+    assert {name for name, _component, _mutated in controls} == set(_NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC)
+    for name, component, mutated in controls:
+        result = run_conformance_kit(mutated)
+        assert result.passed is False
+        component_result = next(result_component for result_component in result.components if result_component.component is component)
+        assert component_result.passed is False
+        assert component_result.diagnostics
+        expected = _NEGATIVE_CONTROL_EXPECTED_DIAGNOSTIC[name]
+        assert any(expected in diagnostic for diagnostic in component_result.diagnostics)
+
+
+def test_each_negative_control_detects_a_kit_component_that_cannot_fail(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    controls = _negative_controls(base)
+    for name, component, _mutated in controls:
+        blind_checks = dict(COMPONENT_CHECKS)
+        blind_checks[component] = lambda _adapter: ()
+        with monkeypatch.context() as context:
+            context.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+            diagnostics = check_negative_controls(base)
+        assert any(f"negative_controls[{name}]" in diagnostic and "defect was not rejected" in diagnostic for diagnostic in diagnostics)
+
+
+def test_negative_controls_detect_a_component_rejecting_for_the_wrong_reason(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("capability-probe-overclaim", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = lambda _adapter: ("some unrelated diagnostic",)
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[capability-probe-overclaim]: rejected by component 'capability_probe' without expected diagnostic 'capability_manifest.capability_probe_mismatch'",)
+
+
+def test_negative_controls_report_a_component_check_that_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("unmapped-control", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+
+    def crash(_adapter: AdapterUnderTest) -> tuple[str, ...]:
+        raise RuntimeError("control crash")
+
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = crash
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[unmapped-control]: component 'capability_probe' raised RuntimeError: control crash",)
+
+
+def test_negative_controls_reject_a_rejection_without_a_mapped_diagnostic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    base = _base_adapter()
+    monkeypatch.setattr(
+        "farna.core.conformance_kit.checks._negative_controls",
+        lambda reference: (("unmapped-control", KitComponent.CAPABILITY_PROBE, reference),),
+    )
+    blind_checks = dict(COMPONENT_CHECKS)
+    blind_checks[KitComponent.CAPABILITY_PROBE] = lambda _adapter: ("component rejected the claim",)
+    monkeypatch.setattr("farna.core.conformance_kit.checks.COMPONENT_CHECKS", blind_checks)
+    diagnostics = check_negative_controls(base)
+    assert diagnostics == ("negative_controls[unmapped-control]: rejected by component 'capability_probe' but the control has no mapped expected diagnostic",)
+
+
+def test_redaction_and_credential_check_passes_for_reference_adapter() -> None:
+    assert not check_redaction_and_credentials(_base_adapter())
+
+
+def test_redaction_check_accepts_non_secret_bearer_prose_and_redaction_markers() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(
+        events[0],
+        event_type=(f"Bearer Authentication required; Bearer Token missing; Bearer redacted; Bearer tombstone; Bearer [redacted]; Bearer (tombstone); Bearer {SENSITIVE_VALUE_MASK}."),
+    )
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail="Auth failed: Bearer token missing; connect to https://user:redacted@example.invalid",
+    )
+    benign = replace(
+        base,
+        governance_envelope=replace(base.governance_envelope, events=tuple(events)),
+        fault_outcomes=outcomes,
+    )
+    assert not check_redaction_and_credentials(benign)
+
+
+def test_redaction_check_rejects_opaque_bearer_token_shape() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type="Bearer abcdef1234567890")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["abcdefghijklmnopqrstuvwxyzabcdef", "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF"],
+    ids=["lowercase-letters", "uppercase-letters"],
+)
+def test_redaction_check_rejects_long_all_letter_bearer_token(token: str) -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"Bearer {token}")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
+
+
+def test_redaction_check_rejects_bearer_token_matching_credential_format() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type="Bearer sk-" + "a" * 24)
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].event_type" in diagnostic for diagnostic in diagnostics)
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        "ghp_" + "a" * 20 + "redacted" + "a" * 12,
+        "ghp_" + "a" * 18 + "tombstone" + "a" * 10,
+        "sk-" + "a" * 10 + "redacted" + "a" * 2,
+        "ghp_" + "a" * 20 + "REDACTED" + "a" * 12,
+        "ghp_" + "Tombstone" + "a" * 28,
+        "sk-ant-" + "a" * 6 + "-redacted-" + "a" * 6,
+        "sk-" + "a" * 10 + "tombstone" + "a" * 2,
+    ],
+    ids=[
+        "ghp-redacted-middle",
+        "ghp-tombstone-middle",
+        "sk-redacted-middle",
+        "ghp-uppercase-redacted",
+        "ghp-tombstone-after-prefix",
+        "anthropic-hyphen-delimited-redacted",
+        "sk-tombstone-middle",
+    ],
+)
+def test_redaction_check_rejects_credential_with_redaction_marker_substring(credential: str) -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"leaked {credential} in event")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
+
+
+def test_redaction_check_rejects_unredacted_connection_string_password() -> None:
+    base = _base_adapter()
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail="connect to https://user:supersecret@example.invalid",
+    )
+    broken = replace(base, fault_outcomes=outcomes)
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("fault_outcomes.adapter_exception.detail" in diagnostic for diagnostic in diagnostics)
+
+
+def test_redaction_check_rejects_credential_in_event_field() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], event_type=f"Bearer {SEEDED_CONFORMANCE_CREDENTIAL}")
+    broken = replace(base, governance_envelope=replace(base.governance_envelope, events=tuple(events)))
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[governance_envelope.events[0].event_type]: credential material was not redacted",)
+
+
+def test_redaction_check_rejects_credential_in_error_message() -> None:
+    base = _base_adapter()
+    outcomes = dict(base.fault_outcomes)
+    outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail=f"adapter failed presenting {SEEDED_CONFORMANCE_CREDENTIAL}",
+    )
+    broken = replace(base, fault_outcomes=outcomes)
+    diagnostics = check_redaction_and_credentials(broken)
+    assert diagnostics == ("redaction_and_credential[fault_outcomes.adapter_exception.detail]: credential material was not redacted",)
+
+
+def test_redaction_check_detects_credential_pattern_without_a_seeded_secret() -> None:
+    base = _base_adapter()
+    events = list(base.governance_envelope.events)
+    events[0] = replace(events[0], identifier="sk-" + "a" * 24)
+    broken = replace(
+        base,
+        governance_envelope=replace(base.governance_envelope, events=tuple(events)),
+        seeded_credentials=(),
+    )
+    diagnostics = check_redaction_and_credentials(broken)
+    assert any("governance_envelope.events[0].identifier" in diagnostic for diagnostic in diagnostics)
+
+
+def test_redaction_check_skips_malformed_payload_entries() -> None:
+    base = _base_adapter()
+    broken = replace(
+        base,
+        governance_envelope=cast("Any", object()),
+        fault_outcomes={FaultScenario.TIMEOUT: cast("Any", "bad")},
+        edge_outcomes={EdgeScenario.RETRY: cast("Any", "bad")},
+        provenance_table=(cast("Any", "bad"),),
+        wire_fixtures=(cast("Any", "bad"),),
+        wire_replays={"bad": cast("Any", "bad")},
+    )
+    assert not check_redaction_and_credentials(broken)

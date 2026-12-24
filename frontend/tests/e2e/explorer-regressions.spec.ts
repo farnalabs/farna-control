@@ -4,17 +4,17 @@ import { test, expect, loginAsAdmin } from './setup/fixtures'
  * Regressions found by the nightly explorer (FAR-2707), guarded so the crawler
  * keeps the signal and a future change cannot reintroduce them silently.
  *
- * Finding: on `/evals` the page issued
+ * Finding: on `/checks` the page issued
  * `GET /api/v1/pipelines/{pipeline_id}/graph` for a pipeline id that no longer
- * exists and took a 404. `EvalsListView` joins node labels from each row's
+ * exists and took a 404. `ChecksListView` joins node labels from each row's
  * pipeline graph and deliberately does not await that read (the list must be
- * usable before the graph arrives), so a stale row - an eval bound to a
+ * usable before the graph arrives), so a stale row - an check bound to a
  * deleted pipeline - produced a background 404 that no assertion caught.
  *
  * The fix: the join is bounded to the pipelines the page actually loaded, so a
  * stale binding issues no graph request at all.
  *
- * Non-vacuity: the local mock seed (setup/fixtures.ts) serves an eval page with
+ * Non-vacuity: the local mock seed (setup/fixtures.ts) serves an check page with
  * a row bound to MOCK_STALE_PIPELINE_ID - a pipeline the pipelines list does
  * NOT contain - and answers that pipeline's graph with 404, exactly like the
  * real backend does for a deleted pipeline. So on the local target this spec
@@ -54,9 +54,9 @@ function itemsOf(value: unknown): JsonRecord[] {
   return value !== null && typeof value === 'object' ? asRecords((value as JsonRecord).items) : []
 }
 
-test.describe('Evals network regressions', { tag: '@regression' }, () => {
+test.describe('Checks network regressions', { tag: '@regression' }, () => {
   test(
-    'the evals list requests no graph for a pipeline it did not load',
+    'the checks list requests no graph for a pipeline it did not load',
     { tag: '@regression' },
     async ({ page, env }) => {
       await loginAsAdmin(page, env)
@@ -64,20 +64,20 @@ test.describe('Evals network regressions', { tag: '@regression' }, () => {
       const graphRequests: Array<{ pipelineId: string; url: string; status: number }> = []
       const pipelineIds = new Set<string>()
       const bodyReads: Array<Promise<void>> = []
-      let evalsListLoaded = false
-      let evalRowsBoundToNode = 0
+      let checksListLoaded = false
+      let checkRowsBoundToNode = 0
 
       // Attached BEFORE the navigation so no response can be missed. The
       // bodies are read asynchronously and awaited below, before asserting.
       page.on('response', (response) => {
         const pathname = new URL(response.url()).pathname
-        if (pathname === '/api/v1/evals') {
-          evalsListLoaded = true
+        if (pathname === '/api/v1/checks') {
+          checksListLoaded = true
           bodyReads.push(
             response
               .json()
               .then((body: unknown) => {
-                evalRowsBoundToNode = itemsOf(body).filter(
+                checkRowsBoundToNode = itemsOf(body).filter(
                   (row) => typeof row.node_id === 'string' && row.node_id !== '',
                 ).length
               })
@@ -102,13 +102,13 @@ test.describe('Evals network regressions', { tag: '@regression' }, () => {
         }
       })
 
-      await page.goto('/evals', { waitUntil: 'domcontentloaded' })
+      await page.goto('/checks', { waitUntil: 'domcontentloaded' })
 
       // Prove the route actually rendered its list: without this the absence
       // assertions below would pass on a page that never mounted.
       await expect
-        .poll(() => evalsListLoaded, {
-          message: 'The evals list must request GET /api/v1/evals on load',
+        .poll(() => checksListLoaded, {
+          message: 'The checks list must request GET /api/v1/checks on load',
         })
         .toBe(true)
 
@@ -126,8 +126,8 @@ test.describe('Evals network regressions', { tag: '@regression' }, () => {
         // and holds the stale binding the regression is about. Assert the seed
         // itself, so losing it fails loudly instead of passing vacuously.
         expect(
-          evalRowsBoundToNode,
-          'The local mock seed must serve an eval row bound to a node (setup/fixtures.ts MOCK_EVALS_PAGE)',
+          checkRowsBoundToNode,
+          'The local mock seed must serve an check row bound to a node (setup/fixtures.ts MOCK_CHECKS_PAGE)',
         ).toBeGreaterThan(0)
         expect(
           pipelineIds.has(STALE_PIPELINE_ID),
@@ -135,7 +135,7 @@ test.describe('Evals network regressions', { tag: '@regression' }, () => {
         ).toBe(false)
         expect(
           graphRequests.length,
-          'The seeded eval rows must drive at least one pipeline graph read',
+          'The seeded check rows must drive at least one pipeline graph read',
         ).toBeGreaterThan(0)
       }
 
@@ -145,19 +145,19 @@ test.describe('Evals network regressions', { tag: '@regression' }, () => {
         .map((response) => `404 GET ${response.url}`)
       expect(
         notFound,
-        'The evals list requested the graph of a pipeline that no longer exists',
+        'The checks list requested the graph of a pipeline that no longer exists',
       ).toEqual([])
 
       // The stronger, target-independent form: every graph read must belong to
       // a pipeline the same page actually loaded. On a build that joins every
-      // distinct eval `pipeline_id` this fails even where a stale graph happens
+      // distinct check `pipeline_id` this fails even where a stale graph happens
       // to answer 200.
       const unloaded = graphRequests
         .filter((request) => pipelineIds.size > 0 && !pipelineIds.has(request.pipelineId))
         .map((request) => `${request.status} GET ${request.url}`)
       expect(
         unloaded,
-        'The evals list requested the graph of a pipeline its pipeline list did not return',
+        'The checks list requested the graph of a pipeline its pipeline list did not return',
       ).toEqual([])
     },
   )

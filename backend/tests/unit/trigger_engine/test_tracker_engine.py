@@ -22,6 +22,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import DuplicateWebhookError, TriggerEngine
 from farna.core.trigger_engine.tracker_intake import (
     TrackerAuthError,
@@ -31,6 +32,7 @@ from farna.core.trigger_engine.tracker_intake import (
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
+from farna.ports import UnboundSlotError
 
 _SECRET = "provider-secret"
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -396,3 +398,18 @@ async def test_a_guardrail_block_refuses_before_dedup_and_snapshot() -> None:
 
     create_run.assert_not_awaited()
     create_snapshot.assert_not_awaited()
+
+
+async def test_tracker_create_run_unbound_slot_propagates_named_refusal() -> None:
+    delivery = _github_delivery()
+    trigger = _make_trigger(delivery.provider)
+    session = _make_session(trigger)
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    create_run = AsyncMock(side_effect=error)
+
+    with _patched_engine(create_run), pytest.raises(UnboundSlotError) as exc_info:
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    assert not _added_events(session)

@@ -361,7 +361,7 @@ def test_gate_honours_never_retry_policy_on_node_started_run() -> None:
     """A policy covering neither failure nor stall forbids the requeue (M1)."""
     from farna.core.worker_handoff import _handback_decision
 
-    policy = {"on": ["eval_failed"], "max_retries": 3}
+    policy = {"on": ["check_failed"], "max_retries": 3}
     decision = _handback_decision(_row(retry_policy=policy), {"nodes": [{"id": "n1"}]})
     assert decision.may_requeue is False
     assert "retry policy" in decision.reason
@@ -371,7 +371,7 @@ def test_gate_honours_never_retry_policy_on_pre_node_run() -> None:
     """The pre-node class keeps the sibling ``_should_redispatch_nodeless`` call."""
     from farna.core.worker_handoff import _handback_decision
 
-    policy = {"on": ["eval_failed"], "max_retries": 3}
+    policy = {"on": ["check_failed"], "max_retries": 3}
     decision = _handback_decision(_row(dispatch_phase="claimed", retry_policy=policy), {})
     assert decision.may_requeue is False
 

@@ -49,7 +49,7 @@ A finding about L1 (do not "fix" this by widening it again)
 -----------------------------------------------------------
 The literal "liveness = reach an all-terminal configuration over every edge
 except cancel/recover" is VACUOUS: every non-terminal status has a capacity-free
-edge to a terminal (``fail``, ``eval_fail``, ``stall``, a timeout, ...), so every
+edge to a terminal (``fail``, ``check_fail``, ``stall``, a timeout, ...), so every
 variant — including a capacity-leaking one — reaches an all-terminal state.
 ``test_literal_l1_cannot_distinguish_the_variants`` proves that vacuity. The
 operative L1 here therefore measures FORWARD progress: can every live run be
@@ -174,7 +174,7 @@ OPEN: Final[frozenset[str]] = frozenset({GATE_OPEN})
 EFFECTS: Final[dict[tuple[str, str | None, str], Effect]] = {
     # --- creation (special-cased: they ADD a run) -------------------------
     ("create", None, lc.STATUS_PENDING): _e(None, (GATE_NONE,)),
-    ("create_guardrail_blocked", None, lc.STATUS_EVAL_FAILED): _e(None, (GATE_NONE,)),
+    ("create_guardrail_blocked", None, lc.STATUS_CHECK_FAILED): _e(None, (GATE_NONE,)),
     # --- pending ----------------------------------------------------------
     ("claim", lc.STATUS_PENDING, lc.STATUS_RUNNING): _e(None, (GATE_NONE,), admit=True, resume=True),
     ("defer_capacity", lc.STATUS_PENDING, lc.STATUS_AWAITING_HUMAN): _e(None, (GATE_OPEN,)),
@@ -189,7 +189,7 @@ EFFECTS: Final[dict[tuple[str, str | None, str], Effect]] = {
     ("complete", lc.STATUS_RUNNING, lc.STATUS_COMPLETE): _e(None, (GATE_NONE,)),
     ("fail", lc.STATUS_RUNNING, lc.STATUS_FAILED): _e(None, (GATE_NONE,)),
     ("reject_terminal", lc.STATUS_RUNNING, lc.STATUS_REJECTED): _e(None, (GATE_REJECTED,)),
-    ("eval_fail", lc.STATUS_RUNNING, lc.STATUS_EVAL_FAILED): _e(None, (GATE_NONE,)),
+    ("check_fail", lc.STATUS_RUNNING, lc.STATUS_CHECK_FAILED): _e(None, (GATE_NONE,)),
     ("stall", lc.STATUS_RUNNING, lc.STATUS_STALLED): _e(None, (GATE_NONE,)),
     ("budget_exceeded", lc.STATUS_RUNNING, lc.STATUS_BUDGET_EXCEEDED): _e(None, (GATE_NONE,)),
     ("router_no_match", lc.STATUS_RUNNING, lc.STATUS_ROUTER_NO_MATCH): _e(None, (GATE_NONE,)),
@@ -221,8 +221,8 @@ EFFECTS: Final[dict[tuple[str, str | None, str], Effect]] = {
     ("saq_failure", lc.STATUS_HITL_PARKED, lc.STATUS_FAILED): _e(None, (GATE_NONE,)),
     # --- operator recovery (deliberately re-opens a terminal run) ---------
     ("recover_node", lc.STATUS_FAILED, lc.STATUS_RUNNING): _e(None, (GATE_NONE,), admit=True),
-    ("recover_node", lc.STATUS_EVAL_FAILED, lc.STATUS_RUNNING): _e(None, (GATE_NONE,), admit=True),
-    ("recover_node_redispatch", lc.STATUS_EVAL_FAILED, lc.STATUS_PENDING): _e(None, (GATE_NONE,)),
+    ("recover_node", lc.STATUS_CHECK_FAILED, lc.STATUS_RUNNING): _e(None, (GATE_NONE,), admit=True),
+    ("recover_node_redispatch", lc.STATUS_CHECK_FAILED, lc.STATUS_PENDING): _e(None, (GATE_NONE,)),
     # --- cancellation (every non-terminal status is cancellable) ----------
     ("cancel", lc.STATUS_PENDING, lc.STATUS_CANCELLED): _e(None, (GATE_NONE,)),
     ("cancel", lc.STATUS_RUNNING, lc.STATUS_CANCELLED): _e(None, (GATE_NONE,)),
@@ -540,7 +540,7 @@ def test_terminal_is_absorbing_except_the_declared_recovery_edges() -> None:
         assert transition.from_status in recoverable
         assert transition.to_status in targets
         recovery_edges.add((transition.from_status, transition.to_status))
-    assert recovery_edges == {(lc.STATUS_FAILED, lc.STATUS_RUNNING), (lc.STATUS_EVAL_FAILED, lc.STATUS_RUNNING), (lc.STATUS_EVAL_FAILED, lc.STATUS_PENDING)}
+    assert recovery_edges == {(lc.STATUS_FAILED, lc.STATUS_RUNNING), (lc.STATUS_CHECK_FAILED, lc.STATUS_RUNNING), (lc.STATUS_CHECK_FAILED, lc.STATUS_PENDING)}
     for status in sorted(TERMINAL):
         outgoing = lc.transitions_from(status)
         if status in recoverable:

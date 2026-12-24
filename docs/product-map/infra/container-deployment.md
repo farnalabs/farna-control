@@ -117,8 +117,8 @@ route and no in-product UI, so it is tracked here rather than in the manifest
 - [x] The source-build stack wires `FARNA_CONTROL_SYSTEM_DATABASE_URL` into the
       backend and the system worker, authenticating as the `farna_control_system`
       (BYPASSRLS) role with the same password as the app role. Without it the
-      `dispatcher_reconcile` cron fails closed and `/healthz/ready` never
-      reports ready.
+      `dispatcher_reconcile` cron fails closed and `/healthz/ready` stops
+      reporting ready after the post-start warm-up grace.
       (`docker-compose.yml`; `test_root_compose_system_url.py::test_service_wires_the_system_database_url`).
       <!-- behaviour: container-deployment-05 | tests: backend/tests/architecture/test_root_compose_system_url.py::test_service_wires_the_system_database_url -->
 - [x] The production Compose file pulls the published all-in-one image pinned by
@@ -342,3 +342,21 @@ breaking change pre-alpha), as does a missing `backend.admin` or a
   all-in-one Dockerfile/supervisord/nginx config, the Caddy sample, the release
   packaging and acceptance scripts, the Helm chart, and the architecture/unit
   tests that pin them. No product code changed in this pass.
+
+## Recovery state machine model (verification)
+
+The container boot order — release-alignment report, then the pre-upgrade
+snapshot, then migrations — and its one declared exclusion are modelled and
+pinned as property S3 in
+`docs/architecture/install-upgrade-recovery-model.md`. The compose and
+supervisor entrypoints can snapshot, so a pending migration there never runs
+without a verified snapshot; the Fly `[release]` stage is the pin-named gap
+that migrates without one. Under an orchestrator an uncommitted upgrade marker
+refuses legibly (non-zero exit, failing readiness, state in the log and the
+marker) and never starts the product's own restore or rollback, so it cannot
+compete with the platform's rollback; expand and contract keeps that rollback
+safe against a migrated schema. The boot checks are pinned by
+`backend/tests/unit/launcher/test_recovery_boot_wiring.py`; the model and its
+properties are in
+`backend/tests/architecture/test_install_upgrade_recovery_model.py`. No
+production behaviour changed in this pass.

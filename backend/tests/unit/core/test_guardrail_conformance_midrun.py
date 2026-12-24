@@ -21,7 +21,7 @@ from farna.connectors.base import (
     ConnectorType,
     canonical_capability_set,
 )
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails.conformance import (
     ConformanceRecheckResult,
     _capabilities_for_agent,
@@ -42,16 +42,16 @@ from tests.unit.api.mock_session import configure_rls_preamble
 _ORG_ID = uuid.uuid4()
 
 
-def _gr(name: str, action: str, required: list[str] | None = None) -> EvalDefinition:
+def _gr(name: str, action: str, required: list[str] | None = None) -> CheckDefinition:
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required is not None:
         config["required_capabilities"] = required
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         pipeline_id=uuid.uuid4(),
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="block" if action == "block" else "warn",
     )
@@ -852,7 +852,7 @@ def _guardrail_row(name: str, action: str, required: list[str] | None, node_id: 
     row.pipeline_id = uuid.uuid4()
     row.node_id = node_id
     row.name = name
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required is not None:
         config["required_capabilities"] = required
@@ -1687,3 +1687,163 @@ def test_evaluate_conformance_no_qualified_log_when_satisfied(caplog) -> None:
     assert result.blocked is False
     assert result.state == "present"
     assert "guardrail.conformance.type_qualified_claim_unsatisfied" not in caplog.text
+
+
+def _frozen_conformance_inputs() -> tuple[tuple[Any, ...], uuid.UUID, uuid.UUID, uuid.UUID]:
+    from types import SimpleNamespace
+
+    from farna.binding_snapshot import build_slot_snapshots
+
+    profile_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    connector_id = uuid.uuid4()
+    profile = SimpleNamespace(
+        id=profile_id,
+        organisation_id=_ORG_ID,
+        name="Frozen Profile",
+        provider_type="e2b",
+        image_ref="python:3.12-slim",
+        capabilities_json=["workspace.exec", "docker"],
+        config_json={},
+        network_policy="outbound",
+        persistence_policy="ephemeral",
+        max_node_seconds=1800,
+        visibility="org",
+        owner_team_id=None,
+        status="active",
+    )
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [], "edges": []},
+        environment_profile=profile,
+        conformance_agents=(
+            {
+                "agent_id": str(agent_id),
+                "present": True,
+                "required_environment_capabilities": ["git"],
+                "model_backend_id": None,
+            },
+        ),
+        conformance_connectors=(
+            {
+                "connector_instance_id": str(connector_id),
+                "present": True,
+                "status": "active",
+                "connector_type_id": "github",
+                "allowed_operations": ["read"],
+            },
+        ),
+    )
+    return snapshots, profile_id, agent_id, connector_id
+
+
+def test_build_frozen_manifest_reads_snapshot_surfaces_only() -> None:
+    """The frozen manifest carries profile, agent and connector surfaces from the snapshot."""
+    from farna.core.guardrails.conformance import build_frozen_manifest
+
+    snapshots, profile_id, agent_id, connector_id = _frozen_conformance_inputs()
+    registered = build_frozen_manifest(
+        snapshots,
+        connector_instance_ids=[connector_id],
+        environment_profile_id=profile_id,
+        agent_id=agent_id,
+    )
+    assert registered["workspace.exec"] is True
+    assert registered["docker"] is True
+    assert registered["git"] is True
+    assert registered["read"] is True
+    assert registered["github.read"] is True
+
+
+def test_build_frozen_manifest_inactive_and_missing_surfaces_contribute_nothing() -> None:
+    """Inactive or missing snapshot entries stay unknown/absent (fail closed)."""
+    from types import SimpleNamespace
+
+    from farna.binding_snapshot import build_slot_snapshots
+    from farna.core.guardrails.conformance import build_frozen_manifest
+
+    profile_id = uuid.uuid4()
+    missing_agent = uuid.uuid4()
+    missing_connector = uuid.uuid4()
+    profile = SimpleNamespace(
+        id=profile_id,
+        organisation_id=_ORG_ID,
+        name="Inactive Profile",
+        provider_type="e2b",
+        image_ref="python:3.12-slim",
+        capabilities_json=["workspace.exec"],
+        config_json={},
+        network_policy="outbound",
+        persistence_policy="ephemeral",
+        max_node_seconds=1800,
+        visibility="org",
+        owner_team_id=None,
+        status="disabled",
+    )
+    snapshots = build_slot_snapshots(
+        graph_json={"nodes": [], "edges": []},
+        environment_profile=profile,
+        conformance_agents=({"agent_id": str(missing_agent), "present": False},),
+        conformance_connectors=({"connector_instance_id": str(missing_connector), "present": False},),
+    )
+    registered = build_frozen_manifest(
+        snapshots,
+        connector_instance_ids=[missing_connector],
+        environment_profile_id=profile_id,
+        agent_id=missing_agent,
+    )
+    assert registered == {}
+
+
+async def test_check_node_start_uses_frozen_snapshot_without_live_manifest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run-scoped conformance check reads the frozen snapshot, never live rows."""
+    import farna.core.guardrails.conformance as conformance
+    from farna.binding_snapshot import clear_run_binding_snapshot, set_run_binding_snapshot
+
+    snapshots, profile_id, agent_id, connector_id = _frozen_conformance_inputs()
+    run_id = uuid.uuid4()
+
+    async def _live_manifest_forbidden(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("live manifest must not be read for a minted run")
+
+    monkeypatch.setattr(conformance, "build_live_manifest", _live_manifest_forbidden)
+    set_run_binding_snapshot(snapshots, run_id=run_id)
+    try:
+        result = await check_node_start(
+            None,
+            org_id=_ORG_ID,
+            pipeline_id=uuid.uuid4(),
+            node_id="n1",
+            connector_instance_ids=[connector_id],
+            environment_profile_id=profile_id,
+            agent_id=agent_id,
+            claimed_guardrails=[_gr("g_frozen", "block", ["workspace.exec", "git", "github.read"])],
+            run_id=run_id,
+        )
+    finally:
+        clear_run_binding_snapshot()
+    assert result.blocked is False
+    assert result.state == "present"
+
+
+async def test_check_node_start_run_scoped_snapshot_failure_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run-scoped check that cannot load the snapshot fails closed."""
+    import farna.binding_snapshot as binding_snapshot
+
+    async def _load_failed(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("snapshot storage unavailable")
+
+    monkeypatch.setattr(binding_snapshot, "ensure_run_binding_snapshot", _load_failed)
+    result = await check_node_start(
+        MagicMock(),
+        org_id=_ORG_ID,
+        pipeline_id=uuid.uuid4(),
+        node_id="n1",
+        connector_instance_ids=[],
+        environment_profile_id=None,
+        agent_id=None,
+        claimed_guardrails=[_gr("g_frozen", "block", ["workspace.exec"])],
+        run_id=uuid.uuid4(),
+    )
+    assert result.blocked is True
+    assert result.state == "unknown"
+    assert result.review_id == "guardrail_conformance_snapshot_failed"

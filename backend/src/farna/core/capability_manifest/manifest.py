@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from farna.capability_delta import CapabilityDelta
 from farna.core.capability_manifest.contracts import (
     CURRENT_KIT_CONTRACT_VERSION,
     Port,
@@ -94,22 +95,6 @@ class ProofReference(BaseModel):
     contract_version: str = Field(min_length=1)
     adapter_digest: str = Field(pattern=_DIGEST_PATTERN)
     kit_contract_version: str | None = None
-
-
-class CapabilityDelta(BaseModel):
-    """Recorded absence of an optional capability on a bound adapter."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    port: Port
-    contract_version: str
-    adapter_identifier: str
-    adapter_version: str
-    capability: str
-    required: bool
-    reason: str = Field(min_length=1)
-    effect: str = Field(min_length=1)
-    reference: str = Field(min_length=1)
 
 
 class CapabilityManifest(BaseModel):

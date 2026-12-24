@@ -21,7 +21,7 @@ from farna.db.crud.variant_group import (
     get_coverage_gaps,
     get_prompt_diffs,
     get_variant_group,
-    has_pipeline_default_evals,
+    has_pipeline_default_checks,
     increment_run_count,
     list_variant_groups,
     pick_variant_weighted,
@@ -191,11 +191,11 @@ class TestCheckPipelineRunQuotaForBatch:
 
 @pytest.mark.asyncio
 class TestRunVariantBatch:
-    def _make_group(self, *, degraded_evals: bool = False) -> MagicMock:
+    def _make_group(self, *, degraded_checks: bool = False) -> MagicMock:
         group = MagicMock()
         group.id = uuid.uuid4()
         group.pipeline_id = uuid.uuid4()
-        group.degraded_evals = degraded_evals
+        group.degraded_checks = degraded_checks
         group.max_concurrent_runs = 5
         return group
 
@@ -204,7 +204,7 @@ class TestRunVariantBatch:
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = group.degraded_evals
+        locked.degraded_checks = group.degraded_checks
         locked.max_concurrent_runs = group.max_concurrent_runs
         return locked
 
@@ -545,10 +545,10 @@ class TestRunVariantBatch:
         assert results is not None
         assert [r["frozen_snapshot"]["_run_overrides"].get("prompt_version") for r in results] == ["v3", "v4"]
 
-    async def test_injects_degraded_evals_flag_into_each_run(self) -> None:
+    async def test_injects_degraded_checks_flag_into_each_run(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         org_id = uuid.uuid4()
-        group = self._make_group(degraded_evals=True)
+        group = self._make_group(degraded_checks=True)
         group.variants = self._make_variants(["control", "experiment"])
 
         locked = self._make_locked(group)
@@ -572,7 +572,7 @@ class TestRunVariantBatch:
 
         assert results is not None
         for r in results:
-            assert r["merged_payload"]["_degraded_evals"] is True
+            assert r["merged_payload"]["_degraded_checks"] is True
 
     async def test_filters_non_dict_variants(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
@@ -778,14 +778,14 @@ class TestRunVariantWeighted:
                 "run_context_overrides": {"key": "val"},
             }
         ]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -815,14 +815,14 @@ class TestRunVariantWeighted:
         group.id = uuid.uuid4()
         group.pipeline_id = uuid.uuid4()
         group.variants = [{"name": "test", "snapshot_id": str(uuid.uuid4()), "weight": 1.0}]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -854,14 +854,14 @@ class TestRunVariantWeighted:
         group.id = uuid.uuid4()
         group.pipeline_id = uuid.uuid4()
         group.variants = []
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = []
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -882,14 +882,14 @@ class TestRunVariantWeighted:
         group.id = uuid.uuid4()
         group.pipeline_id = uuid.uuid4()
         group.variants = [{"name": "no-sid-variant", "weight": 1.0}]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -900,21 +900,21 @@ class TestRunVariantWeighted:
 
         assert result is None
 
-    async def test_injects_degraded_evals_flag(self) -> None:
+    async def test_injects_degraded_checks_flag(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         org_id = uuid.uuid4()
         group = MagicMock()
         group.id = uuid.uuid4()
         group.pipeline_id = uuid.uuid4()
         group.variants = [{"name": "test", "snapshot_id": str(uuid.uuid4()), "weight": 1.0}]
-        group.degraded_evals = True
+        group.degraded_checks = True
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = True
+        locked.degraded_checks = True
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -932,7 +932,7 @@ class TestRunVariantWeighted:
             result = await run_variant_weighted(session, org_id=org_id, group=group)
 
         assert result is not None
-        assert result["merged_payload"]["_degraded_evals"] is True
+        assert result["merged_payload"]["_degraded_checks"] is True
 
     async def test_freezes_variant_identity_in_snapshot(self) -> None:
         """Weighted single-shot runs must carry variant identity (FAR-381 Major 2).
@@ -960,14 +960,14 @@ class TestRunVariantWeighted:
                 "run_context_overrides": {"key": "val"},
             }
         ]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -1003,7 +1003,7 @@ class TestGetCoverageGaps:
             {
                 "name": "covered",
                 "snapshot_id": str(uuid.uuid4()),
-                "eval_definition_ids": [str(uuid.uuid4())],
+                "check_definition_ids": [str(uuid.uuid4())],
             }
         ]
 
@@ -1014,71 +1014,71 @@ class TestGetCoverageGaps:
         result = await get_coverage_gaps(session, group)
         assert result == []
 
-    async def test_detects_missing_evals(self) -> None:
+    async def test_detects_missing_checks(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
         group.variants = [
             {
-                "name": "no-evals",
+                "name": "no-checks",
                 "snapshot_id": str(uuid.uuid4()),
-                "eval_definition_ids": [],
+                "check_definition_ids": [],
             }
         ]
 
-        mock_eval = MagicMock()
-        mock_eval.id = eval_id
+        mock_check = MagicMock()
+        mock_check.id = check_id
         exec_result = MagicMock()
-        exec_result.scalars.return_value = [mock_eval]
+        exec_result.scalars.return_value = [mock_check]
         session.execute.return_value = exec_result
 
         result = await get_coverage_gaps(session, group)
         assert len(result) == 1
-        assert result[0]["variant"]["name"] == "no-evals"
-        assert str(eval_id) in result[0]["missing_evals"]
+        assert result[0]["variant"]["name"] == "no-checks"
+        assert str(check_id) in result[0]["missing_checks"]
 
-    async def test_uses_provided_eval_def_ids(self) -> None:
+    async def test_uses_provided_check_def_ids(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         group.variants = [
             {
                 "name": "partial",
                 "snapshot_id": str(uuid.uuid4()),
-                "eval_definition_ids": [str(eval_id)],
+                "check_definition_ids": [str(check_id)],
             }
         ]
 
-        result = await get_coverage_gaps(session, group, eval_def_ids=[eval_id])
+        result = await get_coverage_gaps(session, group, check_def_ids=[check_id])
         assert result == []
 
     async def test_reports_variant_with_partial_coverage(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
-        eval_a = uuid.uuid4()
-        eval_b = uuid.uuid4()
+        check_a = uuid.uuid4()
+        check_b = uuid.uuid4()
         group.variants = [
             {
                 "name": "partial",
                 "snapshot_id": str(uuid.uuid4()),
-                "eval_definition_ids": [str(eval_a)],
+                "check_definition_ids": [str(check_a)],
             }
         ]
 
-        result = await get_coverage_gaps(session, group, eval_def_ids=[eval_a, eval_b])
+        result = await get_coverage_gaps(session, group, check_def_ids=[check_a, check_b])
         assert len(result) == 1
         assert result[0]["variant"]["name"] == "partial"
-        assert str(eval_b) in result[0]["missing_evals"]
-        assert str(eval_a) not in result[0]["missing_evals"]
+        assert str(check_b) in result[0]["missing_checks"]
+        assert str(check_a) not in result[0]["missing_checks"]
 
-    async def test_handles_variant_without_eval_definition_ids_key(self) -> None:
+    async def test_handles_variant_without_check_definition_ids_key(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         group.variants = [
             {
                 "name": "no-ids-key",
@@ -1086,10 +1086,10 @@ class TestGetCoverageGaps:
             }
         ]
 
-        result = await get_coverage_gaps(session, group, eval_def_ids=[eval_id])
+        result = await get_coverage_gaps(session, group, check_def_ids=[check_id])
         assert len(result) == 1
         assert result[0]["variant"]["name"] == "no-ids-key"
-        assert str(eval_id) in result[0]["missing_evals"]
+        assert str(check_id) in result[0]["missing_checks"]
 
 
 class TestGetPromptDiffsMissingSnapshotId:
@@ -1283,7 +1283,7 @@ class TestMergeVariantPayloadStripsRunOverrides:
             "task": "classify",
             "_run_overrides": {"prompt_templates": {"abc": "injected prompt"}},
         }
-        merged, controls = _merge_variant_payload(self._variant(), payload, degraded_evals=False)
+        merged, controls = _merge_variant_payload(self._variant(), payload, degraded_checks=False)
         # No system control keys were set, so the namespace must not exist in the payload.
         assert "_run_overrides" not in merged
         # Control overrides are returned separately for the frozen snapshot.
@@ -1308,7 +1308,7 @@ class TestMergeVariantPayloadStripsRunOverrides:
         merged, controls = _merge_variant_payload(
             self._variant(model_backend_id="good-backend", prompt_version="v3"),
             payload,
-            degraded_evals=False,
+            degraded_checks=False,
         )
         assert controls == {"model_backend_id": "good-backend", "prompt_version": "v3"}
         # The namespace is NOT written back into the payload (it lives in the
@@ -1319,7 +1319,7 @@ class TestMergeVariantPayloadStripsRunOverrides:
 
     def test_base_payload_not_mutated(self) -> None:
         payload = {"task": "classify", "_run_overrides": {"prompt_templates": {"abc": "injected"}}}
-        _merge_variant_payload(self._variant(model_backend_id="good"), payload, degraded_evals=False)
+        _merge_variant_payload(self._variant(model_backend_id="good"), payload, degraded_checks=False)
         # The caller's original dict is untouched (we copy before popping).
         assert payload["_run_overrides"] == {"prompt_templates": {"abc": "injected"}}
 
@@ -1336,7 +1336,7 @@ class TestMergeVariantPayloadStripsRunOverrides:
         merged, controls = _merge_variant_payload(
             self._variant(model="opencode-go/hy3"),
             {"task": "classify"},
-            degraded_evals=False,
+            degraded_checks=False,
         )
         assert controls == {"model": "opencode-go/hy3"}
         # The namespace is NOT written back into the payload — it lives in the
@@ -1353,7 +1353,7 @@ class TestMergeVariantPayloadStripsRunOverrides:
         merged, controls = _merge_variant_payload(
             self._variant(model="opencode-go/hy3"),
             {"task": "classify"},
-            degraded_evals=False,
+            degraded_checks=False,
         )
         assert controls == {"model": "opencode-go/hy3"}
         assert "model" not in merged
@@ -1584,7 +1584,7 @@ class TestCreateVariantGroup:
             description="desc",
             selection_strategy="round_robin",
             max_concurrent_runs=3,
-            degraded_evals=True,
+            degraded_checks=True,
         )
         assert result is not None
         session.add.assert_called_once()
@@ -1687,7 +1687,7 @@ class TestUpdateVariantGroup:
             variants=[{"name": "v"}],
             selection_strategy="random",
             max_concurrent_runs=10,
-            degraded_evals=True,
+            degraded_checks=True,
         )
         assert result is mock_group
         assert mock_group.name == "new-name"
@@ -1695,7 +1695,7 @@ class TestUpdateVariantGroup:
         assert mock_group.variants == [{"name": "v"}]
         assert mock_group.selection_strategy == "random"
         assert mock_group.max_concurrent_runs == 10
-        assert mock_group.degraded_evals is True
+        assert mock_group.degraded_checks is True
         session.flush.assert_awaited_once()
 
     async def test_noop_when_no_fields(self) -> None:
@@ -1962,25 +1962,25 @@ class TestValidateBatchOwnership:
 
 
 # ---------------------------------------------------------------------------
-# has_pipeline_default_evals
+# has_pipeline_default_checks
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-class TestHasPipelineDefaultEvals:
-    async def test_returns_true_when_evals_exist(self) -> None:
+class TestHasPipelineDefaultChecks:
+    async def test_returns_true_when_checks_exist(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         result = MagicMock()
         result.scalar_one_or_none.return_value = uuid.uuid4()
         session.execute = AsyncMock(return_value=result)
-        assert await has_pipeline_default_evals(session, uuid.uuid4()) is True
+        assert await has_pipeline_default_checks(session, uuid.uuid4()) is True
 
-    async def test_returns_false_when_no_evals(self) -> None:
+    async def test_returns_false_when_no_checks(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         result = MagicMock()
         result.scalar_one_or_none.return_value = None
         session.execute = AsyncMock(return_value=result)
-        assert await has_pipeline_default_evals(session, uuid.uuid4()) is False
+        assert await has_pipeline_default_checks(session, uuid.uuid4()) is False
 
 
 # ---------------------------------------------------------------------------
@@ -2023,14 +2023,14 @@ class TestRunVariantWeightedPromptVersion:
                 "run_context_overrides": {"prompt_version": "v3"},
             }
         ]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -2085,14 +2085,14 @@ class TestRunVariantWeightedPromptVersion:
                 "run_context_overrides": {"prompt_version": "v9"},
             }
         ]
-        group.degraded_evals = False
+        group.degraded_checks = False
         group.max_concurrent_runs = 5
 
         locked = MagicMock()
         locked.id = group.id
         locked.pipeline_id = group.pipeline_id
         locked.variants = group.variants
-        locked.degraded_evals = False
+        locked.degraded_checks = False
         locked.max_concurrent_runs = 5
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = locked
@@ -2135,14 +2135,14 @@ class TestRunVariantWeightedPromptVersion:
 
 
 # --------------------------------------------------------------------------- #
-# FAR-1729: source-table pins — variant-group eval reads query ``evals``     #
+# FAR-1729: source-table pins — variant-group check reads query ``checks``     #
 # --------------------------------------------------------------------------- #
-class TestFar1729EvalSourcePins:
-    """Coverage-gap and default-eval probes must query ``evals``, not the frozen table.
+class TestFar1729CheckSourcePins:
+    """Coverage-gap and default-check probes must query ``checks``, not the frozen table.
 
-    ``eval_definitions`` was frozen by the 0254 cutover (no production write
+    ``check_definitions`` was frozen by the 0254 cutover (no production write
     path post-cutover): reading it drops every post-cutover definition from
-    the gap calculation and wrongly reports "no evals" for a pipeline whose
+    the gap calculation and wrongly reports "no checks" for a pipeline whose
     defaults postdate the cutover. Each pin fails if the source is reverted.
     """
 
@@ -2163,7 +2163,7 @@ class TestFar1729EvalSourcePins:
         session.execute = AsyncMock(side_effect=_execute)
         return session, captured
 
-    async def test_get_coverage_gaps_compiles_against_evals_table(self) -> None:
+    async def test_get_coverage_gaps_compiles_against_checks_table(self) -> None:
         group = MagicMock()
         group.pipeline_id = uuid.uuid4()
         group.variants = []
@@ -2172,15 +2172,15 @@ class TestFar1729EvalSourcePins:
         gaps = await get_coverage_gaps(session, group)
         assert gaps == []
 
-        stale = [s for s in captured if "eval_definitions" in s]
+        stale = [s for s in captured if "check_definitions" in s]
         assert not stale, f"get_coverage_gaps must not read the frozen table: {stale}"
-        assert any("FROM evals" in s for s in captured), f"no evals read captured: {captured}"
+        assert any("FROM checks" in s for s in captured), f"no checks read captured: {captured}"
 
-    async def test_has_pipeline_default_evals_compiles_against_evals_table(self) -> None:
+    async def test_has_pipeline_default_checks_compiles_against_checks_table(self) -> None:
         session, captured = self._capture_session()
-        has_evals = await has_pipeline_default_evals(session, uuid.uuid4())
-        assert has_evals is False
+        has_checks = await has_pipeline_default_checks(session, uuid.uuid4())
+        assert has_checks is False
 
-        stale = [s for s in captured if "eval_definitions" in s]
-        assert not stale, f"has_pipeline_default_evals must not read the frozen table: {stale}"
-        assert any("FROM evals" in s for s in captured), f"no evals read captured: {captured}"
+        stale = [s for s in captured if "check_definitions" in s]
+        assert not stale, f"has_pipeline_default_checks must not read the frozen table: {stale}"
+        assert any("FROM checks" in s for s in captured), f"no checks read captured: {captured}"

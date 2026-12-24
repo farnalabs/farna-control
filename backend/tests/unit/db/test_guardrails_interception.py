@@ -9,8 +9,8 @@ under test) and assert the ingestion-edge seam:
     the PERSISTED input_payload (persisted state is post-redaction) and the
     raw value never reaches the run record;
   * block — a block-action guardrail fires → the run is created TERMINAL
-    ``eval_failed`` (error_code ``eval_blocked``), never dispatched, and the
-    eval_results evidence rows are persisted;
+    ``check_failed`` (error_code ``check_blocked``), never dispatched, and the
+    check_results evidence rows are persisted;
   * replay detection-only — an ``is_replay=True`` run with a violating payload
     is created ``pending`` (no act, no re-block) with detection results.
 """
@@ -22,7 +22,7 @@ from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, delete, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core import guardrails as guardrails_module
@@ -37,16 +37,18 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -65,17 +67,19 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
+        CheckResult.__table__,
         Evidence.__table__,
-        Eval.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         RunNodeOutput.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -98,7 +102,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _raise_mechanism_error(*args: Any, **kwargs: Any) -> Any:
-    raise RuntimeError("eval backend unavailable")
+    raise RuntimeError("check backend unavailable")
 
 
 async def _recording_interception_pass(*args: Any, **kwargs: Any) -> Any:
@@ -108,10 +112,10 @@ async def _recording_interception_pass(*args: Any, **kwargs: Any) -> Any:
     return guardrails_module.GuardrailInterceptionOutcome(
         payload=payload,
         results=[
-            guardrails_module.EvalResult(
+            guardrails_module.CheckResult(
                 run_id=uuid.uuid4(),
                 node_id=definition.node_id or "",
-                eval_id=definition.id,
+                check_id=definition.id,
                 passed=True,
                 score=1.0,
                 detail="detected",
@@ -124,13 +128,34 @@ async def _recording_interception_pass(*args: Any, **kwargs: Any) -> Any:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
+    await session.flush()
 
 
 async def _seed_kill_switch(session: AsyncSession, *, enabled: bool) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(
         Organisation(
             id=_ORG,
@@ -142,6 +167,23 @@ async def _seed_kill_switch(session: AsyncSession, *, enabled: bool) -> None:
     )
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -162,9 +204,13 @@ async def _seed_env_profile(session: AsyncSession, *, capabilities: list[str]) -
 async def _seed_snapshot_with_pins(
     session: AsyncSession,
     *,
-    guardrail_defs: list[Eval],
+    guardrail_defs: list[Check],
     fingerprint: str | None = None,
 ) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    await session.execute(delete(PipelineSnapshot).where(PipelineSnapshot.id == _SNAPSHOT))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -179,6 +225,7 @@ async def _seed_snapshot_with_pins(
             guardrail_pins_json=[serialize_guardrail_pin(d) for d in guardrail_defs],
             guardrail_pins_fingerprint=fingerprint,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -202,25 +249,25 @@ async def _seed_guardrail(
     if config:
         cfg.update(config)
     guardrail_id = uuid.uuid4()
-    # load_pipeline_guardrail_rows reads from the evals table (Eval model).
-    eval_row = Eval(
+    # load_pipeline_guardrail_rows reads from the checks table (Check model).
+    check_row = Check(
         id=guardrail_id,
         organisation_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=None,
         name=name,
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json=cfg,
         account_id=_ACCOUNT,
         is_muted=is_muted,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
     return guardrail_id
 
 
-async def _get_guardrail_row(session: AsyncSession, guardrail_id: uuid.UUID) -> Eval:
-    return (await session.execute(select(Eval).where(Eval.id == guardrail_id))).scalar_one()
+async def _get_guardrail_row(session: AsyncSession, guardrail_id: uuid.UUID) -> Check:
+    return (await session.execute(select(Check).where(Check.id == guardrail_id))).scalar_one()
 
 
 async def _create(
@@ -266,20 +313,20 @@ async def test_create_run_redact_action_masks_persisted_payload(session: AsyncSe
     assert run.input_payload["body"] == "clean"
 
 
-async def test_create_run_block_action_creates_terminal_eval_failed(session: AsyncSession):
+async def test_create_run_block_action_creates_terminal_check_failed(session: AsyncSession):
     await _seed(session)
     guardrail_id = await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(
         session,
         input_payload={"body": "leak SECRET_ABC12345"},
     )
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "no-secrets" in (run.error_detail or "")
     # Evidence rows persisted with detail never carrying the raw payload.
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].eval_id == guardrail_id
+    assert rows[0].check_id == guardrail_id
     assert "SECRET_ABC12345" not in (rows[0].detail or "")
 
 
@@ -303,7 +350,7 @@ async def test_create_run_replay_is_detection_only(session: AsyncSession):
     )
     assert run.status == "pending"
     assert run.input_payload["payload"]["note"] == "sk-live-123"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].passed is True  # raw regex matched → violation detected, no act
 
@@ -313,7 +360,7 @@ async def test_create_run_observe_mode_stamps_observed(session: AsyncSession):
     await _seed_guardrail(session, name="shadow", action="observe")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
     assert run.status == "pending"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].observed is True
 
@@ -338,8 +385,8 @@ async def test_create_run_nested_detection_field_blocks(session: AsyncSession):
         session,
         input_payload={"config": {"credentials": {"api_key": "sk-live-123456"}}, "body": "clean"},
     )
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "nested-credential" in (run.error_detail or "")
 
 
@@ -352,8 +399,8 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
     await _seed(session)
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
 
     # Generic recover is refused — the blocked payload must never flow into the
     # pipeline via the generic path.
@@ -365,8 +412,8 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
             node_id="manual-node-1",
             input_data={"body": "clean replacement text"},
         )
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
 
     # The override is re-block safe: a still-violating input is refused and the
     # run stays terminal.
@@ -377,8 +424,8 @@ async def test_guardrail_blocked_run_cannot_be_resurrected_via_generic_recover(s
             run_id=run.id,
             input_data={"body": "leak SECRET_ABC12345"},
         )
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
 
     # Clean input through the dedicated override is the ONLY remediation — the
     # run flips to pending with is_replay=True and the post-redaction payload
@@ -399,7 +446,7 @@ async def test_create_run_json_schema_block_detail_never_round_trips_raw_payload
     # jsonschema's ValidationError.message embeds the raw offending value
     # ('SECRET_ABC12345' is not of type 'boolean'). The no-raw-persist
     # contract must hold for json_schema detections too: neither the persisted
-    # eval_results.detail nor runs.error_detail may carry the raw payload.
+    # check_results.detail nor runs.error_detail may carry the raw payload.
     await _seed(session)
     await _seed_guardrail(
         session,
@@ -412,11 +459,11 @@ async def test_create_run_json_schema_block_detail_never_round_trips_raw_payload
         },
     )
     run = await _create(session, input_payload={"body": {"safe": "SECRET_ABC12345"}})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "schema-guard" in (run.error_detail or "")
     assert "SECRET_ABC12345" not in (run.error_detail or "")
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert "SECRET_ABC12345" not in (rows[0].detail or "")
 
@@ -434,8 +481,8 @@ async def test_create_run_cap_violation_fails_closed(session: AsyncSession):
     for i in range(9):
         await _seed_guardrail(session, name=f"g-{i}", action="observe")
     run = await _create(session, input_payload={"body": "clean"})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "cap" in (run.error_detail or "").lower()
 
 
@@ -465,12 +512,12 @@ async def test_create_run_cap_violation_node_bound(session: AsyncSession):
     for i in range(9):
         await _seed_guardrail(session, name=f"node-g-{i}", action="observe")
     # Re-bind all 9 as node-bound rows on the same node.
-    rows = (await session.execute(select(Eval))).scalars().all()
+    rows = (await session.execute(select(Check))).scalars().all()
     for row in rows:
         row.node_id = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
     await session.flush()
     run = await _create(session, input_payload={"body": "clean"})
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
     assert "cap" in (run.error_detail or "").lower()
 
 
@@ -488,7 +535,7 @@ async def test_create_run_kill_switch_downgrades_block_to_observe(session: Async
     assert run.status == "pending"
     assert run.error_code is None
     # Observe-mode results still stamp observed=True and never redact.
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].observed is True
 
@@ -515,8 +562,8 @@ async def test_create_run_kill_switch_off_still_blocks(session: AsyncSession):
     await _seed_kill_switch(session, enabled=False)
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
 
 
 # ---------------------------------------------------------------------------
@@ -543,7 +590,7 @@ async def test_create_run_replay_uses_pinned_guardrails(session: AsyncSession):
     run = await _create(session, input_payload={"body": "leak PINNED_MARKER_1234"}, is_replay=True)
     # Replays are detection-only: pending, never re-blocked.
     assert run.status == "pending"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     # passed=True = the PINNED regex matched (the live pattern would not have).
     assert rows[0].passed is True
@@ -556,15 +603,15 @@ async def test_create_run_replay_skips_soft_deleted_pinned_guardrail(session: As
     pinned_row = await _get_guardrail_row(session, pinned)
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned_row])
     # Delete the live row BEFORE the replay.
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     await session.flush()
 
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
     assert run.status == "pending"
     assert run.error_code is None
-    # No eval result rows for a skipped guardrail (its row no longer exists).
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    # No check result rows for a skipped guardrail (its row no longer exists).
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert rows == []
     # The skip is audited (guardrail.skipped) so the enforcement gap is visible.
     audit = (await session.execute(select(AuditEvent).where(AuditEvent.event_type == "guardrail.skipped"))).scalars().all()
@@ -589,8 +636,8 @@ async def test_create_run_replay_all_pins_soft_deleted_never_falls_back_to_live_
     # A DIFFERENT live guardrail exists that was NOT pinned at snapshot time.
     await _seed_guardrail(session, name="live-only", action="block")
     # Delete the pinned guardrail's live row BEFORE the replay.
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     await session.flush()
 
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
@@ -598,7 +645,7 @@ async def test_create_run_replay_all_pins_soft_deleted_never_falls_back_to_live_
     assert run.error_code is None
     # The replay evaluated NOTHING — not the pinned ghost (gone) and not the
     # live-only row (never in the pinned set).
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert rows == []
     # The skip is audited (guardrail.skipped) so the enforcement gap is visible.
     audit = (await session.execute(select(AuditEvent).where(AuditEvent.event_type == "guardrail.skipped"))).scalars().all()
@@ -608,24 +655,8 @@ async def test_create_run_replay_all_pins_soft_deleted_never_falls_back_to_live_
 
 
 async def test_create_run_replay_without_pins_falls_back_to_live_rows(session: AsyncSession):
+    # _seed creates the pre-pinning snapshot with NO pins; the replay falls back to live rows.
     await _seed(session)
-    # A snapshot with NO pins (pre-pinning snapshot) falls back to live rows.
-    session.add(
-        PipelineSnapshot(
-            id=_SNAPSHOT,
-            organisation_id=_ORG,
-            pipeline_id=_PIPELINE,
-            snapshot_version=1,
-            graph_json={"nodes": [], "edges": []},
-            connector_bindings_json=[],
-            schema_pins_json=[],
-            prompt_pins_json=[],
-            model_backend_pins_json=[],
-            guardrail_pins_json=None,
-            run_context_defaults={},
-        )
-    )
-    await session.flush()
     await _seed_guardrail(session, name="no-secrets", action="block")
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"}, is_replay=True)
     assert run.status == "pending"  # detection-only replay of the live row
@@ -654,8 +685,8 @@ async def test_create_run_replay_pinned_all_soft_deleted_never_falls_back_to_liv
         config={"type": "regex", "field": "body", "pattern": r"LIVE_ONLY_MARKER_\d{4}"},
     )
     # Delete the pinned row BEFORE the replay — its live row is soft-deleted.
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     await session.flush()
 
     run = await _create(session, input_payload={"body": "leak LIVE_ONLY_MARKER_1234"}, is_replay=True)
@@ -663,7 +694,7 @@ async def test_create_run_replay_pinned_all_soft_deleted_never_falls_back_to_liv
     # NO live-guardrail result: the pinned (empty) set governs, so 'live-only'
     # was never evaluated. Before the fix, the live rows were evaluated and a
     # passed=True detection result would exist.
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert rows == []
     # The skip is audited + alerted (the sole enforcement signal).
     audit = (await session.execute(select(AuditEvent).where(AuditEvent.event_type == "guardrail.skipped"))).scalars().all()
@@ -687,8 +718,8 @@ async def test_create_run_conformance_non_conformant_block_fails_closed(session:
     )
     # No EnvironmentProfile declares 'docker' → unknown → fail closed.
     run = await _create(session, input_payload={"body": "clean"})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "non-conformant" in (run.error_detail or "")
 
 
@@ -700,9 +731,9 @@ async def test_create_run_muted_only_mechanism_error_does_not_block_and_preserve
     run = await _create(session, input_payload={"body": "clean"})
 
     assert run.status == "pending"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].eval_id == guardrail_id
+    assert rows[0].check_id == guardrail_id
     assert "mechanism error" in (rows[0].detail or "")
 
 
@@ -714,8 +745,8 @@ async def test_create_run_active_mechanism_error_fails_closed(session: AsyncSess
 
     run = await _create(session, input_payload={"body": "clean"})
 
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "mechanism error" in (run.error_detail or "")
 
 
@@ -732,11 +763,11 @@ async def test_create_run_mixed_conformance_block_uses_detection_only_pass(sessi
 
     run = await _create(session, input_payload={"body": "clean"})
 
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
-    assert rows[0].eval_id == muted_id
+    assert rows[0].check_id == muted_id
     assert rows[0].passed is True
 
 
@@ -752,11 +783,11 @@ async def test_create_run_conformance_block_preserves_normal_muted_evidence(sess
 
     run = await _create(session, input_payload={"body": "leak SECRET_ABC12345"})
 
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
-    rows = (await session.execute(select(EvalResult).where(EvalResult.run_id == run.id))).scalars().all()
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
+    rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 2
-    muted_rows = [row for row in rows if row.eval_id == muted_id]
+    muted_rows = [row for row in rows if row.check_id == muted_id]
     assert len(muted_rows) == 1
     assert muted_rows[0].passed is True
     assert "mechanism error" not in (muted_rows[0].detail or "")
@@ -805,8 +836,8 @@ async def test_create_run_conformance_block_fires_paging_alert(session: AsyncSes
         config={"required_capabilities": ["docker"]},
     )
     run = await _create(session, input_payload={"body": "clean"})
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert any(e["event_type"] == "guardrail_enforcement_gap" and e["payload"].get("reason") == "non_conformant" for e in notified)
 
 
@@ -833,14 +864,14 @@ async def test_create_run_conformance_block_preserves_pin_skip(session: AsyncSes
     conformance_row = await _get_guardrail_row(session, conformance_guardrail)
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned_row, conformance_row])
     # Delete the pinned row's live row BEFORE the replay (soft-deleted pin).
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     await session.flush()
 
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
     # The pinned non-conformant 'needs-docker' guardrail blocks (fail closed).
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert "non-conformant" in (run.error_detail or "")
     # The ghost-block pin-skip SURVIVES the conformance path: audited AND
     # alerted. Before the fix, the conformance block cleared the collected
@@ -881,8 +912,8 @@ async def test_create_run_replay_skip_fires_enforcement_gap_alert(session: Async
     pinned = await _seed_guardrail(session, name="ghost-block", action="block")
     pinned_row = await _get_guardrail_row(session, pinned)
     await _seed_snapshot_with_pins(session, guardrail_defs=[pinned_row])
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
-    await session.execute(Eval.__table__.delete().where(Eval.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
+    await session.execute(Check.__table__.delete().where(Check.__table__.c.id == pinned))
     await session.flush()
 
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
@@ -919,6 +950,6 @@ async def test_create_run_replay_pin_fingerprint_mismatch_blocks(session: AsyncS
 
     run = await _create(session, input_payload={"body": "clean"}, is_replay=True)
 
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     assert any(e["event_type"] == "guardrail_enforcement_gap" and e["payload"].get("reason") == "pin_fingerprint_mismatch" for e in notified)

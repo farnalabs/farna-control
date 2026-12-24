@@ -25,7 +25,9 @@ RFC 7643 section 3.1 defines ``id``, ``externalId`` and ``meta`` as common to
 every resource rather than as members of a resource schema's attribute list.
 They are modelled here (``common=True``) because serialisation and validation
 both need them, and :meth:`ScimSchema.to_dict` omits them from the published
-attribute list, which is what section 7 requires.
+attribute list, which is what section 7 requires. The one exception is
+``externalId``, the identifier an IdP assigns, which the SCIM acceptance
+contract (AC7) requires discovery to list.
 """
 
 from __future__ import annotations
@@ -42,15 +44,58 @@ ENTERPRISE_USER_SCHEMA_URN = "urn:ietf:params:scim:schemas:extension:enterprise:
 
 #: The schema of a ``/Schemas`` document itself (RFC 7643 section 7).
 SCHEMA_DOCUMENT_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:Schema"
+#: The schema of a ``/ResourceTypes`` document (RFC 7643 section 6).
+RESOURCE_TYPE_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
 #: Protocol messages the routes already emit.
 LIST_RESPONSE_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:ListResponse"
 ERROR_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:Error"
+#: The protocol schema of a PATCH request body (RFC 7644 section 3.5.2).
+PATCH_OP_SCHEMA_URN = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 SERVICE_PROVIDER_CONFIG_SCHEMA_URN = "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+
+#: The SCIM 2.0 protocol path prefix every SCIM route, error renderer and
+#: discovery endpoint is built from.
+SCIM_PATH_PREFIX = "/scim/v2"
+
+#: Common (RFC 7643 section 3.1) attributes still published in a Schema's
+#: attribute list. ``externalId`` is the identifier IdPs assign, and the SCIM
+#: acceptance contract (AC7) requires discovery to advertise it.
+_PUBLISHED_COMMON_ATTRIBUTES = frozenset({"externalId"})
+
+#: The SCIM discovery collection paths (RFC 7643 sections 5-7). They are
+#: relative to the public base URL and are the one source the meta.location
+#: builders use.
+SCHEMAS_ENDPOINT = f"{SCIM_PATH_PREFIX}/Schemas"
+RESOURCE_TYPES_ENDPOINT = f"{SCIM_PATH_PREFIX}/ResourceTypes"
+SERVICE_PROVIDER_CONFIG_ENDPOINT = f"{SCIM_PATH_PREFIX}/ServiceProviderConfig"
 
 # ── RFC 7643 value vocabularies ──────────────────────────────────────
 
 #: Maximum accepted length of a SCIM ``externalId`` (the persisted column width).
 EXTERNAL_ID_MAX_LENGTH = 255
+
+#: Maximum accepted length of a SCIM string attribute persisted in a
+#: ``String(255)`` column (displayName, the name parts, the enterprise fields
+#: and an email value). A longer value would reach the database and fail as a
+#: DataError (503) instead of being refused as ``400 invalidValue``.
+SCIM_STRING_MAX_LENGTH = 255
+
+#: Maximum accepted length of the SCIM ``userName``, which maps to the
+#: ``accounts.email`` ``String(320)`` column.
+USERNAME_MAX_LENGTH = 320
+
+
+def bound_display_name(value: str) -> str:
+    """Clamp a derived account display name to the ``String(255)`` column.
+
+    ``givenName`` and ``familyName`` are each bounded by
+    :data:`SCIM_STRING_MAX_LENGTH` and ``userName`` maps to the wider
+    ``String(320)`` email column, so a display name derived by joining the name
+    parts or falling back to the user name can exceed the account column.
+    Clamping keeps an otherwise-valid SCIM request from failing at the database.
+    """
+    return value[:SCIM_STRING_MAX_LENGTH]
+
 
 #: Attribute types (RFC 7643 section 2.2).
 TYPE_STRING = "string"
@@ -84,16 +129,22 @@ _UNIQUENESS_VALUES = frozenset({UNIQUENESS_NONE, UNIQUENESS_SERVER, UNIQUENESS_G
 #: written value is discarded and nothing is returned.
 _NOT_STORED = "Not stored: the internal account model has no field for this attribute, so a written value is discarded."
 
+#: The note shared by the enterprise extension scalar attributes stored on the
+#: org membership and echoed back on the User resource.
+_MEMBERSHIP_ECHOED_NOTE = "Stored on the org membership and echoed."
+
 
 @dataclass(frozen=True, slots=True)
 class ScimAttribute:
     """One SCIM attribute definition (RFC 7643 section 7 attribute object).
 
     The first block of fields is the RFC vocabulary, published verbatim by
-    :meth:`to_dict` for discovery. ``common``, ``implemented`` and ``note`` are
-    local metadata and are never published: ``common`` marks an RFC 7643
-    section 3.1 common attribute, and ``implemented``/``note`` record whether
-    this install honours the attribute (see the module docstring).
+    :meth:`to_dict` for discovery. ``common``, ``implemented``, ``note`` and
+    ``max_length`` are local metadata and are never published: ``common`` marks
+    an RFC 7643 section 3.1 common attribute, ``implemented``/``note`` record
+    whether this install honours the attribute (see the module docstring), and
+    ``max_length`` bounds the persisted column width so an over-long string is
+    refused as ``400 invalidValue`` rather than reaching the database.
 
     ``required`` on a sub-attribute of a multi-valued attribute means
     validation must reject the value when it is absent. It is only set on the
@@ -112,9 +163,12 @@ class ScimAttribute:
     uniqueness: str = UNIQUENESS_NONE
     case_exact: bool = False
     sub_attributes: tuple[ScimAttribute, ...] = ()
+    canonical_values: tuple[str, ...] = ()
+    reference_types: tuple[str, ...] = ()
     common: bool = False
     implemented: bool = True
     note: str = ""
+    max_length: int | None = None
 
     def __post_init__(self) -> None:
         # A typo in one of the RFC vocabularies would otherwise be published to
@@ -131,6 +185,10 @@ class ScimAttribute:
             raise ValueError(f"{self.name}: only a complex attribute may declare sub-attributes")
         if len({sub.name.lower() for sub in self.sub_attributes}) != len(self.sub_attributes):
             raise ValueError(f"{self.name}: duplicate sub-attribute name")
+        if self.canonical_values and self.type != TYPE_STRING:
+            raise ValueError(f"{self.name}: canonical values apply only to string attributes")
+        if self.reference_types and self.type != TYPE_REFERENCE:
+            raise ValueError(f"{self.name}: reference types apply only to reference attributes")
 
     def find_sub_attribute(self, name: str) -> ScimAttribute:
         """Resolve a sub-attribute case-insensitively (RFC 7643 section 2.1)."""
@@ -139,8 +197,13 @@ class ScimAttribute:
             raise KeyError(f"{self.name}.{name} is not a SCIM sub-attribute")
         return found
 
-    def to_dict(self) -> dict[str, object]:
-        """Render the RFC 7643 section 7 attribute object discovery publishes."""
+    def to_dict(self, *, implemented_only: bool = False) -> dict[str, object]:
+        """Render the RFC 7643 section 7 attribute object discovery publishes.
+
+        ``implemented_only`` drops sub-attributes this install does not honour,
+        so a schema document never advertises an unimplemented capability. The
+        default keeps the full declared shape for registry inspection.
+        """
         document: dict[str, object] = {
             "name": self.name,
             "type": self.type,
@@ -152,8 +215,13 @@ class ScimAttribute:
             "returned": self.returned,
             "uniqueness": self.uniqueness,
         }
+        if self.canonical_values:
+            document["canonicalValues"] = list(self.canonical_values)
+        if self.reference_types:
+            document["referenceTypes"] = list(self.reference_types)
         if self.sub_attributes:
-            document["subAttributes"] = [sub.to_dict() for sub in self.sub_attributes]
+            published = (sub for sub in self.sub_attributes if not implemented_only or sub.implemented)
+            document["subAttributes"] = [sub.to_dict(implemented_only=implemented_only) for sub in published]
         return document
 
 
@@ -173,6 +241,7 @@ class ScimSchema:
     resource_type: str = ""
     endpoint: str = ""
     extension: bool = False
+    schema_extension_for: str = ""
 
     def __post_init__(self) -> None:
         seen = [attribute.name.lower() for attribute in self.attributes]
@@ -194,24 +263,53 @@ class ScimSchema:
             return attribute
         return attribute.find_sub_attribute(tail)
 
-    def to_dict(self) -> dict[str, object]:
+    def to_dict(self, *, base_url: str | None = None) -> dict[str, object]:
         """Render the RFC 7643 section 7 Schema resource for discovery.
 
         Common attributes are omitted: section 3.1 defines them on every
-        resource, so a schema document must not declare them again.
+        resource, so a schema document must not declare them again. The one
+        exception is ``externalId``, the identifier IdPs assign, which the
+        acceptance contract (AC7) requires discovery to list.
+        Unimplemented attributes are omitted too: a schema document advertises
+        the attributes a client may rely on, so it must not claim support for an
+        attribute this install discards or never returns. When *base_url* is
+        given the Schema resource's ``meta`` (section 3.1) is included.
         """
-        return {
+        document: dict[str, object] = {
             "schemas": [SCHEMA_DOCUMENT_SCHEMA_URN],
             "id": self.urn,
             "name": self.name,
             "description": self.description,
-            "attributes": [attribute.to_dict() for attribute in self.attributes if not attribute.common],
+            "attributes": [attribute.to_dict(implemented_only=True) for attribute in self.attributes if attribute.implemented and (not attribute.common or attribute.name in _PUBLISHED_COMMON_ATTRIBUTES)],
         }
+        if base_url is not None:
+            document["meta"] = {
+                "resourceType": "Schema",
+                "location": f"{base_url.rstrip('/')}{SCHEMAS_ENDPOINT}/{self.urn}",
+            }
+        return document
 
 
 def _match(attributes: tuple[ScimAttribute, ...], name: str) -> ScimAttribute | None:
     lowered = name.lower()
     return next((attribute for attribute in attributes if attribute.name.lower() == lowered), None)
+
+
+def find_schema_by_urn(schemas: Sequence[ScimSchema], raw_urn: str) -> ScimSchema | None:
+    """Resolve a schema by its URN case-insensitively; None when unknown."""
+    lowered = raw_urn.strip().lower()
+    return next((candidate for candidate in schemas if candidate.urn.lower() == lowered), None)
+
+
+def strip_schema_urn_prefix(schemas: Sequence[ScimSchema], raw_path: str) -> tuple[ScimSchema, str] | None:
+    """Split a leading schema-URN prefix from a path into the owning schema and remainder."""
+    normalized = raw_path.strip()
+    lowered = normalized.lower()
+    for candidate in schemas:
+        prefix = f"{candidate.urn.lower()}:"
+        if lowered.startswith(prefix):
+            return candidate, normalized[len(prefix) :]
+    return None
 
 
 # ── Attribute constructors ───────────────────────────────────────────
@@ -229,9 +327,11 @@ def _string(
     returned: str = RETURNED_DEFAULT,
     uniqueness: str = UNIQUENESS_NONE,
     case_exact: bool = False,
+    canonical_values: tuple[str, ...] = (),
     common: bool = False,
     implemented: bool = True,
     note: str = "",
+    max_length: int | None = None,
 ) -> ScimAttribute:
     return ScimAttribute(
         name=name,
@@ -242,9 +342,11 @@ def _string(
         returned=returned,
         uniqueness=uniqueness,
         case_exact=case_exact,
+        canonical_values=canonical_values,
         common=common,
         implemented=implemented,
         note=note,
+        max_length=max_length,
     )
 
 
@@ -277,6 +379,7 @@ def _reference(
     required: bool = False,
     mutability: str = READ_WRITE,
     returned: str = RETURNED_DEFAULT,
+    reference_types: tuple[str, ...] = (),
     implemented: bool = True,
     note: str = "",
 ) -> ScimAttribute:
@@ -287,6 +390,7 @@ def _reference(
         required=required,
         mutability=mutability,
         returned=returned,
+        reference_types=reference_types,
         implemented=implemented,
         note=note,
     )
@@ -344,6 +448,7 @@ _EXTERNAL_ID_ATTRIBUTE = _string(
     "The identifier an IdP assigns to the resource.",
     common=True,
     note="Persisted and echoed; unique within an organisation where present, not globally.",
+    max_length=EXTERNAL_ID_MAX_LENGTH,
 )
 
 _META_ATTRIBUTE = _complex(
@@ -378,7 +483,7 @@ USER_SCHEMA = ScimSchema(
     urn=USER_SCHEMA_URN,
     name="User",
     resource_type="User",
-    endpoint="/scim/v2/Users",
+    endpoint=f"{SCIM_PATH_PREFIX}/Users",
     description="User Account",
     attributes=(
         _ID_ATTRIBUTE,
@@ -388,15 +493,21 @@ USER_SCHEMA = ScimSchema(
             "Unique identifier for the User, the email address the account signs in with.",
             required=True,
             uniqueness=UNIQUENESS_SERVER,
+            max_length=USERNAME_MAX_LENGTH,
         ),
         _complex(
             "name",
             "The components of the User's name.",
             (
-                _string("formatted", "The full name of the User, including all name parts."),
-                _string("givenName", "The given (first) name of the User."),
-                _string("middleName", "The middle name of the User.", implemented=False, note=_NOT_STORED),
-                _string("familyName", "The family (last) name of the User."),
+                _string("formatted", "The full name of the User, including all name parts.", max_length=SCIM_STRING_MAX_LENGTH),
+                _string("givenName", "The given (first) name of the User.", max_length=SCIM_STRING_MAX_LENGTH),
+                _string(
+                    "middleName",
+                    "The middle name of the User.",
+                    note="Stored on the org membership and echoed when present.",
+                    max_length=SCIM_STRING_MAX_LENGTH,
+                ),
+                _string("familyName", "The family (last) name of the User.", max_length=SCIM_STRING_MAX_LENGTH),
                 _string("honorificPrefix", "An honorific prefix preceding the User's name.", implemented=False, note=_NOT_STORED),
                 _string("honorificSuffix", "An honorific suffix succeeding the User's name.", implemented=False, note=_NOT_STORED),
             ),
@@ -404,11 +515,17 @@ USER_SCHEMA = ScimSchema(
         _string(
             "displayName",
             "The name displayed for the User, suitable for display to end-users.",
-            implemented=False,
-            note="The account stores one display name, projected through name.formatted; the SCIM displayName attribute is neither read nor returned.",
+            note="Stored on the org membership and echoed; falls back to the account display name when unset.",
+            max_length=SCIM_STRING_MAX_LENGTH,
         ),
         _string("nickName", "The casual way to address the User.", implemented=False, note=_NOT_STORED),
-        _reference("profileUrl", "A URI that is a URL to the User's online profile.", implemented=False, note=_NOT_STORED),
+        _reference(
+            "profileUrl",
+            "A URI that is a URL to the User's online profile.",
+            reference_types=("external",),
+            implemented=False,
+            note=_NOT_STORED,
+        ),
         _string("title", "The User's title, such as Vice President.", implemented=False, note=_NOT_STORED),
         _string("userType", "The User's relationship to the organization, such as Employee or Contractor.", implemented=False, note=_NOT_STORED),
         _string("preferredLanguage", "The User's preferred written or spoken language.", implemented=False, note=_NOT_STORED),
@@ -416,33 +533,40 @@ USER_SCHEMA = ScimSchema(
         _string("timezone", "The User's time zone, in the IANA Time Zone Database format.", implemented=False, note=_NOT_STORED),
         _boolean(
             "active",
-            "Whether the User's membership in this organisation is live (membership-scoped, never the account-global operator ban).",
+            "Whether the User is active: the account-global flag AND a live org membership (not deactivated).",
         ),
         _complex(
             "emails",
             "Email addresses for the User.",
             (
-                _string("value", "The email address."),
-                _string("type", "The email address type, such as work or home."),
+                _string("value", "The email address.", max_length=SCIM_STRING_MAX_LENGTH),
+                _string(
+                    "type",
+                    "The email address type, such as work or home.",
+                    canonical_values=("work", "home", "other"),
+                ),
                 _boolean("primary", "Whether this is the primary email address."),
                 _string(
                     "display",
                     "A human-readable name, primarily used for display purposes.",
                     mutability=READ_ONLY,
                     implemented=False,
-                    note="Not returned: the projected address carries value, type and primary only.",
+                    note="Not returned: each email carries value, type and primary only.",
                 ),
             ),
             multi_valued=True,
-            implemented=False,
-            note="Returned as the single primary work address projected from userName; an inbound value is validated but not applied.",
+            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName. The emails.value filter matches the account userName email only; additional stored emails are not filtered.",
         ),
         _complex(
             "phoneNumbers",
             "Phone numbers for the User.",
             (
                 _string("value", "The phone number."),
-                _string("type", "The phone number type, such as work or mobile."),
+                _string(
+                    "type",
+                    "The phone number type, such as work or mobile.",
+                    canonical_values=("work", "home", "mobile", "fax", "pager", "other"),
+                ),
             ),
             multi_valued=True,
             implemented=False,
@@ -453,13 +577,12 @@ USER_SCHEMA = ScimSchema(
             "The groups the User is a member of.",
             (
                 _string("value", "The identifier of the group.", mutability=READ_ONLY),
-                _reference("$ref", "The URI of the group.", mutability=READ_ONLY),
+                _reference("$ref", "The URI of the group.", mutability=READ_ONLY, reference_types=("Group",)),
                 _string("display", "A human-readable name for the group.", mutability=READ_ONLY),
             ),
             multi_valued=True,
             mutability=READ_ONLY,
-            implemented=False,
-            note="Group membership is modelled on the Group resource; the read-only User.groups attribute is not projected.",
+            note="Computed read-only from the user's team memberships in the organisation; never writable.",
         ),
         _META_ATTRIBUTE,
     ),
@@ -472,7 +595,7 @@ GROUP_SCHEMA = ScimSchema(
     urn=GROUP_SCHEMA_URN,
     name="Group",
     resource_type="Group",
-    endpoint="/scim/v2/Groups",
+    endpoint=f"{SCIM_PATH_PREFIX}/Groups",
     description="Group",
     attributes=(
         _ID_ATTRIBUTE,
@@ -482,13 +605,14 @@ GROUP_SCHEMA = ScimSchema(
             "A human-readable name for the group, unique within the organisation.",
             required=True,
             uniqueness=UNIQUENESS_SERVER,
+            max_length=SCIM_STRING_MAX_LENGTH,
         ),
         _complex(
             "members",
             "The members of the group.",
             (
                 _string("value", "The identifier of the member.", required=True),
-                _reference("$ref", "The URI of the member resource."),
+                _reference("$ref", "The URI of the member resource.", reference_types=("User", "Group")),
                 _string(
                     "display",
                     "A human-readable name for the member.",
@@ -496,7 +620,7 @@ GROUP_SCHEMA = ScimSchema(
                     implemented=False,
                     note="Not returned: a member reference carries value, $ref and type only.",
                 ),
-                _string("type", "The type of the member, such as User or Group."),
+                _string("type", "The type of the member, such as User or Group.", canonical_values=("User", "Group")),
             ),
             multi_valued=True,
         ),
@@ -507,30 +631,67 @@ GROUP_SCHEMA = ScimSchema(
 
 # ── Enterprise User extension (RFC 7643 section 4.3) ─────────────────
 #
-# Nothing in this subset is stored: the internal account model has no
-# department, division, organization, employee number or reporting line, so the
-# extension is described (discovery reports the gap) and never read or written.
+# The scalar extension attributes and the manager value are stored on the org
+# membership and echoed inside the extension object. The manager's displayName
+# is resolved read-only when the manager is a member of the organisation; the
+# manager $ref is not returned, so discovery must not advertise it.
 
 ENTERPRISE_USER_SCHEMA = ScimSchema(
     urn=ENTERPRISE_USER_SCHEMA_URN,
     name="EnterpriseUser",
     description="Enterprise User",
     extension=True,
+    schema_extension_for="User",
     attributes=(
-        _string("department", "The User's department within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("division", "The User's division within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("organization", "The User's organization within the enterprise.", implemented=False, note=_NOT_STORED),
-        _string("employeeNumber", "A string identifier, typically numeric, assigned to the User.", implemented=False, note=_NOT_STORED),
+        _string(
+            "department",
+            "The User's department within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "division",
+            "The User's division within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "organization",
+            "The User's organization within the enterprise.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
+        _string(
+            "employeeNumber",
+            "A string identifier, typically numeric, assigned to the User.",
+            note=_MEMBERSHIP_ECHOED_NOTE,
+            max_length=SCIM_STRING_MAX_LENGTH,
+        ),
         _complex(
             "manager",
             "The User's manager.",
             (
-                _string("value", "The id of the SCIM resource representing the User's manager."),
-                _reference("$ref", "The URI of the SCIM resource representing the User's manager."),
-                _string("displayName", "The displayName of the User's manager.", mutability=READ_ONLY),
+                _string(
+                    "value",
+                    "The id of the SCIM resource representing the User's manager.",
+                    note="Stored on the org membership as the supplied manager value and echoed.",
+                    max_length=SCIM_STRING_MAX_LENGTH,
+                ),
+                _reference(
+                    "$ref",
+                    "The URI of the SCIM resource representing the User's manager.",
+                    reference_types=("User",),
+                    implemented=False,
+                    note="Not returned: a stored manager is echoed as value, with displayName when the manager is a member of this organisation.",
+                ),
+                _string(
+                    "displayName",
+                    "The displayName of the User's manager.",
+                    mutability=READ_ONLY,
+                    note="Resolved read-only when the manager is a member of this organisation; omitted otherwise.",
+                ),
             ),
-            implemented=False,
-            note="No manager reference is stored: the internal account model has no reporting line.",
+            note="Persisted as the supplied manager value and echoed; displayName is resolved read-only when the manager is a member of this organisation.",
         ),
     ),
 )

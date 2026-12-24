@@ -24,14 +24,19 @@ from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.db.crud.run import create_run, graph_contains_dispatch
+from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
+from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import EXECUTION_ORIGIN_DISPATCHED, Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -59,12 +64,17 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
+        ConnectorInstance.__table__,
+        Account.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -92,6 +102,9 @@ async def _seed_org(session: AsyncSession) -> None:
 
 
 async def _seed_snapshot(session: AsyncSession, snapshot_id: uuid.UUID, graph_json: dict[str, object], *, version: int = 1) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=snapshot_id,
@@ -103,6 +116,7 @@ async def _seed_snapshot(session: AsyncSession, snapshot_id: uuid.UUID, graph_js
             schema_pins_json=[],
             prompt_pins_json=[],
             model_backend_pins_json=[],
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -293,11 +307,31 @@ class TestCreateRunExecutionOrigin:
 
     async def test_missing_snapshot_row_leaves_origin_null(self, session: AsyncSession) -> None:
         """Fail-safe: an unreadable graph is never claimed as dispatched."""
+        from farna.db.crud.run import _read_snapshot_capture_source
+
         await _seed_org(session)
 
-        run = await _create_run(session, snapshot_id=uuid.uuid4())
+        origin, _payload, _graph, _environment_profile_id, _model_backend_pins = await _read_snapshot_capture_source(
+            session,
+            snapshot_id=uuid.uuid4(),
+            pipeline_id=_PIPELINE,
+            trigger_type="manual",
+        )
 
-        assert run.execution_origin is None
+        assert origin is None
+
+    async def test_missing_snapshot_row_fails_closed_at_the_mint_gate(self, session: AsyncSession) -> None:
+        """A run whose snapshot has no bound installation slot is refused at mint."""
+        from farna.ports import UnboundSlotError
+
+        await _seed_org(session)
+
+        with pytest.raises(UnboundSlotError) as excinfo:
+            await _create_run(session, snapshot_id=uuid.uuid4())
+
+        error = excinfo.value
+        assert error.slot == "execution_environment"
+        assert "workspace.create" in error.requirement
 
     async def test_dispatched_origin_is_persisted(self, session: AsyncSession) -> None:
         await _seed_org(session)

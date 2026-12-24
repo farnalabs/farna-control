@@ -20,7 +20,7 @@ records the hash that was approved (``approved_hash`` + ``approved_by`` /
 flips ``approval_status`` to ``approved-stale`` and raises an operator
 notification + audit event — it never auto-blocks (the client is outside
 Modulo's control). ``approval_status`` is a first-class readable field so
-policies/evals can branch on the pin state (ADR 055 §4).
+policies/checks can branch on the pin state (ADR 055 §4).
 
 Scoping: org-scoped with a team-visibility pair, DB-RLS-enforced
 (``rls_team_isolation``, migration ``0314``).

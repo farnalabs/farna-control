@@ -6,9 +6,9 @@ organisation, including the owner. This module drives the shipped routes through
 the ASGI app against testcontainers Postgres under the app's RLS-enforced role
 and proves the correct isolation:
 
-* a viewer's ``POST /onboarding/dismiss`` marks only the viewer's own status and
-  first-run readiness dismissed; a second member of the same organisation still
-  reads ``dismissed = false``;
+* a viewer's ``POST /onboarding/dismiss`` marks only the viewer's own first-run
+  readiness dismissed; a second member of the same organisation still reads
+  ``dismissed = false``;
 * the owner's own dismissal then flips only the owner;
 * dismissing twice is idempotent for one account.
 
@@ -34,7 +34,6 @@ from farna.auth.jwt import create_access_token
 pytestmark = pytest.mark.integration
 
 _VALID_32 = "a" * 32
-_STATUS_PATH = "/api/v1/onboarding/status"
 _DISMISS_PATH = "/api/v1/onboarding/dismiss"
 _FIRST_RUN_PATH = "/api/v1/onboarding/first-run"
 
@@ -72,13 +71,6 @@ def _token(org_id: uuid.UUID, account_id: uuid.UUID, role: str) -> str:
     )
 
 
-async def _status(client: AsyncClient, token: str) -> dict[str, object]:
-    response = await client.get(_STATUS_PATH, headers={"Authorization": f"Bearer {token}"})
-    assert response.status_code == 200, f"GET {_STATUS_PATH} -> {response.status_code}: {response.text}"
-    body: dict[str, object] = response.json()
-    return body
-
-
 async def _dismiss(client: AsyncClient, token: str) -> None:
     response = await client.post(_DISMISS_PATH, headers={"Authorization": f"Bearer {token}"})
     assert response.status_code == 200, f"POST {_DISMISS_PATH} -> {response.status_code}: {response.text}"
@@ -98,17 +90,17 @@ async def test_a_viewers_dismissal_does_not_suppress_the_owners_wizard(integrati
         viewer_token = _token(org_id, viewer_id, "viewer")
         owner_token = _token(org_id, owner_id, "admin")
 
-        before = await _status(integration_client, owner_token)
+        before = await _first_run(integration_client, owner_token)
         await _dismiss(integration_client, viewer_token)
-        owner_after = await _status(integration_client, owner_token)
-        viewer_after = await _status(integration_client, viewer_token)
+        owner_after = await _first_run(integration_client, owner_token)
+        viewer_after = await _first_run(integration_client, viewer_token)
 
     assert before["dismissed"] is False
-    assert before["is_first_run"] is True
+    assert before["should_show"] is True
     assert owner_after["dismissed"] is False
-    assert owner_after["is_first_run"] is True
+    assert owner_after["should_show"] is True
     assert viewer_after["dismissed"] is True
-    assert viewer_after["is_first_run"] is False
+    assert viewer_after["should_show"] is False
 
 
 async def test_each_caller_reads_only_their_own_dismissal_in_first_run(integration_client: AsyncClient, db_engine: AsyncEngine) -> None:
@@ -131,9 +123,9 @@ async def test_the_owner_can_dismiss_their_own_wizard(integration_client: AsyncC
         owner_token = _token(org_id, owner_id, "admin")
 
         await _dismiss(integration_client, owner_token)
-        first = await _status(integration_client, owner_token)
+        first = await _first_run(integration_client, owner_token)
         await _dismiss(integration_client, owner_token)
-        second = await _status(integration_client, owner_token)
+        second = await _first_run(integration_client, owner_token)
 
     assert first["dismissed"] is True
     assert second["dismissed"] is True

@@ -72,6 +72,13 @@ def test_probe_accepts_exact_declared_capabilities() -> None:
     assert result.claimable_as_supported is False
 
 
+def test_probe_accepts_minor_version_adapter_against_the_base_contract() -> None:
+    result = run_capability_probe(_probe_payload(contract_version="1.4"), ["ticket.read", "ticket.write"])
+    assert result.port == Port.TRACKER
+    assert result.contract_version == "1.4"
+    assert result.exercised_capabilities == ("ticket.read", "ticket.write")
+
+
 def test_probe_rejects_fake_claiming_unexercised_capability() -> None:
     with pytest.raises(CapabilityProbeMismatchError) as exc_info:
         run_capability_probe(_probe_payload(), ["ticket.read"])

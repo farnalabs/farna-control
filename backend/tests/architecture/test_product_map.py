@@ -19,12 +19,14 @@ This suite pins the invariants a healthy product map must keep:
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent.parent
 MANIFEST_PATH = REPO_ROOT / "frontend" / "src" / "manifest.yaml"
+_FEATURE_ID = re.compile(r"feat-[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 
 
 def _load_manifest() -> dict:
@@ -52,6 +54,21 @@ def test_every_route_declares_product_map_reference():
         elif isinstance(refs, (list, tuple)) and not refs:
             missing[path] = "<product_map is empty list>"
     assert not missing, "manifest routes must declare at least one product_map feature reference:\n" + "\n".join(f"  {path} -> {ref}" for path, ref in sorted(missing.items()))
+
+
+def test_route_product_map_references_are_feature_id_lists():
+    routes = _load_manifest()["routes"]
+    invalid = {}
+    for path, entry in routes.items():
+        refs = entry.get("product_map") if isinstance(entry, dict) else None
+        if not isinstance(refs, list) or not refs or any(not isinstance(ref, str) or _FEATURE_ID.fullmatch(ref) is None for ref in refs):
+            invalid[path] = refs
+    assert not invalid, "manifest routes must use non-empty lists of lower-case feat-* ids:\n" + "\n".join(f"  {path} -> {refs!r}" for path, refs in sorted(invalid.items()))
+
+
+def test_registered_feature_ids_use_the_canonical_format():
+    invalid = sorted(feature for feature in _load_manifest()["features"] if _FEATURE_ID.fullmatch(feature) is None)
+    assert not invalid, "manifest feature ids must use lower-case feat-* identifiers:\n" + "\n".join(f"  {feature}" for feature in invalid)
 
 
 def test_product_map_references_resolve_against_registry():

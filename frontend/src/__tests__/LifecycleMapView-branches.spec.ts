@@ -609,7 +609,7 @@ describe('LifecycleMapView branches — statusBadgeClass', () => {
     expect(vm.statusBadgeClass('complete')).toBe('badge-context-green')
     expect(vm.statusBadgeClass('failed')).toBe('badge-context-rose')
     expect(vm.statusBadgeClass('stalled')).toBe('badge-context-rose')
-    expect(vm.statusBadgeClass('eval_failed')).toBe('badge-context-rose')
+    expect(vm.statusBadgeClass('check_failed')).toBe('badge-context-rose')
     expect(vm.statusBadgeClass('running')).toBe('badge-context-blue')
     expect(vm.statusBadgeClass('awaiting_human')).toBe('badge-context-amber')
     expect(vm.statusBadgeClass('claimed')).toBe('badge-context-amber')

@@ -1,4 +1,4 @@
-"""Unit tests for build_cost_breakdown — flat clamp + marker, string clamp, eval errors (§1.3/§2.4/§4.5)."""
+"""Unit tests for build_cost_breakdown — flat clamp + marker, string clamp, check errors (§1.3/§2.4/§4.5)."""
 
 from __future__ import annotations
 
@@ -124,7 +124,7 @@ def test_per_entry_string_clamp_never_scientific() -> None:
     assert "1E+40" not in str(breakdown)
 
 
-def test_division_by_zero_is_eval_error_not_crash() -> None:
+def test_division_by_zero_is_check_error_not_crash() -> None:
     comp = CostComponentConfig(
         name="div0",
         display_name="Div0",
@@ -134,11 +134,11 @@ def test_division_by_zero_is_eval_error_not_crash() -> None:
     tele = _tel(wall_clock_elapsed_s=Decimal(0))
     breakdown, total = build_cost_breakdown(tele, [comp])
     assert total == Decimal(0)
-    assert breakdown[0]["error"] == "eval_error"
+    assert breakdown[0]["error"] == "check_error"
     assert breakdown[0]["amount_usd"] == "0.000000"
 
 
-def test_non_finite_total_is_eval_error_zero() -> None:
+def test_non_finite_total_is_check_error_zero() -> None:
     comp = CostComponentConfig(
         name="inf",
         display_name="Inf",
@@ -149,7 +149,7 @@ def test_non_finite_total_is_eval_error_zero() -> None:
     tele = _tel(wall_clock_elapsed_s=Decimal(3600))
     breakdown, total = build_cost_breakdown(tele, [comp])
     assert total == Decimal(0)
-    assert any(e.get("error") == "eval_error" for e in breakdown)
+    assert any(e.get("error") == "check_error" for e in breakdown)
 
 
 def test_self_reported_entry_shape() -> None:
@@ -396,11 +396,11 @@ def test_self_reported_omits_missing_flag_without_eligible_nodes() -> None:
 
 
 # ---------------------------------------------------------------------------
-# _eval_calculated — missing formula
+# _check_calculated — missing formula
 # ---------------------------------------------------------------------------
 
 
-def test_calculated_without_formula_is_eval_error() -> None:
+def test_calculated_without_formula_is_check_error() -> None:
     comp = CostComponentConfig(
         name="calc",
         display_name="Calc",
@@ -410,7 +410,7 @@ def test_calculated_without_formula_is_eval_error() -> None:
     )
     tele = _tel(wall_clock_elapsed_s=Decimal(3600))
     breakdown, total = build_cost_breakdown(tele, [comp])
-    assert breakdown[0]["error"] == "eval_error"
+    assert breakdown[0]["error"] == "check_error"
     assert breakdown[0]["amount_usd"] == "0.000000"
     assert total == Decimal(0)
 

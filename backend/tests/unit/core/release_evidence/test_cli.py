@@ -16,7 +16,7 @@ from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack.signing import EvidenceSigningError, public_key_pem_from_private
 from farna.core.release_evidence.build import build_release_evidence
 from farna.core.release_evidence.collect import CollectedReleaseRecords
-from farna.core.release_evidence.model import EvalOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord, build_signoff
+from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord, build_signoff
 from farna.core.release_evidence.range import ReleaseRangeError, build_release_range
 
 _ORG = "00000000-0000-0000-0000-0000000000aa"
@@ -29,7 +29,7 @@ _CREATED_AT = "2026-12-06T10:00:00+00:00"
 def _records() -> CollectedReleaseRecords:
     return CollectedReleaseRecords(
         runs=(RunReference(run_id="run-1", run_number=1, status="complete", record_sha256="d" * 64, matched_refs=("FAR-101",)),),
-        eval_outcomes=(EvalOutcome(run_id="run-1", eval_id="eval-1", eval_type="regex", outcome="pass", passed=True, score=1.0, error_code=None),),
+        check_outcomes=(CheckOutcome(run_id="run-1", check_id="check-1", check_type="regex", outcome="pass", passed=True, score=1.0, error_code=None),),
         skipped_checks=(SkippedCheck(scope="run", run_id="run-1", name="runtime_loop", state="not_applicable", reason="runtime unavailable"),),
         waivers=(WaiverRecord(finding_key="pkg:AGPL-3.0", package_name="pkg", licence="AGPL-3.0", severity="high", kind="waiver", owner_identity="dev@example.com", reason="reviewed", expires_at="2027-01-01T00:00:00+00:00", expired=False),),
         gaps=(EvidenceGap("ci_checks", "not recorded"),),
@@ -50,7 +50,7 @@ def _envelope(private_pem: str) -> dict[str, object]:
         created_at=_CREATED_AT,
         range_=range_,
         runs=_records().runs,
-        eval_outcomes=_records().eval_outcomes,
+        check_outcomes=_records().check_outcomes,
         skipped_checks=_records().skipped_checks,
         waivers=_records().waivers,
         gaps=_records().gaps,

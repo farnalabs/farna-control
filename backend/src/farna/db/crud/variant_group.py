@@ -14,10 +14,10 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.agent import get_agent
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.run import _scrub_run_input_payload, count_active_runs_for_pipeline, create_run
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -46,7 +46,7 @@ async def create_variant_group(
     description: str | None = None,
     selection_strategy: str = "weighted",
     max_concurrent_runs: int = 5,
-    degraded_evals: bool = False,
+    degraded_checks: bool = False,
 ) -> VariantGroup:
     group = VariantGroup(
         organisation_id=org_id,
@@ -56,7 +56,7 @@ async def create_variant_group(
         variants=variants,
         selection_strategy=selection_strategy,
         max_concurrent_runs=max_concurrent_runs,
-        degraded_evals=degraded_evals,
+        degraded_checks=degraded_checks,
     )
     session.add(group)
     await session.flush()
@@ -125,7 +125,7 @@ async def update_variant_group(
     variants: list[dict[str, Any]] | None = None,
     selection_strategy: str | None = None,
     max_concurrent_runs: int | None = None,
-    degraded_evals: bool | None = None,
+    degraded_checks: bool | None = None,
 ) -> VariantGroup | None:
     group = await get_variant_group(session, group_id)
     if group is None:
@@ -140,8 +140,8 @@ async def update_variant_group(
         group.selection_strategy = selection_strategy
     if max_concurrent_runs is not None:
         group.max_concurrent_runs = max_concurrent_runs
-    if degraded_evals is not None:
-        group.degraded_evals = degraded_evals
+    if degraded_checks is not None:
+        group.degraded_checks = degraded_checks
     await session.flush()
     return group
 
@@ -331,7 +331,7 @@ def _merge_variant_payload(
     variant: dict[str, Any],
     base_payload: dict[str, Any],
     *,
-    degraded_evals: bool,
+    degraded_checks: bool,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Merge a variant's ``run_context_overrides`` into the base payload.
 
@@ -344,8 +344,8 @@ def _merge_variant_payload(
     by the executor), NEVER written back into the payload, so a legitimate data
     field named ``model_backend_id`` in user-supplied input can never silently
     reroute model routing. Any other (data) override still merges into the
-    payload at the top level as before. When ``degraded_evals`` is set the
-    ``_degraded_evals`` marker is applied last so the group setting always wins
+    payload at the top level as before. When ``degraded_checks`` is set the
+    ``_degraded_checks`` marker is applied last so the group setting always wins
     over any override.
     """
     payload = dict(base_payload)
@@ -364,8 +364,8 @@ def _merge_variant_payload(
         data_overrides = {k: v for k, v in overrides.items() if k not in _CONTROL_OVERRIDE_KEYS}
         if data_overrides:
             payload.update(data_overrides)
-    if degraded_evals:
-        payload["_degraded_evals"] = True
+    if degraded_checks:
+        payload["_degraded_checks"] = True
     return payload, controls
 
 
@@ -399,7 +399,7 @@ async def run_variant_weighted(
     if snapshot_id is None:
         return None
 
-    merged_payload, control_overrides = _merge_variant_payload(variant, input_payload or {}, degraded_evals=group.degraded_evals)
+    merged_payload, control_overrides = _merge_variant_payload(variant, input_payload or {}, degraded_checks=group.degraded_checks)
 
     # FAR-342: resolve a prompt_version override to its per-agent templates (see
     # the batch path for the full comment). The override namespace lives in the
@@ -479,7 +479,7 @@ async def _fire_batch_variant(
     if snapshot_id is None:
         return None
 
-    payload, control_overrides = _merge_variant_payload(variant, input_payload or {}, degraded_evals=group.degraded_evals)
+    payload, control_overrides = _merge_variant_payload(variant, input_payload or {}, degraded_checks=group.degraded_checks)
 
     # FAR-342: resolve a prompt_version override to its per-agent templates
     # so the node_runner can render the selected prompt for each node, not
@@ -614,34 +614,34 @@ async def get_coverage_gaps(
     session: AsyncSession,
     group: VariantGroup,
     *,
-    eval_def_ids: list[uuid.UUID] | None = None,
+    check_def_ids: list[uuid.UUID] | None = None,
 ) -> list[dict[str, Any]]:
-    """Detect which variants lack eval definitions.
+    """Detect which variants lack check definitions.
 
-    Returns a list of gaps: [{variant: …, missing_evals: [str, …]}, …].
+    Returns a list of gaps: [{variant: …, missing_checks: [str, …]}, …].
     """
-    if eval_def_ids is None:
-        # FAR-1729: live ``evals`` rows — the frozen ``eval_definitions``
+    if check_def_ids is None:
+        # FAR-1729: live ``checks`` rows — the frozen ``check_definitions``
         # snapshot stops at the cutover, so post-cutover definitions would be
         # missing from the gap calculation.
         result = await session.execute(
-            select(Eval).where(
-                Eval.pipeline_id == group.pipeline_id,
-                Eval.deleted_at.is_(None),
+            select(Check).where(
+                Check.pipeline_id == group.pipeline_id,
+                Check.deleted_at.is_(None),
             )
         )
-        eval_defs = list(result.scalars())
-        eval_def_ids = [e.id for e in eval_defs]
+        check_defs = list(result.scalars())
+        check_def_ids = [e.id for e in check_defs]
 
     gaps: list[dict[str, Any]] = []
     for variant in group.variants:
-        variant_eval_ids = {uuid.UUID(str(eid)) for eid in variant.get("eval_definition_ids", [])}
-        missing = [str(eid) for eid in eval_def_ids if eid not in variant_eval_ids]
+        variant_check_ids = {uuid.UUID(str(eid)) for eid in variant.get("check_definition_ids", [])}
+        missing = [str(eid) for eid in check_def_ids if eid not in variant_check_ids]
         if missing:
             gaps.append(
                 {
                     "variant": variant,
-                    "missing_evals": missing,
+                    "missing_checks": missing,
                 }
             )
     return gaps
@@ -759,20 +759,20 @@ async def validate_batch_ownership(
     return all(sid in owned for sid in snapshot_ids)
 
 
-async def has_pipeline_default_evals(session: AsyncSession, pipeline_id: uuid.UUID) -> bool:
-    """Whether the pipeline has any default eval definitions (FAR-332 3g).
+async def has_pipeline_default_checks(session: AsyncSession, pipeline_id: uuid.UUID) -> bool:
+    """Whether the pipeline has any default check definitions (FAR-332 3g).
 
     A warn-not-block signal for the batch-run path: when the pipeline has no
-    default evals the frontend shows "no evals → cost/diff only". Returned as a
+    default checks the frontend shows "no checks → cost/diff only". Returned as a
     signal only — never a hard block.
     """
-    # FAR-1729: live ``evals`` rows — a post-cutover default eval is invisible
-    # in the frozen snapshot, which would wrongly report "no evals".
+    # FAR-1729: live ``checks`` rows — a post-cutover default check is invisible
+    # in the frozen snapshot, which would wrongly report "no checks".
     result = await session.execute(
-        select(Eval.id)
+        select(Check.id)
         .where(
-            Eval.pipeline_id == pipeline_id,
-            Eval.deleted_at.is_(None),
+            Check.pipeline_id == pipeline_id,
+            Check.deleted_at.is_(None),
         )
         .limit(1)
     )
@@ -817,7 +817,7 @@ async def get_batch_compare(
     """Per-run compare data for a batch (FAR-332 3d).
 
     Returns one entry per run in the batch (org-scoped, ordered by created_at),
-    each carrying the canonical RUN_STATUS, eval pass rate, cost, tokens, and
+    each carrying the canonical RUN_STATUS, check pass rate, cost, tokens, and
     the frozen snapshot/override diff against the batch's base (first) run. The
     override diff is derived from the FROZEN ``variant_config_snapshot`` captured
     at fire time — never the live snapshot or group.
@@ -826,21 +826,21 @@ async def get_batch_compare(
     if not runs:
         return []
 
-    # One grouped query for eval pass rate across the whole batch (no N+1).
-    # Guardrail rows are excluded per the eval_results consumer contract.
+    # One grouped query for check pass rate across the whole batch (no N+1).
+    # Guardrail rows are excluded per the check_results consumer contract.
     run_ids = [run.id for run in runs]
-    eval_stats: dict[uuid.UUID, tuple[int, int]] = {}
+    check_stats: dict[uuid.UUID, tuple[int, int]] = {}
     er_result = await session.execute(
         select(
-            EvalResult.run_id,
-            func.count(EvalResult.id),
-            func.sum(case((EvalResult.passed, 1), else_=0)),
+            CheckResult.run_id,
+            func.count(CheckResult.id),
+            func.sum(case((CheckResult.passed, 1), else_=0)),
         )
-        .where(EvalResult.run_id.in_(run_ids), non_guardrail_eval_results_clause())
-        .group_by(EvalResult.run_id)
+        .where(CheckResult.run_id.in_(run_ids), non_guardrail_check_results_clause())
+        .group_by(CheckResult.run_id)
     )
     for run_id, total, passed in er_result.all():
-        eval_stats[uuid.UUID(str(run_id))] = (int(total or 0), int(passed or 0))
+        check_stats[uuid.UUID(str(run_id))] = (int(total or 0), int(passed or 0))
 
     base_overrides = _as_dict(runs[0].variant_config_snapshot).get("run_context_overrides", {})
     base_overrides = _as_dict(base_overrides)
@@ -849,7 +849,7 @@ async def get_batch_compare(
     for run in runs:
         frozen = _as_dict(run.variant_config_snapshot)
         overrides = _as_dict(frozen.get("run_context_overrides", {}))
-        total, passed = eval_stats.get(run.id, (0, 0))
+        total, passed = check_stats.get(run.id, (0, 0))
         entries.append(
             {
                 "run_id": run.id,
@@ -859,8 +859,8 @@ async def get_batch_compare(
                 "variant_name": frozen.get("variant_name") or "unknown",
                 "snapshot_id": _coerce_snapshot_id(frozen.get("snapshot_id")),
                 "run_context_overrides": overrides,
-                "eval_pass_rate": round(passed / total, 4) if total else None,
-                "eval_count": total,
+                "check_pass_rate": round(passed / total, 4) if total else None,
+                "check_count": total,
                 "total_cost_usd": run.total_cost_usd,
                 "total_tokens": run.total_tokens,
                 "node_token_usage": run.node_token_usage,

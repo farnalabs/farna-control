@@ -106,7 +106,7 @@ def _wrong_org_agent() -> MagicMock:
             "created_at": "",
             "notes": "",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         },
         {
             "version": "v2",
@@ -114,7 +114,7 @@ def _wrong_org_agent() -> MagicMock:
             "created_at": "",
             "notes": "",
             "optimized_from": "v1",
-            "eval_result_ids": [],
+            "check_result_ids": [],
         },
     ]
     a.prompt_template = "x"
@@ -127,7 +127,7 @@ _PROMPT_VERSION_ENTRY = {
     "created_at": "",
     "notes": "",
     "optimized_from": None,
-    "eval_result_ids": [],
+    "check_result_ids": [],
 }
 
 
@@ -164,7 +164,7 @@ class TestAgentCrossOrgDeny:
             patch("farna.api.routes.agents.get_agent", return_value=_wrong_org_agent()),
             patch("farna.api.routes.agents.set_rls_org"),
             patch(
-                "farna.api.routes.agents.get_eval_results_with_defs",
+                "farna.api.routes.agents.get_check_results_with_defs",
                 return_value=([MagicMock()], [MagicMock()]),
             ),
             patch(
@@ -182,7 +182,7 @@ class TestAgentCrossOrgDeny:
         ):
             resp = client.post(
                 f"/api/v1/agents/{_AGENT_ID}/prompts/v1/optimize",
-                json={"eval_result_ids": [str(uuid.uuid4())]},
+                json={"check_result_ids": [str(uuid.uuid4())]},
             )
         assert resp.status_code == 404
 

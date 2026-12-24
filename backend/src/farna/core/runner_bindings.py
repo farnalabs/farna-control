@@ -23,8 +23,10 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import select
 
@@ -39,6 +41,9 @@ from farna.db.runner_binding_constraints import (
     validate_binding_pair,
     validate_target_env_var,
 )
+
+if TYPE_CHECKING:
+    from farna.binding_snapshot.schema import SlotBindingSnapshot
 
 # Re-exports for core users (node_runner dispatch, routes); ``__all__`` makes
 # them explicit under mypy's no-implicit-reexport (strict).
@@ -141,9 +146,16 @@ async def _profile_opt_in_state(
             False,
             (f"Runner bindings refused (fail-closed): agent '{agent_label}' carries bindings but its environment profile '{env_profile_uuid}' could not be resolved for the organisation; refusing binding injection until the profile is fixed (or the bindings removed)."),
         )
-    if profile.provider_type.strip().lower() == "local":
-        config = profile.config_json if isinstance(profile.config_json, dict) else {}
-        return config.get(_LOCAL_OPT_IN_KEY) is True, None
+    return _profile_opt_in_from_profile(profile, agent_label)
+
+
+def _profile_opt_in_from_profile(profile: Any, agent_label: str) -> tuple[bool, str | None]:
+    """Strict Local-tier opt-in decision from a profile row or frozen profile view."""
+    del agent_label
+    if str(getattr(profile, "provider_type", "") or "").strip().lower() == "local":
+        config = getattr(profile, "config_json", None)
+        config_dict = config if isinstance(config, dict) else {}
+        return config_dict.get(_LOCAL_OPT_IN_KEY) is True, None
     return True, None
 
 
@@ -197,7 +209,157 @@ async def _resolve_binding_values(
     return resolved, resolved_backend_by_var
 
 
-async def resolve_agent_bindings(
+def _frozen_bindings_for_agent(entry: Mapping[str, Any] | None) -> list[Any]:
+    """Rebuild frozen runner bindings from a conformance agent entry."""
+    if not isinstance(entry, Mapping):
+        return []
+    raw = entry.get("runner_bindings")
+    if not isinstance(raw, list):
+        return []
+    bindings: list[Any] = []
+    seen_targets: set[str] = set()
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        target = item.get("target_env_var")
+        source = item.get("source_field")
+        backend_id = _uuid_or_none(item.get("model_backend_id"))
+        if not isinstance(target, str) or not target.strip() or not isinstance(source, str) or not source.strip() or backend_id is None:
+            continue
+        canonical_target = target.strip()
+        if canonical_target.upper() in seen_targets:
+            continue
+        seen_targets.add(canonical_target.upper())
+        bindings.append(
+            SimpleNamespace(
+                target_env_var=canonical_target,
+                source_field=source.strip(),
+                model_backend_id=backend_id,
+            )
+        )
+    return bindings
+
+
+def _frozen_backend_rows(  # NOSONAR S3776 - one frozen backend row-selection step over a bound backend map
+    frozen_backends: Mapping[str, Mapping[str, Any]],
+    bindings: list[Any],
+    live_credential_rows: Mapping[uuid.UUID, tuple[bytes | None, str]],
+) -> dict[uuid.UUID, Any]:
+    """Build hub row views from frozen config plus live credential material."""
+    rows: dict[uuid.UUID, Any] = {}
+    for binding in bindings:
+        backend_id: uuid.UUID = binding.model_backend_id
+        if backend_id in rows:
+            continue
+        metadata = frozen_backends.get(str(backend_id))
+        if metadata is None:
+            raise AgentBindingResolutionError(
+                "bound model backend was not frozen in the run binding snapshot",
+                backend_id=backend_id,
+            )
+        live = live_credential_rows.get(backend_id)
+        if live is None:
+            raise AgentBindingResolutionError(
+                "bound model backend is no longer visible to the organisation",
+                backend_id=backend_id,
+            )
+        credentials_ciphertext, status = live
+        if status != "active":
+            raise AgentBindingResolutionError(
+                f"bound model backend '{metadata.get('name') or backend_id}' is not active (status {status!r}); refusing runner binding injection",
+                backend_id=backend_id,
+            )
+        fallback_ids = metadata.get("fallback_backend_ids")
+        default_params = metadata.get("default_params")
+        rows[backend_id] = SimpleNamespace(
+            id=backend_id,
+            name=str(metadata.get("name") or backend_id),
+            provider=str(metadata.get("provider") or ""),
+            model_id=str(metadata.get("model_id") or ""),
+            default_params=dict(default_params) if isinstance(default_params, Mapping) else {},
+            credentials_ciphertext=credentials_ciphertext,
+            fallback_backend_ids=[str(value) for value in fallback_ids] if isinstance(fallback_ids, list | tuple) else [],
+        )
+    return rows
+
+
+async def _resolve_frozen_agent_bindings(  # NOSONAR S3776 - frozen binding resolution contract
+    *,
+    session_factory: Any,
+    org_uuid: uuid.UUID,
+    agent_uuid: uuid.UUID,
+    environment_profile_id: uuid.UUID | None,
+    frozen_snapshot: tuple[SlotBindingSnapshot, ...],
+) -> tuple[dict[str, str], dict[str, uuid.UUID]] | None:
+    """Resolve runner bindings from the run's immutable binding snapshot.
+
+    Binding definitions, the bound environment profile (including the Local
+    opt-in), the agent label and the bound backends' non-secret identity/config
+    are frozen. Only credential material is read live (the snapshot never
+    stores secrets), and each bound backend must still be active.
+    """
+    from farna.binding_snapshot import (
+        frozen_conformance_agent_entries,
+        frozen_environment_profile,
+        frozen_runner_binding_backends,
+        snapshot_by_slot,
+    )
+    from farna.core.secrets_backend import create_secrets_backend
+    from farna.db.rls import set_rls_execution_context, set_rls_org
+    from farna.settings import get_settings
+
+    env_slot = snapshot_by_slot(frozen_snapshot).get("execution_environment")
+    entries = frozen_conformance_agent_entries(env_slot)
+    entry = entries.get(str(agent_uuid))
+    agent_label = str(entry.get("name")) if isinstance(entry, dict) and entry.get("name") else str(agent_uuid)
+    bindings = _frozen_bindings_for_agent(entry)
+    if not bindings:
+        return None
+    from farna.core.environment_profile_pinning import get_node_profile_binding_context
+
+    frozen_profile = frozen_environment_profile(env_slot)
+    node_ctx = get_node_profile_binding_context()
+    per_node_profile = node_ctx is not None and environment_profile_id is not None and node_ctx.effective_profile_id == str(environment_profile_id)
+    if environment_profile_id is not None and frozen_profile is None and not per_node_profile:
+        raise LocalProviderBindingsRefusedError(
+            agent_label,
+            reason=(f"Runner bindings refused (fail-closed): agent '{agent_label}' carries bindings but its environment profile '{environment_profile_id}' was not frozen in the run binding snapshot; refusing binding injection."),
+        )
+    live_profile_override = per_node_profile and (frozen_profile is None or getattr(frozen_profile, "id", None) != environment_profile_id)
+    opted_in, profile_rationale = (True, None)
+    if not live_profile_override and frozen_profile is not None:
+        opted_in, profile_rationale = _profile_opt_in_from_profile(frozen_profile, agent_label)
+    if not opted_in:
+        raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
+    frozen_backends = frozen_runner_binding_backends(env_slot)
+    backend_ids = {binding.model_backend_id for binding in bindings}
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, org_uuid)
+        await set_rls_execution_context(session)
+        if live_profile_override:
+            opted_in, profile_rationale = await _profile_opt_in_state(session, org_uuid, environment_profile_id, agent_label)
+            if not opted_in:
+                raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
+        credential_result = await session.execute(
+            select(
+                ModelBackend.id,
+                ModelBackend.credentials_ciphertext,
+                ModelBackend.status,
+            ).where(
+                ModelBackend.organisation_id == org_uuid,
+                ModelBackend.id.in_(backend_ids),
+            )
+        )
+        live_credential_rows: dict[uuid.UUID, tuple[bytes | None, str]] = {}
+        for row in credential_result.all():
+            live_credential_rows[row[0]] = (row[1], str(row[2] or ""))
+        backends_by_id = _frozen_backend_rows(frozen_backends, bindings, live_credential_rows)
+        settings = get_settings()
+        secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
+        return await _resolve_binding_values(secrets_backend, bindings, backends_by_id)
+
+
+async def resolve_agent_bindings(  # NOSONAR S3776 - one binding-resolution orchestration step; frozen and live arms are one documented contract
     *,
     session_factory: Any,
     org_id: uuid.UUID | str | None,
@@ -205,6 +367,7 @@ async def resolve_agent_bindings(
     environment_profile_id: uuid.UUID | None = None,
     run_id: str = "",
     node_id: str = "",
+    frozen_snapshot: tuple[SlotBindingSnapshot, ...] | None = None,
 ) -> dict[str, str]:
     """Resolve an agent's runner bindings to credential values at provision time.
 
@@ -229,42 +392,62 @@ async def resolve_agent_bindings(
     if session_factory is None or org_uuid is None or agent_uuid is None:
         return {}
 
-    from farna.core.secrets_backend import create_secrets_backend
-    from farna.db.models.agent import Agent
-    from farna.db.models.agent_runner_binding import AgentRunnerBinding
-    from farna.db.rls import set_rls_execution_context, set_rls_org
-    from farna.settings import get_settings
-
-    resolved: dict[str, str] = {}
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_uuid)
-        await set_rls_execution_context(session)
-
-        bindings_rows = await session.execute(select(AgentRunnerBinding).where(AgentRunnerBinding.agent_id == agent_uuid))
-        bindings = list(bindings_rows.scalars())
-        if not bindings:
-            return {}
-
-        backend_ids = {binding.model_backend_id for binding in bindings}
-        backends_rows = await session.execute(
-            select(ModelBackend).where(
-                ModelBackend.organisation_id == org_uuid,
-                ModelBackend.id.in_(backend_ids),
-            )
+    resolved: dict[str, str]
+    resolved_backend_by_var: dict[str, uuid.UUID]
+    if frozen_snapshot is not None:
+        frozen_resolution = await _resolve_frozen_agent_bindings(
+            session_factory=session_factory,
+            org_uuid=org_uuid,
+            agent_uuid=agent_uuid,
+            environment_profile_id=environment_profile_id,
+            frozen_snapshot=frozen_snapshot,
         )
-        backends_by_id = {row.id: row for row in backends_rows.scalars()}
+        if frozen_resolution is None:
+            return {}
+        resolved, resolved_backend_by_var = frozen_resolution
+    else:
+        from farna.core.secrets_backend import create_secrets_backend
+        from farna.db.models.agent import Agent
+        from farna.db.models.agent_runner_binding import AgentRunnerBinding
+        from farna.db.rls import set_rls_execution_context, set_rls_org
+        from farna.settings import get_settings
 
-        agent_rows = await session.execute(select(Agent).where(Agent.id == agent_uuid))
-        agent_row = agent_rows.scalar_one_or_none()
-        agent_label = agent_row.name if agent_row is not None else str(agent_uuid)
+        async with session_factory() as session, session.begin():
+            await set_rls_org(session, org_uuid)
+            await set_rls_execution_context(session)
 
-        opted_in, profile_rationale = await _profile_opt_in_state(session, org_uuid, environment_profile_id, agent_label)
-        if not opted_in:
-            raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
+            bindings_rows = await session.execute(select(AgentRunnerBinding).where(AgentRunnerBinding.agent_id == agent_uuid))
+            bindings = list(bindings_rows.scalars())
+            if not bindings:
+                return {}
 
-        settings = get_settings()
-        secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
-        resolved, resolved_backend_by_var = await _resolve_binding_values(secrets_backend, bindings, backends_by_id)
+            backend_ids = {binding.model_backend_id for binding in bindings}
+            backends_rows = await session.execute(
+                select(ModelBackend).where(
+                    ModelBackend.organisation_id == org_uuid,
+                    ModelBackend.id.in_(backend_ids),
+                )
+            )
+            backends_by_id = {row.id: row for row in backends_rows.scalars()}
+            inactive = [row for row in backends_by_id.values() if str(getattr(row, "status", "active") or "active") != "active"]
+            if inactive:
+                first_inactive = inactive[0]
+                raise AgentBindingResolutionError(
+                    f"bound model backend '{getattr(first_inactive, 'name', first_inactive.id)}' is not active; refusing runner binding injection",
+                    backend_id=first_inactive.id,
+                )
+
+            agent_rows = await session.execute(select(Agent).where(Agent.id == agent_uuid))
+            agent_row = agent_rows.scalar_one_or_none()
+            agent_label = agent_row.name if agent_row is not None else str(agent_uuid)
+
+            opted_in, profile_rationale = await _profile_opt_in_state(session, org_uuid, environment_profile_id, agent_label)
+            if not opted_in:
+                raise LocalProviderBindingsRefusedError(agent_label, reason=profile_rationale)
+
+            settings = get_settings()
+            secrets_backend = create_secrets_backend(fernet_key=settings.fernet_key, session=session)
+            resolved, resolved_backend_by_var = await _resolve_binding_values(secrets_backend, bindings, backends_by_id)
 
     for target_env_var in resolved:
         _log.info(

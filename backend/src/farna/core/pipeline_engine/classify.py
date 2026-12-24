@@ -41,7 +41,7 @@ Decision table (spec, keyed on status — never prose):
 |                 | ``hitl_superseded`` for a coalesced supersede — never a human "no"). FAR-1883: |
 |                 | ``queue_expired`` for a capacity-queue timeout (``queue.expired``) — a supersession, |
 |                 | never a reviewer's "no" |
-| failed / eval_failed / stalled | ``no_delivery`` (COUNTABLE — infra/sandbox crash elevated to failed counts, PO) |
+| failed / check_failed / stalled | ``no_delivery`` (COUNTABLE — infra/sandbox crash elevated to failed counts, PO) |
 |                 | UNLESS a per-pipeline benign signature matches (error_code, error_detail) → ``benign`` |
 |                 | (FAR-707 — business-expected, excluded from failure rates), or a marker's          |
 |                 | sentinel-proven ``delivery_done`` shows the side effect happened → ``delivered``    |
@@ -256,7 +256,7 @@ _SOURCE_ERROR_CLASSES: frozenset[str] = frozenset(
         "config",
         "contract",
         "run",
-        "eval",
+        "check",
     }
 )
 
@@ -265,7 +265,7 @@ _SOURCE_ERROR_CLASSES: frozenset[str] = frozenset(
 #: ``raw-status-complete`` semgrep rule routes status checks through the shared
 #: status sets until the FAR-146 success-predicate lands).
 _EXCLUDED_STATUSES: frozenset[str] = frozenset({"cancelled", "budget_exceeded", "router_no_match", "rejected"})
-_COUNTABLE_NO_DELIVERY_STATUSES: frozenset[str] = frozenset({"failed", "eval_failed", "stalled", "compensation_failed"})
+_COUNTABLE_NO_DELIVERY_STATUSES: frozenset[str] = frozenset({"failed", "check_failed", "stalled", "compensation_failed"})
 #: The deliverable verdict bucket — the ONLY status that may produce
 #: ``delivered``. Named (not a raw ``status == "complete"`` literal) so the
 #: decision table routes through a shared status set, matching the
@@ -285,7 +285,9 @@ _DELIVERABLE_STATUSES: frozenset[str] = frozenset({"complete"})
 #   [{"error_code": "agent.failed", "error_detail_contains": "rebase conflict"},
 #    {"error_code": "agent.no_op"}]
 #
-# * ``error_code`` (str, REQUIRED) — exact match against ``runs.error_code``.
+# * ``error_code`` (str, REQUIRED) — canonical match against ``runs.error_code``
+#   (every spelling of the same canonical code, including legacy aliases and
+#   raw exception class names, matches).
 #   Required so a signature can never be "match every failure".
 # * ``error_detail_contains`` (str, optional) — case-insensitive SUBSTRING
 #   match against ``runs.error_detail``. Absent/empty = any detail for that
@@ -368,19 +370,26 @@ def matches_benign_signature(
 ) -> bool:
     """True when the run's (error_code, error_detail) matches a configured signature.
 
-    Exact code match + case-insensitive substring detail match; an empty
-    ``error_detail_contains`` matches any detail. An empty/absent error code
-    never matches (there is nothing to key on), and no signatures = no match.
+    Canonicalized code match (every known spelling of the same canonical code
+    matches, with an unaliased raw exception class name resolving through the
+    shared write-time fallback) + case-insensitive substring detail match; an
+    empty ``error_detail_contains`` matches any detail. An empty/absent error
+    code never matches (there is nothing to key on), and no signatures = no
+    match.
     """
     if not signatures:
         return False
-    code = (error_code or "").strip()
+    from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
+
+    code = canonicalize_error_code_for_write((error_code or "").strip()) or ""
     if not code:
         return False
     detail = error_detail or ""
     detail_folded = detail.casefold()
     for sig in signatures:
-        if sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) != code:
+        raw_sig_code = str(sig.get(BENIGN_SIGNATURE_ERROR_CODE_KEY) or "").strip()
+        sig_code = canonicalize_error_code_for_write(raw_sig_code) or ""
+        if sig_code != code:
             continue
         needle = sig.get(BENIGN_SIGNATURE_ERROR_DETAIL_KEY) or ""
         if not needle or needle.casefold() in detail_folded:
@@ -702,7 +711,7 @@ def _derive_no_delivery_reason(
 ) -> str:
     """Reason for a ``no_delivery`` verdict: ``parse_error`` / ``needs_human`` /
     ``source_error`` when derivable, else ``no_delivery`` (spec §7). Only called
-    for the countable statuses (failed/eval_failed/stalled) — the complete-no-PR
+    for the countable statuses (failed/check_failed/stalled) — the complete-no-PR
     verdict sets ``no_work`` directly in :func:`classify_run`.
     """
     if _any_marker_parse_error(raw_output_markers):
@@ -823,7 +832,7 @@ def classify_run(
             declared_success_nodes=declared_success_nodes,
         )
 
-    # failed / eval_failed / stalled / compensation_failed -> COUNTABLE
+    # failed / check_failed / stalled / compensation_failed -> COUNTABLE
     # no_delivery. An infra/sandbox crash elevated to failed (e.g.
     # error_code=node_cancelled) COUNTS (PO decision). compensation_failed is a
     # genuine delivery failure (the watched node AND its compensation path both
@@ -901,10 +910,13 @@ def _excluded_reason(status: str, error_code: str | None, cancel_reason: str | N
     if status == "router_no_match":
         return REASON_ROUTER_NO_MATCH
     if status == "rejected":
-        if error_code == _QUEUE_EXPIRED_ERROR_CODE:
+        from farna.core.pipeline_engine.error_codes import resolve_known_error_code
+
+        canonical_code = resolve_known_error_code(error_code)
+        if canonical_code == _QUEUE_EXPIRED_ERROR_CODE:
             # FAR-1883: a queue expiry is a supersession, not a reviewer "no".
             return REASON_QUEUE_EXPIRED
-        return REASON_HITL_SUPERSEDED if error_code == _HITL_SUPERSEDED_ERROR_CODE else REASON_HITL_REJECTED
+        return REASON_HITL_SUPERSEDED if canonical_code == _HITL_SUPERSEDED_ERROR_CODE else REASON_HITL_REJECTED
     return REASON_BUDGET_EXCEEDED
 
 

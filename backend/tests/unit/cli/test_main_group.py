@@ -279,6 +279,7 @@ def test_start_invokes_run_start_with_options(monkeypatch: pytest.MonkeyPatch, t
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         calls.append((data_dir or Path("unset"), detach, bin_dir, clear_degraded))
         return 0
@@ -299,6 +300,7 @@ def test_start_clear_degraded_flag_is_passed_through(monkeypatch: pytest.MonkeyP
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         calls.append(clear_degraded)
         return 0
@@ -318,6 +320,7 @@ def test_start_failure_is_rendered_as_click_exception(monkeypatch: pytest.Monkey
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         raise RuntimeError("boom: cannot boot")
 
@@ -336,6 +339,7 @@ def test_start_keyboard_interrupt_exits_zero(monkeypatch: pytest.MonkeyPatch, tm
         detach: bool = False,
         bin_dir: Path | None = None,
         clear_degraded: bool = False,
+        upgrade_boot: bool = False,
     ) -> int:
         raise KeyboardInterrupt
 

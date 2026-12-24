@@ -259,7 +259,7 @@ async def delete_organisation(
     await delete_org_binding_rows(session, org_id)
 
     # FAR-1102: purge governance decision records BEFORE the hard-delete.
-    # The RESTRICT FK chain (pipelines -> evals -> policy_gates ->
+    # The RESTRICT FK chain (pipelines -> checks -> policy_gates ->
     # policy_gate_decisions) means hard-deleting the org with decision rows
     # present raises IntegrityError → raw 500.  Shared helper with Path 3
     # (org_deletion.py confirm_org_deletion).

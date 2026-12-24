@@ -409,10 +409,13 @@ class TestRestoreSyncFunctions:
             ],
         }
         fake_psycopg, cursor = self._psycopg_capture()
+        # The row's CURRENT database ciphertext is the old-key one (read first);
+        # one SELECT + one UPDATE for the single valid credential row.
+        cursor.fetchone.return_value = (ciphertext,)
         with patch.object(backup_mod, "psycopg", fake_psycopg):
             counts = _re_encrypt_credentials_sync("postgresql://x", creds, _OLD_KEY, _NEW_KEY)
         assert counts == {"connector_instances": 1, "model_backends": 0}
-        assert cursor.execute.call_count == 1
+        assert cursor.execute.call_count == 2
 
     def test_re_encrypt_unknown_table_skipped(self) -> None:
         fake_psycopg, _cursor = self._psycopg_capture()
@@ -426,7 +429,8 @@ class TestRestoreSyncFunctions:
         assert counts == {}
 
     def test_re_encrypt_invalid_ciphertext_raises(self) -> None:
-        fake_psycopg, _cursor = self._psycopg_capture()
+        fake_psycopg, cursor = self._psycopg_capture()
+        cursor.fetchone.return_value = (b"\xab",)
         with (
             patch.object(backup_mod, "psycopg", fake_psycopg),
             pytest.raises(RuntimeError, match="previous-fernet-key may be wrong"),

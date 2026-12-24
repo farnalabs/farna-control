@@ -1,20 +1,20 @@
 """The evidence store's first production producer (FAR-1293).
 
 Proves the append-only ``evidence`` store is no longer dormant: the
-guardrail/eval persist seam inside the REAL ``create_run`` path appends one
-fact per guardrail eval decision through ``append_evidence`` — the store's
+guardrail/check persist seam inside the REAL ``create_run`` path appends one
+fact per guardrail check decision through ``append_evidence`` — the store's
 single write path, which runs ``assert_write_authorisation`` before any row
 is added.
 
 - **(a) the write lands, namespaced** — a real ``create_run`` with a bound
-  guardrail produces an ``Evidence`` row in the ``eval`` producer's owned
-  ``eval_`` namespace (key ``eval_guardrail_<eval_id>``, subject ``run``,
-  value = the eval decision), and it reads back through the production
+  guardrail produces an ``Evidence`` row in the ``check`` producer's owned
+  ``check_`` namespace (key ``check_guardrail_<check_id>``, subject ``run``,
+  value = the check decision), and it reads back through the production
   ``fetch()`` round-trip.
 - **(b) unowned namespace refused, FAIL-CLOSED** — patching the ownership map
-  so ``eval`` owns nothing makes ``create_run`` raise
+  so ``check`` owns nothing makes ``create_run`` raise
   ``EvidenceWriteAuthorisationError`` and land zero rows (no evidence, no
-  eval result, no run); the write helper itself refuses cross-namespace and
+  check result, no run); the write helper itself refuses cross-namespace and
   unknown-producer writes without adding anything to the session.
 - **(c) a standing producer, not a one-off** — a clean payload through the
   same seam also writes its decision fact, while a run with NO guardrails
@@ -34,7 +34,7 @@ import pytest
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine.evidence_layer import (
+from farna.core.check_engine.evidence_layer import (
     KEY_NAMESPACE_OWNERSHIP,
     EvidenceWriteAuthorisationError,
     append_evidence,
@@ -45,16 +45,18 @@ from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
@@ -75,10 +77,11 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
-        Eval.__table__,
+        CheckResult.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
@@ -86,6 +89,7 @@ _TABLES: list[Table] = cast(
         Evidence.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -108,9 +112,13 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    await session.flush()
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -124,6 +132,7 @@ async def _seed(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -139,13 +148,13 @@ async def _seed_guardrail(session: AsyncSession, *, name: str, action: str) -> u
     }
     guardrail_id = uuid.uuid4()
     session.add(
-        Eval(
+        Check(
             id=guardrail_id,
             organisation_id=_ORG,
             pipeline_id=_PIPELINE,
             node_id=None,
             name=name,
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json=cfg,
             account_id=_ACCOUNT,
         )
@@ -179,7 +188,7 @@ async def test_first_production_write_lands_with_namespaced_key(session: AsyncSe
     """A real ``create_run`` with a bound guardrail lands one evidence fact.
 
     This is the dormancy test in (a)+(c): the row is produced by the
-    PRODUCTION call site (``db/crud/run.py::_persist_guardrail_eval_results``
+    PRODUCTION call site (``db/crud/run.py::_persist_guardrail_check_results``
     invoked from ``create_run``), so deleting that wiring fails this test —
     a helper-only test could not catch it.
     """
@@ -193,14 +202,14 @@ async def test_first_production_write_lands_with_namespaced_key(session: AsyncSe
     assert len(facts) == 1
     fact = facts[0]
 
-    # Key namespace: the ``eval`` producer owns ``eval_`` — the key is built
-    # from the eval definition id and authorised against the real map.
-    assert fact.key == f"eval_guardrail_{guardrail_id}"
-    assert fact.key.startswith("eval_")
+    # Key namespace: the ``check`` producer owns ``check_`` — the key is built
+    # from the check definition id and authorised against the real map.
+    assert fact.key == f"check_guardrail_{guardrail_id}"
+    assert fact.key.startswith("check_")
     assert_write_authorisation(fact.producer_type, fact.key)
 
     # Producer + subject + value shape the fact the way the seam documents.
-    assert fact.producer_type == "eval"
+    assert fact.producer_type == "check"
     assert fact.producer_id == guardrail_id
     assert fact.subject_type == "run"
     assert fact.subject_id == str(run.id)
@@ -225,23 +234,23 @@ async def test_unowned_namespace_refused_fail_closed_at_production_seam(
 ) -> None:
     """Ownership is enforced INSIDE ``create_run`` — a refusal lands nothing.
 
-    Patching ``KEY_NAMESPACE_OWNERSHIP`` so the ``eval`` producer owns no
+    Patching ``KEY_NAMESPACE_OWNERSHIP`` so the ``check`` producer owns no
     namespace proves the production path routes through
     ``assert_write_authorisation`` (a write that bypassed it would succeed
     regardless of the map). Fail-closed: the refusal aborts the run's
-    transaction, so no evidence row, no eval result and no run survive.
+    transaction, so no evidence row, no check result and no run survive.
     """
     await _seed(session)
     await _seed_guardrail(session, name="no-secrets", action="block")
-    monkeypatch.setitem(KEY_NAMESPACE_OWNERSHIP, "eval", set())
+    monkeypatch.setitem(KEY_NAMESPACE_OWNERSHIP, "check", set())
 
     with pytest.raises(EvidenceWriteAuthorisationError):
         await _create(session, input_payload=_VIOLATION_PAYLOAD)
     await session.rollback()
 
     assert not await _all_evidence(session)
-    eval_results = (await session.execute(select(EvalResult))).scalars().all()
-    assert not eval_results
+    check_results = (await session.execute(select(CheckResult))).scalars().all()
+    assert not check_results
     runs = (await session.execute(select(Run))).scalars().all()
     assert not runs
 
@@ -250,10 +259,10 @@ async def test_append_evidence_refuses_unowned_namespace_without_landing(session
     """The write helper itself fails closed for cross-namespace and unknown producers."""
     subject_id = str(uuid.uuid4())
     forbidden: list[tuple[str, str]] = [
-        ("eval", "node_has_work"),  # ``node_`` belongs to the ``run`` producer
-        ("run", "eval_guardrail_00000000-0000-0000-0000-000000000000"),  # ``eval_`` belongs to ``eval``
-        ("system_state", "eval_passed"),  # ``eval_`` is not a system_state namespace
-        ("intruder", "eval_passed"),  # unknown producer type
+        ("check", "node_has_work"),  # ``node_`` belongs to the ``run`` producer
+        ("run", "check_guardrail_00000000-0000-0000-0000-000000000000"),  # ``check_`` belongs to ``check``
+        ("system_state", "check_passed"),  # ``check_`` is not a system_state namespace
+        ("intruder", "check_passed"),  # unknown producer type
     ]
     for producer_type, key in forbidden:
         with pytest.raises(EvidenceWriteAuthorisationError):
@@ -306,7 +315,7 @@ async def test_clean_guardrail_decision_is_also_written(session: AsyncSession) -
 
     facts = await _all_evidence(session)
     assert len(facts) == 1
-    assert facts[0].key == f"eval_guardrail_{guardrail_id}"
+    assert facts[0].key == f"check_guardrail_{guardrail_id}"
     assert facts[0].value is False  # no violation detected
     assert facts[0].subject_id == str(run.id)
 
@@ -322,82 +331,82 @@ async def test_run_without_guardrails_writes_no_evidence(session: AsyncSession) 
 
 
 # ---------------------------------------------------------------------------
-# FAR-1729: source-table pin — the guardrail version stamp reads ``evals``
+# FAR-1729: source-table pin — the guardrail version stamp reads ``checks``
 # ---------------------------------------------------------------------------
 
 
 class TestFar1729GuardrailVersionStampSourcePin:
-    """The version lookup must query ``evals``, never the frozen table.
+    """The version lookup must query ``checks``, never the frozen table.
 
-    ``eval_definitions`` was frozen by the 0254 cutover (no production write
+    ``check_definitions`` was frozen by the 0254 cutover (no production write
     path post-cutover); resolving versions from it stamps every post-cutover
-    guardrail result ``eval_definition_version=NULL``. The pin fails if the
+    guardrail result ``check_definition_version=NULL``. The pin fails if the
     source is reverted.
     """
 
-    async def test_version_lookup_compiles_against_evals_table(self) -> None:
+    async def test_version_lookup_compiles_against_checks_table(self) -> None:
         from types import SimpleNamespace
         from unittest.mock import AsyncMock, MagicMock
 
-        from farna.db.crud.run import _persist_guardrail_eval_results
+        from farna.db.crud.run import _persist_guardrail_check_results
 
         org_id = uuid.uuid4()
-        eval_id = uuid.uuid4()
+        check_id = uuid.uuid4()
         captured: list[str] = []
 
         def _execute(stmt, params=None):
             captured.append(str(stmt))
             result = MagicMock()
-            result.all = MagicMock(return_value=[SimpleNamespace(id=eval_id, version=5)])
+            result.all = MagicMock(return_value=[SimpleNamespace(id=check_id, version=5)])
             return result
 
         session = MagicMock()
         session.execute = AsyncMock(side_effect=_execute)
 
-        gr = SimpleNamespace(eval_id=eval_id, passed=True, score=1.0, detail="ok")
-        await _persist_guardrail_eval_results(
+        gr = SimpleNamespace(check_id=check_id, passed=True, score=1.0, detail="ok")
+        await _persist_guardrail_check_results(
             session,
             org_id=org_id,
             run_id=uuid.uuid4(),
             guardrail_results=[gr],
-            guardrail_observed_by_eval={eval_id: False},
+            guardrail_observed_by_check={check_id: False},
         )
 
-        stale = [s for s in captured if "eval_definitions" in s]
+        stale = [s for s in captured if "check_definitions" in s]
         assert not stale, f"version stamp must not resolve from the frozen table: {stale}"
-        version_reads = [s for s in captured if "FROM evals" in s]
-        assert version_reads, f"no evals version lookup captured: {captured}"
+        version_reads = [s for s in captured if "FROM checks" in s]
+        assert version_reads, f"no checks version lookup captured: {captured}"
 
-        # The stamped result must carry the version the evals row supplied.
+        # The stamped result must carry the version the checks row supplied.
         added = [c.args[0] for c in session.add.call_args_list]
-        eval_results = [r for r in added if isinstance(r, EvalResult)]
-        assert len(eval_results) == 1
-        assert eval_results[0].eval_definition_version == 5
+        check_results = [r for r in added if isinstance(r, CheckResult)]
+        assert len(check_results) == 1
+        assert check_results[0].check_definition_version == 5
 
 
-async def test_persist_guardrail_eval_results_scrubs_credential_detail() -> None:
+async def test_persist_guardrail_check_results_scrubs_credential_detail() -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock, MagicMock
 
-    from farna.db.crud.run import _persist_guardrail_eval_results
+    from farna.db.crud.run import _persist_guardrail_check_results
 
     org_id = uuid.uuid4()
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     seeded = "ghp_" + ("a" * 40)
     session = MagicMock()
     result = MagicMock()
-    result.all = MagicMock(return_value=[SimpleNamespace(id=eval_id, version=1)])
+    result.all = MagicMock(return_value=[SimpleNamespace(id=check_id, version=1)])
     session.execute = AsyncMock(return_value=result)
-    gr = SimpleNamespace(eval_id=eval_id, passed=False, score=0.0, detail=f"leaked {seeded}")
-    await _persist_guardrail_eval_results(
+    gr = SimpleNamespace(check_id=check_id, passed=False, score=0.0, detail=f"leaked {seeded}")
+    await _persist_guardrail_check_results(
         session,
         org_id=org_id,
         run_id=uuid.uuid4(),
         guardrail_results=[gr],
-        guardrail_observed_by_eval={eval_id: False},
+        guardrail_observed_by_check={check_id: False},
     )
     added = [c.args[0] for c in session.add.call_args_list]
-    eval_results = [r for r in added if isinstance(r, EvalResult)]
-    assert len(eval_results) == 1
-    assert eval_results[0].detail is not None
-    assert seeded not in eval_results[0].detail
+    check_results = [r for r in added if isinstance(r, CheckResult)]
+    assert len(check_results) == 1
+    assert check_results[0].detail is not None
+    assert seeded not in check_results[0].detail

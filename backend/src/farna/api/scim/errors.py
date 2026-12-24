@@ -41,7 +41,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from farna.api.models.problem import ProblemException
-from farna.scim.schema import ERROR_SCHEMA_URN
+from farna.scim.schema import ERROR_SCHEMA_URN, SCIM_PATH_PREFIX
 
 _log = logging.getLogger(__name__)
 
@@ -73,10 +73,6 @@ _SCIM_TYPE_BY_STATUS: Mapping[int, str] = {
 
 #: Non-body locations FastAPI puts at the head of a validation error's ``loc``.
 _LOCATION_PREFIXES = frozenset({"body", "query", "path"})
-
-#: The SCIM 2.0 protocol path prefix; framework-level errors on it (unknown
-#: paths, wrong methods) render the same error document as route failures.
-SCIM_PATH_PREFIX = "/scim/v2"
 
 
 def is_scim_path(path: str) -> bool:
@@ -181,12 +177,11 @@ def _scim_exception_response(request: Request, exc: Exception) -> Response:
             headers=exc.headers,
         )
     if isinstance(exc, RequestValidationError):
-        # RFC 7644 has no "unprocessable entity": a request FastAPI would
-        # answer 422 is a 400 invalidValue on the SCIM surface.
+        scim_type = SCIM_TYPE_INVALID_SYNTAX if _is_json_decode_error(exc) else SCIM_TYPE_INVALID_VALUE
         return scim_error_response(
             status_code=400,
             detail=_validation_detail(exc),
-            scim_type=SCIM_TYPE_INVALID_VALUE,
+            scim_type=scim_type,
         )
     if isinstance(exc, StarletteHTTPException):
         return _http_exception_response(request, exc)
@@ -248,6 +243,10 @@ def _detail_text(raw_detail: object) -> str:
 def _join_values(values: Iterable[object]) -> str:
     parts = [str(value) for value in values if isinstance(value, (str, int, float))]
     return "; ".join(parts) if parts else "The SCIM request is invalid"
+
+
+def _is_json_decode_error(exc: RequestValidationError) -> bool:
+    return any(error.get("type") in {"json_invalid", "json_decode"} for error in exc.errors())
 
 
 def _validation_detail(exc: RequestValidationError) -> str:

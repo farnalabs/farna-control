@@ -30,6 +30,7 @@ import pytest
 
 from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine import node_runner as nr
+from farna.core.pipeline_engine.node_provider_seams import _build_log_tail_provider as _real_build_log_tail_provider
 from farna.core.pipeline_engine.node_runner import (
     SandboxTierRefusedError,
     _apply_isolation_via_provider,
@@ -49,6 +50,7 @@ from farna.core.runtime_provider import (
     RuntimeProvider,
     WorkspaceSpec,
 )
+from farna.ports import SLOT_EXECUTION_ENVIRONMENT, UnboundSlotError
 
 _ORG_ID = str(uuid.UUID("11111111-2222-3333-4444-555555555555"))
 
@@ -129,6 +131,22 @@ def _isolation_kwargs(**overrides: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def test_build_log_tail_provider_uses_composition_root_registered_selection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The legacy E2B probe's hub lookup is a composition-root selection."""
+    sentinel = object()
+    calls: list[tuple[object, str]] = []
+
+    def _select(hub: object, name: str) -> object:
+        calls.append((hub, name))
+        return sentinel
+
+    monkeypatch.setattr("farna.core.runtime_provider.hub.RuntimeProviderHub.initialise", lambda self, config: None)
+    monkeypatch.setattr("farna.composition_root.selection.select_registered_execution_environment_provider", _select)
+    assert _real_build_log_tail_provider("unit-key") is sentinel
+    assert len(calls) == 1
+    assert calls[0][1] == "e2b"
+
+
 def test_route_classification_keeps_the_legacy_e2b_default() -> None:
     """``None`` (profile-less dispatch) and ``"e2b"`` are the legacy route;
     any other declared type takes the hub-resolved arm."""
@@ -167,11 +185,15 @@ async def test_build_dispatch_provider_refuses_unregistered_kubernetes_with_reme
     monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "test-key")
     monkeypatch.setenv("E2B_API_KEY", "test-key")
 
-    with pytest.raises(ProviderNotConfiguredError) as excinfo:
+    with pytest.raises(UnboundSlotError) as excinfo:
         await _build_dispatch_provider("kubernetes")
 
-    assert excinfo.value.provider_type == "kubernetes"
-    assert excinfo.value.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
+    assert excinfo.value.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert "workspace.create" in excinfo.value.requirement
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, ProviderNotConfiguredError)
+    assert cause.provider_type == "kubernetes"
+    assert cause.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
 
 
 async def test_build_dispatch_provider_legacy_route_without_a_key_returns_none(
@@ -233,14 +255,18 @@ async def test_isolation_refuses_unregistered_profile_provider(
     monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
     monkeypatch.setenv("E2B_API_KEY", "test-key")
 
-    with pytest.raises(ProviderNotConfiguredError) as excinfo:
+    with pytest.raises(UnboundSlotError) as excinfo:
         await _apply_isolation_via_provider(
             "modulo-ws-1",
             provider_type="kubernetes",
             **_isolation_kwargs(),
         )
 
-    assert excinfo.value.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
+    assert excinfo.value.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert "workspace.exec" in excinfo.value.requirement
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, ProviderNotConfiguredError)
+    assert cause.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
 
 
 async def test_isolation_legacy_route_keeps_the_e2b_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -307,10 +333,14 @@ async def test_file_io_refuses_unregistered_profile_provider(monkeypatch: pytest
     monkeypatch.delenv("FARNA_CONTROL_KUBERNETES_ENABLED", raising=False)
     monkeypatch.setenv("E2B_API_KEY", "test-key")
 
-    with pytest.raises(ProviderNotConfiguredError) as excinfo:
+    with pytest.raises(UnboundSlotError) as excinfo:
         await _file_io_provider_for("modulo-ws-1", provider_type="kubernetes")
 
-    assert excinfo.value.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
+    assert excinfo.value.slot == SLOT_EXECUTION_ENVIRONMENT
+    assert "workspace.exec" in excinfo.value.requirement
+    cause = excinfo.value.__cause__
+    assert isinstance(cause, ProviderNotConfiguredError)
+    assert cause.env_var == "FARNA_CONTROL_KUBERNETES_ENABLED"
 
 
 async def test_log_tail_reads_through_the_profile_provider(monkeypatch: pytest.MonkeyPatch) -> None:

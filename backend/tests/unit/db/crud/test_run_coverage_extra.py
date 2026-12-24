@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import OperationalError
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.db.crud.run import (
     COALESCE_KEY_FIELD,
     WorkItemRefsRequiredError,
@@ -340,7 +340,7 @@ def test_is_terminal_status() -> None:
 def test_is_failure_bucket_status() -> None:
     assert _is_failure_bucket_status("failed")
     assert _is_failure_bucket_status("cancelled")
-    assert _is_failure_bucket_status("eval_failed")
+    assert _is_failure_bucket_status("check_failed")
     assert _is_failure_bucket_status("expired")
     assert not _is_failure_bucket_status("complete")
 
@@ -348,7 +348,7 @@ def test_is_failure_bucket_status() -> None:
 def test_is_failure_reason_status() -> None:
     assert _is_failure_reason_status("failed")
     assert _is_failure_reason_status("stalled")
-    assert _is_failure_reason_status("eval_failed")
+    assert _is_failure_reason_status("check_failed")
     assert not _is_failure_reason_status("cancelled")
 
 
@@ -502,19 +502,19 @@ def test_select_guardrail_definitions_no_pins_uses_live_rows() -> None:
     from farna.db.crud.run import _select_guardrail_definitions
 
     # Input-point default: survives the seam filter.
-    input_def = EvalDefinition(
+    input_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="gr-in",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "interception_point": "input", "type": "regex"},
         failure_behaviour="block",
     )
-    output_def = EvalDefinition(
+    output_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="gr-out",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "interception_point": "output", "type": "regex"},
         failure_behaviour="block",
     )
@@ -522,7 +522,7 @@ def test_select_guardrail_definitions_no_pins_uses_live_rows() -> None:
     with patch("farna.core.guardrails.to_engine_definition", side_effect=[input_def]):
         result = _select_guardrail_definitions([mock_row], [], None, None)
     assert result == [input_def]
-    # Output-point: excluded from the guarded eval-loop selection.
+    # Output-point: excluded from the guarded check-loop selection.
     with patch("farna.core.guardrails.to_engine_definition", side_effect=[output_def]):
         result_output = _select_guardrail_definitions([mock_row], [], None, None)
     assert result_output == []
@@ -533,22 +533,22 @@ def test_select_guardrail_definitions_with_pins_returns_pinned() -> None:
     only output-point interception defs — an input-point pinned def survives)."""
     from farna.db.crud.run import _select_guardrail_definitions
 
-    input_def = EvalDefinition(
+    input_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="gr-pin",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "interception_point": "input", "type": "regex"},
         failure_behaviour="block",
     )
     result = _select_guardrail_definitions([], [input_def], [{"name": "x"}], None)
     assert result == [input_def]
 
-    output_def = EvalDefinition(
+    output_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name="gr-pin-out",
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config={"action": "block", "interception_point": "output", "type": "regex"},
         failure_behaviour="block",
     )

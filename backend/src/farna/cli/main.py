@@ -340,8 +340,10 @@ def _redacted_settings_dump(settings: Any) -> dict[str, str]:
     hidden=True,
     help="Bundled-binaries dir override (packaging seam).",
 )
+@click.option("--check-upgrade-marker", is_flag=True, hidden=True)
+@click.option("--upgrade-boot", is_flag=True, hidden=True)
 @click.pass_context
-def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None) -> None:
+def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degraded: bool, bin_dir: Path | None, check_upgrade_marker: bool, upgrade_boot: bool) -> None:
     """Boot the single-install stack: bundled Postgres/Redis, SAQ, and the API."""
     _scrub_for_launcher_command()
     import contextlib
@@ -363,6 +365,14 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # THIS data dir's launcher already runs: that case is the lock's to refuse,
     # and the port is then legitimately held by our own worker.
     resolved_dir = _resolve_data_dir(data_dir)
+    if check_upgrade_marker:
+        from farna.launcher.entry import _assert_upgrade_marker_allows_start
+
+        try:
+            _assert_upgrade_marker_allows_start(resolved_dir, recover=False)
+        except (RuntimeError, OSError) as exc:
+            raise click.ClickException(str(exc)) from exc
+        ctx.exit(0)
     if _data_dir_has_install_state(resolved_dir) and not launcher_is_running(resolved_dir):
         held = system_port_held()
         if held is not None:
@@ -373,7 +383,7 @@ def start(ctx: click.Context, data_dir: Path | None, detach: bool, clear_degrade
     # detached boot completes (FAR-3029). Never the admin-creation reminder.
     click.echo("Starting Farna Control. First boot can take a minute.", err=True)
     try:
-        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded)
+        code = run_start(data_dir, detach=detach, bin_dir=bin_dir, clear_degraded=clear_degraded, upgrade_boot=upgrade_boot)
     except KeyboardInterrupt:
         ctx.exit(0)
     except (RuntimeError, OSError) as exc:
@@ -516,6 +526,31 @@ def _echo_degraded(payload: dict[str, Any], *, with_resume_hint: bool = False) -
         click.echo("resume with: farna-control start --clear-degraded")
 
 
+def _echo_restore(payload: dict[str, Any]) -> None:
+    """Print the restore-protocol line for the human status readout.
+
+    A pending restore whose credential re-encryption has not completed is the
+    mixed-key state (restored rows still encrypted under the previous
+    FERNET_KEY); it is named explicitly so it cannot go unnoticed.
+    """
+    restore = payload.get("restore")
+    if not isinstance(restore, dict):
+        return
+    state = restore.get("state")
+    if state == "corrupt":
+        click.echo(f"restore: marker unreadable ({restore.get('problem')})")
+        return
+    if state == "completed":
+        credentials = "re-encrypted" if restore.get("credentials_reencrypted") else "unchanged"
+        click.echo(f"restore: completed from {restore.get('backup_dir')} (credentials {credentials})")
+        return
+    pending = restore.get("steps_pending") or []
+    pending_text = ", ".join(str(step) for step in pending) if isinstance(pending, list) else str(pending)
+    click.echo(f"restore: INCOMPLETE state={state} pending={pending_text} — run `farna-control start` to complete")
+    if restore.get("mixed_key_pending"):
+        click.echo("restore: MIXED KEY — restored credentials are still encrypted with the previous FERNET_KEY until credential re-encryption completes")
+
+
 @cli.command("status")
 @click.option(
     "--data-dir",
@@ -539,10 +574,12 @@ def status(data_dir: Path | None, as_json: bool) -> None:
         # secrets file and no empty component table with a dangling header.
         _echo_status_url(payload)
         _echo_degraded(payload)
+        _echo_restore(payload)
         return
     if payload.get("error"):
         click.echo(f"error: {payload['error']}")
     _echo_degraded(payload, with_resume_hint=True)
+    _echo_restore(payload)
     click.echo(f"initialized: {payload.get('initialized', False)}")
     _echo_status_url(payload)
     launcher = payload.get("launcher")
@@ -923,6 +960,25 @@ def service_status(data_dir: Path | None) -> None:
         else:
             holder = launcher.get("launcher") or {}
             click.echo(f"launcher: alive={str(bool(holder.get('alive'))).lower()} pid={holder.get('pid')} initialized={str(bool(launcher.get('initialized'))).lower()}")
+
+
+@cli.command("acknowledge-upgrade-failure")
+@click.option(
+    "--data-dir",
+    type=click.Path(file_okay=False, path_type=Path),
+    default=None,
+    help="Data dir override (default: the per-OS launcher root).",
+)
+def acknowledge_upgrade_failure_cmd(data_dir: Path | None) -> None:
+    """Acknowledge a failed native upgrade after reviewing its recovery state."""
+    _scrub_for_launcher_command()
+    from farna.launcher import upgrade as upgrade_module
+
+    try:
+        path = upgrade_module.acknowledge_upgrade_failure(_resolve_data_dir(data_dir))
+    except (RuntimeError, OSError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"upgrade failure acknowledged ({path}) — `farna-control start` can resume")
 
 
 @cli.command("clear-degraded")

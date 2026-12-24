@@ -86,8 +86,9 @@ can read the API with the credential they are configured with. Do ONE of:
 reads that are JWT-only today so an accidental one cannot appear unnoticed, and so a
 deliberate one is reviewed. Never add an entry to get a NEW read green — widening the
 route is the default. Removing entries is always welcome. (The FAR-2699
-shrink-only-baseline guard can be extended to cover this file so that adding an entry
-fails CI even when the test itself passes.)"""
+shrink-only-baseline guard compares this file against the base revision: adding an
+entry for an existing route, or changing an entry's kind, fails CI. A new
+``shared_secret`` SCIM read under ``/scim/v2/`` is the sanctioned addition.)"""
 
 
 def get_all_apiroutes(app: object) -> list:
@@ -316,8 +317,10 @@ def load_read_credential_allowlist(path: Path | None = None) -> dict[tuple[str, 
     Same convention as ``tests/architecture/brand_consistency_baseline.txt``:
     a tracked baseline file with a documented header, one entry per line, frozen
     at the moment the ratchet landed. The FAR-2699 shrink-only-baseline guard
-    (``scripts/run_check_ratchet_baseline.py``) can be extended to cover it so an
-    ADDED entry fails CI against the base revision.
+    (``scripts/run_check_ratchet_baseline.py``) compares it against the base
+    revision: an entry ADDED for an existing route fails CI, while a new
+    ``shared_secret`` SCIM read under ``/scim/v2/`` is sanctioned (SCIM is a
+    machine-only channel whose only credential is the shared secret).
     """
     source = path or _READ_CREDENTIAL_ALLOWLIST_PATH
     declared: dict[tuple[str, str], tuple[str, str]] = {}

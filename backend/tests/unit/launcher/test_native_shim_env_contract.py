@@ -39,7 +39,10 @@ definition.
 from __future__ import annotations
 
 import ast
+import os
 import re
+import shutil
+import subprocess
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -299,6 +302,7 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     assert sets[_MACOS_BUNDLE] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
+        "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
     }
     # FAR-2563: the Windows launcher sets the SPA pair too (a new capability -
@@ -306,10 +310,34 @@ def test_shim_extractors_find_the_shipped_names() -> None:
     # FAR-3085: the first-run setup flag is deliberately NOT set by any shim -
     # it is composed into config.env by config_source so an operator's value
     # wins (see test_bundle_launchers_do_not_hard_lock_first_run_setup below).
+    # FAR-3537: the launcher also forwards the explicit operator-safe
+    # FARNA_CONTROL_* settings from the launching process (never arbitrary env).
     assert sets[_WINDOWS_LAUNCHER] == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
         "FARNA_CONTROL_FRONTEND_DIST",
+        "FARNA_CONTROL_INSTALL_ROOT",
         "FARNA_CONTROL_SERVE_SPA",
+        "FARNA_CONTROL_LOG_LEVEL",
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+        "FARNA_CONTROL_ENV",
+        "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES",
+        "FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO",
+        "FARNA_CONTROL_WS_TOKEN_TTL_SECONDS",
+        "FARNA_CONTROL_ACCESS_TOKEN_MINUTES",
+        "FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS",
+        "FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS",
+        "FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED",
+        "FARNA_CONTROL_AUTH_MAX_ATTEMPTS",
+        "FARNA_CONTROL_AUTH_WINDOW_SECONDS",
+        "FARNA_CONTROL_TELEMETRY_ENABLED",
+        "FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
+        "FARNA_CONTROL_OTEL_SERVICE_NAME",
     }
     # FAR-3085: the Linux bundle launcher serves the SPA and states its install
     # root. It must NOT export the first-run setup flag: the launcher opts the
@@ -429,6 +457,67 @@ def test_default_install_root_is_the_installer_default(monkeypatch: pytest.Monke
     assert upgrade_module.default_install_root() == expected
 
 
+def _posix_shell() -> str | None:
+    if os.name == "nt":
+        for candidate in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\sh.exe"):
+            if Path(candidate).is_file():
+                return candidate
+    found = shutil.which("sh") or shutil.which("bash")
+    if found and "system32" in found.lower():
+        return None
+    return found
+
+
+def test_linux_launcher_invoked_through_the_current_symlink_resolves_the_install_root(tmp_path: Path) -> None:
+    """FAR-3318 Critical 2: `<root>/current/launcher` resolves the right root."""
+    shell = _posix_shell()
+    if shell is None:
+        pytest.skip("a POSIX shell is required to execute the generated launcher")
+    launcher = _linux_launcher_source(_text(_LINUX_BUNDLE))
+    prefix: list[str] = []
+    for line in launcher.splitlines():
+        prefix.append(line)
+        if line.startswith("export FARNA_CONTROL_INSTALL_ROOT="):
+            break
+    assert prefix[-1].startswith("export FARNA_CONTROL_INSTALL_ROOT=")
+
+    install_root = tmp_path / "install-root"
+    version_dir = install_root / "versions" / "1.2.0"
+    version_dir.mkdir(parents=True)
+    script_path = version_dir / "launcher"
+    script_path.write_text(
+        "\n".join(prefix)
+        + "\n# Compare inside the shell so the assertion is in the shell's own path"
+        + "\n# namespace (Git bash on Windows reports pwd -P in its own mount form)."
+        + '\nexpected_bundle="$(CDPATH= cd -P -- "$1" && pwd -P)"'
+        + '\nexpected_root="$(CDPATH= cd -P -- "$2" && pwd -P)"'
+        + '\nif [ "$BUNDLE_ROOT" != "$expected_bundle" ]; then echo "BUNDLE_ROOT=$BUNDLE_ROOT expected=$expected_bundle" >&2; exit 1; fi'
+        + '\nif [ "$FARNA_CONTROL_INSTALL_ROOT" != "$expected_root" ]; then echo "INSTALL_ROOT=$FARNA_CONTROL_INSTALL_ROOT expected=$expected_root" >&2; exit 1; fi'
+        + '\necho "launcher-root-ok"'
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    current = install_root / "current"
+    try:
+        current.symlink_to(Path("versions/1.2.0"), target_is_directory=True)
+    except OSError:
+        pytest.skip("this host cannot create directory symlinks")
+    invoked = current / "launcher"
+    assert invoked.as_posix().startswith(install_root.as_posix() + "/current/launcher")
+    env = {key: value for key, value in os.environ.items() if key != "FARNA_CONTROL_INSTALL_ROOT"}
+    result = subprocess.run(  # noqa: S603 - fixed shell executable and a test-controlled script path
+        [shell, invoked.as_posix(), version_dir.as_posix(), install_root.as_posix()],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "launcher-root-ok" in result.stdout
+
+
 def test_both_native_entrypoints_export_the_install_root() -> None:
     """FAR-2571: the PATH shim AND the bundle launcher state the root.
 
@@ -441,7 +530,12 @@ def test_both_native_entrypoints_export_the_install_root() -> None:
     """
     launcher = _linux_launcher_source(_text(_LINUX_BUNDLE))
 
-    assert 'export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -- "$BUNDLE_ROOT/../.." && pwd)}"\n' in launcher
+    # Physical symlink resolution (`cd -P` / `pwd -P`): invoked as
+    # `<root>/current/launcher`, $0 is the `current` symlink, so a logical
+    # `pwd` would derive <root>/current and take `../..` to the PARENT of
+    # <root>. -P resolves to <root>/versions/<version>, so ../.. is <root>.
+    assert 'BUNDLE_ROOT=$(CDPATH= cd -P -- "$launcher_dir" && pwd -P)\n' in launcher
+    assert 'export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -P -- "$BUNDLE_ROOT/../.." && pwd -P)}"\n' in launcher
 
     installer = _text(_LINUX_INSTALLER)
     _, _, after_shim = installer.partition('shim="${BIN_DIR}/farna-control"')

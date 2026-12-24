@@ -17,7 +17,7 @@ _PIN_A = {
     "pipeline_id": str(uuid.uuid4()),
     "node_id": None,
     "name": "no-secrets",
-    "eval_type": "guardrail",
+    "check_type": "guardrail",
     "config_json": {"action": "block", "type": "regex", "field": "body", "pattern": r"SECRET_[A-Z0-9]{8}"},
     "failure_behaviour": "warn",
     "pass_threshold": None,
@@ -30,7 +30,7 @@ _PIN_B = {
     "pipeline_id": str(uuid.uuid4()),
     "node_id": None,
     "name": "redact-keys",
-    "eval_type": "guardrail",
+    "check_type": "guardrail",
     "config_json": {
         "action": "redact",
         "type": "regex",

@@ -457,15 +457,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/evals/dashboard": {
+    "/api/v1/admin/checks/dashboard": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Eval Dashboard */
-        get: operations["eval_dashboard_api_v1_admin_evals_dashboard_get"];
+        /** Check Dashboard */
+        get: operations["check_dashboard_api_v1_admin_checks_dashboard_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -474,15 +474,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/evals/regressions": {
+    "/api/v1/admin/checks/regressions": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Eval Regressions */
-        get: operations["eval_regressions_api_v1_admin_evals_regressions_get"];
+        /** Check Regressions */
+        get: operations["check_regressions_api_v1_admin_checks_regressions_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -491,7 +491,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/admin/evals/okr-progress/{suite_id}": {
+    "/api/v1/admin/checks/okr-progress/{suite_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -499,7 +499,7 @@ export interface paths {
             cookie?: never;
         };
         /** Okr Progress */
-        get: operations["okr_progress_api_v1_admin_evals_okr_progress__suite_id__get"];
+        get: operations["okr_progress_api_v1_admin_checks_okr_progress__suite_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -928,6 +928,35 @@ export interface paths {
         /** List Feature Flags */
         get: operations["list_feature_flags_api_v1_admin_feature_flags_get"];
         put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/feature-flags/assistant-capability": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capability
+         * @description Return the system-wide assistant capability policy and full tier catalogue.
+         */
+        get: operations["get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get"];
+        /**
+         * Set Assistant Capability
+         * @description Set the system-wide assistant capability tier.
+         *
+         *     Validates the tier against the catalogue (422 otherwise), refuses a
+         *     non-disabled tier while the assistant is hard-disabled in this release
+         *     (409), persists the policy, invalidates every cached flag payload and
+         *     records an audit event.
+         */
+        put: operations["set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2423,7 +2452,7 @@ export interface paths {
         };
         /**
          * Dashboard Summary
-         * @description Org-level dashboard summary with counts, team breakdown, eval pass rate, and 7-day trend.
+         * @description Org-level dashboard summary with counts, team breakdown, check pass rate, and 7-day trend.
          *
          *     Optional ``days`` (1..90) adds a period-scoped ``{current, previous, delta_pct}``
          *     block per metric (FAR-92); ignored — the legacy all-time shape is preserved —
@@ -2447,7 +2476,7 @@ export interface paths {
         };
         /**
          * Dashboard Trends
-         * @description Trend data over the specified number of days — run counts, eval pass rate, token spend.
+         * @description Trend data over the specified number of days — run counts, check pass rate, token spend.
          */
         get: operations["dashboard_trends_api_v1_dashboard_trends_get"];
         put?: never;
@@ -3579,6 +3608,66 @@ export interface paths {
         head?: never;
         /** Reorder Folder Endpoint */
         patch: operations["reorder_folder_endpoint_api_v1_pipeline_folders__folder_id__move_patch"];
+        trace?: never;
+    };
+    "/api/v1/agents/catalogue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Agent Catalogue Bundles Endpoint
+         * @description List the prebuilt runtime and persona bundles (Agents catalogue).
+         */
+        get: operations["list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copy Agent Catalogue Bundle Endpoint
+         * @description Create an editable Agent copy that keeps its source bundle provenance.
+         */
+        post: operations["copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add Catalogue Agent To Pipeline Endpoint
+         * @description Create the existing Agent entity and add its agent node to a pipeline.
+         */
+        post: operations["add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/agents": {
@@ -5418,7 +5507,7 @@ export interface paths {
          * Guardrail Override Run
          * @description Remediate a guardrail-blocked run with operator-supplied input.
          *
-         *     A guardrail block is TERMINAL ``eval_failed`` (error_code ``eval_blocked``)
+         *     A guardrail block is TERMINAL ``check_failed`` (error_code ``check_blocked``)
          *     with NO HITL gate, and the generic recover endpoint refuses such runs. The
          *     override is the ONLY remediation: it re-runs the guardrail pass on the
          *     supplied ``input_data`` (re-block safe default — a still-violating input is
@@ -5426,7 +5515,7 @@ export interface paths {
          *     payload, flips the run with ``is_replay=True``, and re-dispatches it. The
          *     flip target and job type branch on node progress (FAR-1711): a node-
          *     STARTED run (durable ``first_node_dispatched`` phase — a node-scoped
-         *     ``block`` eval terminalizes from a completed node) flips to ``running``
+         *     ``block`` check terminalizes from a completed node) flips to ``running``
          *     and is re-dispatched as ``resume_run`` (checkpoint resume — FAR-1649:
          *     never re-execute a node-started run); the genuine zero-node block (run-
          *     level interception at creation, NULL / pre-node phase) flips to
@@ -5436,7 +5525,7 @@ export interface paths {
          *     resumable checkpoint (``GuardrailOverrideNoCheckpointError``, FAR-1711
          *     M1 — the reachable case is a non-interactive pipeline, which never
          *     persists one): resuming it would silently re-execute it, so the run is
-         *     left terminal eval_blocked rather than burned. The checkpoint never
+         *     left terminal check_blocked rather than burned. The checkpoint never
          *     appears later, so re-calling this endpoint returns the same 409 — the
          *     remediation for such a run is a NEW run, not another override attempt.
          *
@@ -5605,6 +5694,31 @@ export interface paths {
          *     GET /api/v1/runs/schema-enforcement/flip-guard
          */
         get: operations["get_schema_enforcement_flip_guard_api_v1_runs_schema_enforcement_flip_guard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/detection-only-outputs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Detection Only Outputs Endpoint
+         * @description Return the run's recorded hook and projected-rule outputs.
+         *
+         *     The run is resolved through the shared org-scoped run loader (RFC team
+         *     boundary included), so a missing or out-of-scope run answers 404 and never
+         *     an empty list. Every item carries reported provenance naming its author
+         *     and the canonical detection-only label. This surface is not prevention.
+         */
+        get: operations["list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -5983,7 +6097,11 @@ export interface paths {
          *
          *     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
          *     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
-         *     state), and ``tracker_mapping`` (per-field dotted-path overrides).
+         *     state), ``tracker_mapping`` (per-field dotted-path overrides), and
+         *     ``ticket_to_pr`` (repository, base branch and the Linear tracker and GitHub
+         *     source-host connector instance ids; after acceptance a background task
+         *     schedules the governed ticket-to-PR delivery, which records policy
+         *     decisions and writes the branch, pull request and ticket linkage).
          *
          *     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
          *     non-actionable event; 401 on an authentication failure.
@@ -7071,7 +7189,7 @@ export interface paths {
          * Get Collection Update Endpoint
          * @description Surface the update-available state and per-entity delta for an install.
          *
-         *     The delta is grouped per entity type (schemas / agents / evals / pipelines)
+         *     The delta is grouped per entity type (schemas / agents / checks / pipelines)
          *     and classifies every manifest pin as added / changed / unchanged / removed,
          *     with the installed entities each pin maps to and whether each entity was
          *     operator-modified (preserved on upgrade).
@@ -7130,7 +7248,7 @@ export interface paths {
          *     authenticated principal, never from a parameter.
          *
          *     The response lists one entry per artefact TYPE THE INSTANCE PRODUCES - the
-         *     audit chain, run snapshots, HITL decisions, eval results, autonomy changes,
+         *     audit chain, run snapshots, HITL decisions, check results, autonomy changes,
          *     the release SBOM and the build identity. It does not list every artefact the
          *     pack maps: a row resting on ``customer_records`` (policies, risk assessments,
          *     internal-audit reports, incident and restore-test records) is the customer's
@@ -8060,6 +8178,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/assistant/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Assistant Capabilities
+         * @description Return the effective assistant capability tier and derived booleans.
+         */
+        get: operations["get_assistant_capabilities_api_v1_me_assistant_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/assistant/skills": {
         parameters: {
             query?: never;
@@ -8552,7 +8690,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/policy-gate": {
+    "/api/v1/checks/{check_id}/policy-gate": {
         parameters: {
             query?: never;
             header?: never;
@@ -8561,18 +8699,18 @@ export interface paths {
         };
         /**
          * Get Policy Gate
-         * @description Read a PolicyGate for an eval.
+         * @description Read a PolicyGate for a check.
          *
          *     Returns the gate's action and version.  Returns 404 when no gate exists
-         *     (criterion 13).  The gate inherits the eval's edit permission — no
+         *     (criterion 13).  The gate inherits the check's edit permission — no
          *     separate permission check is performed (criterion 14).
          */
-        get: operations["get_policy_gate_api_v1_evals__eval_id__policy_gate_get"];
+        get: operations["get_policy_gate_api_v1_checks__check_id__policy_gate_get"];
         /**
          * Update Policy Gate
          * @description Update a PolicyGate's action (operator or admin).
          *
-         *     The gate inherits the eval's edit permission — no separate permission
+         *     The gate inherits the check's edit permission — no separate permission
          *     check is performed (criterion 14).
          *
          *     Version increments on each edit (1→2→3).  ``pre_version_raw`` captures
@@ -8584,7 +8722,7 @@ export interface paths {
          *     ``human`` gate), while an explicit ``evaluation_mode`` — including
          *     ``'automatic'`` — writes it.
          *
-         *     ``validate_binding`` is called to verify the gate-to-eval binding is
+         *     ``validate_binding`` is called to verify the gate-to-check binding is
          *     still valid after the update.  Violations are logged at WARNING with
          *     structured context but the caller receives a generic 400 (criteria 5-9).
          *
@@ -8593,21 +8731,21 @@ export interface paths {
          *     with this read-modify-write. A lock-acquisition timeout (SQLSTATE 57014)
          *     surfaces through the standard 503 DB-error mapping.
          */
-        put: operations["update_policy_gate_api_v1_evals__eval_id__policy_gate_put"];
+        put: operations["update_policy_gate_api_v1_checks__check_id__policy_gate_put"];
         /**
          * Create Policy Gate
-         * @description Create a PolicyGate for an eval (operator or admin).
+         * @description Create a PolicyGate for a check (operator or admin).
          *
-         *     POST is CREATE-ONLY (FAR-1750, decision of record): an eval that already
+         *     POST is CREATE-ONLY (FAR-1750, decision of record): a check that already
          *     has a live gate is refused with a typed 409 — updating (including
          *     changing ``evaluation_mode``) is ``PUT``, which is the single replace
          *     path. With ``evaluation_mode`` omitted, a fresh create defaults to
          *     ``automatic``.
          *
-         *     The gate inherits the eval's edit permission — no separate permission
+         *     The gate inherits the check's edit permission — no separate permission
          *     check is performed (criterion 14).
          *
-         *     ``validate_binding`` is called to verify the gate-to-eval binding is
+         *     ``validate_binding`` is called to verify the gate-to-check binding is
          *     valid (cross-tenancy, guardrail-typed, suite-scoped, node_id mismatch).
          *     Violations are logged at WARNING with structured context but the caller
          *     receives a generic 400 -- never the violation list or org identifiers
@@ -8618,12 +8756,12 @@ export interface paths {
          *     409; a ``UniqueViolation`` (true race) → 409. A lock-acquisition timeout
          *     (SQLSTATE 57014) → 503.
          */
-        post: operations["create_policy_gate_api_v1_evals__eval_id__policy_gate_post"];
+        post: operations["create_policy_gate_api_v1_checks__check_id__policy_gate_post"];
         /**
          * Delete Policy Gate
          * @description Soft-delete a PolicyGate (admin only).
          *
-         *     The gate inherits the eval's edit permission — no separate permission
+         *     The gate inherits the check's edit permission — no separate permission
          *     check is performed (criterion 14).
          *
          *     Sets ``deleted_at`` / ``deleted_by`` on the gate row.  The row remains
@@ -8633,13 +8771,13 @@ export interface paths {
          *     raises ``IntegrityError`` → mapped to a typed 409 naming the
          *     remediation (criterion 4a / §4.3a).
          */
-        delete: operations["delete_policy_gate_api_v1_evals__eval_id__policy_gate_delete"];
+        delete: operations["delete_policy_gate_api_v1_checks__check_id__policy_gate_delete"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/policy-gate/toggle": {
+    "/api/v1/checks/{check_id}/policy-gate/toggle": {
         parameters: {
             query?: never;
             header?: never;
@@ -8662,7 +8800,7 @@ export interface paths {
          *     - ``enabled=true``  → ``enabled_at=now(), disabled_at=NULL``
          *     - ``enabled=false`` → ``disabled_at=now(), enabled_at=NULL``
          *
-         *     The gate inherits the eval's edit permission (OQ-3).  ``enabled`` is
+         *     The gate inherits the check's edit permission (OQ-3).  ``enabled`` is
          *     product state toggled via API/UI only — NEVER declarative / config-as-code
          *     (CO-3).
          *
@@ -8673,10 +8811,10 @@ export interface paths {
          *
          *     An audit-log entry is emitted (best-effort, same path as create/update).
          */
-        patch: operations["toggle_policy_gate_api_v1_evals__eval_id__policy_gate_toggle_patch"];
+        patch: operations["toggle_policy_gate_api_v1_checks__check_id__policy_gate_toggle_patch"];
         trace?: never;
     };
-    "/api/v1/evals": {
+    "/api/v1/checks": {
         parameters: {
             query?: never;
             header?: never;
@@ -8684,30 +8822,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List Eval Definitions
-         * @description List eval definitions for the caller's organisation.
+         * List Check Definitions
+         * @description List check definitions for the caller's organisation.
          *
-         *     Reads from the ``evals`` table.  The ``failure_behaviour`` field is not
+         *     Reads from the ``checks`` table.  The ``failure_behaviour`` field is not
          *     returned in the response — it is an internal column used by the pipeline
          *     engine only.
          */
-        get: operations["list_eval_definitions_api_v1_evals_get"];
+        get: operations["list_check_definitions_api_v1_checks_get"];
         put?: never;
         /**
-         * Create Eval Definition
-         * @description Create a new eval definition.
+         * Create Check Definition
+         * @description Create a new check definition.
          *
-         *     Operator or admin only (FAR-735). The eval definition is scoped to the
+         *     Operator or admin only (FAR-735). The check definition is scoped to the
          *     caller's organisation.
          */
-        post: operations["create_eval_definition_api_v1_evals_post"];
+        post: operations["create_check_definition_api_v1_checks_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/coverage": {
+    "/api/v1/checks/coverage": {
         parameters: {
             query?: never;
             header?: never;
@@ -8715,10 +8853,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Eval Coverage
-         * @description Return eval coverage map for a pipeline.
+         * Check Coverage
+         * @description Return check coverage map for a pipeline.
          */
-        get: operations["eval_coverage_api_v1_evals_coverage_get"];
+        get: operations["check_coverage_api_v1_checks_coverage_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8727,7 +8865,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/leaderboard": {
+    "/api/v1/checks/leaderboard": {
         parameters: {
             query?: never;
             header?: never;
@@ -8735,18 +8873,18 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Eval Leaderboard
+         * Check Leaderboard
          * @description Return a per-axis leaderboard ranked by aggregate pass-rate (FAR-378).
          *
-         *     A pure read-model over the ``SuiteRun``/``eval_results`` data. The axis is
+         *     A pure read-model over the ``CheckSuiteRun``/``check_results`` data. The axis is
          *     ``pipeline`` | ``node`` | ``agent`` (the model backend that produced the
          *     output). Pass-rate is computed from the ``passed`` boolean ONLY — raw
-         *     ``score`` is never compared across differing ``eval_type``; each axis entry
-         *     carries a per-``eval_type`` partition (``by_type``) so a mixed-type suite is
+         *     ``score`` is never compared across differing ``check_type``; each axis entry
+         *     carries a per-``check_type`` partition (``by_type``) so a mixed-type suite is
          *     never ranked on a raw score. Org-scoped: every query carries the explicit
          *     ``organisation_id`` predicate.
          */
-        get: operations["eval_leaderboard_api_v1_evals_leaderboard_get"];
+        get: operations["check_leaderboard_api_v1_checks_leaderboard_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8755,7 +8893,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/timeseries": {
+    "/api/v1/checks/{check_id}/timeseries": {
         parameters: {
             query?: never;
             header?: never;
@@ -8763,16 +8901,16 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Eval Timeseries
-         * @description Return a day-bucketed pass-rate time-series for a single eval (FAR-378).
+         * Check Timeseries
+         * @description Return a day-bucketed pass-rate time-series for a single check (FAR-378).
          *
          *     Zeros the day grid from the window start through today so the series is
          *     continuous; an absent day is emitted with ``total=0`` and ``pass_rate=None``
          *     (never ``0.0``). Carries a cross-pipeline rollup (``pipelines``) and a
          *     window ``summary``. Pass-rate is computed from ``passed`` only, partitioned
-         *     by ``eval_type``.
+         *     by ``check_type``.
          */
-        get: operations["eval_timeseries_api_v1_evals__eval_id__timeseries_get"];
+        get: operations["check_timeseries_api_v1_checks__check_id__timeseries_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8781,7 +8919,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/eval-coverage-gap": {
+    "/api/v1/check-coverage-gap": {
         parameters: {
             query?: never;
             header?: never;
@@ -8789,19 +8927,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Eval Coverage Gap
-         * @description Return the eval coverage-gap signal for a batch or variant group (FAR-381).
+         * Check Coverage Gap
+         * @description Return the check coverage-gap signal for a batch or variant group (FAR-381).
          *
-         *     A pure read-model over the ``VariantGroup -> Run -> EvalResult`` lineage.
-         *     Emits a per-eval verdict only once at least ``min_runs`` terminal runs carry
-         *     eval data (statistical significance — llm-judge scores are high-variance),
-         *     and only when variant outputs diverged past ``threshold`` while that eval
+         *     A pure read-model over the ``VariantGroup -> Run -> CheckResult`` lineage.
+         *     Emits a per-check verdict only once at least ``min_runs`` terminal runs carry
+         *     check data (statistical significance — llm-judge scores are high-variance),
+         *     and only when variant outputs diverged past ``threshold`` while that check
          *     could not differentiate them. A gap routes to ``recommended_action =
-         *     "improve_evals"`` (the eval suite is the problem, not the variants); all
+         *     "improve_checks"`` (the check suite is the problem, not the variants); all
          *     other cases are ``"ok"``. Org-scoped (explicit ``organisation_id`` predicate
          *     on every query; ``set_rls_org`` remains defense-in-depth).
          */
-        get: operations["eval_coverage_gap_api_v1_eval_coverage_gap_get"];
+        get: operations["check_coverage_gap_api_v1_check_coverage_gap_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8810,7 +8948,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/suites/{suite_id}/alerting": {
+    "/api/v1/checks/suites/{suite_id}/alerting": {
         parameters: {
             query?: never;
             header?: never;
@@ -8820,7 +8958,7 @@ export interface paths {
         get?: never;
         /**
          * Update Suite Alerting
-         * @description Configure regression alerting for an eval suite (FAR-379).
+         * @description Configure regression alerting for a check suite (FAR-379).
          *
          *     Admin only. Sets the suite's ``baseline_window`` / ``minimum_delta`` /
          *     ``cooldown`` so the Alerting layer knows WHEN and HOW OFTEN to page: a
@@ -8836,7 +8974,7 @@ export interface paths {
          *     The suite is looked up org-scoped (a cross-org suite can never be
          *     configured). NULL values are persisted as NULL, wiping the config.
          */
-        put: operations["update_suite_alerting_api_v1_evals_suites__suite_id__alerting_put"];
+        put: operations["update_suite_alerting_api_v1_checks_suites__suite_id__alerting_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -8844,81 +8982,81 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/eval-datasets": {
+    "/api/v1/check-datasets": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List Eval Datasets */
-        get: operations["list_eval_datasets_api_v1_eval_datasets_get"];
+        /** List Check Datasets */
+        get: operations["list_check_datasets_api_v1_check_datasets_get"];
         put?: never;
-        /** Create Eval Dataset */
-        post: operations["create_eval_dataset_api_v1_eval_datasets_post"];
+        /** Create Check Dataset */
+        post: operations["create_check_dataset_api_v1_check_datasets_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/eval-datasets/{dataset_id}": {
+    "/api/v1/check-datasets/{dataset_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Eval Dataset */
-        get: operations["get_eval_dataset_api_v1_eval_datasets__dataset_id__get"];
+        /** Get Check Dataset */
+        get: operations["get_check_dataset_api_v1_check_datasets__dataset_id__get"];
         put?: never;
         post?: never;
-        /** Delete Eval Dataset */
-        delete: operations["delete_eval_dataset_api_v1_eval_datasets__dataset_id__delete"];
+        /** Delete Check Dataset */
+        delete: operations["delete_check_dataset_api_v1_check_datasets__dataset_id__delete"];
         options?: never;
         head?: never;
-        /** Update Eval Dataset */
-        patch: operations["update_eval_dataset_api_v1_eval_datasets__dataset_id__patch"];
+        /** Update Check Dataset */
+        patch: operations["update_check_dataset_api_v1_check_datasets__dataset_id__patch"];
         trace?: never;
     };
-    "/api/v1/eval-suites": {
+    "/api/v1/check-suites": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** List Eval Suites */
-        get: operations["list_eval_suites_api_v1_eval_suites_get"];
+        /** List Check Suites */
+        get: operations["list_check_suites_api_v1_check_suites_get"];
         put?: never;
-        /** Create Eval Suite */
-        post: operations["create_eval_suite_api_v1_eval_suites_post"];
+        /** Create Check Suite */
+        post: operations["create_check_suite_api_v1_check_suites_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/eval-suites/{suite_id}": {
+    "/api/v1/check-suites/{suite_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Eval Suite */
-        get: operations["get_eval_suite_api_v1_eval_suites__suite_id__get"];
+        /** Get Check Suite */
+        get: operations["get_check_suite_api_v1_check_suites__suite_id__get"];
         put?: never;
         post?: never;
-        /** Delete Eval Suite */
-        delete: operations["delete_eval_suite_api_v1_eval_suites__suite_id__delete"];
+        /** Delete Check Suite */
+        delete: operations["delete_check_suite_api_v1_check_suites__suite_id__delete"];
         options?: never;
         head?: never;
-        /** Update Eval Suite */
-        patch: operations["update_eval_suite_api_v1_eval_suites__suite_id__patch"];
+        /** Update Check Suite */
+        patch: operations["update_check_suite_api_v1_check_suites__suite_id__patch"];
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}": {
+    "/api/v1/checks/{check_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -8926,44 +9064,44 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Get Eval Definition
-         * @description Get a single eval definition by ID.
+         * Get Check Definition
+         * @description Get a single check definition by ID.
          *
-         *     Reads from the ``evals`` table (chunk 3b cutover).  Includes
+         *     Reads from the ``checks`` table (chunk 3b cutover).  Includes
          *     soft-deleted rows for historical lookups.
          */
-        get: operations["get_eval_definition_api_v1_evals__eval_id__get"];
+        get: operations["get_check_definition_api_v1_checks__check_id__get"];
         /**
-         * Update Eval Definition
-         * @description Update an eval definition. Operator or admin only (FAR-735).
+         * Update Check Definition
+         * @description Update a check definition. Operator or admin only (FAR-735).
          *
-         *     Reads from the ``evals`` table (chunk 3b cutover).  The update is
-         *     persisted via ``create_or_update_eval`` which handles version stamping
+         *     Reads from the ``checks`` table (chunk 3b cutover).  The update is
+         *     persisted via ``create_or_update_check`` which handles version stamping
          *     and PolicyGate management internally.
          */
-        put: operations["update_eval_definition_api_v1_evals__eval_id__put"];
+        put: operations["update_check_definition_api_v1_checks__check_id__put"];
         post?: never;
         /**
-         * Delete Eval Definition
-         * @description Delete an eval definition. Admin only.
+         * Delete Check Definition
+         * @description Delete a check definition. Admin only.
          *
-         *     Reads from the ``evals`` table (chunk 3b cutover). Two-step soft-delete
-         *     (FAR-309 PR B): a guardrail eval is SOFT-deleted (``deleted_at`` /
-         *     ``deleted_by`` stamped on ``Eval`` and its live ``PolicyGate``, if any)
+         *     Reads from the ``checks`` table (chunk 3b cutover). Two-step soft-delete
+         *     (FAR-309 PR B): a guardrail check is SOFT-deleted (``deleted_at`` /
+         *     ``deleted_by`` stamped on ``Check`` and its live ``PolicyGate``, if any)
          *     instead of hard-removed. A second admin step (``?purge=true``) hard-removes
          *     soft-deleted rows — the ``PolicyGate`` cascades via ``ON DELETE CASCADE``,
          *     but ``PolicyGateDecision`` rows block hard-delete via RESTRICT (mapped to
-         *     409). Non-guardrail evals keep their existing hard delete. Every
+         *     409). Non-guardrail checks keep their existing hard delete. Every
          *     soft-delete and purge writes an org-scoped audit event (best-effort
          *     fail-open-with-log — a failed audit never rolls back the delete).
          */
-        delete: operations["delete_eval_definition_api_v1_evals__eval_id__delete"];
+        delete: operations["delete_check_definition_api_v1_checks__check_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/runs/{run_id}/evals": {
+    "/api/v1/runs/{run_id}/checks": {
         parameters: {
             query?: never;
             header?: never;
@@ -8971,19 +9109,19 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List Run Evals
-         * @description List all eval results for a given run.
+         * List Run Checks
+         * @description List all check results for a given run.
          *
-         *     Returns a paginated list of eval results with the eval definition name
+         *     Returns a paginated list of check results with the check definition name
          *     included for convenience. Requires the run to belong to the caller's
          *     organisation **and** to be inside the caller's team boundary (ADR 070 §4 —
-         *     the eval results are a run child reached by the run id).
+         *     the check results are a run child reached by the run id).
          *
-         *     Optional query parameters ``node_id`` and ``eval_id`` filter results
-         *     by the evaluation's target node or eval definition respectively. When
+         *     Optional query parameters ``node_id`` and ``check_id`` filter results
+         *     by the evaluation's target node or check definition respectively. When
          *     omitted the response is identical to the unfiltered call.
          */
-        get: operations["list_run_evals_api_v1_runs__run_id__evals_get"];
+        get: operations["list_run_checks_api_v1_runs__run_id__checks_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -8992,7 +9130,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/findings/{finding_id}": {
+    "/api/v1/checks/findings/{finding_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -9001,9 +9139,9 @@ export interface paths {
         };
         /**
          * Get Finding
-         * @description Read an eval result or runless trigger-event guardrail finding.
+         * @description Read a check result or runless trigger-event guardrail finding.
          */
-        get: operations["get_finding_api_v1_evals_findings__finding_id__get"];
+        get: operations["get_finding_api_v1_checks_findings__finding_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9012,7 +9150,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/findings/{finding_id}/resolve": {
+    "/api/v1/checks/findings/{finding_id}/resolve": {
         parameters: {
             query?: never;
             header?: never;
@@ -9023,23 +9161,23 @@ export interface paths {
         put?: never;
         /**
          * Resolve Finding
-         * @description Resolve an eval/guardrail finding.
+         * @description Resolve a check/guardrail finding.
          *
          *     Marks a finding as accepted, dismissed, superseded, or pending. A
          *     resolution that OVERRIDES the computed finding (everything except the
          *     pending revert) requires a reason and is attributed to the authenticated
          *     caller; it is stored alongside the verdict, never over it. Triggers mute
-         *     policy evaluation for the associated eval/guardrail definition and records
+         *     policy evaluation for the associated check/guardrail definition and records
          *     an explicit audit event.
          */
-        post: operations["resolve_finding_api_v1_evals_findings__finding_id__resolve_post"];
+        post: operations["resolve_finding_api_v1_checks_findings__finding_id__resolve_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/acceptance-rate": {
+    "/api/v1/checks/{check_id}/acceptance-rate": {
         parameters: {
             query?: never;
             header?: never;
@@ -9048,13 +9186,13 @@ export interface paths {
         };
         /**
          * Get Acceptance Rate
-         * @description Get the acceptance rate for an eval/guardrail definition.
+         * @description Get the acceptance rate for a check/guardrail definition.
          *
          *     Returns the percentage of findings resolved as 'accepted' out of all
          *     findings with a non-pending resolution. Optional window_days parameter
          *     limits the calculation to a recent time window.
          */
-        get: operations["get_acceptance_rate_api_v1_evals__eval_id__acceptance_rate_get"];
+        get: operations["get_acceptance_rate_api_v1_checks__check_id__acceptance_rate_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9063,7 +9201,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/mute-policy": {
+    "/api/v1/checks/{check_id}/mute-policy": {
         parameters: {
             query?: never;
             header?: never;
@@ -9072,12 +9210,12 @@ export interface paths {
         };
         /**
          * Get Mute Policy
-         * @description Get the mute policy evaluation for an eval/guardrail definition.
+         * @description Get the mute policy evaluation for a check/guardrail definition.
          *
          *     Returns whether the definition should be muted based on its acceptance
          *     rate and configured threshold, along with the current mute status.
          */
-        get: operations["get_mute_policy_api_v1_evals__eval_id__mute_policy_get"];
+        get: operations["get_mute_policy_api_v1_checks__check_id__mute_policy_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -9085,15 +9223,15 @@ export interface paths {
         head?: never;
         /**
          * Update Mute Policy
-         * @description Update the mute policy configuration for an eval/guardrail definition.
+         * @description Update the mute policy configuration for a check/guardrail definition.
          *
          *     Sets the acceptance rate threshold and minimum outcomes required before
          *     auto-mute is evaluated. Setting either to null disables auto-mute.
          */
-        patch: operations["update_mute_policy_api_v1_evals__eval_id__mute_policy_patch"];
+        patch: operations["update_mute_policy_api_v1_checks__check_id__mute_policy_patch"];
         trace?: never;
     };
-    "/api/v1/evals/{eval_id}/mute-policy/unmute": {
+    "/api/v1/checks/{check_id}/mute-policy/unmute": {
         parameters: {
             query?: never;
             header?: never;
@@ -9104,18 +9242,18 @@ export interface paths {
         put?: never;
         /**
          * Unmute Definition Endpoint
-         * @description Manually unmute an eval/guardrail definition.
+         * @description Manually unmute a check/guardrail definition.
          *
          *     Clears the mute status and recomputes the acceptance rate.
          */
-        post: operations["unmute_definition_endpoint_api_v1_evals__eval_id__mute_policy_unmute_post"];
+        post: operations["unmute_definition_endpoint_api_v1_checks__check_id__mute_policy_unmute_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/compare": {
+    "/api/v1/checks/compare": {
         parameters: {
             query?: never;
             header?: never;
@@ -9125,17 +9263,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Compare Evals
-         * @description Compare eval results between two runs side by side.
+         * Compare Checks
+         * @description Compare check results between two runs side by side.
          */
-        post: operations["compare_evals_api_v1_evals_compare_post"];
+        post: operations["compare_checks_api_v1_checks_compare_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/v1/evals/from-run": {
+    "/api/v1/checks/from-run": {
         parameters: {
             query?: never;
             header?: never;
@@ -9145,10 +9283,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Create Eval From Run
-         * @description Create an eval definition pre-populated from run output. Operator or admin (FAR-735).
+         * Create Check From Run
+         * @description Create a check definition pre-populated from run output. Operator or admin (FAR-735).
          */
-        post: operations["create_eval_from_run_api_v1_evals_from_run_post"];
+        post: operations["create_check_from_run_api_v1_checks_from_run_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10370,7 +10508,7 @@ export interface paths {
          *     Loads a batch's runs purely by ``batch_id`` — never by a live variant group,
          *     so soft-deleting the group does not break comparison. Org-scoped (RLS +
          *     explicit organisation_id predicate) so another org's batch_id returns 404.
-         *     Each run carries its canonical status, eval pass rate, cost, tokens, and the
+         *     Each run carries its canonical status, check pass rate, cost, tokens, and the
          *     frozen snapshot/override diff captured at fire time.
          */
         get: operations["batch_compare_api_v1_variant_groups_batches__batch_id__compare_get"];
@@ -10513,8 +10651,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List Eval Proposals */
-        get: operations["list_eval_proposals_api_v1_feedback_proposals_get"];
+        /** List Check Proposals */
+        get: operations["list_check_proposals_api_v1_feedback_proposals_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -10533,18 +10671,18 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Publish Eval Proposal
-         * @description Publish an eval-gap proposal as a live eval definition (PRD §8.20 ¶Eval suite growth #3).
+         * Publish Check Proposal
+         * @description Publish an check-gap proposal as a live check definition (PRD §8.20 ¶Check suite growth #3).
          *
-         *     A human reviews/edits the proposed eval (name, eval_type, config) and
-         *     publishes it. Publishing creates an ``evals`` row (plus its policy gate)
+         *     A human reviews/edits the proposed check (name, check_type, config) and
+         *     publishes it. Publishing creates an ``checks`` row (plus its policy gate)
          *     scoped to the feedback record's pipeline and producing node — because
-         *     run-time eval
+         *     run-time check
          *     execution and gap detection load definitions by ``pipeline_id`` at run
-         *     time, the published eval is immediately active for future runs of that
+         *     time, the published check is immediately active for future runs of that
          *     pipeline — then resolves the proposal record (status -> ``resolved``).
          */
-        post: operations["publish_eval_proposal_api_v1_feedback_proposals__record_id__publish_post"];
+        post: operations["publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10594,8 +10732,8 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Detect Eval Gap */
-        post: operations["detect_eval_gap_api_v1_feedback__record_id__detect_gap_post"];
+        /** Detect Check Gap */
+        post: operations["detect_check_gap_api_v1_feedback__record_id__detect_gap_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -10719,11 +10857,11 @@ export interface paths {
          * Apply Guardrail Config
          * @description Apply the pending proposal — the approve/merge step (admin only).
          *
-         *     Reconciles the live ``Eval`` rows to the proposed set and moves
+         *     Reconciles the live ``Check`` rows to the proposed set and moves
          *     the pin to a clean applied state. 409 when there is no proposal to apply.
          *     Guardrails are safety controls, so the reconcile is gated by the same
-         *     admin-only check the direct eval-definition API enforces (evals.py) — an
-         *     operator with ``eval.definition.create`` must not be able to mutate these
+         *     admin-only check the direct check-definition API enforces (checks.py) — an
+         *     operator with ``check.definition.create`` must not be able to mutate these
          *     rows through the config seam when the direct API denies it.
          */
         post: operations["apply_guardrail_config_api_v1_guardrails_config_apply_post"];
@@ -10747,7 +10885,7 @@ export interface paths {
          * @description Discard the pending proposal (admin only). 409 when none exists.
          *
          *     Rejecting discards a proposed safety-control change, so it is gated by the
-         *     same admin-only check as apply and the direct eval-definition API.
+         *     same admin-only check as apply and the direct check-definition API.
          */
         post: operations["reject_guardrail_config_api_v1_guardrails_config_reject_post"];
         delete?: never;
@@ -10776,7 +10914,7 @@ export interface paths {
          *     (``GET /guardrails/config/elevated``) is the export side: it returns the
          *     full unmasked YAML an operator copies into this endpoint.
          *
-         *     Semantics mirror ``apply``: the live ``eval_type='guardrail'`` rows (plus
+         *     Semantics mirror ``apply``: the live ``check_type='guardrail'`` rows (plus
          *     the org-level knobs) are reconciled to the imported set, collisions with
          *     node-bound rows fail closed with 409 before any mutation, and the pin is
          *     stored as a CLEAN applied snapshot. The transport is the YAML itself —
@@ -10925,23 +11063,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/onboarding/status": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Onboarding Status */
-        get: operations["get_onboarding_status_api_v1_onboarding_status_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/v1/onboarding/first-run": {
         parameters: {
             query?: never;
@@ -10971,7 +11092,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v1/onboarding/actions/{action_id}/complete": {
+    "/api/v1/onboarding/repository-probe": {
         parameters: {
             query?: never;
             header?: never;
@@ -10980,25 +11101,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Mark Action Completed */
-        post: operations["mark_action_completed_api_v1_onboarding_actions__action_id__complete_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/onboarding/actions/{action_id}/skip": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Mark Action Skipped */
-        post: operations["mark_action_skipped_api_v1_onboarding_actions__action_id__skip_post"];
+        /**
+         * Probe Repository Endpoint
+         * @description Probe a repository for a named supported stack tuple.
+         *
+         *     Returns a pass result with the discovered toolchain, lint and test commands
+         *     recorded with provenance, or a decline result with a named reason the
+         *     wizard shows before stopping. The probe never guesses and never claims
+         *     support for a repository outside the named stack tuple. Requires the
+         *     operator-level ``pipeline.create`` permission because it reads fixed
+         *     configuration file names from an operator-supplied path.
+         */
+        post: operations["probe_repository_endpoint_api_v1_onboarding_repository_probe_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -12032,10 +12146,10 @@ export interface components {
         /** AcceptanceRateResponse */
         AcceptanceRateResponse: {
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
             /** Acceptance Rate */
             acceptance_rate: number;
             /** Total Resolved */
@@ -12051,24 +12165,6 @@ export interface components {
             team_ids?: string[];
             /** Org Roles */
             org_roles?: string[];
-        };
-        /** ActionCompletedResponse */
-        ActionCompletedResponse: {
-            /** Action Id */
-            action_id: string;
-            /** Completed */
-            completed: boolean;
-            /** Progress Pct */
-            progress_pct: number;
-        };
-        /** ActionSkippedResponse */
-        ActionSkippedResponse: {
-            /** Action Id */
-            action_id: string;
-            /** Skipped */
-            skipped: boolean;
-            /** Progress Pct */
-            progress_pct: number;
         };
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
@@ -12305,6 +12401,69 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * AgentCatalogueAddToPipelineResponse
+         * @description Result of adding one catalogue bundle to a pipeline.
+         */
+        AgentCatalogueAddToPipelineResponse: {
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /**
+             * Node Id
+             * Format: uuid
+             */
+            node_id: string;
+            /**
+             * Node Type
+             * @default agent
+             * @constant
+             */
+            node_type: "agent";
+            agent: components["schemas"]["AgentResponse"];
+        };
+        /**
+         * AgentCatalogueBundleResponse
+         * @description One prebuilt runtime or persona bundle in the Agents catalogue.
+         */
+        AgentCatalogueBundleResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "runtime" | "persona";
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
+            /** Description */
+            description: string;
+            /** Prompt Template */
+            prompt_template: string;
+            /** Agent Commands */
+            agent_commands: string[] | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities: string[];
+            /** Connector Type Refs */
+            connector_type_refs: {
+                [key: string]: unknown;
+            }[];
+        };
+        /** AgentCatalogueListResponse */
+        AgentCatalogueListResponse: {
+            /** Items */
+            items: components["schemas"]["AgentCatalogueBundleResponse"][];
+            /** Total */
+            total: number;
+        };
         /** AgentCreate */
         AgentCreate: {
             /** Name */
@@ -12408,8 +12567,8 @@ export interface components {
             connector_type_refs: {
                 [key: string]: unknown;
             }[];
-            /** Evals */
-            evals: {
+            /** Checks */
+            checks: {
                 [key: string]: unknown;
             }[] | null;
             /** Retry Policy */
@@ -12430,6 +12589,12 @@ export interface components {
             template_id: string | null;
             /** Agent Commands */
             agent_commands: string[] | null;
+            catalogue_source?: components["schemas"]["CatalogueSourceResponse"] | null;
+            /**
+             * Diverged From Source
+             * @default false
+             */
+            diverged_from_source: boolean;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
             /** Schema Profile */
@@ -12466,8 +12631,8 @@ export interface components {
             connector_type_refs?: {
                 [key: string]: unknown;
             }[] | null;
-            /** Evals */
-            evals?: {
+            /** Checks */
+            checks?: {
                 [key: string]: unknown;
             }[] | null;
             /** Retry Policy */
@@ -12753,7 +12918,7 @@ export interface components {
          *     ``tests/unit/core/test_run_lifecycle.py::test_analytics_status_matches_the_vocabulary``.
          * @enum {string}
          */
-        AnalyticsStatus: "pending" | "running" | "awaiting_human" | "claimed" | "unknown" | "hitl_parked" | "complete" | "failed" | "cancelled" | "eval_failed" | "stalled" | "budget_exceeded" | "router_no_match" | "cost_ceiling_exceeded" | "compensation_failed" | "rejected";
+        AnalyticsStatus: "pending" | "running" | "awaiting_human" | "claimed" | "unknown" | "hitl_parked" | "complete" | "failed" | "cancelled" | "check_failed" | "stalled" | "budget_exceeded" | "router_no_match" | "cost_ceiling_exceeded" | "compensation_failed" | "rejected";
         /**
          * AnalyticsTriggerType
          * @enum {string}
@@ -12928,8 +13093,8 @@ export interface components {
             rationale?: string | null;
             /** Optimize Version */
             optimize_version?: string | null;
-            /** Eval Result Ids */
-            eval_result_ids?: string[] | null;
+            /** Check Result Ids */
+            check_result_ids?: string[] | null;
         };
         /** ApplyTemplateResponse */
         ApplyTemplateResponse: {
@@ -13037,6 +13202,58 @@ export interface components {
             /** Compression */
             compression: string;
         };
+        /** AssistantCapabilitiesResponse */
+        AssistantCapabilitiesResponse: {
+            /** Tier */
+            tier: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Ui Read */
+            ui_read: boolean;
+            /** Edits */
+            edits: boolean;
+        };
+        /**
+         * AssistantCapabilityResponse
+         * @description The system-wide assistant capability policy.
+         *
+         *     ``stored_tier`` is the persisted policy value; ``effective_tier`` is the
+         *     tier actually in force (``disabled`` while the Alpha hard-disable applies);
+         *     ``capabilities`` are the effective capabilities; ``tiers`` is the full
+         *     server-driven catalogue for the Features page.
+         */
+        AssistantCapabilityResponse: {
+            /** Stored Tier */
+            stored_tier: string;
+            /** Effective Tier */
+            effective_tier: string;
+            /** Hard Disabled */
+            hard_disabled: boolean;
+            /** Capabilities */
+            capabilities: string[];
+            /** Tiers */
+            tiers: components["schemas"]["AssistantCapabilityTierInfo"][];
+        };
+        /**
+         * AssistantCapabilityTierInfo
+         * @description One selectable assistant capability tier and the capabilities it grants.
+         */
+        AssistantCapabilityTierInfo: {
+            /** Value */
+            value: string;
+            /** Capabilities */
+            capabilities: string[];
+        };
+        /**
+         * AssistantCapabilityUpdateRequest
+         * @description Write body for the system-wide assistant capability tier.
+         */
+        AssistantCapabilityUpdateRequest: {
+            /** Tier */
+            tier: string;
+        };
         /** AssistantConfigResponse */
         AssistantConfigResponse: {
             /** System Prompt */
@@ -13063,6 +13280,8 @@ export interface components {
             allowed_providers?: string[];
             /** Allowed Models */
             allowed_models?: string[];
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantConfigUpdate */
         AssistantConfigUpdate: {
@@ -13081,6 +13300,8 @@ export interface components {
             allowed_providers?: string[] | null;
             /** Allowed Models */
             allowed_models?: string[] | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** AssistantMessageListResponse */
         AssistantMessageListResponse: {
@@ -13279,10 +13500,10 @@ export interface components {
              */
             batch_id: string;
             /**
-             * Has Evals
+             * Has Checks
              * @default true
              */
-            has_evals: boolean;
+            has_checks: boolean;
             /** Runs */
             runs?: components["schemas"]["BatchRunCompare"][];
         };
@@ -13312,13 +13533,13 @@ export interface components {
             run_context_overrides?: {
                 [key: string]: unknown;
             };
-            /** Eval Pass Rate */
-            eval_pass_rate?: number | null;
+            /** Check Pass Rate */
+            check_pass_rate?: number | null;
             /**
-             * Eval Count
+             * Check Count
              * @default 0
              */
-            eval_count: number;
+            check_count: number;
             /** Total Cost Usd */
             total_cost_usd?: unknown;
             /** Total Tokens */
@@ -13396,6 +13617,99 @@ export interface components {
             total_runs_this_month: number;
             /** License Key */
             license_key?: string | null;
+        };
+        /**
+         * BindingSnapshotCapabilityDeltaResponse
+         * @description One named capability delta recorded on a snapshot slot.
+         */
+        BindingSnapshotCapabilityDeltaResponse: {
+            /** Port */
+            port: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Capability */
+            capability: string;
+            /** Required */
+            required: boolean;
+            /** Reason */
+            reason: string;
+            /** Effect */
+            effect: string;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * BindingSnapshotIdentityResponse
+         * @description The snapshot-level identity of the frozen binding snapshot (SNAP-05).
+         */
+        BindingSnapshotIdentityResponse: {
+            /** Run Id */
+            run_id?: string | null;
+            /** Minted At */
+            minted_at?: string | null;
+            /** Snapshot Digest */
+            snapshot_digest: string;
+        };
+        /**
+         * BindingSnapshotResponse
+         * @description The mint-time binding snapshot a historical read resolves against.
+         */
+        BindingSnapshotResponse: {
+            /** Schema Version */
+            schema_version: string;
+            snapshot_identity?: components["schemas"]["BindingSnapshotIdentityResponse"] | null;
+            /** Snapshot Identity Provenance */
+            snapshot_identity_provenance?: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Slots */
+            slots: components["schemas"]["BindingSnapshotSlotResponse"][];
+        };
+        /**
+         * BindingSnapshotSlotResponse
+         * @description One immutable slot row rendered for a historical read (SNAP-02).
+         */
+        BindingSnapshotSlotResponse: {
+            /** Slot */
+            slot: string;
+            /** Contract Version */
+            contract_version: string;
+            /** Adapter Identifier */
+            adapter_identifier: string;
+            /** Adapter Version */
+            adapter_version: string;
+            /** Adapter Digest */
+            adapter_digest: string;
+            /** Manifest Digest */
+            manifest_digest: string;
+            /** Resolved Capabilities */
+            resolved_capabilities: string[];
+            /** Capability Deltas */
+            capability_deltas: components["schemas"]["BindingSnapshotCapabilityDeltaResponse"][];
+            /** Model Requested Classes */
+            model_requested_classes: string[];
+            /** Model Requested Identities */
+            model_requested_identities: string[];
+            /** Model Served Identities */
+            model_served_identities: string[];
+            /** Model Identity Origins */
+            model_identity_origins: string[];
+            /** Model Identity Provenance */
+            model_identity_provenance: {
+                [key: string]: {
+                    [key: string]: string;
+                };
+            };
+            /** Binding Config */
+            binding_config: {
+                [key: string]: unknown;
+            };
         };
         /** BindingSpec */
         BindingSpec: {
@@ -13852,10 +14166,162 @@ export interface components {
             /** Unmatched Removed Derived Element Ids */
             unmatched_removed_derived_element_ids?: string[];
         };
+        /**
+         * CatalogueSourceResponse
+         * @description Immutable "based on" provenance of an Agent copy from the Agents catalogue.
+         */
+        CatalogueSourceResponse: {
+            /** Identifier */
+            identifier: string;
+            /** Version */
+            version: string;
+            /** Digest */
+            digest: string;
+            /** Provenance Class */
+            provenance_class: string;
+        };
         /** ChangeMemberRoleRequest */
         ChangeMemberRoleRequest: {
             /** Role */
             role: string;
+        };
+        /** CheckCondition */
+        CheckCondition: {
+            /**
+             * Check Name
+             * @description Name of the check definition to reference.
+             */
+            check_name: string;
+            /**
+             * Threshold
+             * @description Score threshold for the condition.
+             */
+            threshold: number;
+            /**
+             * Operator
+             * @description Comparison operator: lt (score < threshold), gt (score > threshold), lte (score <= threshold), gte (score >= threshold), eq (score == threshold), neq (score != threshold).
+             */
+            operator: string;
+        };
+        /** CheckDashboardResponse */
+        CheckDashboardResponse: {
+            summary: components["schemas"]["CheckDashboardSummary"];
+            /** Trend */
+            trend: components["schemas"]["TrendBucket"][];
+            /** By Type */
+            by_type: components["schemas"]["TypeBreakdown"][];
+            /** Coverage Gaps */
+            coverage_gaps: components["schemas"]["farna__api__routes__admin__CoverageGap"][];
+            /** Recent Results */
+            recent_results: components["schemas"]["RecentCheckResult"][];
+        };
+        /** CheckDashboardSummary */
+        CheckDashboardSummary: {
+            /** Total Results */
+            total_results: number;
+            /** Passed */
+            passed: number;
+            /** Failed */
+            failed: number;
+            /** Pass Rate */
+            pass_rate: number;
+            /** Total Definitions */
+            total_definitions: number;
+        };
+        /** CheckDatasetListResponse */
+        CheckDatasetListResponse: {
+            /** Items */
+            items: components["schemas"]["CheckDatasetResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /** CheckDatasetResponse */
+        CheckDatasetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Version */
+            version: number;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Created At */
+            created_at?: unknown;
+            /** Updated At */
+            updated_at?: unknown;
+        };
+        /** CheckDefinitionListResponse */
+        CheckDefinitionListResponse: {
+            /** Items */
+            items: components["schemas"]["CheckDefinitionResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /** CheckDefinitionResponse */
+        CheckDefinitionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /** Node Id */
+            node_id: string | null;
+            /** Name */
+            name: string;
+            /** Check Type */
+            check_type: string;
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
+            /** Pass Threshold */
+            pass_threshold?: number | null;
+            /** Suite Id */
+            suite_id?: string | null;
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+            /** Pre Version Raw */
+            pre_version_raw?: {
+                [key: string]: unknown;
+            } | null;
+            /**
+             * Created By
+             * Format: uuid
+             */
+            created_by: string;
+            /** Judge */
+            judge?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** CheckResult */
         CheckResult: {
@@ -13868,6 +14334,78 @@ export interface components {
             latency_ms?: number | null;
             /** Detail */
             detail?: string | null;
+        };
+        /**
+         * CheckSuiteAlertingRequest
+         * @description Per-suite regression alerting configuration (FAR-379).
+         */
+        CheckSuiteAlertingRequest: {
+            /** Baseline Window */
+            baseline_window?: number | null;
+            /** Minimum Delta */
+            minimum_delta?: number | null;
+            /** Cooldown */
+            cooldown?: number | null;
+        };
+        /** CheckSuiteAlertingResponse */
+        CheckSuiteAlertingResponse: {
+            /**
+             * Suite Id
+             * Format: uuid
+             */
+            suite_id: string;
+            /** Baseline Window */
+            baseline_window: number | null;
+            /** Minimum Delta */
+            minimum_delta: number | null;
+            /** Cooldown */
+            cooldown: number | null;
+        };
+        /** CheckSuiteListResponse */
+        CheckSuiteListResponse: {
+            /** Items */
+            items: components["schemas"]["CheckSuiteResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /** CheckSuiteResponse */
+        CheckSuiteResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Check Definition Ids */
+            check_definition_ids?: string[];
+            /** Created At */
+            created_at?: unknown;
+            /** Updated At */
+            updated_at?: unknown;
         };
         /** CheckpointRetentionPurgeRequest */
         CheckpointRetentionPurgeRequest: {
@@ -14261,8 +14799,8 @@ export interface components {
             schemas?: components["schemas"]["CollectionDeltaEntry"][];
             /** Agents */
             agents?: components["schemas"]["CollectionDeltaEntry"][];
-            /** Evals */
-            evals?: components["schemas"]["CollectionDeltaEntry"][];
+            /** Checks */
+            checks?: components["schemas"]["CollectionDeltaEntry"][];
             /** Pipelines */
             pipelines?: components["schemas"]["CollectionDeltaEntry"][];
         };
@@ -14349,8 +14887,14 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
-        /** CompareEvalsRequest */
-        CompareEvalsRequest: {
+        /**
+         * CommandRole
+         * @description The three commands a passing probe discovers.
+         * @enum {string}
+         */
+        CommandRole: "toolchain" | "lint" | "test";
+        /** CompareChecksRequest */
+        CompareChecksRequest: {
             /**
              * Run Id A
              * Format: uuid
@@ -15094,8 +15638,8 @@ export interface components {
             components?: components["schemas"]["CostReportComponent"][];
             annotations?: components["schemas"]["CostReportAnnotations"];
         };
-        /** CreateEvalDatasetRequest */
-        CreateEvalDatasetRequest: {
+        /** CreateCheckDatasetRequest */
+        CreateCheckDatasetRequest: {
             /** Name */
             name: string;
             /** Owner Team Id */
@@ -15106,8 +15650,8 @@ export interface components {
              */
             visibility: string;
         };
-        /** CreateEvalFromRunRequest */
-        CreateEvalFromRunRequest: {
+        /** CreateCheckFromRunRequest */
+        CreateCheckFromRunRequest: {
             /**
              * Run Id
              * Format: uuid
@@ -15118,13 +15662,13 @@ export interface components {
              * Format: uuid
              */
             node_id: string;
-            /** Eval Type */
-            eval_type: string;
+            /** Check Type */
+            check_type: string;
             /** Name */
             name: string;
         };
-        /** CreateEvalRequest */
-        CreateEvalRequest: {
+        /** CreateCheckRequest */
+        CreateCheckRequest: {
             /**
              * Pipeline Id
              * Format: uuid
@@ -15134,8 +15678,8 @@ export interface components {
             node_id?: string | null;
             /** Name */
             name: string;
-            /** Eval Type */
-            eval_type: string;
+            /** Check Type */
+            check_type: string;
             /** Config Json */
             config_json?: {
                 [key: string]: unknown;
@@ -15145,8 +15689,8 @@ export interface components {
             /** Suite Id */
             suite_id?: string | null;
         };
-        /** CreateEvalSuiteRequest */
-        CreateEvalSuiteRequest: {
+        /** CreateCheckSuiteRequest */
+        CreateCheckSuiteRequest: {
             /** Name */
             name: string;
             /** Description */
@@ -15360,10 +15904,10 @@ export interface components {
              */
             max_concurrent_runs: number;
             /**
-             * Degraded Evals
+             * Degraded Checks
              * @default false
              */
-            degraded_evals: boolean;
+            degraded_checks: boolean;
         };
         /**
          * CronConfigUpdate
@@ -15410,6 +15954,12 @@ export interface components {
             /** Source */
             source: string;
         };
+        /**
+         * DeclineReason
+         * @description Stable named reasons a repository probe can decline.
+         * @enum {string}
+         */
+        DeclineReason: "unknown_stack" | "stack_not_supported" | "repository_not_found" | "repository_path_not_allowed" | "repository_unrecognised" | "pyproject_invalid" | "toolchain_not_uv" | "test_tooling_not_pytest" | "lint_tooling_not_found";
         /** DeleteOAuthClientResponse */
         DeleteOAuthClientResponse: {
             /** Deleted */
@@ -15496,6 +16046,98 @@ export interface components {
             ports?: components["schemas"]["ParameterPort"][];
         };
         /**
+         * DetectionOnlyOutputItem
+         * @description One recorded hook or projected-rule output, labelled detection-only.
+         */
+        DetectionOnlyOutputItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            source_kind: components["schemas"]["DetectionSourceKind"];
+            /** Source Name */
+            source_name: string;
+            /** Output */
+            output: {
+                [key: string]: unknown;
+            };
+            /** Summary */
+            summary?: string | null;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Recorded At
+             * Format: date-time
+             */
+            recorded_at: string;
+        };
+        /**
+         * DetectionOnlyOutputsResponse
+         * @description The run's detection-only outputs with the reported-provenance label.
+         */
+        DetectionOnlyOutputsResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+            /** Outputs */
+            outputs?: components["schemas"]["DetectionOnlyOutputItem"][];
+        };
+        /**
+         * DetectionSourceKind
+         * @description Closed set of sources whose output is detection-only reported data.
+         * @enum {string}
+         */
+        DetectionSourceKind: "in_harness_hook" | "projected_rule_file";
+        /**
          * DeterminationAttempt
          * @description One read-only determination attempt and its bounded source inventory.
          */
@@ -15539,6 +16181,18 @@ export interface components {
             line_number_a?: number | null;
             /** Line Number B */
             line_number_b?: number | null;
+        };
+        /**
+         * DiscoveredCommand
+         * @description One discovered command with its derived provenance and observed evidence.
+         */
+        DiscoveredCommand: {
+            role: components["schemas"]["CommandRole"];
+            /** Command */
+            command: string;
+            provenance: components["schemas"]["ProvenanceRecord"];
+            /** Evidence */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /** DismissRequest */
         DismissRequest: {
@@ -15950,216 +16604,6 @@ export interface components {
             /** Cooldown Seconds */
             cooldown_seconds?: number | null;
         };
-        /** EvalCondition */
-        EvalCondition: {
-            /**
-             * Eval Name
-             * @description Name of the eval definition to reference.
-             */
-            eval_name: string;
-            /**
-             * Threshold
-             * @description Score threshold for the condition.
-             */
-            threshold: number;
-            /**
-             * Operator
-             * @description Comparison operator: lt (score < threshold), gt (score > threshold), lte (score <= threshold), gte (score >= threshold), eq (score == threshold), neq (score != threshold).
-             */
-            operator: string;
-        };
-        /** EvalDashboardResponse */
-        EvalDashboardResponse: {
-            summary: components["schemas"]["EvalDashboardSummary"];
-            /** Trend */
-            trend: components["schemas"]["TrendBucket"][];
-            /** By Type */
-            by_type: components["schemas"]["TypeBreakdown"][];
-            /** Coverage Gaps */
-            coverage_gaps: components["schemas"]["farna__api__routes__admin__CoverageGap"][];
-            /** Recent Results */
-            recent_results: components["schemas"]["RecentEvalResult"][];
-        };
-        /** EvalDashboardSummary */
-        EvalDashboardSummary: {
-            /** Total Results */
-            total_results: number;
-            /** Passed */
-            passed: number;
-            /** Failed */
-            failed: number;
-            /** Pass Rate */
-            pass_rate: number;
-            /** Total Definitions */
-            total_definitions: number;
-        };
-        /** EvalDatasetListResponse */
-        EvalDatasetListResponse: {
-            /** Items */
-            items: components["schemas"]["EvalDatasetResponse"][];
-            /** Total */
-            total: number;
-            /** Page */
-            page: number;
-            /** Page Size */
-            page_size: number;
-        };
-        /** EvalDatasetResponse */
-        EvalDatasetResponse: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Name */
-            name: string;
-            /** Version */
-            version: number;
-            /** Owner Team Id */
-            owner_team_id?: string | null;
-            /**
-             * Visibility
-             * @default org
-             */
-            visibility: string;
-            /**
-             * Organisation Id
-             * Format: uuid
-             */
-            organisation_id: string;
-            /** Created At */
-            created_at?: unknown;
-            /** Updated At */
-            updated_at?: unknown;
-        };
-        /** EvalDefinitionListResponse */
-        EvalDefinitionListResponse: {
-            /** Items */
-            items: components["schemas"]["EvalDefinitionResponse"][];
-            /** Total */
-            total: number;
-            /** Page */
-            page: number;
-            /** Page Size */
-            page_size: number;
-        };
-        /** EvalDefinitionResponse */
-        EvalDefinitionResponse: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
-             * Pipeline Id
-             * Format: uuid
-             */
-            pipeline_id: string;
-            /** Node Id */
-            node_id: string | null;
-            /** Name */
-            name: string;
-            /** Eval Type */
-            eval_type: string;
-            /** Config Json */
-            config_json: {
-                [key: string]: unknown;
-            };
-            /** Pass Threshold */
-            pass_threshold?: number | null;
-            /** Suite Id */
-            suite_id?: string | null;
-            /**
-             * Version
-             * @default 1
-             */
-            version: number;
-            /** Pre Version Raw */
-            pre_version_raw?: {
-                [key: string]: unknown;
-            } | null;
-            /**
-             * Created By
-             * Format: uuid
-             */
-            created_by: string;
-            /** Judge */
-            judge?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /**
-         * EvalSuiteAlertingRequest
-         * @description Per-suite regression alerting configuration (FAR-379).
-         */
-        EvalSuiteAlertingRequest: {
-            /** Baseline Window */
-            baseline_window?: number | null;
-            /** Minimum Delta */
-            minimum_delta?: number | null;
-            /** Cooldown */
-            cooldown?: number | null;
-        };
-        /** EvalSuiteAlertingResponse */
-        EvalSuiteAlertingResponse: {
-            /**
-             * Suite Id
-             * Format: uuid
-             */
-            suite_id: string;
-            /** Baseline Window */
-            baseline_window: number | null;
-            /** Minimum Delta */
-            minimum_delta: number | null;
-            /** Cooldown */
-            cooldown: number | null;
-        };
-        /** EvalSuiteListResponse */
-        EvalSuiteListResponse: {
-            /** Items */
-            items: components["schemas"]["EvalSuiteResponse"][];
-            /** Total */
-            total: number;
-            /** Page */
-            page: number;
-            /** Page Size */
-            page_size: number;
-        };
-        /** EvalSuiteResponse */
-        EvalSuiteResponse: {
-            /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /** Name */
-            name: string;
-            /** Description */
-            description?: string | null;
-            /**
-             * Version
-             * @default 1
-             */
-            version: number;
-            /** Owner Team Id */
-            owner_team_id?: string | null;
-            /**
-             * Visibility
-             * @default org
-             */
-            visibility: string;
-            /**
-             * Organisation Id
-             * Format: uuid
-             */
-            organisation_id: string;
-            /** Eval Definition Ids */
-            eval_definition_ids?: string[];
-            /** Created At */
-            created_at?: unknown;
-            /** Updated At */
-            updated_at?: unknown;
-        };
         /**
          * EvidenceIndex
          * @description The generated per-instance evidence index.
@@ -16475,12 +16919,18 @@ export interface components {
         FeatureFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Active */
             active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
         };
         /**
          * FeatureVisibilityResponse
@@ -16527,8 +16977,8 @@ export interface components {
             feedback_status: string;
             /** Feedback Handler Type */
             feedback_handler_type: string;
-            /** Eval Gap */
-            eval_gap: boolean | null;
+            /** Check Gap */
+            check_gap: boolean | null;
             /** Correction Run Id */
             correction_run_id: string | null;
         };
@@ -17160,8 +17610,8 @@ export interface components {
              * @description JMESPath expression evaluated against the upstream node output. If it returns true, gate activates. If false/empty/null, gate is skipped.
              */
             condition?: string | null;
-            /** @description Eval-reference condition: references an eval definition by name with threshold and operator. Evaluated after eval-before-interrupt runs. If the condition evaluates to true (e.g., score < threshold with operator lt), the gate fires. If false, execution continues without interrupting. */
-            eval_condition?: components["schemas"]["EvalCondition"] | null;
+            /** @description Check-reference condition: references an check definition by name with threshold and operator. Evaluated after check-before-interrupt runs. If the condition evaluates to true (e.g., score < threshold with operator lt), the gate fires. If false, execution continues without interrupting. */
+            check_condition?: components["schemas"]["CheckCondition"] | null;
             /**
              * Subject Path
              * @description JMESPath expression naming the field under review in the run state.  Resolved against the same root the gate condition evaluates against (the merged state dict).  The resolved value is bounded and redacted identically to artifacts before persistence.
@@ -18635,6 +19085,8 @@ export interface components {
             updated_at: string;
             /** Validation Level */
             validation_level?: string | null;
+            /** Pipeline Count */
+            pipeline_count?: number | null;
         };
         /** ModelBackendUpdate */
         ModelBackendUpdate: {
@@ -18707,10 +19159,10 @@ export interface components {
         /** MutePolicyConfigResponse */
         MutePolicyConfigResponse: {
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
             /** Is Muted */
             is_muted: boolean;
             /** Mute Threshold */
@@ -18727,10 +19179,10 @@ export interface components {
         /** MutePolicyEvaluationResponse */
         MutePolicyEvaluationResponse: {
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
             /** Should Mute */
             should_mute: boolean;
             /** Acceptance Rate */
@@ -19154,10 +19606,10 @@ export interface components {
             period: string;
             /** Pass Rate */
             pass_rate: number;
-            /** Total Evals */
-            total_evals: number;
-            /** Passed Evals */
-            passed_evals: number;
+            /** Total Checks */
+            total_checks: number;
+            /** Passed Checks */
+            passed_checks: number;
         };
         /**
          * OnboardingPipelineRequest
@@ -19214,23 +19666,6 @@ export interface components {
             /** Warnings */
             warnings?: string[];
         };
-        /** OnboardingStatusResponse */
-        OnboardingStatusResponse: {
-            /** Is First Run */
-            is_first_run: boolean;
-            /** Progress Pct */
-            progress_pct: number;
-            /** Completed Actions */
-            completed_actions: string[];
-            /** Skipped Actions */
-            skipped_actions: string[];
-            /** Dismissed */
-            dismissed: boolean;
-            /** Actions */
-            actions: {
-                [key: string]: unknown;
-            }[];
-        };
         /**
          * OngoingConfigUpdate
          * @description Request body for PATCH /triggers/{id}/ongoing (FAR-158).
@@ -19272,13 +19707,22 @@ export interface components {
          *     "on by default" from "on because someone set it". FAR-3345: ``position``
          *     is the organisation's own position — ``off`` / ``available`` / ``on`` — or
          *     ``None`` when the org has no explicit entry (legacy boolean entries read as
-         *     ``on`` / ``off``).
+         *     ``on`` / ``off``). FAR-3488: ``display_name`` / ``category`` /
+         *     ``non_configurable_reason`` carry the same backend-owned feature metadata
+         *     as the plan payload, so the org list never falls back to title-casing the
+         *     identifier.
          */
         OrgFeatureFlagItem: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Enabled */
             enabled: boolean;
             /** Overridden */
@@ -19693,7 +20137,7 @@ export interface components {
             } | null;
             /**
              * Retry Policy
-             * @description Retry policy: {on: [stall|timeout|failure|eval_failed], max_retries: 0-5, backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. 'on' absent (or null) = ALL retryable events; an explicit list = granular; an explicit empty list = no retry. When a run ends in a configured state and retries remain, the run is re-dispatched automatically instead of terminal-failing. 'backoff' is the legacy NODE-level inherited retry delay (node retries inherit this value; default 0). 'backoff_schedule' paces ONLY the run-level re-dispatch: the in-job sleep is min(delay_seconds * multiplier^(attempt-1), 300) plus up to +25% jitter (cap and jitter are code-held, not configurable); multiplier defaults to 2.0 (1.0 = fixed delay). The effective re-dispatch gap is the sleep plus settings.saq_retry_delay plus queue wait.
+             * @description Retry policy: {on: [stall|timeout|failure|check_failed], max_retries: 0-5, backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. 'on' absent (or null) = ALL retryable events; an explicit list = granular; an explicit empty list = no retry. When a run ends in a configured state and retries remain, the run is re-dispatched automatically instead of terminal-failing. 'backoff' is the legacy NODE-level inherited retry delay (node retries inherit this value; default 0). 'backoff_schedule' paces ONLY the run-level re-dispatch: the in-job sleep is min(delay_seconds * multiplier^(attempt-1), 300) plus up to +25% jitter (cap and jitter are code-held, not configurable); multiplier defaults to 2.0 (1.0 = fixed delay). The effective re-dispatch gap is the sleep plus settings.saq_retry_delay plus queue wait.
              */
             retry_policy?: {
                 [key: string]: unknown;
@@ -19864,6 +20308,11 @@ export interface components {
             composite_output_mapping?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Environment Profile Id
+             * @description Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.
+             */
+            environment_profile_id?: string | null;
             /** Parameter Set Id */
             parameter_set_id?: string | null;
             /** Parameter Overrides */
@@ -19981,7 +20430,7 @@ export interface components {
             } | null;
             /**
              * Hitl Config
-             * @description HITL node config (mode, form_schema_ref, reject_target, on_reject, claim_team_id, claim_expiry_min, human_only, eval_before_interrupt, required_team_id, overdue_threshold_minutes, eval_condition, condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.
+             * @description HITL node config (mode, form_schema_ref, reject_target, on_reject, claim_team_id, claim_expiry_min, human_only, check_before_interrupt, required_team_id, overdue_threshold_minutes, check_condition, condition). Compiles to the existing synthetic-gate path. Required for node_type='hitl'.
              */
             hitl_config?: {
                 [key: string]: unknown;
@@ -19996,7 +20445,7 @@ export interface components {
              * @description licence_gate node: optional run-input key carrying package -> licence metadata. Defaults to 'licence_inventory' when absent.
              */
             licence_inventory_input_key?: string | null;
-            /** @description Node-attached policy gate: {action: 'warn'|'block', eval_id: <uuid>}. Absent means no gate is declared on this node. */
+            /** @description Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node. */
             policy_gate?: components["schemas"]["PipelineGraphPolicyGate"] | null;
             fan_out?: components["schemas"]["FanOutConfig"] | null;
             /** Collect */
@@ -20109,6 +20558,8 @@ export interface components {
             label?: string | null;
             /** Description */
             description?: string | null;
+            /** Environment Profile Id */
+            environment_profile_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -20189,8 +20640,8 @@ export interface components {
          *     Declared on a :class:`PipelineGraphNode` so a declarative ``farna-control apply``
          *     config can carry the gate as part of the graph write. ``action`` is the
          *     gate's configured action (the ``policy_gates.action`` CHECK vocabulary);
-         *     ``eval_id`` references the eval bound to this node (the CLI never
-         *     auto-creates evals, so an unresolved ``eval_id`` blocks the entity at plan
+         *     ``check_id`` references the check bound to this node (the CLI never
+         *     auto-creates checks, so an unresolved ``check_id`` blocks the entity at plan
          *     time).
          *
          *     The node model previously had no field for this block, so Pydantic's
@@ -20208,10 +20659,10 @@ export interface components {
              */
             action: "warn" | "block";
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
         };
         /** PipelineGraphResponse */
         PipelineGraphResponse: {
@@ -20478,7 +20929,7 @@ export interface components {
             } | null;
             /**
              * Retry Policy
-             * @description Retry policy: {on: [stall|timeout|failure|eval_failed], max_retries: 0-5, backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. 'on' absent (or null) = ALL retryable events; an explicit list = granular; an explicit empty list = no retry. Set to {} to clear. 'backoff' = node-level inherited retry delay; 'backoff_schedule' = run-level re-dispatch pacing only (min(delay_seconds * multiplier^(attempt-1), 300) + up to 25% jitter; multiplier default 2.0). Effective gap = sleep + settings.saq_retry_delay + queue wait.
+             * @description Retry policy: {on: [stall|timeout|failure|check_failed], max_retries: 0-5, backoff: seconds?, backoff_schedule?: {delay_seconds: 1-300, multiplier?: 1.0-10.0}}. 'on' absent (or null) = ALL retryable events; an explicit list = granular; an explicit empty list = no retry. Set to {} to clear. 'backoff' = node-level inherited retry delay; 'backoff_schedule' = run-level re-dispatch pacing only (min(delay_seconds * multiplier^(attempt-1), 300) + up to 25% jitter; multiplier default 2.0). Effective gap = sleep + settings.saq_retry_delay + queue wait.
              */
             retry_policy?: {
                 [key: string]: unknown;
@@ -20595,16 +21046,30 @@ export interface components {
          *     default sidebar membership, which the client decides from this field
          *     without a second request. The effective state still comes from the shared
          *     resolver, so an instance kill wins over any organisation position.
+         *
+         *     FAR-3488: ``display_name``, ``category`` and ``non_configurable_reason`` are
+         *     the backend-owned display and grouping metadata for the Admin Features
+         *     page — never inferred from ``name`` by a client. ``display_name`` keeps true
+         *     acronym casing; ``category`` is one of ``optional`` / ``core`` /
+         *     ``not_configurable`` (fail-closed, so a category-less feature is never
+         *     presented as configurable); ``non_configurable_reason`` is the enum key
+         *     explaining a ``not_configurable`` grouping (``None`` for optional/core).
          */
         PlanFlagInfo: {
             /** Name */
             name: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Description */
             description: string;
             /** Tier */
             tier: string;
             /** Currently Active */
             currently_active: boolean;
+            /** Category */
+            category?: string | null;
+            /** Non Configurable Reason */
+            non_configurable_reason?: string | null;
             /** Depends On */
             depends_on?: string[] | null;
             /** Source */
@@ -20678,7 +21143,7 @@ export interface components {
         };
         /**
          * PolicyGateCreateRequest
-         * @description Request body for POST /api/v1/evals/{eval_id}/policy-gate.
+         * @description Request body for POST /api/v1/checks/{check_id}/policy-gate.
          */
         PolicyGateCreateRequest: {
             /** Action */
@@ -20690,7 +21155,7 @@ export interface components {
         };
         /**
          * PolicyGateResponse
-         * @description Response body for GET /api/v1/evals/{eval_id}/policy-gate.
+         * @description Response body for GET /api/v1/checks/{check_id}/policy-gate.
          */
         PolicyGateResponse: {
             /**
@@ -20699,10 +21164,10 @@ export interface components {
              */
             id: string;
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
             /** Action */
             action: string;
             /**
@@ -20729,7 +21194,7 @@ export interface components {
         };
         /**
          * PolicyGateToggleRequest
-         * @description Request body for PATCH /api/v1/evals/{eval_id}/policy-gate/toggle.
+         * @description Request body for PATCH /api/v1/checks/{check_id}/policy-gate/toggle.
          *
          *     Toggles the operator safety control (CO-5).  Setting ``enabled``
          *     atomically stamps the corresponding timestamp so the symmetric CHECK
@@ -20741,7 +21206,7 @@ export interface components {
         };
         /**
          * PolicyGateUpdateRequest
-         * @description Request body for PUT /api/v1/evals/{eval_id}/policy-gate.
+         * @description Request body for PUT /api/v1/checks/{check_id}/policy-gate.
          */
         PolicyGateUpdateRequest: {
             /** Action */
@@ -20797,6 +21262,12 @@ export interface components {
             /** Tenant Label */
             tenant_label: string;
         };
+        /**
+         * ProbeOutcome
+         * @description Closed set of repository probe outcomes.
+         * @enum {string}
+         */
+        ProbeOutcome: "pass" | "decline";
         /** ProfileCreate */
         ProfileCreate: {
             /** Name */
@@ -21034,8 +21505,8 @@ export interface components {
         };
         /** PromptOptimizeRequest */
         PromptOptimizeRequest: {
-            /** Eval Result Ids */
-            eval_result_ids: string[];
+            /** Check Result Ids */
+            check_result_ids: string[];
             /** Model Backend Id */
             model_backend_id?: string | null;
         };
@@ -21379,12 +21850,35 @@ export interface components {
             /** Uncertainty */
             uncertainty?: string[];
         };
-        /** PublishEvalProposalRequest */
-        PublishEvalProposalRequest: {
+        /**
+         * ProvenanceClass
+         * @description Closed set of per-field provenance classes.
+         * @enum {string}
+         */
+        ProvenanceClass: "observed" | "derived" | "reported" | "unavailable";
+        /**
+         * ProvenanceRecord
+         * @description Per-field provenance record that never collapses its class.
+         */
+        ProvenanceRecord: {
+            /** Field */
+            field: string;
+            provenance_class: components["schemas"]["ProvenanceClass"];
+            /** Value */
+            value?: unknown;
+            /** Method */
+            method?: string | null;
+            /** Author */
+            author?: string | null;
+            /** Reason */
+            reason?: string | null;
+        };
+        /** PublishCheckProposalRequest */
+        PublishCheckProposalRequest: {
             /** Name */
             name: string;
-            /** Eval Type */
-            eval_type: string;
+            /** Check Type */
+            check_type: string;
             /** Config */
             config?: {
                 [key: string]: unknown;
@@ -21610,8 +22104,8 @@ export interface components {
             trend: {
                 [key: string]: unknown;
             }[];
-            /** Eval Breakdown */
-            eval_breakdown: {
+            /** Check Breakdown */
+            check_breakdown: {
                 [key: string]: unknown;
             };
             /** Deliveries */
@@ -21734,16 +22228,16 @@ export interface components {
                 [key: string]: components["schemas"]["CheckResult"];
             };
         };
-        /** RecentEvalResult */
-        RecentEvalResult: {
+        /** RecentCheckResult */
+        RecentCheckResult: {
             /** Id */
             id: string;
-            /** Eval Id */
-            eval_id: string;
-            /** Eval Name */
-            eval_name: string;
-            /** Eval Type */
-            eval_type: string;
+            /** Check Id */
+            check_id: string;
+            /** Check Name */
+            check_name: string;
+            /** Check Type */
+            check_type: string;
             /** Passed */
             passed: boolean;
             /** Score */
@@ -21864,10 +22358,10 @@ export interface components {
         };
         /** RegressionAlertResponse */
         RegressionAlertResponse: {
-            /** Eval Id */
-            eval_id: string;
-            /** Eval Name */
-            eval_name: string;
+            /** Check Id */
+            check_id: string;
+            /** Check Name */
+            check_name: string;
             /** Prev Pass Rate */
             prev_pass_rate: number;
             /** Current Pass Rate */
@@ -21924,6 +22418,37 @@ export interface components {
             schedule_type: string;
             /** Created At */
             created_at: string;
+        };
+        /** RepositoryProbeRequest */
+        RepositoryProbeRequest: {
+            /** Stack Id */
+            stack_id: string;
+            /** Repository Path */
+            repository_path: string;
+        };
+        /**
+         * RepositoryProbeResult
+         * @description The outcome of probing a repository for a named stack tuple.
+         */
+        RepositoryProbeResult: {
+            outcome: components["schemas"]["ProbeOutcome"];
+            /** Stack Id */
+            stack_id: string;
+            /** Stack Name */
+            stack_name?: string | null;
+            reason_code?: components["schemas"]["DeclineReason"] | null;
+            /** Reason */
+            reason?: string | null;
+            /**
+             * Commands
+             * @default []
+             */
+            commands: components["schemas"]["DiscoveredCommand"][];
+            /**
+             * Evidence
+             * @default []
+             */
+            evidence: components["schemas"]["ProvenanceRecord"][];
         };
         /**
          * RerunAttemptSummary
@@ -22008,10 +22533,10 @@ export interface components {
             /** Trigger Event Id */
             trigger_event_id?: string | null;
             /**
-             * Eval Id
+             * Check Id
              * Format: uuid
              */
-            eval_id: string;
+            check_id: string;
             /** Resolution */
             resolution: string;
             /** Resolution Reason */
@@ -22256,18 +22781,13 @@ export interface components {
             /** Total */
             total: number;
         };
-        /** RunConcurrencyResponse */
-        RunConcurrencyResponse: {
-            /** Run Concurrency Limit */
-            run_concurrency_limit?: number | null;
-        };
         /**
-         * RunEvalListResponse
-         * @description Paginated eval-result list for a run.
+         * RunCheckListResponse
+         * @description Paginated check-result list for a run.
          */
-        RunEvalListResponse: {
+        RunCheckListResponse: {
             /** Items */
-            items: components["schemas"]["RunEvalResultResponse"][];
+            items: components["schemas"]["RunCheckResultResponse"][];
             /** Total */
             total: number;
             /** Page */
@@ -22276,18 +22796,18 @@ export interface components {
             page_size: number;
         };
         /**
-         * RunEvalResultResponse
-         * @description One eval result row for a run, as serialised by ``list_run_evals``.
+         * RunCheckResultResponse
+         * @description One check result row for a run, as serialised by ``list_run_checks``.
          */
-        RunEvalResultResponse: {
+        RunCheckResultResponse: {
             /** Id */
             id: string;
             /** Run Id */
             run_id: string;
             /** Node Id */
             node_id: string | null;
-            /** Eval Id */
-            eval_id: string;
+            /** Check Id */
+            check_id: string;
             /** Outcome */
             outcome: string;
             /** Passed */
@@ -22310,6 +22830,11 @@ export interface components {
             resolved_at: string | null;
             /** Resolved By */
             resolved_by: string | null;
+        };
+        /** RunConcurrencyResponse */
+        RunConcurrencyResponse: {
+            /** Run Concurrency Limit */
+            run_concurrency_limit?: number | null;
         };
         /** RunEventItem */
         RunEventItem: {
@@ -22442,6 +22967,10 @@ export interface components {
             snapshot_id?: string | null;
             /** Snapshot Version */
             snapshot_version?: number | null;
+            /** Capability Deltas */
+            capability_deltas?: {
+                [key: string]: string;
+            }[] | null;
             /** Error Detail */
             error_detail?: string | null;
             /** Error Code */
@@ -22516,6 +23045,8 @@ export interface components {
             } | null;
             /** Seam Coverage */
             seam_coverage?: components["schemas"]["SeamCoverageStatement"][] | null;
+            /** Not Proven */
+            not_proven?: string[] | null;
             /** Legacy Agent Verdict */
             legacy_agent_verdict?: string | null;
             /** Trigger Type */
@@ -22524,6 +23055,9 @@ export interface components {
             execution_origin?: string | null;
             /** Provenance */
             provenance?: string | null;
+            /** Field Provenance */
+            field_provenance?: components["schemas"]["ProvenanceRecord"][] | null;
+            binding_snapshot?: components["schemas"]["BindingSnapshotResponse"] | null;
             /** Trigger Actor */
             trigger_actor?: string | null;
             /** Trigger Id */
@@ -22601,10 +23135,10 @@ export interface components {
              */
             batch_id: string;
             /**
-             * Has Evals
+             * Has Checks
              * @default true
              */
-            has_evals: boolean;
+            has_checks: boolean;
         };
         /** RunVariantRequest */
         RunVariantRequest: {
@@ -22661,6 +23195,11 @@ export interface components {
              * @default true
              */
             engine_configured: boolean;
+            /**
+             * Execution Engine Configured
+             * @default true
+             */
+            execution_engine_configured: boolean;
             /** Probe Interval Seconds */
             probe_interval_seconds: number;
             /** Staleness Threshold Seconds */
@@ -23527,6 +24066,10 @@ export interface components {
             model_backend_pins_json?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Environment Profile Pins Json */
+            environment_profile_pins_json?: {
+                [key: string]: unknown;
+            } | null;
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -24125,15 +24668,15 @@ export interface components {
              */
             ai_assisted?: boolean | null;
             /**
-             * Eval Gate Passed
-             * @description Whether the optional eval gate passed
+             * Check Gate Passed
+             * @description Whether the optional check gate passed
              */
-            eval_gate_passed?: boolean | null;
+            check_gate_passed?: boolean | null;
             /**
-             * Eval Gate Verdict
-             * @description The optional eval gate outcome
+             * Check Gate Verdict
+             * @description The optional check gate outcome
              */
-            eval_gate_verdict?: ("not_requested" | "pass" | "fail" | "error") | null;
+            check_gate_verdict?: ("not_requested" | "pass" | "fail" | "error") | null;
             provenance?: components["schemas"]["SystemMapDiscoveryProvenance"];
         };
         /** SystemMapDiscoveryRequest */
@@ -24147,8 +24690,8 @@ export interface components {
             description?: string | null;
             /** Model Backend Id */
             model_backend_id?: string | null;
-            /** Eval Definition Id */
-            eval_definition_id?: string | null;
+            /** Check Definition Id */
+            check_definition_id?: string | null;
         };
         /** SystemMapDiscoverySkipped */
         SystemMapDiscoverySkipped: {
@@ -24264,8 +24807,8 @@ export interface components {
             connector_instance_id?: string | null;
             /** Owner Team Id */
             owner_team_id?: string | null;
-            /** Eval Id */
-            eval_id?: string | null;
+            /** Check Id */
+            check_id?: string | null;
             /**
              * Position X
              * @default 0
@@ -24310,8 +24853,8 @@ export interface components {
             connector_instance_id: string | null;
             /** Owner Team Id */
             owner_team_id: string | null;
-            /** Eval Id */
-            eval_id: string | null;
+            /** Check Id */
+            check_id: string | null;
             /** Position X */
             position_x: string;
             /** Position Y */
@@ -25179,8 +25722,8 @@ export interface components {
         };
         /** TypeBreakdown */
         TypeBreakdown: {
-            /** Eval Type */
-            eval_type: string;
+            /** Check Type */
+            check_type: string;
             /** Total */
             total: number;
             /** Passed */
@@ -25238,6 +25781,32 @@ export interface components {
              */
             interval_seconds: number;
         };
+        /** UpdateCheckDatasetRequest */
+        UpdateCheckDatasetRequest: {
+            /** Name */
+            name?: string | null;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Visibility */
+            visibility?: string | null;
+        };
+        /** UpdateCheckRequest */
+        UpdateCheckRequest: {
+            /** Node Id */
+            node_id?: string | null;
+            /** Name */
+            name?: string | null;
+            /** Check Type */
+            check_type?: string | null;
+            /** Config Json */
+            config_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Pass Threshold */
+            pass_threshold?: number | null;
+            /** Suite Id */
+            suite_id?: string | null;
+        };
         /** UpdateCheckStatusPayload */
         UpdateCheckStatusPayload: {
             /** Running Version */
@@ -25279,6 +25848,17 @@ export interface components {
             /** Advisories */
             advisories?: components["schemas"]["AdvisoryPayload"][];
         };
+        /** UpdateCheckSuiteRequest */
+        UpdateCheckSuiteRequest: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+            /** Visibility */
+            visibility?: string | null;
+        };
         /** UpdateCostControlsRequest */
         UpdateCostControlsRequest: {
             /** Budget */
@@ -25295,43 +25875,6 @@ export interface components {
             currency?: ("USD" | "EUR" | "GBP") | null;
             /** Billing Period */
             billing_period?: ("monthly" | "quarterly" | "annual") | null;
-        };
-        /** UpdateEvalDatasetRequest */
-        UpdateEvalDatasetRequest: {
-            /** Name */
-            name?: string | null;
-            /** Owner Team Id */
-            owner_team_id?: string | null;
-            /** Visibility */
-            visibility?: string | null;
-        };
-        /** UpdateEvalRequest */
-        UpdateEvalRequest: {
-            /** Node Id */
-            node_id?: string | null;
-            /** Name */
-            name?: string | null;
-            /** Eval Type */
-            eval_type?: string | null;
-            /** Config Json */
-            config_json?: {
-                [key: string]: unknown;
-            } | null;
-            /** Pass Threshold */
-            pass_threshold?: number | null;
-            /** Suite Id */
-            suite_id?: string | null;
-        };
-        /** UpdateEvalSuiteRequest */
-        UpdateEvalSuiteRequest: {
-            /** Name */
-            name?: string | null;
-            /** Description */
-            description?: string | null;
-            /** Owner Team Id */
-            owner_team_id?: string | null;
-            /** Visibility */
-            visibility?: string | null;
         };
         /**
          * UpdateEvidenceRetentionPolicyRequest
@@ -25489,10 +26032,10 @@ export interface components {
             /** Runs */
             runs: components["schemas"]["VariantBatchRunResponse"][];
         };
-        /** VariantBatchRunEvalResponse */
-        VariantBatchRunEvalResponse: {
-            /** Eval Id */
-            eval_id: string;
+        /** VariantBatchRunCheckResponse */
+        VariantBatchRunCheckResponse: {
+            /** Check Id */
+            check_id: string;
             /** Node Id */
             node_id: string | null;
             /** Passed */
@@ -25524,8 +26067,8 @@ export interface components {
             node_token_usage: {
                 [key: string]: unknown;
             } | null;
-            /** Eval Results */
-            eval_results: components["schemas"]["VariantBatchRunEvalResponse"][];
+            /** Check Results */
+            check_results: components["schemas"]["VariantBatchRunCheckResponse"][];
             /** Node Outputs */
             node_outputs: {
                 [key: string]: unknown;
@@ -25548,8 +26091,8 @@ export interface components {
             run_context_overrides?: {
                 [key: string]: unknown;
             };
-            /** Eval Definition Ids */
-            eval_definition_ids?: (string)[];
+            /** Check Definition Ids */
+            check_definition_ids?: (string)[];
         };
         /** VariantGroupResponse */
         VariantGroupResponse: {
@@ -25577,8 +26120,8 @@ export interface components {
             run_count: number;
             /** Max Concurrent Runs */
             max_concurrent_runs: number;
-            /** Degraded Evals */
-            degraded_evals: boolean;
+            /** Degraded Checks */
+            degraded_checks: boolean;
             /** Created At */
             created_at: string;
             /** Updated At */
@@ -26092,8 +26635,8 @@ export interface components {
             variant: {
                 [key: string]: unknown;
             };
-            /** Missing Evals */
-            missing_evals: string[];
+            /** Missing Checks */
+            missing_checks: string[];
         };
         /** MeResponse */
         farna__api__routes__viewmodel__MeResponse: {
@@ -26239,6 +26782,7 @@ export interface operations {
                 page_size?: number;
                 search?: string | null;
                 role?: string | null;
+                include_deactivated?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
@@ -27059,7 +27603,7 @@ export interface operations {
             };
         };
     };
-    eval_dashboard_api_v1_admin_evals_dashboard_get: {
+    check_dashboard_api_v1_admin_checks_dashboard_get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -27076,7 +27620,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDashboardResponse"];
+                    "application/json": components["schemas"]["CheckDashboardResponse"];
                 };
             };
             /** @description Validation Error */
@@ -27090,7 +27634,7 @@ export interface operations {
             };
         };
     };
-    eval_regressions_api_v1_admin_evals_regressions_get: {
+    check_regressions_api_v1_admin_checks_regressions_get: {
         parameters: {
             query?: {
                 /** @description Lookback period in days */
@@ -27099,7 +27643,7 @@ export interface operations {
                 threshold?: number;
                 /** @description Fraction of the lookback period used as the recent window (e.g. 0.5 = last half) */
                 recent_window_ratio?: number;
-                /** @description Scope alerts to eval results from runs of a single pipeline */
+                /** @description Scope alerts to check results from runs of a single pipeline */
                 pipeline_id?: string | null;
                 /** @description Filter alerts by trend direction: 'declining', 'stable' or 'improving'. Use 'declining' to surface true regressions only. */
                 trend?: string | null;
@@ -27131,7 +27675,7 @@ export interface operations {
             };
         };
     };
-    okr_progress_api_v1_admin_evals_okr_progress__suite_id__get: {
+    okr_progress_api_v1_admin_checks_okr_progress__suite_id__get: {
         parameters: {
             query?: {
                 /** @description Optional ISO 8601 target date (e.g. 2026-09-30) for days-to-target */
@@ -28207,6 +28751,72 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_assistant_capability_api_v1_admin_feature_flags_assistant_capability_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_assistant_capability_api_v1_admin_feature_flags_assistant_capability_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantCapabilityUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilityResponse"];
                 };
             };
             /** @description Validation Error */
@@ -33406,11 +34016,110 @@ export interface operations {
             };
         };
     };
+    list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                pipeline_id: string;
+                identifier: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentCatalogueAddToPipelineResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     list_agents_endpoint_api_v1_agents_get: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
+                catalogue_only?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
@@ -37793,6 +38502,39 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };
@@ -42389,6 +43131,37 @@ export interface operations {
             };
         };
     };
+    get_assistant_capabilities_api_v1_me_assistant_capabilities_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantCapabilitiesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
     list_user_skills_api_v1_me_assistant_skills_get: {
         parameters: {
             query?: {
@@ -43413,14 +44186,14 @@ export interface operations {
             };
         };
     };
-    get_policy_gate_api_v1_evals__eval_id__policy_gate_get: {
+    get_policy_gate_api_v1_checks__check_id__policy_gate_get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -43453,14 +44226,14 @@ export interface operations {
             };
         };
     };
-    update_policy_gate_api_v1_evals__eval_id__policy_gate_put: {
+    update_policy_gate_api_v1_checks__check_id__policy_gate_put: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -43518,14 +44291,14 @@ export interface operations {
             };
         };
     };
-    create_policy_gate_api_v1_evals__eval_id__policy_gate_post: {
+    create_policy_gate_api_v1_checks__check_id__policy_gate_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -43551,7 +44324,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Eval not found */
+            /** @description Check not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -43583,14 +44356,14 @@ export interface operations {
             };
         };
     };
-    delete_policy_gate_api_v1_evals__eval_id__policy_gate_delete: {
+    delete_policy_gate_api_v1_checks__check_id__policy_gate_delete: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -43628,14 +44401,14 @@ export interface operations {
             };
         };
     };
-    toggle_policy_gate_api_v1_evals__eval_id__policy_gate_toggle_patch: {
+    toggle_policy_gate_api_v1_checks__check_id__policy_gate_toggle_patch: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -43686,13 +44459,13 @@ export interface operations {
             };
         };
     };
-    list_eval_definitions_api_v1_evals_get: {
+    list_check_definitions_api_v1_checks_get: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
                 pipeline_id?: string | null;
-                eval_type?: string | null;
+                check_type?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -43707,7 +44480,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDefinitionListResponse"];
+                    "application/json": components["schemas"]["CheckDefinitionListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -43721,7 +44494,7 @@ export interface operations {
             };
         };
     };
-    create_eval_definition_api_v1_evals_post: {
+    create_check_definition_api_v1_checks_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -43732,7 +44505,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateEvalRequest"];
+                "application/json": components["schemas"]["CreateCheckRequest"];
             };
         };
         responses: {
@@ -43800,7 +44573,7 @@ export interface operations {
             };
         };
     };
-    eval_coverage_api_v1_evals_coverage_get: {
+    check_coverage_api_v1_checks_coverage_get: {
         parameters: {
             query: {
                 /** @description Pipeline ID */
@@ -43870,12 +44643,12 @@ export interface operations {
             };
         };
     };
-    eval_leaderboard_api_v1_evals_leaderboard_get: {
+    check_leaderboard_api_v1_checks_leaderboard_get: {
         parameters: {
             query?: {
                 group_by?: string;
                 days?: number;
-                eval_id?: string | null;
+                check_id?: string | null;
                 pipeline_id?: string | null;
                 node_id?: string | null;
                 model_backend_id?: string | null;
@@ -43944,7 +44717,7 @@ export interface operations {
             };
         };
     };
-    eval_timeseries_api_v1_evals__eval_id__timeseries_get: {
+    check_timeseries_api_v1_checks__check_id__timeseries_get: {
         parameters: {
             query?: {
                 days?: number;
@@ -43955,7 +44728,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44018,7 +44791,7 @@ export interface operations {
             };
         };
     };
-    eval_coverage_gap_api_v1_eval_coverage_gap_get: {
+    check_coverage_gap_api_v1_check_coverage_gap_get: {
         parameters: {
             query?: {
                 /** @description Scope to a variant group */
@@ -44085,7 +44858,7 @@ export interface operations {
             };
         };
     };
-    update_suite_alerting_api_v1_evals_suites__suite_id__alerting_put: {
+    update_suite_alerting_api_v1_checks_suites__suite_id__alerting_put: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44098,7 +44871,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["EvalSuiteAlertingRequest"];
+                "application/json": components["schemas"]["CheckSuiteAlertingRequest"];
             };
         };
         responses: {
@@ -44108,7 +44881,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalSuiteAlertingResponse"];
+                    "application/json": components["schemas"]["CheckSuiteAlertingResponse"];
                 };
             };
             /** @description Forbidden */
@@ -44164,7 +44937,7 @@ export interface operations {
             };
         };
     };
-    list_eval_datasets_api_v1_eval_datasets_get: {
+    list_check_datasets_api_v1_check_datasets_get: {
         parameters: {
             query?: {
                 page?: number;
@@ -44183,7 +44956,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDatasetListResponse"];
+                    "application/json": components["schemas"]["CheckDatasetListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44197,7 +44970,7 @@ export interface operations {
             };
         };
     };
-    create_eval_dataset_api_v1_eval_datasets_post: {
+    create_check_dataset_api_v1_check_datasets_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44208,7 +44981,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateEvalDatasetRequest"];
+                "application/json": components["schemas"]["CreateCheckDatasetRequest"];
             };
         };
         responses: {
@@ -44218,7 +44991,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDatasetResponse"];
+                    "application/json": components["schemas"]["CheckDatasetResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44232,7 +45005,7 @@ export interface operations {
             };
         };
     };
-    get_eval_dataset_api_v1_eval_datasets__dataset_id__get: {
+    get_check_dataset_api_v1_check_datasets__dataset_id__get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44251,7 +45024,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDatasetResponse"];
+                    "application/json": components["schemas"]["CheckDatasetResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44265,7 +45038,7 @@ export interface operations {
             };
         };
     };
-    delete_eval_dataset_api_v1_eval_datasets__dataset_id__delete: {
+    delete_check_dataset_api_v1_check_datasets__dataset_id__delete: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44296,7 +45069,7 @@ export interface operations {
             };
         };
     };
-    update_eval_dataset_api_v1_eval_datasets__dataset_id__patch: {
+    update_check_dataset_api_v1_check_datasets__dataset_id__patch: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44309,7 +45082,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateEvalDatasetRequest"];
+                "application/json": components["schemas"]["UpdateCheckDatasetRequest"];
             };
         };
         responses: {
@@ -44319,7 +45092,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalDatasetResponse"];
+                    "application/json": components["schemas"]["CheckDatasetResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44333,7 +45106,7 @@ export interface operations {
             };
         };
     };
-    list_eval_suites_api_v1_eval_suites_get: {
+    list_check_suites_api_v1_check_suites_get: {
         parameters: {
             query?: {
                 page?: number;
@@ -44352,7 +45125,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalSuiteListResponse"];
+                    "application/json": components["schemas"]["CheckSuiteListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44366,7 +45139,7 @@ export interface operations {
             };
         };
     };
-    create_eval_suite_api_v1_eval_suites_post: {
+    create_check_suite_api_v1_check_suites_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44377,7 +45150,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateEvalSuiteRequest"];
+                "application/json": components["schemas"]["CreateCheckSuiteRequest"];
             };
         };
         responses: {
@@ -44387,7 +45160,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalSuiteResponse"];
+                    "application/json": components["schemas"]["CheckSuiteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44401,7 +45174,7 @@ export interface operations {
             };
         };
     };
-    get_eval_suite_api_v1_eval_suites__suite_id__get: {
+    get_check_suite_api_v1_check_suites__suite_id__get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44420,7 +45193,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalSuiteResponse"];
+                    "application/json": components["schemas"]["CheckSuiteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44434,7 +45207,7 @@ export interface operations {
             };
         };
     };
-    delete_eval_suite_api_v1_eval_suites__suite_id__delete: {
+    delete_check_suite_api_v1_check_suites__suite_id__delete: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44465,7 +45238,7 @@ export interface operations {
             };
         };
     };
-    update_eval_suite_api_v1_eval_suites__suite_id__patch: {
+    update_check_suite_api_v1_check_suites__suite_id__patch: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44478,7 +45251,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateEvalSuiteRequest"];
+                "application/json": components["schemas"]["UpdateCheckSuiteRequest"];
             };
         };
         responses: {
@@ -44488,7 +45261,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["EvalSuiteResponse"];
+                    "application/json": components["schemas"]["CheckSuiteResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44502,14 +45275,14 @@ export interface operations {
             };
         };
     };
-    get_eval_definition_api_v1_evals__eval_id__get: {
+    get_check_definition_api_v1_checks__check_id__get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44537,20 +45310,20 @@ export interface operations {
             };
         };
     };
-    update_eval_definition_api_v1_evals__eval_id__put: {
+    update_check_definition_api_v1_checks__check_id__put: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["UpdateEvalRequest"];
+                "application/json": components["schemas"]["UpdateCheckRequest"];
             };
         };
         responses: {
@@ -44576,16 +45349,16 @@ export interface operations {
             };
         };
     };
-    delete_eval_definition_api_v1_evals__eval_id__delete: {
+    delete_check_definition_api_v1_checks__check_id__delete: {
         parameters: {
             query?: {
-                /** @description Hard-remove a soft-deleted guardrail eval definition (step 2) */
+                /** @description Hard-remove a soft-deleted guardrail check definition (step 2) */
                 purge?: boolean;
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44609,13 +45382,13 @@ export interface operations {
             };
         };
     };
-    list_run_evals_api_v1_runs__run_id__evals_get: {
+    list_run_checks_api_v1_runs__run_id__checks_get: {
         parameters: {
             query?: {
                 page?: number;
                 page_size?: number;
                 node_id?: string | null;
-                eval_id?: string | null;
+                check_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -44632,7 +45405,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["RunEvalListResponse"];
+                    "application/json": components["schemas"]["RunCheckListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -44646,7 +45419,7 @@ export interface operations {
             };
         };
     };
-    get_finding_api_v1_evals_findings__finding_id__get: {
+    get_finding_api_v1_checks_findings__finding_id__get: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44709,7 +45482,7 @@ export interface operations {
             };
         };
     };
-    resolve_finding_api_v1_evals_findings__finding_id__resolve_post: {
+    resolve_finding_api_v1_checks_findings__finding_id__resolve_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -44781,7 +45554,7 @@ export interface operations {
             };
         };
     };
-    get_acceptance_rate_api_v1_evals__eval_id__acceptance_rate_get: {
+    get_acceptance_rate_api_v1_checks__check_id__acceptance_rate_get: {
         parameters: {
             query?: {
                 window_days?: number | null;
@@ -44789,7 +45562,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44804,7 +45577,7 @@ export interface operations {
                     "application/json": components["schemas"]["AcceptanceRateResponse"];
                 };
             };
-            /** @description Eval definition not found */
+            /** @description Check definition not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -44843,7 +45616,7 @@ export interface operations {
             };
         };
     };
-    get_mute_policy_api_v1_evals__eval_id__mute_policy_get: {
+    get_mute_policy_api_v1_checks__check_id__mute_policy_get: {
         parameters: {
             query?: {
                 window_days?: number | null;
@@ -44851,7 +45624,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44866,7 +45639,7 @@ export interface operations {
                     "application/json": components["schemas"]["MutePolicyEvaluationResponse"];
                 };
             };
-            /** @description Eval definition not found */
+            /** @description Check definition not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -44905,14 +45678,14 @@ export interface operations {
             };
         };
     };
-    update_mute_policy_api_v1_evals__eval_id__mute_policy_patch: {
+    update_mute_policy_api_v1_checks__check_id__mute_policy_patch: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44931,7 +45704,7 @@ export interface operations {
                     "application/json": components["schemas"]["MutePolicyConfigResponse"];
                 };
             };
-            /** @description Eval definition not found */
+            /** @description Check definition not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -44970,14 +45743,14 @@ export interface operations {
             };
         };
     };
-    unmute_definition_endpoint_api_v1_evals__eval_id__mute_policy_unmute_post: {
+    unmute_definition_endpoint_api_v1_checks__check_id__mute_policy_unmute_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
             path: {
-                eval_id: string;
+                check_id: string;
             };
             cookie?: never;
         };
@@ -44992,7 +45765,7 @@ export interface operations {
                     "application/json": components["schemas"]["MutePolicyConfigResponse"];
                 };
             };
-            /** @description Eval definition not found */
+            /** @description Check definition not found */
             404: {
                 headers: {
                     [name: string]: unknown;
@@ -45031,7 +45804,7 @@ export interface operations {
             };
         };
     };
-    compare_evals_api_v1_evals_compare_post: {
+    compare_checks_api_v1_checks_compare_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -45042,7 +45815,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CompareEvalsRequest"];
+                "application/json": components["schemas"]["CompareChecksRequest"];
             };
         };
         responses: {
@@ -45103,7 +45876,7 @@ export interface operations {
             };
         };
     };
-    create_eval_from_run_api_v1_evals_from_run_post: {
+    create_check_from_run_api_v1_checks_from_run_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -45114,7 +45887,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["CreateEvalFromRunRequest"];
+                "application/json": components["schemas"]["CreateCheckFromRunRequest"];
             };
         };
         responses: {
@@ -48621,7 +49394,7 @@ export interface operations {
             };
         };
     };
-    list_eval_proposals_api_v1_feedback_proposals_get: {
+    list_check_proposals_api_v1_feedback_proposals_get: {
         parameters: {
             query?: {
                 page?: number;
@@ -48656,7 +49429,7 @@ export interface operations {
             };
         };
     };
-    publish_eval_proposal_api_v1_feedback_proposals__record_id__publish_post: {
+    publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -48669,7 +49442,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["PublishEvalProposalRequest"];
+                "application/json": components["schemas"]["PublishCheckProposalRequest"];
             };
         };
         responses: {
@@ -48769,7 +49542,7 @@ export interface operations {
             };
         };
     };
-    detect_eval_gap_api_v1_feedback__record_id__detect_gap_post: {
+    detect_check_gap_api_v1_feedback__record_id__detect_gap_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
@@ -49320,37 +50093,6 @@ export interface operations {
             };
         };
     };
-    get_onboarding_status_api_v1_onboarding_status_get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OnboardingStatusResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
     get_first_run_readiness_api_v1_onboarding_first_run_get: {
         parameters: {
             query?: {
@@ -49382,18 +50124,20 @@ export interface operations {
             };
         };
     };
-    mark_action_completed_api_v1_onboarding_actions__action_id__complete_post: {
+    probe_repository_endpoint_api_v1_onboarding_repository_probe_post: {
         parameters: {
             query?: {
                 _fresh?: boolean;
             };
             header?: never;
-            path: {
-                action_id: string;
-            };
+            path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RepositoryProbeRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -49401,40 +50145,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActionCompletedResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    mark_action_skipped_api_v1_onboarding_actions__action_id__skip_post: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                action_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActionSkippedResponse"];
+                    "application/json": components["schemas"]["RepositoryProbeResult"];
                 };
             };
             /** @description Validation Error */

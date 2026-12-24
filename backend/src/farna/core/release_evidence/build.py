@@ -1,6 +1,6 @@
 """Assemble — and sign — a release-evidence manifest (FAR-2936).
 
-The orchestrator: take the release range, the collected run/eval/waiver records
+The orchestrator: take the release range, the collected run/check/waiver records
 and the sign-off, build the canonical manifest, sign it with the instance's
 Ed25519 key, and return the self-contained envelope the exporter writes.
 """
@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from farna.core.release_evidence.model import (
-    EvalOutcome,
+    CheckOutcome,
     EvidenceGap,
     RunReference,
     SignOff,
@@ -32,7 +32,7 @@ def build_release_evidence(
     created_at: str,
     range_: ReleaseRange,
     runs: Sequence[RunReference],
-    eval_outcomes: Sequence[EvalOutcome],
+    check_outcomes: Sequence[CheckOutcome],
     skipped_checks: Sequence[SkippedCheck],
     waivers: Sequence[WaiverRecord],
     gaps: Sequence[EvidenceGap],
@@ -46,7 +46,7 @@ def build_release_evidence(
         created_at=created_at,
         range_=range_,
         runs=runs,
-        eval_outcomes=eval_outcomes,
+        check_outcomes=check_outcomes,
         skipped_checks=skipped_checks,
         waivers=waivers,
         gaps=gaps,

@@ -10,9 +10,9 @@ permission's required level, so operator and runner each also hold the whole
 viewer floor of reads: audit.list, dashboard.*, analytics.query, ...):
   operator — everything runner can do, plus the management bundle: pipeline,
              connector, secret, model-backend and agent create/update/delete,
-             trigger create/update/delete, library.write, eval.run and the HITL
+             trigger create/update/delete, library.write, check.run and the HITL
              decisions (approve/reject/deliver_manual).
-  runner   — the viewer floor, plus run trigger/list/cancel/evals,
+  runner   — the viewer floor, plus run trigger/list/cancel/checks,
              api_key.create/update/revoke, hitl.claim/list and library.copy.
 
 The registry in ``farna.auth.permissions`` (``PERMISSIONS``) is the source of
@@ -40,15 +40,30 @@ from typing import Any, cast
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.permissions import parse_grants, serialize_grants
+from farna.auth.permissions import (
+    API_KEY_MANAGE_ANY_PERMISSION,
+    PermissionDenied,
+    assert_org_role,
+    parse_grants,
+    resolve_required,
+    serialize_grants,
+)
+from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import get_registry
 from farna.db.models.account import KIND_SERVICE, Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.rls import set_rls_org
+from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
+
+#: KEYS-04 revocation reasons recorded on ``org_api_keys.revocation_reason``.
+REVOCATION_REASON_OPERATOR = "operator"
+REVOCATION_REASON_KEY_ROTATION = "key_rotation"
+REVOCATION_REASON_RUN_TEARDOWN = "run_teardown"
+REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = "account_decommissioned"
 
 
 class ApiKeyInvalidError(PermissionError):
@@ -66,6 +81,10 @@ class ApiKeyGrantsUnavailableError(Exception):
 
 class ApiKeyScopeError(ValueError):
     """Raised when a mint or update payload carries an invalid key scope."""
+
+
+class ApiKeyOwnerAuthorizationError(PermissionError):
+    """Raised when a user-scoped key is managed by a non-owner non-admin."""
 
 
 class ApiKeyTtlError(ValueError):
@@ -86,6 +105,9 @@ class ApiKeyTtlError(ValueError):
 _PREFIX_LEN = 8
 _SECRET_LEN = 32  # url-safe base64 chars
 _MK_PREFIX = "mk_"
+
+_RUN_API_KEY_NAME_TEMPLATE = "run:{run_id}:node:{node_id}"
+_RUN_API_KEY_NAME_LIKE = "run:________-____-____-____-____________:node:%"
 
 # FAR-620: caller-scope axis. 'org' = org-level caller (historical default,
 # covers org-wide AND team-scoped AND per-run keys); 'user' = per-user key
@@ -288,6 +310,171 @@ async def create_api_key(
     return key, full_key
 
 
+async def rotate_api_key(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    name: str,
+    role: str,
+) -> tuple[OrgApiKey, str]:
+    """Rotate a named org key: revoke every live key with *name*, then mint its replacement.
+
+    Rotation takes effect immediately because the previous key's ``revoked_at``
+    is stamped in the SAME transaction that creates the replacement — the old
+    key is rejected on the very next validation, and the new key is usable at
+    once. The caller owns the transaction.
+    """
+    await session.execute(
+        update(OrgApiKey)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.name == name,
+            OrgApiKey.scope == KEY_SCOPE_ORG,
+            OrgApiKey.team_id.is_(None),
+            OrgApiKey.run_id.is_(None),
+            OrgApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC), revocation_reason=REVOCATION_REASON_KEY_ROTATION)
+    )
+    return await create_api_key(
+        session,
+        org_id=org_id,
+        account_id=account_id,
+        name=name,
+        role=role,
+    )
+
+
+async def _key_owner_or_grant_denial(session: AsyncSession, key: OrgApiKey) -> str | None:
+    """Return why *key*'s owner state or grant state denies minting, else None."""
+    from farna.db.crud.org_membership import resolve_live_role_and_kind
+
+    owner_state = await resolve_live_role_and_kind(session, str(key.account_id), str(key.organisation_id))
+    if owner_state is None:
+        return "owner_state_revoked"
+    try:
+        await resolve_key_grants(key)
+    except ApiKeyInvalidError:
+        return "grant_revoked"
+    except ApiKeyGrantsUnavailableError:
+        return "grant_state_unavailable"
+    return None
+
+
+async def _resolve_run_owner_account_id(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+) -> uuid.UUID | None:
+    result = await session.execute(select(Run.account_id).where(Run.id == run_id, Run.organisation_id == org_id))
+    row = result.scalar_one_or_none()
+    if isinstance(row, uuid.UUID):
+        return row
+    if isinstance(row, str) and row:
+        try:
+            return uuid.UUID(row)
+        except ValueError:
+            return None
+    return None
+
+
+def _revocation_blocks_mint(key: OrgApiKey) -> bool:
+    """True when *key* carries a security revocation that blocks a new mint.
+
+    The run-teardown seal's revocation (``run_teardown``) is lifecycle rotation,
+    not a security revocation: a recovered/overridden run may mint a fresh
+    credential. Every other revocation — including a legacy NULL reason — blocks.
+    """
+    if getattr(key, "revoked_at", None) is None:
+        return False
+    return bool(getattr(key, "revocation_reason", None) != REVOCATION_REASON_RUN_TEARDOWN)
+
+
+async def run_token_mint_denial(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    owner_account_id: uuid.UUID | None = None,
+) -> str | None:
+    """Return the immediate denial reason for minting a new token for *run_id*, else None.
+
+    A run-scoped key is the run's credential. Once ANY linked key is revoked
+    for a security reason (operator revocation, rotation, account decommission,
+    legacy unknown), no further broker token / run credential may be minted for
+    that run: a revoked key cannot mint a new broker token. Only the
+    run-teardown seal's revocation allows rotation to a fresh credential
+    (recovering/overriding a terminalised run). Linked keys are validated for
+    owner state and grant state (their normal TTL expiry does not block
+    rotation), and when no key exists yet the resolved owner account's live
+    membership is checked so a run cannot mint for a revoked owner.
+    """
+    result = await session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id).order_by(OrgApiKey.created_at.desc()))
+    rows = list(result.scalars().all())
+    for linked_key in rows:
+        if _revocation_blocks_mint(linked_key):
+            return "key_revoked"
+    # A previous run key's NORMAL expiry must not block rotating to a fresh
+    # run credential (short-TTL keys deliberately lapse between nodes);
+    # only its owner state / grant state denies a new mint.
+    for linked_key in rows:
+        denial = await _key_owner_or_grant_denial(session, linked_key)
+        if denial is not None:
+            return denial
+    effective_owner = owner_account_id
+    if effective_owner is None and not rows:
+        effective_owner = await _resolve_run_owner_account_id(session, org_id=org_id, run_id=run_id)
+    if effective_owner is not None:
+        from farna.db.crud.org_membership import resolve_live_role_and_kind
+
+        if await resolve_live_role_and_kind(session, str(effective_owner), str(org_id)) is None:
+            return "owner_state_revoked"
+    return None
+
+
+async def async_run_token_mint_denial(
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: str | uuid.UUID,
+    run_id: str | uuid.UUID,
+    owner_account_id: uuid.UUID | None = None,
+) -> str | None:
+    """Open a background org session and resolve the run's token-mint denial.
+
+    Returns ``None`` when minting is allowed, when no session context exists
+    (``session_factory is None`` — DB-less dispatch paths), or when the
+    identifiers are not UUIDs (no key state can exist for them). A read
+    failure fails CLOSED with ``key_state_unavailable`` and a logged error, so
+    a transient DB fault can never let a revoked key mint a new token.
+    """
+    if session_factory is None:
+        return None
+    org_uuid = coerce_uuid(org_id)
+    run_uuid = coerce_uuid(run_id)
+    if org_uuid is None or run_uuid is None:
+        return None
+    try:
+        from farna.db.background import background_session
+
+        async with background_session(org_uuid, session_factory=cast("Any", session_factory)) as session:
+            return await run_token_mint_denial(
+                session,
+                org_id=org_uuid,
+                run_id=run_uuid,
+                owner_account_id=owner_account_id,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "api_key.token_mint_gate_failed",
+            extra={"org_id": str(org_id), "run_id": str(run_id)},
+        )
+        return "key_state_unavailable"
+
+
 async def mint_run_api_key(
     session: AsyncSession,
     *,
@@ -301,7 +488,7 @@ async def mint_run_api_key(
 
     FAR-296 Phase 3b: the key gives the script a restricted identity to call
     the Modulo API. Runner is the tightest role that can trigger/list runs; it
-    also grants run.cancel, run.evals, api_key.create/update/revoke,
+    also grants run.cancel, run.checks, api_key.create/update/revoke,
     hitl.claim/list, and library.copy — NOT pipeline/connector/secret access,
     and NOT the admin-only housekeeping surface. Escalation risk from a leaked
     key (e.g. minting further runner-scope keys) is mitigated by the short TTL
@@ -315,7 +502,7 @@ async def mint_run_api_key(
         key, full_key = await create_api_key(
             session,
             org_id=org_id,
-            name=f"run:{run_id}:node:{node_id}",
+            name=_RUN_API_KEY_NAME_TEMPLATE.format(run_id=run_id, node_id=node_id),
             role="runner",
             account_id=account_id,
             expires_at=datetime.now(UTC) + timedelta(seconds=ttl_seconds),
@@ -351,7 +538,7 @@ async def revoke_run_api_key(
 
     result = cast(
         "CursorResult[Any]",
-        await session.execute(update(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id, OrgApiKey.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC))),
+        await session.execute(update(OrgApiKey).where(OrgApiKey.organisation_id == org_id, OrgApiKey.run_id == run_id, OrgApiKey.revoked_at.is_(None)).values(revoked_at=datetime.now(UTC), revocation_reason=REVOCATION_REASON_RUN_TEARDOWN)),
     )
     return result.rowcount or 0
 
@@ -570,10 +757,53 @@ async def validate_api_key(
     raise ApiKeyInvalidError
 
 
+def enforce_api_key_owner_authorization(
+    key: OrgApiKey,
+    *,
+    actor_account_id: uuid.UUID | None,
+    actor_role: str | None,
+) -> None:
+    """Allow user-key lifecycle changes only to the owner or an admin override.
+
+    Org-scoped and service-owned keys retain their existing management semantics.
+    The guard is intentionally pure and runs after the key lookup but before any
+    mutation, so callers can share it across REST and MCP lifecycle operations
+    without changing the established service-account path.
+
+    The admin override is the dedicated ``api_key.manage_any`` permission key
+    (O-03), resolved through the central org-role comparator and never lifted by
+    the authz kill switch: a general role does not imply it, and an unknown or
+    absent actor role fails closed. User-scoped authorization requires complete
+    actor context: a present ``actor_account_id`` and a known ``actor_role``.
+    Absent or partial context never authorizes a user-scoped key, and only an
+    explicit ``actor_account_id`` can match the key owner.
+    """
+    key_scope = getattr(key, "scope", None)
+    if key_scope != KEY_SCOPE_USER:
+        return
+    normalized_role = actor_role.strip().lower() if actor_role else ""
+    if actor_account_id is None or normalized_role not in ORG_ROLE_HIERARCHY:
+        raise ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key")
+    if key.account_id == actor_account_id:
+        return
+    try:
+        assert_org_role(
+            normalized_role,
+            resolve_required(API_KEY_MANAGE_ANY_PERMISSION),
+            API_KEY_MANAGE_ANY_PERMISSION,
+            kill_switch_eligible=False,
+        )
+    except PermissionDenied:
+        raise ApiKeyOwnerAuthorizationError("Only the user-scoped API key owner or an admin can manage this key") from None
+
+
 async def revoke_api_key(
     session: AsyncSession,
     key_id: uuid.UUID,
     org_id: uuid.UUID,
+    *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
 ) -> OrgApiKey | None:
     """Revoke an API key. Returns the revoked key ROW, or None if not found.
 
@@ -583,6 +813,9 @@ async def revoke_api_key(
     for the first to commit, re-reads the row with ``revoked_at`` already set
     (the ``revoked_at IS NULL`` filter excludes it) and returns None instead
     of racing on the same row.
+
+    Always enforces the user-scoped owner/admin guard: callers must supply the
+    authenticated actor context, and absent or incomplete context fails closed.
     """
     result = await session.execute(
         select(OrgApiKey)
@@ -597,7 +830,13 @@ async def revoke_api_key(
     if key is None:
         _log.info("api_key.revoke_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    enforce_api_key_owner_authorization(
+        key,
+        actor_account_id=actor_account_id,
+        actor_role=actor_role,
+    )
     key.revoked_at = datetime.now(UTC)
+    key.revocation_reason = REVOCATION_REASON_OPERATOR
     await session.flush()
     _log.info("api_key.revoked", extra={"key_id": str(key.id)})
     return key
@@ -668,7 +907,15 @@ async def list_api_keys(
     """
     from farna.db.models.account import Account
 
-    stmt = select(OrgApiKey, Account.kind, Account.display_name, Account.email).join(Account, Account.id == OrgApiKey.account_id).where(OrgApiKey.organisation_id == org_id)
+    stmt = (
+        select(OrgApiKey, Account.kind, Account.display_name, Account.email)
+        .join(Account, Account.id == OrgApiKey.account_id)
+        .where(
+            OrgApiKey.organisation_id == org_id,
+            OrgApiKey.run_id.is_(None),
+            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+        )
+    )
     if not include_revoked:
         stmt = stmt.where(OrgApiKey.revoked_at.is_(None))
     stmt = stmt.order_by(OrgApiKey.created_at.desc())
@@ -703,6 +950,8 @@ async def update_api_key(
     key_id: uuid.UUID,
     org_id: uuid.UUID,
     *,
+    actor_account_id: uuid.UUID | None = None,
+    actor_role: str | None = None,
     name: str | None = None,
     role: str | None = None,
     team_id: uuid.UUID | object | None = _UNSET,
@@ -722,6 +971,9 @@ async def update_api_key(
     FAR-1478 / ADR 058: setting ``expires_at`` on a SERVICE-owned key is held
     to the same 365-day ceiling as mint (``ApiKeyTtlError``); the cap reads
     the key owner's ``Account.kind``, never the caller's.
+
+    Always enforces the user-scoped owner/admin guard: callers must supply the
+    authenticated actor context, and absent or incomplete context fails closed.
     """
     stmt = select(OrgApiKey).where(
         OrgApiKey.id == key_id,
@@ -733,9 +985,14 @@ async def update_api_key(
     if key is None:
         _log.info("api_key.update_not_found", extra={"key_id": str(key_id), "org_id": str(org_id)})
         return None
+    enforce_api_key_owner_authorization(
+        key,
+        actor_account_id=actor_account_id,
+        actor_role=actor_role,
+    )
     if expires_at is not None:
         # FAR-1478 / ADR 058: the 365-day service ceiling applies to EXTENSION
-        # as well as mint — otherwise any runner/operator (api_key.revoke
+        # as well as mint — otherwise any runner/operator (api_key.update
         # floor) could extend a service-owned key arbitrarily via PUT. The cap
         # reads the key OWNER's kind, not the caller's, and runs BEFORE any
         # mutation so a refusal leaves the key completely untouched.

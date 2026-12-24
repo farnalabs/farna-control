@@ -86,7 +86,7 @@ def _assert_session_contract(result: dict[str, Any]) -> None:
 
 
 class TestToolDbShellSessionContract:
-    """The shared ``_tool_db_shell`` exception ladder (eval-defs + get_trigger).
+    """The shared ``_tool_db_shell`` exception ladder (check-defs + get_trigger).
 
     A bare decorator over a local handler — no auth/contextvars involved.
     """

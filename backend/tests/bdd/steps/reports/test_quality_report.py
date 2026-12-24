@@ -129,19 +129,19 @@ def trigger_quality_report(name: str, client, request, patches, mock_session: Ma
         new_callable=AsyncMock,
         return_value={
             "period": {"start": "2026-06-25", "end": "2026-07-01"},
-            "summary": {"total_runs": 100, "avg_eval_pass_rate": 85.0, "total_cost_usd": 50.0},
+            "summary": {"total_runs": 100, "avg_check_pass_rate": 85.0, "total_cost_usd": 50.0},
             "week_over_week": {
                 "runs_delta_pct": 10.0,
-                "eval_pass_rate_delta_pct": 5.0,
+                "check_pass_rate_delta_pct": 5.0,
                 "cost_delta_pct": -3.0,
                 "previous_week_runs": 90,
                 "previous_week_avg_pass_rate": 80.0,
                 "previous_week_cost_usd": 51.5,
             },
-            "trend": [{"date": "2026-07-01", "run_count": 10, "eval_pass_rate": 85.0, "token_spend_usd": 5.0}],
-            "eval_breakdown": {
-                "current_week": {"total_evals": 50, "passed_evals": 40, "pass_rate": 80.0},
-                "previous_week": {"total_evals": 40, "passed_evals": 30, "pass_rate": 75.0},
+            "trend": [{"date": "2026-07-01", "run_count": 10, "check_pass_rate": 85.0, "token_spend_usd": 5.0}],
+            "check_breakdown": {
+                "current_week": {"total_checks": 50, "passed_checks": 40, "pass_rate": 80.0},
+                "previous_week": {"total_checks": 40, "passed_checks": 30, "pass_rate": 75.0},
             },
         },
     )

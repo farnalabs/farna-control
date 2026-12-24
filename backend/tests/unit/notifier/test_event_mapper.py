@@ -92,8 +92,8 @@ _EXPECTED_MAPPING = {
     "hitl_review_removed": ("warning", "admin", "hitl.gate_removed", "org_admin", True, 168),
     "hitl_review_removal_denied": ("error", "admin", "hitl.gate_removal_denied", "org_admin", True, 168),
     "hitl_approve_sweep_suspected": ("warning", "admin", "hitl.approve_sweep", "org_admin", True, 168),
-    "eval_regression": ("warning", "org", "eval.regression", "any_scope", True, 336),
-    "eval_blocked": ("error", "org", "eval.blocked", "any_scope", True, 168),
+    "check_regression": ("warning", "org", "check.regression", "any_scope", True, 336),
+    "check_blocked": ("error", "org", "check.blocked", "any_scope", True, 168),
     "trigger_deactivated": ("warning", "org", "triggers.auto_deactivated", "org_admin", True, 168),
     "trigger_streak_alert": ("warning", "org", "triggers.streak_alert", "org_admin", True, 168),
     "guardrail_enforcement_gap": ("error", "admin", "guardrails.enforcement_gap", "org_admin", True, 168),
@@ -160,11 +160,11 @@ _TEMPLATE_CASES: dict[str, tuple[dict[str, object], str, str, str | None]] = {
         'Run for "my-pipeline" stalled — the agent produced no output for the configured stall timeout.',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
-    "eval_regression": (
+    "check_regression": (
         {},
-        "Eval regression detected — my-agent",
-        'Eval pass rate dropped for agent "my-agent".',
-        "/evals",
+        "Check regression detected — my-agent",
+        'Check pass rate dropped for agent "my-agent".',
+        "/checks",
     ),
     "budget_exceeded": (
         {},
@@ -178,10 +178,10 @@ _TEMPLATE_CASES: dict[str, tuple[dict[str, object], str, str, str | None]] = {
         'A HITL claim on "my-pipeline" has expired.',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
-    "eval_blocked": (
+    "check_blocked": (
         {},
-        "Eval blocked — my-pipeline",
-        'An eval check blocked pipeline "my-pipeline".',
+        "Check blocked — my-pipeline",
+        'An check check blocked pipeline "my-pipeline".',
         f"/runs/{_PAYLOAD['run_id']}",
     ),
     "hitl_overdue": (
@@ -270,6 +270,28 @@ async def test_retired_event_is_an_unknown_event(mapper: NotificationEventMapper
     result, mock_create = await _call(mapper, event_type)
     assert result is None
     mock_create.assert_not_called()
+
+
+async def test_renders_canonical_dotted_error_code_from_a_legacy_spelling(mapper: NotificationEventMapper) -> None:
+    """A legacy alias in the payload renders the canonical dotted code."""
+    _, mock_create = await _call(mapper, "run_failed", payload={**_PAYLOAD, "error_code": "executor_stalled"})
+    assert mock_create.await_args.kwargs["body"] == 'Run for "my-pipeline" failed with error: agent.stall.'
+
+
+@pytest.mark.parametrize("error_code_value", [None, "", 42, "E_TIMEOUT", "some_mystery_code"])
+async def test_non_alias_error_code_values_pass_through_event_mapper(mapper: NotificationEventMapper, error_code_value: object) -> None:
+    payload = {**_PAYLOAD, "error_code": error_code_value}
+    _, mock_create = await _call(mapper, "run_failed", payload=payload)
+    assert mock_create.await_args.kwargs["body"] == f'Run for "my-pipeline" failed with error: {error_code_value}.'
+
+
+@pytest.mark.parametrize(
+    ("error_code_value", "expected"),
+    [("DockerError", "sandbox.spawn"), ("SomeMysteryError", "harness.executor_failed")],
+)
+async def test_renders_canonical_code_for_a_raw_exception_class(mapper: NotificationEventMapper, error_code_value: str, expected: str) -> None:
+    _, mock_create = await _call(mapper, "run_failed", payload={**_PAYLOAD, "error_code": error_code_value})
+    assert mock_create.await_args.kwargs["body"] == f'Run for "my-pipeline" failed with error: {expected}.'
 
 
 # ---------------------------------------------------------------------------

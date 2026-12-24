@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+import pytest
+
 from farna.composition_root import build_execution_environment_adapter, register_execution_environment_adapter
 from farna.core.capability_manifest import Port, dump_capability_manifest, port_contract
 from farna.core.conformance_kit import (
@@ -15,9 +17,13 @@ from farna.core.conformance_kit import (
     KitComponent,
     ProvenanceClass,
     WireReplayResult,
+    get_registration,
+    has_current_passing_result,
     record_kit_result,
+    register_adapter,
     run_conformance_kit,
 )
+from farna.core.conformance_kit.errors import AdapterRegistrationBlockedError
 from farna.core.runtime_provider.local import LocalRuntimeProvider
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY
 from farna.ports.execution_environment import (
@@ -86,6 +92,7 @@ def test_real_adapter_and_fake_run_the_same_suite() -> None:
         KitComponent.FAULT_BATTERY,
         KitComponent.EDGE_BATTERY,
         KitComponent.CAPTURED_WIRE_FIXTURES,
+        KitComponent.REDACTION_AND_CREDENTIAL,
     )
     diagnostics = {result.component: result.diagnostics for result in fake_result.components}
     expected_fragments = {
@@ -95,6 +102,7 @@ def test_real_adapter_and_fake_run_the_same_suite() -> None:
         KitComponent.FAULT_BATTERY: "did not fail closed",
         KitComponent.EDGE_BATTERY: "duplicated an external write",
         KitComponent.CAPTURED_WIRE_FIXTURES: "response shape drifted",
+        KitComponent.REDACTION_AND_CREDENTIAL: "credential material was not redacted",
     }
     for component, fragment in expected_fragments.items():
         assert diagnostics[component]
@@ -191,3 +199,21 @@ def test_real_adapter_passing_kit_result_registers_adapter_manifest() -> None:
     assert registration.kit_passed is True
     assert registration.kit_components == KIT_COMPONENTS
     assert registry.get_registration(real_manifest.port, real_manifest.adapter.identifier) == registration
+
+
+def test_deliberately_broken_fake_cannot_pass_kit_registration() -> None:
+    broken_adapter, broken_manifest = build_fault_injecting_fake_adapter_under_test()
+    result = run_conformance_kit(broken_adapter)
+    assert result.passed is False
+    assert broken_manifest.claimable_as_supported() is False
+    registry = ConformanceKitRegistry()
+    record_kit_result(registry, result)
+    assert has_current_passing_result(registry, broken_manifest) is False
+    with pytest.raises(AdapterRegistrationBlockedError) as exc_info:
+        register_adapter(registry, broken_manifest)
+    error = exc_info.value
+    assert error.error_code == "conformance_kit.registration_blocked"
+    assert "stored conformance kit result did not pass; failed components:" in error.reason
+    for component in result.failed_components:
+        assert component.value in error.reason
+    assert get_registration(registry, broken_manifest.port, broken_manifest.adapter.identifier) is None

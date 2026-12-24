@@ -57,7 +57,6 @@ acquisition | api/routes/runs.py | request_scoped | The route dependency supplie
 acquisition | api/routes/slack.py | preauth_ingress | Slack event ingress: the org comes from the authenticated signing/bootstrap row, never from a user identity, then is set explicitly per transaction.
 acquisition | api/routes/system_maps.py | request_scoped | Route handlers build the factory from the shared engine and set org plus user from the principal in every read and mutate block.
 acquisition | api/routes/webhooks.py | preauth_ingress | Webhook ingress: the org is resolved from the verified vendor payload plus the trigger row and then set explicitly, with no user identity.
-acquisition | auth/api_key.py | caller_granted | cron_helpers._sweep_run_api_keys supplies the cross-org system session factory and this module scopes each org with set_rls_org.
 acquisition | cli/backfill_model_backend_base_url.py | self_granted | Operator backfill CLI applies org plus execution context inline per organisation, because model_backends is team-scoped.
 acquisition | core/dispatch.py | self_granted | Applies org plus execution context inline on all five of its self-acquired sessions; converting would restructure five lock-timeout-sensitive admission transactions for no authorisation change.
 acquisition | core/pipeline_engine/executor_parts/admission.py | self_granted | Run-executor admission lanes apply org plus execution context inline through the executor's db.rls seam: the run's own execution context.

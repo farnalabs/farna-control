@@ -29,7 +29,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
 from farna.core.pipeline_engine.idempotency import stable_idempotency_key
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES, retry_policy_max_retries
@@ -74,7 +74,7 @@ __all__ = [
 
 # The events a node (or edge transition) may retry on. The design (§4F) names
 # them ``on: [timeout, error, stall]`` — distinct from the RUN-level
-# ``retry_policy`` events (``stall`` / ``timeout`` / ``failure`` / ``eval_failed``)
+# ``retry_policy`` events (``stall`` / ``timeout`` / ``failure`` / ``check_failed``)
 # which describe whether a whole RUN is re-dispatched. A node retry is a finer-grained,
 # within-run re-execution trigger.
 RETRY_EVENTS: frozenset[str] = frozenset({"timeout", "error", "stall"})
@@ -202,7 +202,7 @@ def resolve_node_retry(node: dict[str, Any] | None, pipeline_retry_policy: Any) 
 
     A node's own ``retry`` block overrides the pipeline-level ``retry_policy``
     default; a node with no ``retry`` config inherits the pipeline default. The
-    run-level ``retry_policy`` uses the ``{on: [stall|timeout|failure|eval_failed],
+    run-level ``retry_policy`` uses the ``{on: [stall|timeout|failure|check_failed],
     max_retries}`` shape; node overrides use ``{max_attempts, backoff,
     on: [timeout|error|stall]}``. The two vocabularies are reconciled here so the
     executor never has to branch on both shapes.
@@ -241,9 +241,9 @@ def _clamped_backoff_seconds(backoff: Any) -> float:
 def _policy_from_pipeline_default(pipeline_retry_policy: Any) -> NodeRetryPolicy:
     """Translate a run-level ``retry_policy`` to a :class:`NodeRetryPolicy`.
 
-    A run-level policy that says retry on ``stall``/``timeout``/``failure``/``eval_failed``
+    A run-level policy that says retry on ``stall``/``timeout``/``failure``/``check_failed``
     becomes a node-level retry on the corresponding node events (``stall`` maps
-    to ``stall``, ``timeout`` to ``timeout``, ``failure`` to ``error``; ``eval_failed``
+    to ``stall``, ``timeout`` to ``timeout``, ``failure`` to ``error``; ``check_failed``
     is handled by the executor-level guardrail path, not by node-level retries). The
     run-level ``max_retries`` is the retry budget, so the attempt ceiling is
     ``max_retries + 1``.
@@ -512,7 +512,10 @@ def validate_edge_retry_field(value: dict[str, Any] | None) -> dict[str, Any] | 
     return value
 
 
-def reject_edge_retry_with_compensation[EdgeT: _RetryCompensationEdge](edge: EdgeT) -> EdgeT:
+EdgeT = TypeVar("EdgeT", bound=_RetryCompensationEdge)
+
+
+def reject_edge_retry_with_compensation(edge: EdgeT) -> EdgeT:  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     """Model-validator body: refuse an actionable retry plus a compensation target.
 
     Delegates to the SAME predicate the GraphValidator and engine use

@@ -26,15 +26,15 @@ export type VariantRunStatus =
   | 'complete'
   | 'failed'
   | 'cancelled'
-  | 'eval_failed'
+  | 'check_failed'
   | 'stalled'
   | 'budget_exceeded'
   | 'rejected'
 
 export type VariantBatchStatus = 'pending' | 'running' | 'partial' | 'complete' | 'failed' | 'cancelled'
 
-export interface VariantBatchRunEval {
-  eval_id: string
+export interface VariantBatchRunCheck {
+  check_id: string
   node_id: string
   passed: boolean
   score: number | null
@@ -63,7 +63,7 @@ export interface VariantBatchRun {
   total_tokens: number | null
   /** Per-node token breakdown keyed by node id/label; null when not recorded. */
   node_token_usage: Record<string, VariantNodeTokenUsage> | null
-  eval_results: VariantBatchRunEval[]
+  check_results: VariantBatchRunCheck[]
   node_outputs: Record<string, unknown> | null
 }
 

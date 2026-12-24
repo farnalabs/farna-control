@@ -18,6 +18,10 @@
 ; Bundle contract:
 ;   BUNDLE_DIR\bin\modulo.exe
 ;   BUNDLE_DIR\modulo-runtime.json
+;   BUNDLE_DIR\mxc\  (pinned MXC executor tree: asset names come from the pin
+;   and build-info.json, with LICENSE, SHA256SUMS and build-info.json; FAR-3318;
+;   copied to {app}\mxc where the launcher's FARNA_CONTROL_INSTALL_ROOT points
+;   so the OS-sandbox resolver reads <install_root>\mxc\<executor>)
 ; The launcher lives in bin\ because it resolves the bundle root as the parent of
 ; its own directory (runtime\, backend\, pg\, redis\ are siblings of bin\), so it
 ; installs to {app}\bin\modulo.exe. The marker is part of the native launcher contract. It must be shipped by
@@ -85,6 +89,16 @@
 #ifexist BUNDLE_DIR + "\modulo-runtime.json"
 #else
   #error Required native runtime marker is missing from the bundle (BUNDLE_DIR\modulo-runtime.json)
+#endif
+; FAR-3318: minimal Inno compile-time existence guard. The complete pinned MXC
+; tree contract (executor + companion asset names, licence text, SHA256SUMS
+; digests/paths, no symlinks, no unlisted files) is enforced before packaging
+; by the one shared verifier (scripts/mxc_bundle_stage.py verify ->
+; mxc_gates.verify_platform_directory against deploy/mxc/PIN.json), never by a
+; repeated file list here.
+#ifexist BUNDLE_DIR + "\mxc\build-info.json"
+#else
+  #error Required MXC provenance manifest is missing from the bundle (BUNDLE_DIR\mxc\build-info.json)
 #endif
 
 [Setup]

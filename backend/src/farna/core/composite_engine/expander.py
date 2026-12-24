@@ -16,6 +16,19 @@ from farna.core.composite_engine.composite_binding import (
     ValidationResult,
 )
 from farna.core.composite_engine.schema_mapping import apply_field_mapping
+from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION as ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD as ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID as NODE_ENV_PROFILE_INVALID  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import RESOLVED_ENVIRONMENT_PROFILE_FIELD as RESOLVED_ENVIRONMENT_PROFILE_FIELD  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError as EnvironmentProfileBindingError  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import build_pin_entry as build_pin_entry  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import canonical_profile_id_text as canonical_profile_id_text  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import canonical_profile_runtime_digest as canonical_profile_runtime_digest  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import is_environment_profile_team_mismatch as is_environment_profile_team_mismatch  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import profile_missing_error as profile_missing_error  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import profile_team_mismatch_error as profile_team_mismatch_error  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import resolve_effective_profile_scope as resolve_effective_profile_scope  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import validate_effective_environment_profile_capabilities as validate_effective_environment_profile_capabilities  # noqa: PLC0414 - explicit re-export
 from farna.core.graph_validator.mask_sentinel import (
     MASK_SENTINEL_ISSUE_CODE,
     find_mask_sentinel_values,
@@ -77,24 +90,24 @@ def _inject_node_parameters(node: dict[str, Any], parameter_values: dict[str, An
             node[field] = _inject_parameters(value, parameter_values)
 
 
-def _eval_fail(eval_name: str, msg: str) -> str:
-    return f"Eval '{eval_name}': {msg}"
+def _check_fail(check_name: str, msg: str) -> str:
+    return f"Check '{check_name}': {msg}"
 
 
 def _validate_validation_field(
     config: dict[str, Any],
-    eval_name: str,
+    check_name: str,
     failures: list[str],
     *,
     required: bool = True,
 ) -> str | None:
     field = config.get("field", "")
     if not isinstance(field, str):
-        failures.append(_eval_fail(eval_name, "'field' must be a string"))
+        failures.append(_check_fail(check_name, "'field' must be a string"))
         return None
     if not field:
         if required:
-            failures.append(_eval_fail(eval_name, "missing 'field' in config"))
+            failures.append(_check_fail(check_name, "missing 'field' in config"))
         return None
     return field
 
@@ -104,43 +117,43 @@ def run_output_validation(
     output_validation: OutputValidation,
     model_judge_callable: Any | None = None,
 ) -> ValidationResult:
-    """Run eval definitions against the mapped composite output.
+    """Run check definitions against the mapped composite output.
 
     Args:
         mapped_output: The output dict after field mapping.
-        output_validation: The OutputValidation config with eval definitions.
-        model_judge_callable: Optional callable for model_judge type evals.
-            Must accept ``(output: dict, eval_config: dict)`` and return
+        output_validation: The OutputValidation config with check definitions.
+        model_judge_callable: Optional callable for model_judge type checks.
+            Must accept ``(output: dict, check_config: dict)`` and return
             a dict with keys ``passed`` (bool) and ``detail`` (str).
 
     Returns:
         ValidationResult with pass/fail status and list of failure messages.
 
     Raises:
-        ValueError: If an eval definition has an unknown type.
+        ValueError: If an check definition has an unknown type.
 
     """
     failures: list[str] = []
-    for eval_def in output_validation.eval_definitions:
-        name = eval_def.name
-        config = eval_def.config
-        match eval_def.type:
+    for check_def in output_validation.check_definitions:
+        name = check_def.name
+        config = check_def.config
+        match check_def.type:
             case "regex":
-                _validate_regex_eval(name, config, mapped_output, failures)
+                _validate_regex_check(name, config, mapped_output, failures)
             case "json_schema":
-                _validate_json_schema_eval(name, config, mapped_output, failures)
+                _validate_json_schema_check(name, config, mapped_output, failures)
             case "model_judge":
                 # ADR 066 D11: the composite engine is an EXPLICIT named
                 # exclusion. The helper raises a loud NotImplementedError rather
-                # than silently treating the eval as absent or incomparable.
-                _validate_model_judge_eval(name, config, mapped_output, model_judge_callable, failures)
+                # than silently treating the check as absent or incomparable.
+                _validate_model_judge_check(name, config, mapped_output, model_judge_callable, failures)
             case _:
-                raise ValueError(f"Unknown eval type for output validation: {eval_def.type}")
+                raise ValueError(f"Unknown check type for output validation: {check_def.type}")
 
     return ValidationResult(passed=len(failures) == 0, failures=failures)
 
 
-def _validate_regex_eval(
+def _validate_regex_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -148,10 +161,10 @@ def _validate_regex_eval(
 ) -> None:
     pattern = config.get("pattern", "")
     if not isinstance(pattern, str):
-        failures.append(_eval_fail(name, "'pattern' must be a string"))
+        failures.append(_check_fail(name, "'pattern' must be a string"))
         return
     if not pattern:
-        failures.append(_eval_fail(name, "missing 'pattern' in config"))
+        failures.append(_check_fail(name, "missing 'pattern' in config"))
         return
     field = _validate_validation_field(config, name, failures)
     if field is None:
@@ -164,12 +177,12 @@ def _validate_regex_eval(
         if isinstance(flags_str, str) and "i" in flags_str:
             flags |= re.IGNORECASE
         if not re.search(pattern, value, flags):
-            failures.append(_eval_fail(name, f"regex /{pattern}/ did not match field '{field}'"))
+            failures.append(_check_fail(name, f"regex /{pattern}/ did not match field '{field}'"))
     except re.error as exc:
-        failures.append(_eval_fail(name, f"regex error: {exc}"))
+        failures.append(_check_fail(name, f"regex error: {exc}"))
 
 
-def _validate_json_schema_eval(
+def _validate_json_schema_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -177,22 +190,22 @@ def _validate_json_schema_eval(
 ) -> None:
     schema = config.get("schema", {})
     if not isinstance(schema, dict):
-        failures.append(_eval_fail(name, "'schema' must be a dict"))
+        failures.append(_check_fail(name, "'schema' must be a dict"))
         return
     field = _validate_validation_field(config, name, failures, required=False)
     if field is not None and field not in mapped_output:
-        failures.append(_eval_fail(name, f"configured field '{field}' not found in output"))
+        failures.append(_check_fail(name, f"configured field '{field}' not found in output"))
         return
     data = mapped_output[field] if field else mapped_output
     try:
         jsonschema.validate(data, schema)
     except jsonschema.ValidationError as exc:
-        failures.append(_eval_fail(name, f"JSON Schema validation failed: {exc.message}"))
+        failures.append(_check_fail(name, f"JSON Schema validation failed: {exc.message}"))
     except jsonschema.SchemaError as exc:
-        failures.append(_eval_fail(name, f"JSON Schema definition error: {exc.message}"))
+        failures.append(_check_fail(name, f"JSON Schema definition error: {exc.message}"))
 
 
-def _validate_model_judge_eval(
+def _validate_model_judge_check(
     name: str,
     config: dict[str, Any],
     mapped_output: dict[str, Any],
@@ -204,7 +217,7 @@ def _validate_model_judge_eval(
     Kept (rather than deleted) so a direct caller fails loudly too instead of
     resurrecting the silently-incomparable path.
     """
-    raise NotImplementedError(f"model_judge output validation ({name!r}) is not supported by the composite engine (ADR 066 D11: explicit named exclusion). Use a pipeline eval.")
+    raise NotImplementedError(f"model_judge output validation ({name!r}) is not supported by the composite engine (ADR 066 D11: explicit named exclusion). Use a pipeline check.")
 
 
 async def execute_composite_with_retry(
@@ -219,7 +232,7 @@ async def execute_composite_with_retry(
 
     Runs the composite sub-pipeline normally, applies output mapping,
     then validates the result. If validation fails with retry-eligible
-    evals and retries remain, the sub-pipeline is re-executed.
+    checks and retries remain, the sub-pipeline is re-executed.
 
     Args:
         node_def: The composite node definition.
@@ -228,14 +241,14 @@ async def execute_composite_with_retry(
         input_payload: The input payload to pass through to the sub-pipeline.
         output_validation: Output validation configuration. If None,
             validation is skipped and the output is returned directly.
-        model_judge_callable: Optional callable for model_judge type evals.
+        model_judge_callable: Optional callable for model_judge type checks.
 
     Returns:
         The validated mapped output dict.
 
     Raises:
         CompositeValidationError: If validation fails and retry budget
-            is exhausted, or if a blocking eval fails.
+            is exhausted, or if a blocking check fails.
 
     """
     if parameter_values is None:
@@ -256,7 +269,7 @@ async def execute_composite_with_retry(
         output_mapping = node_def.get("composite_output_mapping")
         mapped_output = apply_field_mapping(input_payload, output_mapping)
 
-        if not output_validation.eval_definitions:
+        if not output_validation.check_definitions:
             return mapped_output
 
         result = run_output_validation(mapped_output, output_validation, model_judge_callable)
@@ -288,7 +301,7 @@ def _classify_validation_failures(
     output_validation: OutputValidation,
     failures: list[str],
 ) -> tuple[list[str], list[str]]:
-    """Partition eval failures into retry-eligible and blocking buckets.
+    """Partition check failures into retry-eligible and blocking buckets.
 
     ``warn``-behaviour failures are logged and dropped from both buckets. The
     match on ``failure_behaviour`` is strict — only ``block`` and ``retry``
@@ -296,18 +309,18 @@ def _classify_validation_failures(
     """
     retry_eligible_failures: list[str] = []
     blocking_failures: list[str] = []
-    for eval_def in output_validation.eval_definitions:
-        eval_failures = [f for f in failures if f.startswith(f"Eval '{eval_def.name}':")]
-        if not eval_failures:
+    for check_def in output_validation.check_definitions:
+        check_failures = [f for f in failures if f.startswith(f"Check '{check_def.name}':")]
+        if not check_failures:
             continue
-        if eval_def.failure_behaviour == "block":
-            blocking_failures.extend(eval_failures)
-        elif eval_def.failure_behaviour == "retry":
-            retry_eligible_failures.extend(eval_failures)
-        elif eval_def.failure_behaviour == "warn":
+        if check_def.failure_behaviour == "block":
+            blocking_failures.extend(check_failures)
+        elif check_def.failure_behaviour == "retry":
+            retry_eligible_failures.extend(check_failures)
+        elif check_def.failure_behaviour == "warn":
             logger.warning(
                 "Composite output validation warn: %s",
-                "; ".join(eval_failures),
+                "; ".join(check_failures),
             )
     return retry_eligible_failures, blocking_failures
 
@@ -542,11 +555,43 @@ def _rewire_edges(
 class _CompositeExpander:
     """Expands composite nodes in a live pipeline graph at snapshot creation."""
 
-    def __init__(self, session: AsyncSession, org_id: uuid.UUID | None, *, depth_limit: int) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        org_id: uuid.UUID | None,
+        *,
+        depth_limit: int,
+        pipeline_default_profile_id: Any = None,
+    ) -> None:
         self._session = session
         self._org_id = org_id
         self._depth_limit = depth_limit
+        self._pipeline_default_profile_id = pipeline_default_profile_id
         self._template_cache: dict[uuid.UUID, CompositeTemplate | None] = {}
+
+    def _stamp_leaf_profile(self, node: dict[str, Any], inherited_scope: tuple[str | None, str | None] | None) -> None:
+        if node.get("node_type") != "sandbox_agent":
+            return
+        effective, source = resolve_effective_profile_scope(
+            node_profile_id=node.get("environment_profile_id"),
+            enclosing_scope=inherited_scope,
+            pipeline_default_profile_id=self._pipeline_default_profile_id,
+        )
+        node[RESOLVED_ENVIRONMENT_PROFILE_FIELD] = effective
+        node[ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD] = source
+
+    def _inherit_scope(
+        self,
+        composite_node: dict[str, Any],
+        inherited_scope: tuple[str | None, str | None] | None,
+    ) -> tuple[str | None, str | None] | None:
+        own = composite_node.get("environment_profile_id")
+        if own is None:
+            return inherited_scope
+        scope_id = canonical_profile_id_text(own)
+        if not scope_id:
+            return inherited_scope
+        return scope_id, f"composite:{composite_node.get('id')}"
 
     async def _load_template(self, template_id: uuid.UUID) -> CompositeTemplate | None:
         if template_id in self._template_cache:
@@ -559,7 +604,7 @@ class _CompositeExpander:
         self._template_cache[template_id] = template
         return template
 
-    async def expand(
+    async def expand(  # NOSONAR S3776 - composite expansion and scope propagation contract
         self,
         nodes: list[dict[str, Any]],
         edges: list[dict[str, Any]],
@@ -574,7 +619,15 @@ class _CompositeExpander:
         """
         composite_nodes = [n for n in nodes if _is_composite_node(n)]
         if not composite_nodes:
-            return nodes, edges, []
+            stamped_nodes: list[dict[str, Any]] = []
+            for node in nodes:
+                if node.get("node_type") == "sandbox_agent":
+                    stamped = dict(node)
+                    self._stamp_leaf_profile(stamped, None)
+                    stamped_nodes.append(stamped)
+                else:
+                    stamped_nodes.append(node)
+            return stamped_nodes, edges, []
 
         expansions: dict[str, _ExpandedComposite] = {}
         bindings: list[dict[str, Any]] = []
@@ -594,7 +647,7 @@ class _CompositeExpander:
             parameter_values = node.get("composite_parameter_values")
             if not isinstance(parameter_values, dict):
                 parameter_values = {}
-            expansion = await self._expand_composite(node, template, parameter_values, depth=1)
+            expansion = await self._expand_composite(node, template, parameter_values, depth=1, inherited_scope=None)
             expansions[node_id] = expansion
             bindings.extend(expansion.bindings)
             internal_edges.extend(expansion.edges)
@@ -604,6 +657,10 @@ class _CompositeExpander:
             node_expansion = expansions.get(str(node.get("id")))
             if node_expansion is not None:
                 final_nodes.extend(node_expansion.nodes)
+            elif node.get("node_type") == "sandbox_agent":
+                stamped = dict(node)
+                self._stamp_leaf_profile(stamped, None)
+                final_nodes.append(stamped)
             else:
                 final_nodes.append(node)
 
@@ -631,13 +688,14 @@ class _CompositeExpander:
         _reject_mask_sentinel_sub_nodes(sub_nodes, f"Composite template '{template.id}'")
         return sub_nodes, sub_edges
 
-    @staticmethod
     def _expanded_leaf(
+        self,
         sub: dict[str, Any],
         idx: int,
         new_id: str,
         parent_node_id: str,
         parameter_values: dict[str, Any],
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> dict[str, Any]:
         """Clone a leaf sub-node with its fresh id, parent stamp, index and injected parameters."""
         expanded = dict(sub)
@@ -645,6 +703,7 @@ class _CompositeExpander:
         expanded["_composite_parent_id"] = parent_node_id
         expanded["_composite_index"] = idx
         _inject_node_parameters(expanded, parameter_values)
+        self._stamp_leaf_profile(expanded, inherited_scope)
         return expanded
 
     @staticmethod
@@ -673,6 +732,7 @@ class _CompositeExpander:
         outgoing_ids: set[str],
         parameter_values: dict[str, Any],
         depth: int,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str], list[str], dict[str, _ExpandedComposite]]:
         """Expand each sub-node (recursively for nested composites) into flat nodes.
 
@@ -690,7 +750,7 @@ class _CompositeExpander:
         for idx, sub in enumerate(sub_nodes):
             old_id = str(sub.get("id"))
             if _is_composite_node(sub):
-                nested, nested_entries, nested_exits = await self._expand_nested_composite(old_id, sub, parameter_values, depth)
+                nested, nested_entries, nested_exits = await self._expand_nested_composite(old_id, sub, parameter_values, depth, inherited_scope=inherited_scope)
                 composite_id_map[old_id] = nested
                 del leaf_id_map[old_id]
                 flat_nodes.extend(nested.nodes)
@@ -699,7 +759,7 @@ class _CompositeExpander:
                 continue
 
             new_id = leaf_id_map[old_id]
-            flat_nodes.append(self._expanded_leaf(sub, idx, new_id, parent_node_id, parameter_values))
+            flat_nodes.append(self._expanded_leaf(sub, idx, new_id, parent_node_id, parameter_values, inherited_scope))
             self._record_boundary(old_id, incoming_ids, outgoing_ids, entry_ids, exit_ids, [new_id], [new_id])
 
         return flat_nodes, bindings, entry_ids, exit_ids, composite_id_map
@@ -711,6 +771,7 @@ class _CompositeExpander:
         parameter_values: dict[str, Any],
         *,
         depth: int,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> _ExpandedComposite:
         """Expand one composite node's sub-pipeline into flat nodes and edges."""
         if depth > self._depth_limit:
@@ -719,6 +780,7 @@ class _CompositeExpander:
         sub_nodes, sub_edges = self._sub_graph_parts(template)
 
         parent_node_id = str(composite_node.get("id"))
+        scope_for_children = self._inherit_scope(composite_node, inherited_scope)
 
         leaf_id_map = _build_leaf_id_map(sub_nodes, template)
 
@@ -733,6 +795,7 @@ class _CompositeExpander:
             outgoing_ids=outgoing_ids,
             parameter_values=parameter_values,
             depth=depth,
+            inherited_scope=scope_for_children,
         )
 
         remapped_edges = _rewire_edges(sub_edges, leaf_map=leaf_id_map, composite_map=composite_id_map)
@@ -763,6 +826,8 @@ class _CompositeExpander:
         sub: dict[str, Any],
         parameter_values: dict[str, Any],
         depth: int,
+        *,
+        inherited_scope: tuple[str | None, str | None] | None = None,
     ) -> tuple[_ExpandedComposite, list[str], list[str]]:
         """Recursively expand a nested composite sub-node and return its entries/exits."""
         ref = sub.get("composite_ref")
@@ -774,7 +839,7 @@ class _CompositeExpander:
         nested_values = sub.get("composite_parameter_values")
         if not isinstance(nested_values, dict):
             nested_values = parameter_values
-        nested = await self._expand_composite(sub, nested_template, nested_values, depth=depth + 1)
+        nested = await self._expand_composite(sub, nested_template, nested_values, depth=depth + 1, inherited_scope=inherited_scope)
         return nested, nested.entry_node_ids, nested.exit_node_ids
 
 
@@ -814,6 +879,12 @@ def _propagate_output_schema(
                 node.setdefault("schema_profile", schema_profile)
 
 
+async def resolve_node_environment_profile_binding_for_mint(*, org_id: uuid.UUID | None, session: Any) -> bool:
+    from farna.core.feature_flags import resolve_node_environment_profile_binding
+
+    return await resolve_node_environment_profile_binding(org_id=org_id, session=session)
+
+
 async def expand_composites_in_graph(
     session: AsyncSession,
     org_id: uuid.UUID | None,
@@ -821,6 +892,7 @@ async def expand_composites_in_graph(
     edges: list[dict[str, Any]],
     *,
     depth_limit: int = _MAX_COMPOSITE_DEPTH,
+    pipeline_default_profile_id: Any = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Expand every composite node in a live pipeline graph into flat sub-nodes.
 
@@ -840,5 +912,5 @@ async def expand_composites_in_graph(
         the resulting snapshot graph unchanged.
 
     """
-    expander = _CompositeExpander(session, org_id, depth_limit=depth_limit)
+    expander = _CompositeExpander(session, org_id, depth_limit=depth_limit, pipeline_default_profile_id=pipeline_default_profile_id)
     return await expander.expand(nodes, edges)

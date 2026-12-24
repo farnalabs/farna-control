@@ -4,10 +4,10 @@
 per-run mutations. The class left open is the run's **child row** reached by a
 run id the handler never loads, or by the child's own id: the route reads the
 child table under the organisation predicate alone, so a viewer in team A reads
-team B's evidence and eval results.
+team B's evidence and check results.
 
 The actor that matters on these surfaces is the **viewer membership** clamp
-(clause 2 of :mod:`farna.api.run_scope`): ``evidence.read`` and ``eval.list`` are
+(clause 2 of :mod:`farna.api.run_scope`): ``evidence.read`` and ``check.list`` are
 viewer-level floors served by the JWT-only ``require_permission`` dependency, so
 a team-scoped ``mk_`` key cannot reach them while a browser viewer can. A
 viewer's visibility is their team memberships, so another team's run children
@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes import evals as evals_module
+from farna.api.routes import checks as checks_module
 from farna.api.routes import evidence as evidence_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
@@ -173,13 +173,13 @@ def _membership(visible_run_ids: set[uuid.UUID]) -> Iterator[None]:
         yield
 
 
-def _eval_result_row() -> MagicMock:
-    """A concrete eval-result row so the pre-fix leak serialises (not a 500)."""
+def _check_result_row() -> MagicMock:
+    """A concrete check-result row so the pre-fix leak serialises (not a 500)."""
     row = MagicMock()
     row.id = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
     row.run_id = _RUN_B_ID
     row.node_id = None
-    row.eval_id = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
+    row.check_id = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
     row.outcome = "pass"
     row.passed = True
     row.score = 0.9
@@ -205,7 +205,7 @@ def _evidence_row(*, subject_type: str = "run", subject_id: str | None = None) -
     row.owner_team_id = _TEAM_B
     row.value = {"raw_output": "team-b-secret"}
     row.observed_at = _NOW
-    row.producer_type = "eval"
+    row.producer_type = "check"
     row.producer_id = None
     row.created_at = _NOW
     row.updated_at = _NOW
@@ -364,27 +364,27 @@ class TestRunEvidenceById:
 
 
 # ---------------------------------------------------------------------------
-# GET /api/v1/runs/{run_id}/evals — a run's eval results, by run id
+# GET /api/v1/runs/{run_id}/checks — a run's check results, by run id
 # ---------------------------------------------------------------------------
 
 
-class TestRunEvalResults:
-    URL = f"/api/v1/runs/{_RUN_B_ID}/evals"
+class TestRunCheckResults:
+    URL = f"/api/v1/runs/{_RUN_B_ID}/checks"
 
-    def test_viewer_cannot_list_another_teams_run_eval_results(self) -> None:
+    def test_viewer_cannot_list_another_teams_run_check_results(self) -> None:
         # The count/page results are queued so the PRE-FIX path completes with
         # 200 + rows: the failure is the leak itself, not a stubbed-out query.
         session = _session(
             [
                 _db_result(scalar_one_or_none=_run(run_id=_RUN_B_ID, owner_team_id=_TEAM_B)),
                 _db_result(scalar=1),
-                _db_result(rows=[_eval_result_row()]),
+                _db_result(rows=[_check_result_row()]),
             ]
         )
 
         with (
             _client(session, _principal(role="viewer")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
             _membership({_RUN_A_ID}),
         ):
             resp = http.get(self.URL)
@@ -392,7 +392,7 @@ class TestRunEvalResults:
         assert resp.status_code == 404
         assert resp.json()["detail"] == _MSG_RUN_NOT_FOUND
 
-    def test_viewer_can_list_own_teams_run_eval_results(self) -> None:
+    def test_viewer_can_list_own_teams_run_check_results(self) -> None:
         session = _session(
             [
                 _db_result(scalar_one_or_none=_run(run_id=_RUN_A_ID, owner_team_id=_TEAM_A)),
@@ -403,15 +403,15 @@ class TestRunEvalResults:
 
         with (
             _client(session, _principal(role="viewer")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
             _membership({_RUN_A_ID}),
         ):
-            resp = http.get(f"/api/v1/runs/{_RUN_A_ID}/evals")
+            resp = http.get(f"/api/v1/runs/{_RUN_A_ID}/checks")
 
         assert resp.status_code == 200
         assert not resp.json()["items"]
 
-    def test_admin_can_list_another_teams_run_eval_results(self) -> None:
+    def test_admin_can_list_another_teams_run_check_results(self) -> None:
         session = _session(
             [
                 _db_result(scalar_one_or_none=_run(run_id=_RUN_B_ID, owner_team_id=_TEAM_B)),
@@ -422,7 +422,7 @@ class TestRunEvalResults:
 
         with (
             _client(session, _principal(role="admin")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
         ):
             resp = http.get(self.URL)
 
@@ -430,12 +430,12 @@ class TestRunEvalResults:
 
 
 # ---------------------------------------------------------------------------
-# POST /api/v1/evals/compare — two run children reached by run id
+# POST /api/v1/checks/compare — two run children reached by run id
 # ---------------------------------------------------------------------------
 
 
-class TestCompareRunEvals:
-    URL = "/api/v1/evals/compare"
+class TestCompareRunChecks:
+    URL = "/api/v1/checks/compare"
 
     def test_viewer_cannot_compare_another_teams_run(self) -> None:
         # The result pages are queued so the pre-fix path completes with 200:
@@ -451,7 +451,7 @@ class TestCompareRunEvals:
 
         with (
             _client(session, _principal(role="viewer")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
             _membership({_RUN_A_ID}),
         ):
             resp = http.post(self.URL, json={"run_id_a": str(_RUN_A_ID), "run_id_b": str(_RUN_B_ID)})
@@ -473,7 +473,7 @@ class TestCompareRunEvals:
 
         with (
             _client(session, _principal(role="viewer")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
             _membership({_RUN_A_ID}),
         ):
             resp = http.post(self.URL, json={"run_id_a": str(_RUN_B_ID), "run_id_b": str(_RUN_A_ID)})
@@ -493,7 +493,7 @@ class TestCompareRunEvals:
 
         with (
             _client(session, _principal(role="viewer")) as http,
-            _rls(evals_module),
+            _rls(checks_module),
             _membership({_RUN_A_ID, _RUN_B_ID}),
         ):
             resp = http.post(self.URL, json={"run_id_a": str(_RUN_A_ID), "run_id_b": str(_RUN_B_ID)})

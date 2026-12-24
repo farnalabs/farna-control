@@ -14,13 +14,16 @@ from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy.exc import ProgrammingError
 
 from farna.api.routes import webhooks
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import DuplicateWebhookError, WorkItemRefsRequiredHTTPError
 from farna.core.trigger_engine.pre_guardrail import GuardrailBlockedAtIntakeError
 from farna.core.trigger_engine.tracker_intake import TrackerAuthError, TrackerPayloadError
 from farna.db.models.trigger import Trigger
+from farna.ports import UnboundSlotError
 
 
 def _trigger() -> MagicMock:
@@ -328,7 +331,7 @@ async def test_route_promotes_on_authenticated_paused_delivery() -> None:
 
 async def test_route_answers_422_without_dispatch_for_guardrail_blocked_run() -> None:
     async def _intake(**kwargs: Any) -> None:
-        kwargs["state"].run = _run(error_code="eval_blocked")
+        kwargs["state"].run = _run(error_code="check_blocked")
         kwargs["state"].org_id = uuid.uuid4()
 
     with pytest.raises(webhooks.HTTPException) as excinfo:
@@ -397,3 +400,31 @@ async def test_route_maps_unexpected_error_to_500() -> None:
         await _call_route(_intake)
 
     assert excinfo.value.status_code == 500
+
+
+async def test_run_tracker_intake_unbound_slot_returns_409_naming_slot_and_requirement() -> None:
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    session = MagicMock()
+    begin_cm = MagicMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    with (
+        patch("farna.api.routes.webhooks._receive_tracker_intake", AsyncMock(side_effect=error)),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await webhooks._run_tracker_intake(
+            session=session,
+            system_session=MagicMock(),
+            principal=None,
+            trigger_id=uuid.uuid4(),
+            provider="github",
+            request=MagicMock(),
+            raw_body=b"{}",
+            headers={},
+            state=webhooks._TrackerState(),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert error.slot in exc_info.value.detail
+    assert error.requirement in exc_info.value.detail

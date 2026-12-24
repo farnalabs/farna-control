@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from farna.core.eval_engine.decision_reconcile import DecisionReconcileReport, DecisionRecordAnomaly
+from farna.core.check_engine.decision_reconcile import DecisionReconcileReport, DecisionRecordAnomaly
 
 
 def _sessionmaker_like() -> MagicMock:
@@ -38,7 +38,7 @@ async def test_clean_tick_persists_stats_without_warning(caplog: pytest.LogCaptu
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_sessionmaker_like()),
         patch(
-            "farna.core.eval_engine.decision_reconcile.reconcile_decision_records",
+            "farna.core.check_engine.decision_reconcile.reconcile_decision_records",
             new=AsyncMock(return_value=report),
         ),
         patch.object(sw, "_persist_sweep_stats", new=AsyncMock()) as persist,
@@ -62,15 +62,15 @@ async def test_anomalies_are_logged_and_counted(caplog: pytest.LogCaptureFixture
     report = DecisionReconcileReport(
         scanned=5,
         anomalies=[
-            DecisionRecordAnomaly(kind="missing_eval_result_id", detail={"decision_id": "d1"}),
-            DecisionRecordAnomaly(kind="missing_eval_result_id", detail={"decision_id": "d2"}),
+            DecisionRecordAnomaly(kind="missing_check_result_id", detail={"decision_id": "d1"}),
+            DecisionRecordAnomaly(kind="missing_check_result_id", detail={"decision_id": "d2"}),
             DecisionRecordAnomaly(kind="orphaned_run", detail={"decision_id": "d3", "run_id": "r1"}),
         ],
     )
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_sessionmaker_like()),
         patch(
-            "farna.core.eval_engine.decision_reconcile.reconcile_decision_records",
+            "farna.core.check_engine.decision_reconcile.reconcile_decision_records",
             new=AsyncMock(return_value=report),
         ),
         patch.object(sw, "_persist_sweep_stats", new=AsyncMock()) as persist,
@@ -79,7 +79,7 @@ async def test_anomalies_are_logged_and_counted(caplog: pytest.LogCaptureFixture
         stats = await sw.decision_record_reconcile({})
 
     assert stats["total_anomalies"] == 3
-    assert stats["anomaly_missing_eval_result_id"] == 2
+    assert stats["anomaly_missing_check_result_id"] == 2
     assert stats["anomaly_orphaned_run"] == 1
     assert "decision_record.reconcile.anomalies" in caplog.text
     persist.assert_awaited_once()
@@ -92,7 +92,7 @@ async def test_failure_persists_error_then_reraises() -> None:
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_sessionmaker_like()),
         patch(
-            "farna.core.eval_engine.decision_reconcile.reconcile_decision_records",
+            "farna.core.check_engine.decision_reconcile.reconcile_decision_records",
             new=AsyncMock(side_effect=RuntimeError("db down")),
         ),
         patch.object(sw, "_persist_sweep_stats", new=AsyncMock()) as persist,

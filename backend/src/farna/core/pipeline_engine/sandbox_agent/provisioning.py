@@ -42,6 +42,7 @@ from farna.core.pipeline_engine.node_runner_common import (
     _log,
     _parse_uuid_opt,
     _runner_binding_env_profile_id,
+    get_conformance_ctx,
 )
 from farna.core.pipeline_engine.node_sandbox_commands import (
     _MAX_ERROR_MSG,
@@ -104,6 +105,8 @@ class SandboxQueueTimeoutError(SandboxNodeFailedError):
     separate from the single-event ``sandbox.rate_limited`` code.
     """
 
+    error_code: str = "sandbox.queue_timeout"
+
 
 def _sandbox_provisioning_timeout() -> float:
     """FAR-766: the pre-sandbox-create provisioning watchdog bound (seconds).
@@ -155,17 +158,98 @@ def _is_rate_limited_error(exc: BaseException) -> bool:
 _VALID_SCHEMA_PROFILES = frozenset(typing.get_args(SchemaProfile))
 
 
-async def _resolve_provider_id_from_agent(
-    session_factory: Any,
+def _provider_id_from_binding_snapshot(  # NOSONAR S3776 - snapshot-binding precedence chain; each branch is one documented fallback tier
+    snapshots: Any,
+    *,
+    node_def: dict[str, Any] | None,
     agent_id: uuid.UUID | None,
 ) -> str | None:
-    """Resolve the provider identifier from an agent's model backend.
+    """Resolve the provider identifier from the run's frozen binding snapshot.
 
-    Reads the Agent row, then the ModelBackend row, and extracts the
-    provider prefix from the backend's ``provider`` field.  Returns
-    ``None`` when the session factory or agent id is absent, or on any
-    failure (DB error, missing rows) — never raises.
+    Reads only the model_endpoint slot's frozen model-backend entries (and the
+    frozen agent -> model_backend_id binding captured at mint). Never reads a
+    live Agent/ModelBackend row, so a model backend changed after mint (for
+    example while the run is paused) cannot alter the schema-contract provider.
     """
+    from farna.binding_snapshot import frozen_model_backends, snapshot_by_slot
+
+    by_slot = snapshot_by_slot(snapshots)
+    frozen_backends = frozen_model_backends(by_slot.get("model_endpoint"))
+    candidate_ids: list[str] = []
+    if isinstance(node_def, dict):
+        raw_backend_id = node_def.get("model_backend_id")
+        if isinstance(raw_backend_id, str) and raw_backend_id.strip():
+            candidate_ids.append(raw_backend_id.strip())
+    if agent_id is not None:
+        env_slot = by_slot.get("execution_environment")
+        config = env_slot.binding_config if env_slot is not None and isinstance(env_slot.binding_config, dict) else {}
+        entries = config.get("conformance_agents")
+        if isinstance(entries, list):
+            for entry in entries:
+                if not isinstance(entry, dict) or str(entry.get("agent_id")) != str(agent_id):
+                    continue
+                backend_id = entry.get("model_backend_id")
+                if isinstance(backend_id, str) and backend_id.strip():
+                    candidate_ids.append(backend_id.strip())
+    for backend_id in candidate_ids:
+        entry = frozen_backends.get(backend_id)
+        if entry is None:
+            continue
+        provider = entry.get("provider")
+        if isinstance(provider, str) and provider.strip():
+            return provider.strip().lower()
+    return None
+
+
+async def _resolve_provider_id_from_agent(  # NOSONAR S3776 - ordered live-provider resolution chain; each branch is a documented fallback tier
+    session_factory: Any,
+    agent_id: uuid.UUID | None,
+    *,
+    node_def: dict[str, Any] | None = None,
+) -> str | None:
+    """Resolve the schema-contract provider identifier for a node.
+
+    When a run binding snapshot is active it is the ONLY source: the frozen
+    model_endpoint slot (and frozen agent binding) supplies the provider, and
+    no live Agent/ModelBackend row is read. The legacy live path below is only
+    reachable outside a minted-run snapshot context (never for run dispatch).
+    Returns ``None`` on absence/failure — never raises.
+    """
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+        set_run_binding_snapshot,
+    )
+
+    snapshots = get_run_binding_snapshot()
+    ctx = get_conformance_ctx()
+    run_uuid = _parse_uuid_opt(ctx[6]) if ctx is not None and len(ctx) > 6 else None
+    if snapshots is not None:
+        snapshot_run_id = get_run_binding_snapshot_run_id()
+        if run_uuid is not None and snapshot_run_id is not None and snapshot_run_id != run_uuid:
+            snapshots = None
+        else:
+            return _provider_id_from_binding_snapshot(snapshots, node_def=node_def, agent_id=agent_id)
+    if run_uuid is not None:
+        org_uuid = _parse_uuid_opt(ctx[1]) if ctx is not None and len(ctx) > 1 else None
+        if org_uuid is not None and session_factory is not None:
+            try:
+                snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_uuid, run_id=run_uuid)
+            except Exception:
+                _log.warning(
+                    "contract.snapshot_resolve_failed",
+                    extra={"run_id": str(run_uuid), "agent_id": str(agent_id)},
+                    exc_info=True,
+                )
+                return None
+            if snapshots is None:
+                _log.warning("contract.snapshot_unresolved", extra={"run_id": str(run_uuid), "agent_id": str(agent_id)})
+                return None
+            set_run_binding_snapshot(snapshots, run_id=run_uuid)
+            return _provider_id_from_binding_snapshot(snapshots, node_def=node_def, agent_id=agent_id)
+        _log.warning("contract.snapshot_unresolved", extra={"run_id": str(run_uuid), "agent_id": str(agent_id)})
+        return None
     if session_factory is None or agent_id is None:
         return None
     try:
@@ -575,6 +659,7 @@ async def _sandbox_write_schema_contract(  # NOSONAR S3776 - one advisory-contra
     _schema_provider_id = await _resolve_provider_id_from_agent(
         session_factory,
         _parse_uuid_opt(node_def.get("agent_id")),
+        node_def=node_def,
     )
     # Write to a LOCAL temp dir, then upload to the sandbox.  The contract
     # writer is E2B-decoupled — it writes to a real filesystem Path.

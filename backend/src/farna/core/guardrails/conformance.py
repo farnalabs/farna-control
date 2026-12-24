@@ -54,6 +54,7 @@ import logging
 import uuid
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import select
@@ -525,6 +526,109 @@ async def _register_sandbox_surface(
     )
 
 
+def _frozen_surface_entry(entries: Any, key: str, value: Any) -> dict[str, Any] | None:
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and str(entry.get(key)) == str(value):
+            return entry
+    return None
+
+
+def build_frozen_manifest(  # NOSONAR S3776 - one frozen manifest assembly step over the run snapshot
+    snapshots: tuple[Any, ...],
+    *,
+    connector_instance_ids: list[uuid.UUID],
+    environment_profile_id: uuid.UUID | None,
+    agent_id: uuid.UUID | None,
+    node_def: dict[str, Any] | None = None,
+    effective_profile: Any | None = None,
+) -> dict[str, bool | None]:
+    """Read the node's bound capability surfaces from the FROZEN binding snapshot.
+
+    This is the run-scoped twin of :func:`build_live_manifest`: every fact
+    (environment profile capabilities/status/network policy/provider, agent
+    required capabilities, connector allowlists/type/status) is read from the
+    run's immutable snapshot minted before the first node. No live row is read,
+    so configuration changed while a run is paused cannot alter the resumed
+    conformance decision.
+    """
+    from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
+
+    by_slot = snapshot_by_slot(snapshots)
+    env_slot = by_slot.get("execution_environment")
+    if env_slot is None:
+        raise ValueError("binding snapshot is missing the execution_environment slot")
+    config = env_slot.binding_config if isinstance(env_slot.binding_config, dict) else {}
+    frozen_profile = frozen_environment_profile(env_slot)
+    registered: dict[str, bool | None] = {}
+
+    if connector_instance_ids:
+        connector_entries = config.get("conformance_connectors")
+        for cid in connector_instance_ids:
+            entry = _frozen_surface_entry(connector_entries, "connector_instance_id", cid)
+            if entry is None or not entry.get("present", False):
+                _log.warning(
+                    "guardrail.conformance.frozen_connector_missing",
+                    extra={"connector_instance_id": str(cid)},
+                )
+                continue
+            raw_status = entry.get("status")
+            status = raw_status if isinstance(raw_status, str) and raw_status else "active"
+            if status != "active":
+                _log.warning(
+                    "guardrail.conformance.frozen_connector_inactive",
+                    extra={"connector_instance_id": str(cid)},
+                )
+                continue
+            row = SimpleNamespace(
+                allowed_operations=entry.get("allowed_operations"),
+                connector_type_id=entry.get("connector_type_id"),
+            )
+            _register_connector_surface(registered, row, _capabilities_for_connector(row))
+
+    profile_for_node = effective_profile if effective_profile is not None else frozen_profile
+    if environment_profile_id is not None:
+        if profile_for_node is None or profile_for_node.id != environment_profile_id:
+            _log.warning(
+                "guardrail.conformance.frozen_profile_missing",
+                extra={"environment_profile_id": str(environment_profile_id)},
+            )
+        elif profile_for_node.status != "active":
+            _log.warning(
+                "guardrail.conformance.frozen_profile_inactive",
+                extra={"environment_profile_id": str(environment_profile_id)},
+            )
+        else:
+            _add_true(registered, _capabilities_for_profile(profile_for_node))
+
+    if agent_id is not None:
+        entry = _frozen_surface_entry(config.get("conformance_agents"), "agent_id", agent_id)
+        if entry is None or not entry.get("present", False):
+            _log.warning(
+                "guardrail.conformance.frozen_agent_missing",
+                extra={"agent_id": str(agent_id)},
+            )
+        else:
+            agent_row = SimpleNamespace(required_environment_capabilities=entry.get("required_environment_capabilities") or [])
+            _add_true(registered, _capabilities_for_agent(agent_row))
+
+    if node_def is not None:
+        from farna.core.pipeline_engine.sandbox_mode import derive_sandbox_capabilities
+
+        profile_network_policy = profile_for_node.network_policy if profile_for_node is not None else None
+        provider_type = profile_for_node.provider_type if profile_for_node is not None else None
+        _add_sandbox_surface(
+            registered,
+            derive_sandbox_capabilities(
+                node_def,
+                profile_network_policy=profile_network_policy,
+                provider_type=provider_type,
+            ),
+        )
+    return registered
+
+
 async def build_live_manifest(
     session: AsyncSession,
     *,
@@ -686,7 +790,7 @@ def worst_state(derivations: list[ConformanceDerivation]) -> ConformanceState:
 # below are the DETECTION mechanism: they classify stored claims without
 # altering any stored data, so operators can find (and re-spell) legacy
 # claims before or at rollout. A production-DB audit additionally needs a
-# query over ``evals.config_json`` / pipeline graphs — not provided here; this
+# query over ``checks.config_json`` / pipeline graphs — not provided here; this
 # is the classification primitive such an audit (or a save-time validation
 # warning) calls.
 
@@ -718,7 +822,7 @@ def type_qualified_claims(required_capabilities: Sequence[str]) -> list[str]:
 def find_type_qualified_claim_guardrails(guardrails: Iterable[Any]) -> dict[str, list[str]]:
     """Map each guardrail NAME to its type-qualified claims (FAR-1617 audit).
 
-    *guardrails* is any iterable of engine ``EvalDefinition`` DTOs (or objects
+    *guardrails* is any iterable of engine ``CheckDefinition`` DTOs (or objects
     with ``.config`` and ``.name``). Guardrails with no type-qualified claim
     are omitted, so a non-empty result means at least one legacy-shaped claim
     exists. Detection only — stored data is never altered; the operator
@@ -777,7 +881,7 @@ def evaluate_conformance(
 ) -> ConformanceRecheckResult:
     """Evaluate bound guardrails against the LIVE manifest (pure).
 
-    *guardrails* is a list of engine ``EvalDefinition`` DTOs (or objects with
+    *guardrails* is a list of engine ``CheckDefinition`` DTOs (or objects with
     ``.config`` and ``.name``) carrying a conformance claim. Returns the node
     decision. Zero claims -> not blocked, fast path.
     """
@@ -847,19 +951,19 @@ async def load_node_guardrails(
     Returns engine DTOs via ``to_engine_definition``.
     """
     from farna.core.guardrails import to_engine_definition
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
-    stmt = select(Eval).where(
-        Eval.pipeline_id == pipeline_id,
-        Eval.organisation_id == org_id,
-        Eval.eval_type == "guardrail",
-        Eval.deleted_at.is_(None),
+    stmt = select(Check).where(
+        Check.pipeline_id == pipeline_id,
+        Check.organisation_id == org_id,
+        Check.check_type == "guardrail",
+        Check.deleted_at.is_(None),
     )
     if node_id:
         node_uuid = uuid.UUID(node_id) if _is_uuid(node_id) else None
-        stmt = stmt.where((Eval.node_id.is_(None)) | (Eval.node_id == node_uuid))
+        stmt = stmt.where((Check.node_id.is_(None)) | (Check.node_id == node_uuid))
     else:
-        stmt = stmt.where(Eval.node_id.is_(None))
+        stmt = stmt.where(Check.node_id.is_(None))
     rows = (await session.execute(stmt)).scalars().all()
     return [to_engine_definition(row) for row in rows]
 
@@ -891,15 +995,15 @@ async def load_claimed_guardrails(
     open on the very capability it exists to verify.
     """
     from farna.core.guardrails import to_engine_definition
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     try:
         async with background_session(org_id, session_factory=session_factory) as session:
-            stmt = select(Eval).where(
-                Eval.pipeline_id == pipeline_id,
-                Eval.organisation_id == org_id,
-                Eval.eval_type == "guardrail",
-                Eval.deleted_at.is_(None),
+            stmt = select(Check).where(
+                Check.pipeline_id == pipeline_id,
+                Check.organisation_id == org_id,
+                Check.check_type == "guardrail",
+                Check.deleted_at.is_(None),
             )
             rows = (await session.execute(stmt)).scalars().all()
         guardrails = [to_engine_definition(row) for row in rows]
@@ -931,7 +1035,7 @@ def _claims_for_node(claimed_guardrails: list[Any], node_id: str | None) -> list
     return org_level + [g for g in claimed_guardrails if getattr(g, "node_id", None) == node_id]
 
 
-async def check_node_start(
+async def check_node_start(  # NOSONAR S3776 - one node-start conformance recheck orchestration step; load/decide/audit arms are one contract
     session_factory: Any,
     *,
     org_id: uuid.UUID,
@@ -943,6 +1047,7 @@ async def check_node_start(
     node_def: dict[str, Any] | None = None,
     claimed_guardrails: list[Any] | None = None,
     claims_load_failed: bool = False,
+    run_id: uuid.UUID | None = None,
 ) -> ConformanceRecheckResult:
     """Full node-start re-check: load guardrails, build live manifest, decide.
 
@@ -1013,6 +1118,82 @@ async def check_node_start(
         # Zero-claim fast path — no manifest round-trip needed.
         return ConformanceRecheckResult(blocked=False, review_id=None, detail="", state="present", warned=False)
 
+    from farna.binding_snapshot import (
+        ensure_run_binding_snapshot,
+        get_run_binding_snapshot,
+        get_run_binding_snapshot_run_id,
+    )
+
+    snapshots = get_run_binding_snapshot()
+    active_run_id = get_run_binding_snapshot_run_id()
+    frozen_snapshots: tuple[Any, ...] | None
+    if snapshots is not None and (run_id is None or active_run_id is None or active_run_id == run_id):
+        frozen_snapshots = snapshots
+    elif run_id is not None:
+        if session_factory is None:
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check requires the run binding snapshot; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+        try:
+            frozen_snapshots = await ensure_run_binding_snapshot(session_factory, org_id=org_id, run_id=run_id)
+        except Exception:
+            _log.exception("guardrail.conformance.snapshot_load_failed", extra={"org_id": str(org_id), "run_id": str(run_id)})
+            frozen_snapshots = None
+        if frozen_snapshots is None:
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check could not load the run binding snapshot; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+    else:
+        frozen_snapshots = None
+    if frozen_snapshots is not None:
+        effective_profile = None
+        if environment_profile_id is not None:
+            from farna.binding_snapshot import frozen_environment_profile, snapshot_by_slot
+            from farna.db.models.environment_profile import EnvironmentProfile
+
+            slot = snapshot_by_slot(frozen_snapshots).get("execution_environment")
+            frozen_for_slot = frozen_environment_profile(slot) if slot is not None else None
+            if frozen_for_slot is None or frozen_for_slot.id != environment_profile_id:
+                async with background_session(org_id, session_factory=session_factory) as session:
+                    effective_profile = (
+                        await session.execute(
+                            select(EnvironmentProfile).where(
+                                EnvironmentProfile.id == environment_profile_id,
+                                EnvironmentProfile.organisation_id == org_id,
+                                EnvironmentProfile.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalar_one_or_none()
+        try:
+            registered = build_frozen_manifest(
+                frozen_snapshots,
+                connector_instance_ids=connector_instance_ids,
+                environment_profile_id=environment_profile_id,
+                agent_id=agent_id,
+                node_def=node_def,
+                effective_profile=effective_profile,
+            )
+        except Exception:
+            _log.exception("guardrail.conformance.frozen_manifest_failed", extra={"org_id": str(org_id), "run_id": str(run_id) if run_id else None})
+            return ConformanceRecheckResult(
+                blocked=True,
+                review_id="guardrail_conformance_snapshot_failed",
+                detail="mid-run capability re-check could not resolve the frozen capability manifest; failing closed",
+                state="unknown",
+                warned=False,
+                claimed=True,
+            )
+        return evaluate_conformance(claimed, registered)
     async with background_session(org_id, session_factory=session_factory) as session:
         registered = await build_live_manifest(
             session,
@@ -1027,6 +1208,7 @@ async def check_node_start(
 
 __all__ = [
     "ConformanceRecheckResult",
+    "build_frozen_manifest",
     "build_live_manifest",
     "check_node_start",
     "decide_conformance",

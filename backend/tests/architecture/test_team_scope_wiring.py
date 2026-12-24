@@ -31,6 +31,7 @@ from sqlalchemy.orm import DeclarativeBase
 
 from farna.api.team_scope import TEAM_SCOPED_RESOLVERS
 from farna.db.models import (
+    CheckSuiteRun,
     CollectionInstall,
     Evidence,
     Journey,
@@ -41,7 +42,6 @@ from farna.db.models import (
     RunAttempt,
     RunEvidence,
     RunNodeOutput,
-    SuiteRun,
     SystemMapNode,
     Trigger,
 )
@@ -80,7 +80,7 @@ _collect_team_scoped_models()
 # floor — access derives from their parent entity (ADR 038 Decision §5).
 MODELS_WITH_OWNER_TEAM_ID_NO_VISIBILITY: list[tuple[type[Any], str]] = [
     (Run, "Run access derives from pipeline ownership (ADR 038 §5); owner_team_id is metadata, not a security control"),
-    (SuiteRun, "SuiteRun access derives from EvalSuite ownership (ADR 038 §5); no own visibility column"),
+    (CheckSuiteRun, "CheckSuiteRun access derives from CheckSuite ownership (ADR 038 §5); no own visibility column"),
     (Journey, "Journey access derives from its parent run/pipeline (ADR 038 §5); org-role-floor-only"),
     (
         SystemMapNode,
@@ -277,8 +277,8 @@ class TestTeamScopeWiring:
             "environment_profiles",
             "library_primitives",
             "lifecycle_maps",
-            "eval_datasets",
-            "eval_suites",
+            "check_datasets",
+            "check_suites",
             # FAR-1692: external-agent + MCP-server registries carry the
             # visibility pair and are registered for completeness; enforced by
             # DB RLS alone (migration 0314), never route-wired.
@@ -421,7 +421,7 @@ class TestRouteWiring:
 
         A table that is neither route-wired nor DB-policy'd would be a
         neither-layer hole — exactly what FAR-1514 closed for
-        ``lifecycle_maps`` / ``eval_datasets`` / ``eval_suites``. Read the
+        ``lifecycle_maps`` / ``check_datasets`` / ``check_suites``. Read the
         migration files as text (no DB needed) and require a
         ``CREATE POLICY rls_team_isolation ... {table}`` for each name.
 
@@ -466,8 +466,8 @@ class TestRouteWiring:
 #: gated; the inventory keeps that inheritance visible to review.
 _EXPECTED_OWNER_MEMBERSHIP_CALL_SITES: frozenset[str] = frozenset(
     {
-        "evals.create_eval_dataset",
-        "evals.create_eval_suite",
+        "checks.create_check_dataset",
+        "checks.create_check_suite",
         "pipelines.create_pipeline_endpoint",
         "system_maps.create_system_map_endpoint",
         "system_maps.update_system_map_endpoint",

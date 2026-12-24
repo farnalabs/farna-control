@@ -21,7 +21,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from farna.core.eval_engine import EvalEngine
+from farna.core.check_engine import CheckEngine
 from farna.core.guardrails.loop_intercept import (
     LoopInterceptCallbackServer,
     LoopInterceptConfig,
@@ -29,7 +29,7 @@ from farna.core.guardrails.loop_intercept import (
     persist_loop_interception_audit,
 )
 from farna.core.guardrails.sandbox_bridge import BridgeClient
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = [
     pytest.mark.integration,
@@ -94,7 +94,7 @@ async def _seed_guardrail(
     action: str,
 ) -> uuid.UUID:
     """Seed a regex guardrail firing on ``args.url`` containing a ghp_ token."""
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     config: dict[str, Any] = {
         "action": action,
         "interception_point": "input",
@@ -105,21 +105,21 @@ async def _seed_guardrail(
     if action == "redact":
         config["redaction"] = [{"path": "args.url", "mode": "transform"}]
     async with engine.connect() as conn, conn.begin():
-        # The loop-interception loader reads ``evals``; seed the row there
+        # The loop-interception loader reads ``checks``; seed the row there
         # directly or the loader finds nothing and the bridge is inert.
-        await insert_eval(
+        await insert_check(
             conn,
-            EvalFixture(
-                id=eval_id,
+            CheckFixture(
+                id=check_id,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=name,
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=account_id,
                 config=config,
             ),
         )
-    return eval_id
+    return check_id
 
 
 async def _make_session_factory(engine: AsyncEngine):
@@ -192,7 +192,7 @@ async def test_stub_agent_blocked_outcome_persists_audit(db_engine: AsyncEngine,
 
     run_id = uuid.uuid4()
     server = LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         defs,
         LoopInterceptConfig(),
         audit_sink=lambda records: persist_loop_interception_audit(factory, org_id=test_org, run_id=run_id, node_id="n1", records=records),
@@ -228,7 +228,7 @@ async def test_stub_agent_warned_outcome_proceeds(db_engine: AsyncEngine, app_en
 
     run_id = uuid.uuid4()
     server = LoopInterceptCallbackServer(
-        EvalEngine(),
+        CheckEngine(),
         defs,
         LoopInterceptConfig(),
         audit_sink=lambda records: persist_loop_interception_audit(factory, org_id=test_org, run_id=run_id, node_id="n1", records=records),
@@ -257,7 +257,7 @@ async def test_stub_agent_redacted_outcome_masks_args(db_engine: AsyncEngine, ap
     factory = await _make_session_factory(app_engine)
     defs = await load_loop_intercept_guardrails(factory, org_id=test_org, pipeline_id=pipe)
 
-    server = LoopInterceptCallbackServer(EvalEngine(), defs, LoopInterceptConfig())
+    server = LoopInterceptCallbackServer(CheckEngine(), defs, LoopInterceptConfig())
     port = await server.start()
     try:
 
@@ -280,7 +280,7 @@ async def test_stub_agent_pass_outcome_for_low_risk_tool(db_engine: AsyncEngine,
     factory = await _make_session_factory(app_engine)
     defs = await load_loop_intercept_guardrails(factory, org_id=test_org, pipeline_id=pipe)
 
-    server = LoopInterceptCallbackServer(EvalEngine(), defs, LoopInterceptConfig())
+    server = LoopInterceptCallbackServer(CheckEngine(), defs, LoopInterceptConfig())
     port = await server.start()
     try:
 

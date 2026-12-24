@@ -315,7 +315,7 @@ class TestReportedTokenAccounting:
         """``total == input + output`` as the aggregate declares it.
 
         The identity is the producer contract pinned in
-        ``aggregate._eval_calculated`` (``tokens_total_reported !=
+        ``aggregate._check_calculated`` (``tokens_total_reported !=
         tokens_input_reported + tokens_output_reported`` is the inconsistency
         signal). Cache tokens are a SEPARATE counter and are never folded into
         the total — counted once, in the counter that names them.

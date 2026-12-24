@@ -98,7 +98,7 @@ describe('pipeline-graph-projection', () => {
         output_schema_json: { type: 'object' },
         agent_id: '00000000-0000-0000-0000-000000000001',
         hitl_config: { mode: 'approval', description: 'Gate', claim_expiry_minutes: 30, human_only: true },
-        policy_gate: { action: 'block', eval_id: '00000000-0000-0000-0000-000000000002' },
+        policy_gate: { action: 'block', check_id: '00000000-0000-0000-0000-000000000002' },
         parameter_set_id: '00000000-0000-0000-0000-000000000003',
         parameter_overrides: { foo: 'bar' },
         capability_scope: { allowed_connectors: ['github'], allowed_tools: [], context_scope: [] },

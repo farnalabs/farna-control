@@ -23,9 +23,9 @@ const mockManifest = vi.hoisted(() => ({
      '/lifecycle-maps/:id': { name: 'lifecycle-map-detail', breadcrumb: 'Lifecycle Map', sidebar_group: null, sidebar_order: null, type: 'detail_page', required_entitlement: null, required_roles: null, required_permissions: null, visibility: 'unreleased' },
 
     '/runs/diff': { name: 'runs-diff', breadcrumb: 'Output Diff', sidebar_group: 'monitor', sidebar_order: 2, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null },
-    '/evals': { name: 'evals-list', breadcrumb: 'Evals', sidebar_group: 'monitor', sidebar_order: 18, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, exact: true },
-    '/evals/editor': { name: 'eval-editor', breadcrumb: 'Eval Editor', sidebar_group: null, sidebar_order: null, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null },
-    '/evals/proposals': { name: 'eval-proposals-queue', breadcrumb: 'Eval Proposals', sidebar_group: null, sidebar_order: null, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null },
+    '/checks': { name: 'checks-list', breadcrumb: 'Checks', sidebar_group: 'monitor', sidebar_order: 18, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null, exact: true },
+    '/checks/editor': { name: 'check-editor', breadcrumb: 'Check Editor', sidebar_group: null, sidebar_order: null, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null },
+    '/checks/proposals': { name: 'check-proposals-queue', breadcrumb: 'Check Proposals', sidebar_group: null, sidebar_order: null, type: 'list_page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/variants/compare': { name: 'variant-compare', breadcrumb: 'Variants', sidebar_group: 'monitor', sidebar_order: 5, type: 'page', required_entitlement: null, required_roles: null, required_permissions: null },
     '/settings/observability': { name: 'settings-observability', breadcrumb: 'Observability', sidebar_group: 'monitor', sidebar_order: 7, type: 'form_page', required_entitlement: null, required_roles: ['admin'], required_permissions: null },
     '/settings/monitoring': { name: 'settings-monitoring', breadcrumb: 'Browser Monitoring', sidebar_group: 'monitor', sidebar_order: 8, type: 'form_page', required_entitlement: null, required_roles: null, required_permissions: null },
@@ -441,28 +441,28 @@ describe('navigation.ts', () => {
     warn.mockRestore()
   })
 
-  it('maps the all-evals list nav entry with the shared Evals label (FAR-2597)', () => {
-    const list = navGroups.flatMap((group) => group.items).find((item) => item.to === '/evals')!
+  it('maps the all-checks list nav entry with the shared Checks label (FAR-2597)', () => {
+    const list = navGroups.flatMap((group) => group.items).find((item) => item.to === '/checks')!
     expect(list).toBeDefined()
-    expect(list.labelKey).toBe('components.SidebarNav.item_evals')
+    expect(list.labelKey).toBe('components.SidebarNav.item_checks')
     expect(list.icon).toBe('CheckSquare')
   })
 
-  it('keeps the tab-fed eval pages out of the sidebar (FAR-2597)', () => {
-    // Costs precedent: /evals is the one sidebar entry; the editor and the
-    // proposals queue are reached through the eval-surface tab strip, so they
+  it('keeps the tab-fed check pages out of the sidebar (FAR-2597)', () => {
+    // Costs precedent: /checks is the one sidebar entry; the editor and the
+    // proposals queue are reached through the check-surface tab strip, so they
     // must not also appear as sidebar items.
     const all = navGroups.flatMap((group) => group.items)
-    expect(all.some((item) => item.to === '/evals')).toBe(true)
-    expect(all.some((item) => item.to === '/evals/editor')).toBe(false)
-    expect(all.some((item) => item.to === '/evals/proposals')).toBe(false)
+    expect(all.some((item) => item.to === '/checks')).toBe(true)
+    expect(all.some((item) => item.to === '/checks/editor')).toBe(false)
+    expect(all.some((item) => item.to === '/checks/proposals')).toBe(false)
   })
 
-  it('monitor has evals, diff, observability, etc', () => {
+  it('monitor has checks, diff, observability, etc', () => {
     const monitor = navGroups.find((g) => g.id === 'monitor')!
     expect(monitor.items.length).toBeGreaterThanOrEqual(3)
     expect(monitor.items.some(i => i.to === '/runs/diff')).toBe(true)
-    expect(monitor.items.some(i => i.to === '/evals')).toBe(true)
+    expect(monitor.items.some(i => i.to === '/checks')).toBe(true)
   })
 
   it('places Notifications first in the monitor group, above Error Dashboard (FAR-656)', () => {

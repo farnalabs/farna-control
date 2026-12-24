@@ -1,7 +1,6 @@
-name: "Merge train: validate"
+name: "Validation: validate composed branch"
 
-# Reusable FULL validation of a combined branch for the merge train
-# (merge-queue.yml's `validate` job).
+# Reusable FULL validation of a combined branch for the batch merge pipeline.
 #
 # Why this is a separate reusable workflow, not a step
 # ----------------------------------------------------
@@ -15,21 +14,27 @@ name: "Merge train: validate"
 # a caller-supplied ref, re-expressed as INDEPENDENT PARALLEL jobs so a pass
 # costs the SLOWEST gate, not the sum (the old single-job combined validation is
 # ~34 min). Provenance:
-#   backend-unit      ci.yml backend-test (unit suite), split into four
+#   backend-unit      ci.yml backend-test (unit suite), split into six
 #                     deterministic shards with a retry. The unsharded train job
 #                     exceeded its 60-minute budget on every train run (FAR-2915),
-#                     so four parallel shards keep each validation within budget.
+#                     so parallel shards keep each validation within budget (four
+#                     left a ~16-19 min shard on the critical path; six cuts it).
 #   backend-non-unit  ci.yml backend-non-unit (architecture scan + FAR-2699
 #                     ratchet, connector contracts, self-contained BDD modules).
 #   integration       deploy.yml's sharding pattern (4 shards; auth IdP files in
 #                     their own shard) - Testcontainers Postgres.
 #   tier1b            the former ci.yml tier1b-light (Testcontainers light
 #                     connector/model set).
-#   frontend          the former ci.yml "Frontend and WCAG" job's fast remainder
-#                     (lint, type-check, vitest WITH coverage, build) plus the
-#                     E2E route-coverage gate. It PRODUCES the frontend-coverage
-#                     artifact the coverage/sonar jobs download, so no Playwright
-#                     run is sequenced ahead of the coverage upload.
+#   frontend          the vitest unit suite WITH coverage, split into two
+#                     deterministic file shards. The shards carry their v8
+#                     coverage maps in Vitest blob reports; the parallel
+#                     `frontend-coverage-merge` job runs
+#                     `vitest --merge-reports --coverage` to PRODUCE the merged
+#                     `frontend-coverage` artifact the coverage/sonar jobs
+#                     download and to enforce the configured coverage thresholds.
+#   frontend-checks   the former ci.yml "Frontend and WCAG" job's static checks
+#                     and build: lint, type-check, production build and the
+#                     E2E route-coverage gate, parallel with the unit shards.
 #   frontend-e2e      the visual/mobile Playwright slices, the canvas @visual
 #                     snapshots, the WCAG contrast run and the Playwright
 #                     compilation gate, split out of `frontend` into a PARALLEL
@@ -39,8 +44,8 @@ name: "Merge train: validate"
 #                     train, before anything merges (FAR-1850/FAR-2017/FAR-2461).
 #                     Do not let them go unrun again.
 #   frontend-unit-parity
-#                     the FAR-1947 guard: reruns the merge queue's EXACT
-#                     `pnpm run test:unit` (4 workers) at train time, so the
+#                     the FAR-1947 guard: reruns the EXACT PR-tier
+#                     `pnpm run test:unit` (4 workers) at validation time, so the
 #                     non-train queue path's ordering-sensitive worker count is
 #                     validated on the composed branch too.
 #   runner-ci-harness ci.yml's runner-ci-harness job (FAR-773): boots the
@@ -52,11 +57,18 @@ name: "Merge train: validate"
 #   sonar             SonarCloud scan WITH coverage import and the new-code
 #                     quality gate, on the composed tree. Needs BOTH `coverage`
 #                     (backend coverage.xml) and `frontend` (frontend-coverage
-#                     lcov); a missing frontend artifact now fails this job fast
-#                     and loudly (FAR-2949).
+#                     lcov produced by `frontend-coverage-merge`); a missing
+#                     frontend artifact now fails this job fast and loudly (FAR-2949).
+#                     SonarCloud FREE organisations reject non-main branch
+#                     analysis: a main ref pins branch 'main'; a non-main ref
+#                     with pr_number (a draft validation PR) runs explicit
+#                     pull-request analysis; a non-main ref without pr_number
+#                     keeps plain branch analysis (which may fail on FREE - it
+#                     is never silently skipped and the quality gate still applies).
 #   sonar-new-issues  PR-scoped BUG/VULNERABILITY + BLOCKER/CRITICAL CODE_SMELL
-#                     count gate for a MANUAL dispatch that passes a PR number;
-#                     the train passes none, so it reports a notice. The PR tier
+#                     count gate for a validation run that passes a PR number
+#                     (a draft validation PR); the train passes none, so it
+#                     reports a notice. The PR tier
 #                     now runs the attributable version of this gate on the PR
 #                     itself (ci.yml `sonarcloud`, FAR-2949) - see the job note.
 #   coverage          ci.yml backend-coverage thresholds + coverage-gate
@@ -86,23 +98,25 @@ on:
     inputs:
       ref:
         description: >-
-          Ref every job checks out. The merge train passes the train branch it
-          built from main plus the batch's admitted PRs.
+          Ref every job checks out. The batch merge pipeline passes the combined
+          branch it built from main plus the batch's admitted PRs.
         required: true
         type: string
       base_ref:
         description: >-
-          The branch the train was built from and the comparison base for the
+          The branch the combined candidate was built from and the comparison base for the
           FAR-2699 ratchet guard and the changed-lines coverage gate.
         required: false
         type: string
         default: main
       pr_number:
         description: >-
-          Optional PR number. When set, the PR-scoped Sonar new-issues gate runs.
-          The train validates a branch (no PR analysis), so it leaves this empty
-          and that gate reports a clear notice instead; the SonarCloud quality
-          gate on the scan still applies.
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs. A composed-branch validation leaves this empty, so the scan
+          uses branch analysis and that gate reports a clear notice instead; the
+          SonarCloud quality gate on the scan still applies.
         required: false
         type: string
         default: ""
@@ -110,7 +124,7 @@ on:
         description: >-
           true (default) runs every gate. false skips the whole-repo suites that
           dominate wall-clock (integration, bdd, sonar, sonar-new-issues) and
-          keeps the fast gates. The train always runs full.
+          keeps the fast gates. A composed-branch validation always runs full.
         required: false
         type: boolean
         default: true
@@ -143,7 +157,11 @@ on:
         type: string
         default: main
       pr_number:
-        description: Optional PR number for the PR-scoped Sonar new-issues gate.
+        description: >-
+          Optional PR number of the pull request under validation. When set on a
+          non-main ref (a draft validation PR), the SonarCloud scan runs in
+          pull-request mode against that PR and the PR-scoped new-issues gate
+          runs.
         required: false
         type: string
         default: ""
@@ -210,9 +228,9 @@ jobs:
             if [ "$remaining" -lt "$cap" ]; then echo "$remaining"; else echo "$cap"; fi
           }
           # Bounded, read-only history: at most five recent SUCCESSFUL runs on
-          # main from the workflows that persist train-evidence-* artifacts.
+          # main from this workflow, which persists train-evidence-* artifacts.
           # Only validated JSON is parsed later; nothing from history is executed.
-          for WORKFLOW in merge-queue.yml merge-validate.yml; do
+          for WORKFLOW in merge-validate.yml; do
             if ! LIST_TIMEOUT=$(remaining_timeout 30); then
               echo "::warning::Shard timing history budget exhausted before listing ${WORKFLOW}; continuing with the collected subset."
               : > "${RUNS_FILE}.${WORKFLOW}"
@@ -266,11 +284,12 @@ jobs:
           retention-days: 7
 
   backend-unit:
-    # The unit suite, split into four deterministic shards. It used to run
+    # The unit suite, split into six deterministic shards. It used to run
     # unsharded on one runner with a retry, and `timeout-minutes: 60` fired on
     # EVERY train run (FAR-2915: five consecutive runs show this job cancelled
-    # after exactly 60 minutes), so the train never validated at all. Four
-    # concurrent shards put each within budget.
+    # after exactly 60 minutes), so the train never validated at all. Six
+    # concurrent shards put each within budget; the four-shard layout left one
+    # shard on the ~16-19 minute critical path.
     #
     # Partition: scripts/train_shards.py reads the single current-run timing
     # snapshot produced by `train-shard-plan` and places every file in exactly one
@@ -293,14 +312,14 @@ jobs:
     #
     # --cov-fail-under=0: NO threshold here. The whole-suite + per-module floors
     # fire once, in the `coverage` job, against the report these shards upload.
-    name: "Validation: backend unit (shard ${{ matrix.shard }}/4)"
+    name: "Validation: backend unit (shard ${{ matrix.shard }}/6)"
     needs: train-shard-plan
     runs-on: ubicloud-standard-2
     timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5, 6]
     permissions:
       contents: read
       actions: read
@@ -320,9 +339,9 @@ jobs:
       # tests/unit/scripts/test_verify_release_checksums.py, which runs the shipped
       # release-checksum verifier and skips with an explicit reason when minisign
       # is absent (so a train using main's workflow copy cannot deadlock). Install
-      # the pinned binary so the merge train proves it too.
+      # the pinned binary so the composed-branch validation proves it too.
       #
-      # A local action is safe HERE because the checkout above is the merge-train
+      # A local action is safe HERE because the checkout above is the candidate
       # branch, i.e. the current commit: only a job that checks out a HISTORICAL
       # tag (a resumable RC, a re-promoted GA, a repaired release) needs the
       # inlined block, since it cannot resolve a local action from that tag's tree.
@@ -340,7 +359,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
-          TOTAL_SHARDS=4
+          TOTAL_SHARDS=6
           LIST=$(mktemp)
           trap 'rm -f "$LIST"' EXIT
           # Exhaustive, depth-independent selection: a `tests/unit/**/test_*.py`
@@ -373,7 +392,7 @@ jobs:
         shell: bash
         env:
           # One data file per shard: the `coverage` job downloads
-          # `coverage-shard-*` and `coverage combine` folds the four together.
+          # `coverage-shard-*` and `coverage combine` folds all six together.
           COVERAGE_FILE: .coverage.unit-${{ matrix.shard }}
           DATABASE_URL: "postgresql+asyncpg://unused:${{ secrets.POSTGRES_PASSWORD || 'unused' }}@localhost/unused"
         run: |
@@ -386,7 +405,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/junit"
           for attempt in $(seq 1 "$MAX_ATTEMPTS"); do
             XML="${RUNNER_TEMP}/junit/unit-shard-${{ matrix.shard }}-attempt${attempt}.xml"
-            echo "--- unit shard ${{ matrix.shard }}/4, attempt ${attempt} of ${MAX_ATTEMPTS} (${#IGNORE_ARGS[@]} file(s) owned by other shards ignored) ---"
+            echo "--- unit shard ${{ matrix.shard }}/6, attempt ${attempt} of ${MAX_ATTEMPTS} (${#IGNORE_ARGS[@]} file(s) owned by other shards ignored) ---"
             set +e
             uv run --no-build --no-sync pytest tests/unit/ \
                  -n 2 -x -q --timeout=120 --dist worksteal \
@@ -509,9 +528,9 @@ jobs:
       - name: Run repaired step-rot BDD modules
         shell: bash
         run: |
-          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_eval.py \
-            tests/bdd/steps/test_eval_block_steps.py tests/bdd/steps/test_hitl.py \
-            tests/bdd/steps/test_eval_scorer_gates.py \
+          uv run --no-build --no-sync pytest tests/bdd/steps/test_auth.py tests/bdd/steps/test_check.py \
+            tests/bdd/steps/test_check_block_steps.py tests/bdd/steps/test_hitl.py \
+            tests/bdd/steps/test_check_scorer_gates.py \
             -q --tb=short --timeout=120 -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings \
             --junitxml="${RUNNER_TEMP}/junit/nonunit-bdd-modules.xml"
       - name: Collect sanitized non-unit test evidence
@@ -792,26 +811,27 @@ jobs:
           retention-days: 30
 
   frontend:
-    # The fast remainder of the former ci.yml "Frontend and WCAG" job: lint,
-    # type-check, the vitest suite WITH coverage, the production build, and the
-    # E2E route-coverage gate. This job PRODUCES the `frontend-coverage`
-    # artifact that the `coverage` and `sonar` jobs download, so NO Playwright
-    # run is sequenced ahead of the coverage upload: bundling ~6-8 min of browser
-    # work here delayed the artifact behind the consumers' download window and
-    # let them fall through to `--allow-missing-js-report`. The Playwright
-    # slices, the WCAG contrast run and the full-spec `playwright test --list`
-    # compile check live in the parallel `frontend-e2e` job below (FAR-1850
-    # mobile nav, FAR-2017 visual/token slice, FAR-2461 canvas @visual); the
-    # FAR-1947 4-worker parity guard is its own parallel job too.
-    # `pnpm audit` is deliberately NOT re-homed anywhere in the train: npm CVEs
-    # are covered by the Trivy CRITICAL/HIGH fs scan in ci.yml `backend-lint`
-    # and by the deploy pre-deploy `pnpm audit`, so a network-dependent advisory
-    # gate on the train would add merge-blocking flake without new coverage.
-    name: "Validation: frontend"
+    # The vitest unit suite WITH coverage, split into two deterministic file
+    # shards so the coverage artifact is not held behind one ~13-minute run.
+    # The former single `frontend` job also ran lint, type-check, production
+    # build and the E2E route-coverage gate; those moved to the parallel
+    # `frontend-checks` job below so they cannot delay the coverage upload and
+    # are not duplicated on every shard. `frontend-coverage-merge` downloads the
+    # two shards' Vitest blob reports and runs the official
+    # `vitest --merge-reports --coverage` command, which merges the v8 coverage
+    # maps, writes the `frontend-coverage` artifact (lcov) and ENFORCES the
+    # configured coverage thresholds exactly as the unsharded run did. Shards
+    # deliberately run with `--coverage.thresholds.*=0` because per-test-file
+    # thresholds are meaningless on half the suite; only the merge enforces
+    # them. Lint/type-check/build stay unconditional (the fast PR tier is
+    # deliberately slimmed; the composed-branch validation owns them).
+    name: "Validation: frontend unit (shard ${{ matrix.shard }}/2)"
     runs-on: ubicloud-standard-2
-    # No Playwright in this job: lint, type-check, vitest coverage, upload,
-    # build, route-coverage. ~12-14 min with headroom.
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     defaults:
@@ -824,49 +844,85 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      # Lint and type-check first: cheapest, and no Playwright browsers needed.
-      - run: pnpm run lint
-      - run: pnpm run type-check
-      - name: Run unit tests (vitest, with coverage)
+      - name: Run unit tests (vitest shard with coverage blob)
         # --maxWorkers=2 matches the 2-vCPU runner (package.json's test:unit
-        # hardcodes 4, which starves setImmediate). v8+lcov produces
-        # frontend/coverage/lcov.info for the changed-lines gate and Sonar.
-        # Runs BEFORE the build so the coverage artifact is available to the
-        # coverage/sonar jobs as early as possible. The JSON reporter feeds the
-        # sanitized train evidence artifact (collected always, even on failure).
+        # hardcodes 4, which starves setImmediate). The blob reporter carries
+        # both the test results and the v8 coverage map to the merge job; the
+        # JSON reporter feeds the sanitized train evidence artifact (collected
+        # always, even on failure). Per-shard thresholds are disabled: the
+        # MERGED coverage is what the configured thresholds and the
+        # changed-lines / Sonar consumers see.
         run: |
-          mkdir -p "${RUNNER_TEMP}/junit"
-          pnpm exec vitest run src --pool=threads --maxWorkers=2 --coverage --coverage.provider=v8 --coverage.reporter=lcov \
-            --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend.json"
-      - name: Collect sanitized frontend test evidence
+          mkdir -p "${RUNNER_TEMP}/junit" "${RUNNER_TEMP}/blob" "${RUNNER_TEMP}/coverage-shard-${{ matrix.shard }}"
+          pnpm exec vitest run src --pool=threads --maxWorkers=2 --shard="${{ matrix.shard }}/2" \
+            --coverage --coverage.provider=v8 --coverage.reporter=json \
+            --coverage.reportsDirectory="${RUNNER_TEMP}/coverage-shard-${{ matrix.shard }}" \
+            --coverage.thresholds.lines=0 --coverage.thresholds.functions=0 \
+            --coverage.thresholds.branches=0 --coverage.thresholds.statements=0 \
+            --reporter=blob --outputFile.blob="${RUNNER_TEMP}/blob/frontend-shard-${{ matrix.shard }}.json" \
+            --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend-shard-${{ matrix.shard }}.json"
+      - name: Collect sanitized frontend test evidence (shard ${{ matrix.shard }})
         if: always()
         shell: bash
         run: |
           mkdir -p "${RUNNER_TEMP}/evidence"
-          python3 ../scripts/train_evidence.py collect --suite vitest --shard "frontend" --root frontend \
-            --report "${RUNNER_TEMP}/junit/vitest-frontend.json" \
-            --out "${RUNNER_TEMP}/evidence/train-evidence-frontend.json"
+          python3 ../scripts/train_evidence.py collect --suite vitest --shard "frontend-shard-${{ matrix.shard }}" --root frontend \
+            --report "${RUNNER_TEMP}/junit/vitest-frontend-shard-${{ matrix.shard }}.json" \
+            --out "${RUNNER_TEMP}/evidence/train-evidence-frontend-shard-${{ matrix.shard }}.json"
       - name: Upload frontend test evidence (always)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: train-evidence-frontend
-          path: ${{ runner.temp }}/evidence/train-evidence-frontend.json
+          name: train-evidence-frontend-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/evidence/train-evidence-frontend-shard-${{ matrix.shard }}.json
           if-no-files-found: error
           retention-days: 30
-      - name: Upload frontend coverage report
+      - name: Upload frontend unit shard blob report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: frontend-coverage
-          path: frontend/coverage/lcov.info
+          name: frontend-unit-blob-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/blob/frontend-shard-${{ matrix.shard }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  frontend-checks:
+    # The former `frontend` job's static checks and build, kept parallel with
+    # the sharded unit/coverage run so they neither delay the coverage artifact
+    # nor repeat on every shard: ESLint, vue-tsc, the production build, and the
+    # FAR-637 E2E route-coverage gate (which a frontend route change can break
+    # and nothing else in CI runs).
+    name: "Validation: frontend checks and build"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm run lint
+      - run: pnpm run type-check
       - run: pnpm run build
       # FAR-637: every production route must be referenced by at least one e2e
       # spec (guards against routes rotting with zero e2e coverage, e.g.
@@ -902,6 +958,54 @@ jobs:
           echo "::error::E2E route coverage gate failed (rc=2: malformed router or missing e2e directory). See the 'E2E route coverage gate' step output." >&2
           exit 1
 
+  frontend-coverage-merge:
+    # Merges the sharded vitest blob reports with Vitest's own
+    # `--merge-reports --coverage` path, so the coverage map, the lcov artifact
+    # consumed by the changed-lines gate and Sonar, and the configured coverage
+    # thresholds all match the unsharded run. The artifact is named
+    # `frontend-coverage` exactly as before.
+    name: "Validation: frontend coverage merge"
+    needs: [frontend]
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+        with:
+          version: 12.30.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Download frontend unit shard blob reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: frontend-unit-blob-shard-*
+          path: ${{ runner.temp }}/frontend-blobs
+          merge-multiple: true
+      - name: Merge frontend coverage and enforce thresholds
+        shell: bash
+        run: |
+          pnpm exec vitest run --merge-reports="${RUNNER_TEMP}/frontend-blobs" \
+            --coverage --coverage.provider=v8 --coverage.reporter=lcov \
+            --coverage.reportsDirectory=coverage
+      - name: Upload frontend coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-coverage
+          path: frontend/coverage/lcov.info
+
   frontend-e2e:
     # The Playwright visual/mobile slices, split out of the coverage-producing
     # `frontend` job (2026-11-28, PR #3634 review) so the `frontend-coverage`
@@ -929,7 +1033,7 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -1022,25 +1126,22 @@ jobs:
 
   frontend-unit-parity:
     # FAR-1947: the `frontend` job runs the unit suite with `--maxWorkers=2` (a
-    # deliberate 2-vCPU cap), but a merge-queue pass with light validation off
-    # (and the flag-off non-train `queue` path) runs `pnpm run test:unit`, which
-    # is `vitest run src --pool=threads --maxWorkers=4`, against the MERGED
-    # state. Worker count changes file -> worker assignment, so an order-
-    # dependent spec can pass at 2 workers and fail at 4. On 2026-10-17 exactly
-    # that happened (main-bootstrap.spec.ts, since made order-independent by
-    # FAR-1943): the queue's frontend step failed, main CI stayed green, PR CI
-    # reported "Frontend and WCAG" green, and NOTHING merged for ~2.5 h.
+    # deliberate 2-vCPU cap), but the PR tier runs `pnpm run test:unit`, which
+    # is `vitest run src --pool=threads --maxWorkers=4`. Worker count changes
+    # file -> worker assignment, so an order-dependent spec can pass at 2
+    # workers and fail at 4. On 2026-10-17 exactly that happened
+    # (main-bootstrap.spec.ts, since made order-independent by FAR-1943): the
+    # composed-branch frontend step failed, main CI stayed green, PR CI reported
+    # "Frontend and WCAG" green, and NOTHING merged for ~2.5 h.
     #
     # Before the fast-tier split ci.yml ran this parity job per PR. It now runs
-    # HERE, once per train, so the composed branch is validated with the queue's
-    # EXACT invocation before it merges. It is a SEPARATE parallel job (not a
-    # second step in `frontend`) so the train's cost stays the slowest job, not
-    # the sum. On the flag-off non-train path the `queue` job still runs the
-    # exact 4-worker command at merge time, so this guard only moves the signal
-    # earlier - it does not remove the guard from that path.
+    # HERE, once per composed-branch validation, so the composed branch is
+    # validated with the PR tier's EXACT invocation before it merges. It is a
+    # SEPARATE parallel job (not a second step in `frontend`) so the validation's
+    # cost stays the slowest job, not the sum.
     #
     # Do NOT add flags (--coverage, a worker-count override): that would diverge
-    # from what the queue runs and defeat the point of this job.
+    # from what the PR tier runs and defeat the point of this job.
     name: "Validation: frontend unit parity (4 workers)"
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
@@ -1056,14 +1157,14 @@ jobs:
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile --ignore-scripts
-      - name: Run unit tests (exact merge-queue invocation)
+      - name: Run unit tests (exact PR-tier invocation)
         run: |
           mkdir -p "${RUNNER_TEMP}/junit"
           pnpm run test:unit -- --reporter=default --reporter=json --outputFile.json="${RUNNER_TEMP}/junit/vitest-frontend-unit-parity.json"
@@ -1227,6 +1328,16 @@ jobs:
     # FAILS the job when the artifact is missing (FAR-2949): without the edge the
     # download could run while `frontend` was still producing it and the train
     # would fail with a misleading "frontend job must produce coverage" message.
+    #
+    # SonarCloud FREE organisation farnalabs rejects branch analysis on
+    # non-main branches ("Organization is not allowed to access data from non
+    # main branches") but allows pull-request analysis. The scan therefore has
+    # three modes:
+    #   * main ref -> pin `sonar.branch.name=main` (main-baseline update);
+    #   * non-main ref WITH pr_number -> explicit pull-request mode for the
+    #     draft validation PR (`sonar.pullrequest.*`);
+    #   * non-main ref WITHOUT pr_number -> existing plain branch analysis (may
+    #     fail on FREE; never silently skipped, quality gate still enforced).
     name: "Validation: sonarcloud"
     if: ${{ inputs.full }}
     needs: [coverage, frontend]
@@ -1302,10 +1413,27 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io
+          # SonarScanner 8.1's default heap is too small for the Python security
+          # taint analysis once the tree exceeds ~44k UCFGs (java.lang.OutOfMemory:
+          # Java heap space on this 8 GB runner, failing the train). Scanner 6.0+
+          # reads JVM options from SONAR_SCANNER_JAVA_OPTS (not
+          # SONAR_SCANNER_OPTS): the CLI launcher forks a separate analysis
+          # engine JVM; bin/sonar-scanner passes SONAR_SCANNER_OPTS only to the
+          # launcher, while the engine's JVM options come from the scanner
+          # property sonar.scanner.javaOpts, which EnvironmentConfig maps from
+          # SONAR_SCANNER_JAVA_OPTS (SONAR_SCANNER_ + camelCase suffix). 4 GB
+          # matches the PR tier and leaves room for the rest of the runner.
+          SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
+          # Pass the PR/branch/base inputs through env, never interpolated into
+          # the shell script. They drive pull-request mode on non-main refs when
+          # pr_number is supplied (see the mode selection below).
+          PR_NUMBER: ${{ inputs.pr_number }}
+          PR_BRANCH: ${{ inputs.ref }}
+          BASE_BRANCH: ${{ inputs.base_ref }}
           # MAIN-branch analysis. ci.yml lost its push trigger in the fast-tier
           # cut, and nothing dispatches this workflow with `ref: main`
-          # automatically (the merge queue dispatches ci.yml on main and calls
-          # this workflow with the TRAIN branch). So the project's main baseline
+          # automatically (the batch merge pipeline dispatches ci.yml on main
+          # and calls this workflow with the candidate branch). So the main baseline
           # and coverage badge update only on a MANUAL dispatch with `ref: main`
           # until a scheduled/dispatch path exists. For that case the scanner is
           # told the branch EXPLICITLY, because its own SCM detection follows the
@@ -1324,13 +1452,49 @@ jobs:
           LOG="$(mktemp)"
           trap 'rm -f "$LOG"' EXIT
           CE_FAILURES=0
-          # Only main is named explicitly; every other ref stays a plain branch
-          # analysis, so a train-branch scan can never overwrite the main
-          # baseline.
+          # Mode selection:
+          #   * main ref -> pin sonar.branch.name=main (existing behaviour).
+          #   * non-main ref + pr_number -> pull-request analysis for the draft
+          #     validation PR. SonarCloud FREE org farnalabs rejects non-main
+          #     branch analysis but allows PR analysis, so we pass the explicit
+          #     GitHub PR properties the scanner CLI needs outside a
+          #     pull_request event. Never pin sonar.branch.name in PR mode.
+          #   * non-main ref without pr_number -> existing plain branch analysis
+          #     (the scanner's default). On FREE this may be rejected; it is
+          #     not silently skipped and the quality gate still applies.
           SCAN_ARGS=(-Dsonar.projectBaseDir=.)
           if [ -n "${MERGE_TIER_SONAR_BRANCH:-}" ]; then
             echo "::notice::SonarCloud analysis is pinned to branch '${MERGE_TIER_SONAR_BRANCH}' (main-baseline update)."
             SCAN_ARGS+=("-Dsonar.branch.name=${MERGE_TIER_SONAR_BRANCH}")
+          elif [ -n "${PR_NUMBER:-}" ]; then
+            # Strip an explicit refs/heads/ prefix so sonar.pullrequest.branch
+            # is the branch name SonarCloud matches to the PR.
+            PR_BRANCH="${PR_BRANCH#refs/heads/}"
+            BASE_BRANCH="${BASE_BRANCH:-main}"
+            BASE_BRANCH="${BASE_BRANCH#refs/heads/}"
+            if [ -z "${PR_BRANCH}" ]; then
+              echo "::error::SonarCloud pull-request analysis requires a PR head branch, but inputs.ref is empty."
+              exit 1
+            fi
+            if [ -z "${BASE_BRANCH}" ]; then
+              BASE_BRANCH="main"
+            fi
+            HEAD_SHA="$(git rev-parse HEAD)"
+            if [ -z "${HEAD_SHA}" ]; then
+              echo "::error::Could not resolve the checked-out commit for sonar.scm.revision; failing closed."
+              exit 1
+            fi
+            echo "::notice::SonarCloud analysis is running in pull-request mode for PR #${PR_NUMBER} (${PR_BRANCH} -> ${BASE_BRANCH})."
+            SCAN_ARGS+=(
+              "-Dsonar.pullrequest.key=${PR_NUMBER}"
+              "-Dsonar.pullrequest.branch=${PR_BRANCH}"
+              "-Dsonar.pullrequest.base=${BASE_BRANCH}"
+              "-Dsonar.pullrequest.provider=github"
+              "-Dsonar.pullrequest.github.repository=farnalabs/farna-control"
+              "-Dsonar.scm.revision=${HEAD_SHA}"
+            )
+          else
+            echo "::notice::SonarCloud analysis is running as a branch analysis for '${PR_BRANCH:-<unknown>}' (no pr_number). SonarCloud FREE organisations reject non-main branch analysis; supply pr_number for a draft validation PR to run pull-request mode."
           fi
           for attempt in 1 2 3; do
             : > "$LOG"
@@ -1359,7 +1523,7 @@ jobs:
                 CE_REASON="$(curl -sS --max-time 30 -H "Authorization: Bearer ${SONAR_TOKEN}" "${SONAR_HOST_URL}/api/ce/task?id=${TASK_ID}" 2>/dev/null | jq -r '.task.errorMessage // .errors[0].msg // empty' 2>/dev/null || true)"
                 echo "::notice::SonarCloud CE task ${TASK_ID} failed server-side: ${CE_REASON:-<no errorMessage returned>}"
               fi
-              if printf '%s' "$CE_REASON" | grep -qi "a newer report has already been processed"; then
+              if grep -qi "a newer report has already been processed" <<< "$CE_REASON"; then
                 echo "::notice::SonarCloud report for this commit was superseded by a newer commit's analysis; skipping the stale report (non-fatal)."
                 exit 0
               fi
@@ -1385,10 +1549,11 @@ jobs:
     # PR-tier scan imports NO coverage and does NOT wait on the quality gate (a
     # PR tier produces no full coverage report). THIS train job belongs to the
     # full scan above, which imports coverage and enforces the new-code quality
-    # gate; its count gate still serves a MANUAL dispatch that supplies a PR
-    # number. The train itself validates a BRANCH with no PR analysis, so with no
-    # pr_number it reports a clear notice rather than a false pass. Wiring a
-    # branch-scoped issue count is a phase-2 refinement, not a silent gap.
+    # gate; its count gate serves a validation run that supplies a PR number
+    # (the draft validation PR passed to workflow_dispatch). The train itself
+    # validates a BRANCH with no PR analysis, so with no pr_number it reports a
+    # clear notice rather than a false pass. Wiring a branch-scoped issue count
+    # is a phase-2 refinement, not a silent gap.
     name: "Validation: new issues gate (SonarCloud)"
     if: ${{ always() && inputs.full && needs.sonar.result == 'success' }}
     needs: [sonar]
@@ -1405,7 +1570,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${PR_NUMBER}" ]; then
-            echo "::notice::Sonar new-issues gate skipped: this validation targets a branch, not a PR, so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
+            echo "::notice::Sonar new-issues gate skipped: this validation run has no PR number (pr_number is empty), so there is no PR-scoped analysis to query. The SonarCloud quality gate on the scan (new-code ratios) still applies. Phase 2 can add a branch-scoped issue count."
             exit 0
           fi
           if [ -z "${SONAR_TOKEN:-}" ]; then
@@ -1457,13 +1622,14 @@ jobs:
     # per-module floors (auth 93, pipeline_engine 91, rls 95) and writes the
     # coverage.xml both Sonar and the changed-lines gate consume.
     name: "Validation: coverage + changed lines"
-    # `frontend` is a hard data dependency: this job downloads the
-    # frontend-coverage artifact for the changed-lines JS leg. Without the edge
-    # the download could race the producing job and silently fall back to
+    # `frontend` and `frontend-coverage-merge` are hard data dependencies: the
+    # latter merges the sharded unit runs into the frontend-coverage artifact
+    # this job downloads for the changed-lines JS leg. Without the edges the
+    # download could race the producing job and silently fall back to
     # `--allow-missing-js-report`, leaving changed JS lines ungated. The run
     # already waits for `frontend` (the summary job needs it), so this orders
-    # coverage after a job that is required anyway; it adds no new required job.
-    needs: [backend-unit, frontend]
+    # coverage after jobs that are required anyway; it adds no new required job.
+    needs: [backend-unit, frontend, frontend-coverage-merge]
     runs-on: ubicloud-standard-2
     timeout-minutes: 20
     permissions:
@@ -1596,7 +1762,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # if: always() so a FAILING gate still yields its uncovered-locations
-        # artifact: the merge-train triage reads it to hold only the PR that
+        # artifact: the batch-merge triage reads it to hold only the PR that
         # broke changed-lines coverage, not the whole batch (FAR-2949).
         if: always()
         with:
@@ -1607,8 +1773,8 @@ jobs:
   bdd:
     # The full BDD/E2E suite from bdd.yml: real Postgres + Redis + a built
     # frontend + a live backend, then pytest-bdd against the served app. The
-    # changed-path gate is deliberately NOT lifted: a train is about to land on
-    # main and the full suite is the point.
+    # changed-path gate is deliberately NOT lifted: this candidate is about to
+    # land on main and the full suite is the point.
     name: "Validation: bdd (full suite)"
     if: ${{ inputs.full }}
     runs-on: ubicloud-standard-2
@@ -1640,7 +1806,7 @@ jobs:
       - name: Set up pnpm
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - name: Set up Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -1794,7 +1960,7 @@ jobs:
     # always() so a failed validation still names the failing job; a skipped job
     # (full=false) is not a failure.
     name: "Validation: summary"
-    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
+    needs: [train-shard-plan, backend-unit, backend-non-unit, integration, tier1b, frontend, frontend-checks, frontend-coverage-merge, frontend-e2e, frontend-unit-parity, runner-ci-harness, docker-build, sonar, sonar-new-issues, coverage, bdd]
     if: always()
     runs-on: ubicloud-standard-2
     timeout-minutes: 5
@@ -1813,6 +1979,8 @@ jobs:
           R_INTEGRATION: ${{ needs.integration.result }}
           R_TIER1B: ${{ needs.tier1b.result }}
           R_FRONTEND: ${{ needs.frontend.result }}
+          R_FRONTEND_CHECKS: ${{ needs.frontend-checks.result }}
+          R_FRONTEND_COVERAGE_MERGE: ${{ needs.frontend-coverage-merge.result }}
           R_FRONTEND_E2E: ${{ needs.frontend-e2e.result }}
           R_FRONTEND_UNIT_PARITY: ${{ needs.frontend-unit-parity.result }}
           R_RUNNER_CI_HARNESS: ${{ needs.runner-ci-harness.result }}
@@ -1840,6 +2008,8 @@ jobs:
           record integration "$R_INTEGRATION"
           record tier1b "$R_TIER1B"
           record frontend "$R_FRONTEND"
+          record frontend-checks "$R_FRONTEND_CHECKS"
+          record frontend-coverage-merge "$R_FRONTEND_COVERAGE_MERGE"
           record frontend-e2e "$R_FRONTEND_E2E"
           record frontend-unit-parity "$R_FRONTEND_UNIT_PARITY"
           record runner-ci-harness "$R_RUNNER_CI_HARNESS"
@@ -1851,14 +2021,12 @@ jobs:
           # on the advisory repo variable): under advisory a coverage failure is
           # already a *successful* job here, so `record` skips it, and an enforced
           # failure always names `coverage (failure)` in failed_jobs. Never
-          # suppress this record: emptying failed_jobs makes merge-queue.yml fall
-          # back to `FAILING="${FAILED_JOBS:-build}"` and misattribute the failure
-          # to `build`, while the FAR-2949 coverage-culprit step can no longer
-          # match and degrades to a whole-batch hold.
+          # suppress this record: emptying failed_jobs hides the real failing
+          # job from the caller and misattributes the failure.
           record coverage "$R_COVERAGE"
           record bdd "$R_BDD"
           echo "failed_jobs=${FAILED}" >> "$GITHUB_OUTPUT"
           if [ -n "$FAILED" ]; then
-            echo "::error::Merge train validation failed: ${FAILED}"
+            echo "::error::Composed-branch validation failed: ${FAILED}"
             exit 1
           fi

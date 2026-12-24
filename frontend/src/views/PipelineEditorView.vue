@@ -2073,7 +2073,7 @@
   append-to="body"
   :placeholder="$t('views.PipelineEditorView.none_always_gate')"
   class="w-full"
-  :options="[{ value: 'none', label: $t('views.PipelineEditorView.none_always_gate') }, { value: 'jmespath', label: $t('views.PipelineEditorView.jmespath_expression') }, { value: 'eval', label: $t('views.PipelineEditorView.eval_reference') }]"
+  :options="[{ value: 'none', label: $t('views.PipelineEditorView.none_always_gate') }, { value: 'jmespath', label: $t('views.PipelineEditorView.jmespath_expression') }, { value: 'check', label: $t('views.PipelineEditorView.check_reference') }]"
   option-label="label"
   option-value="value"
 >
@@ -2094,21 +2094,21 @@
               {{ $t('views.PipelineEditorView.jmespath_condition_hint') }}
             </p>
           </div>
-          <div v-if="edgeForm.condition_type === 'eval'" class="space-y-3">
+          <div v-if="edgeForm.condition_type === 'check'" class="space-y-3">
             <div>
-              <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.eval_name') }}</label>
+              <label for="pipelineeditorview-field-9" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.check_name') }}</label>
               <Input id="pipelineeditorview-field-9"
-                v-model="edgeForm.eval_name"
+                v-model="edgeForm.check_name"
                 :readonly="graphReadOnly"
                 class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm font-mono"
-                :placeholder="$t('views.PipelineEditorView.eval_name_placeholder')"
+                :placeholder="$t('views.PipelineEditorView.check_name_placeholder')"
               />
             </div>
             <div class="flex gap-2">
               <div class="flex-1">
                 <label for="pipelineeditorview-field-8" class="mb-1 block text-xs font-medium text-muted-foreground">{{ $t('views.PipelineEditorView.threshold') }}</label>
                 <Input id="pipelineeditorview-field-8"
-                  v-model.number="edgeForm.eval_threshold"
+                  v-model.number="edgeForm.check_threshold"
                   type="number"
                   min="0"
                   max="1"
@@ -2122,12 +2122,12 @@
                 <Select
   id="pipelineeditorview-field-7"
   :aria-label="$t('views.PipelineEditorView.operator')"
-  v-model="edgeForm.eval_operator"
+  v-model="edgeForm.check_operator"
   :disabled="graphReadOnly"
   append-to="body"
-  :placeholder="$t('views.PipelineEditorView.eval_operator_placeholder')"
+  :placeholder="$t('views.PipelineEditorView.check_operator_placeholder')"
   class="w-full"
-  :options="[{ value: 'lt', label: $t('views.PipelineEditorView.eval_operator_lt') }, { value: 'gt', label: $t('views.PipelineEditorView.eval_operator_gt') }, { value: 'lte', label: $t('views.PipelineEditorView.eval_operator_lte') }, { value: 'gte', label: $t('views.PipelineEditorView.eval_operator_gte') }, { value: 'eq', label: $t('views.PipelineEditorView.eval_operator_eq') }, { value: 'neq', label: $t('views.PipelineEditorView.eval_operator_neq') }]"
+  :options="[{ value: 'lt', label: $t('views.PipelineEditorView.check_operator_lt') }, { value: 'gt', label: $t('views.PipelineEditorView.check_operator_gt') }, { value: 'lte', label: $t('views.PipelineEditorView.check_operator_lte') }, { value: 'gte', label: $t('views.PipelineEditorView.check_operator_gte') }, { value: 'eq', label: $t('views.PipelineEditorView.check_operator_eq') }, { value: 'neq', label: $t('views.PipelineEditorView.check_operator_neq') }]"
   option-label="label"
   option-value="value"
 >
@@ -2138,7 +2138,7 @@
               </div>
             </div>
             <p class="mt-1 text-[10px] text-muted-foreground">
-              {{ $t('views.PipelineEditorView.eval_condition_hint') }}
+              {{ $t('views.PipelineEditorView.check_condition_hint') }}
             </p>
           </div>
           <div class="flex gap-2 pt-2">
@@ -2571,12 +2571,24 @@ import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as Dow
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
+  type EditableConnectorBinding, type EditorEdge, type EditorNode, type ModelBackendRecord, type ParameterDefinition,
   type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
+import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
+import { readHistoricGraph, stripHistoricList } from './pipelineEditorHistoric'
+import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
-defineExpose({ convertBackendNode, convertBackendEdge })
+defineExpose({
+  convertBackendNode,
+  convertBackendEdge,
+  buildNodePayload,
+  buildEdgePayload,
+  nodeCommandFields,
+  populateEdgeForm: (edge: EditorEdge) => populateEdgeForm(edgeForm, edge),
+  buildHitlReviewConfig: () =>
+    buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
+})
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -4488,7 +4500,7 @@ function onEdgeClick(event: CanvasEdgeClickEvent) {
   const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
   if (backendEdge) {
     selectedEdgeData.value = backendEdge
-    populateEdgeForm(backendEdge)
+    populateEdgeForm(edgeForm, backendEdge)
     const labelFor = (id: string): string =>
       inspectSourceNodes.value.find((node) => node.id === id)?.label || id
     connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
@@ -4497,77 +4509,6 @@ function onEdgeClick(event: CanvasEdgeClickEvent) {
       type: backendEdge.edge_type || 'normal',
     })
   }
-}
-
-function populateEdgeForm(edge: EditorEdge) {
-  // Reset to defaults FIRST, then apply the edge's own values. Resetting in
-  // the gate-less branch instead would wipe edge_type / condition_expression /
-  // max_iterations / routing_label with defaults: a loop/llm edge without a
-  // HITL gate would open as type "normal" and saving the panel would
-  // overwrite the graph edge's type.
-  Object.assign(edgeForm, { ...defaultEdgeForm })
-  edgeForm.edge_type = edge.edge_type || 'normal'
-  edgeForm.condition_expression = edge.condition_expression || ''
-  edgeForm.max_iterations = edge.max_iterations || 0
-  edgeForm.routing_label = edge.routing_label || ''
-  const hc = edge.hitl_review_config
-  if (hc) {
-    edgeForm.hitl_enabled = true
-    edgeForm.label = hc.label || ''
-    edgeForm.description = hc.description || ''
-    edgeForm.claim_expiry_minutes = hc.claim_expiry_minutes || 15
-    // FAR-609: an existing config without the key is human-only now —
-    // only an explicit `false` loads the checkbox unticked.
-    edgeForm.human_only = hc.human_only !== false
-    if (hc.condition) {
-      edgeForm.condition_type = 'jmespath'
-      edgeForm.condition = hc.condition
-      edgeForm.eval_name = ''
-      edgeForm.eval_threshold = 0.8
-      edgeForm.eval_operator = 'lt'
-    } else if (hc.eval_condition) {
-      edgeForm.condition_type = 'eval'
-      edgeForm.eval_name = hc.eval_condition.eval_name || ''
-      edgeForm.eval_threshold = hc.eval_condition.threshold ?? 0.8
-      edgeForm.eval_operator = hc.eval_condition.operator || 'lt'
-      edgeForm.condition = ''
-    } else {
-      edgeForm.condition_type = 'none'
-      edgeForm.condition = ''
-      edgeForm.eval_name = ''
-      edgeForm.eval_threshold = 0.8
-      edgeForm.eval_operator = 'lt'
-    }
-  }
-}
-
-function buildHitlReviewConfig(): HitlReviewConfigWire | null {
-  if (!edgeForm.hitl_enabled) return null
-  const config: HitlReviewConfigWire = {
-    label: edgeForm.label || t('views.PipelineEditorView.review_gate'),
-    description: edgeForm.description || '',
-    reject_target: selectedEdgeData.value?.hitl_review_config?.reject_target || null,
-    claim_expiry_minutes: edgeForm.claim_expiry_minutes || 15,
-    human_only: edgeForm.human_only || false,
-    required_team_id: selectedEdgeData.value?.hitl_review_config?.required_team_id || null,
-  }
-  // FAR-1487: carry over the reject-disposition fields this form has no control
-  // for - dropping them on a save would silently flip an explicit
-  // `on_reject: proceed` (or a correction_target) back to the terminate default.
-  const existingGate = selectedEdgeData.value?.hitl_review_config
-  if (existingGate?.on_reject) config.on_reject = existingGate.on_reject
-  if (existingGate?.correction_target) config.correction_target = existingGate.correction_target
-  if (edgeForm.condition_type === 'jmespath' && edgeForm.condition) {
-    config.condition = edgeForm.condition
-  }
-  if (edgeForm.condition_type === 'eval' && edgeForm.eval_name) {
-    config.eval_condition = {
-      eval_name: edgeForm.eval_name,
-      threshold: edgeForm.eval_threshold,
-      operator: edgeForm.eval_operator,
-    }
-  }
-  return config
 }
 
 async function saveEdgeConfig() {
@@ -4597,7 +4538,7 @@ async function saveEdgeConfig() {
         // an llm edge's routing_label) would silently save the stale value.
         max_iterations: edgeForm.edge_type === 'loop' ? (edgeForm.max_iterations || 0) : undefined,
         routing_label: edgeForm.edge_type === 'llm' ? (edgeForm.routing_label || undefined) : undefined,
-        hitl_review_config: buildHitlReviewConfig(),
+        hitl_review_config: buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
       }
     }
     return buildEdgePayload(e)
@@ -4617,7 +4558,7 @@ async function saveEdgeConfig() {
     const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
     if (updatedEdge) {
       selectedEdgeData.value = updatedEdge
-      populateEdgeForm(updatedEdge)
+      populateEdgeForm(edgeForm, updatedEdge)
     }
   } catch (e: unknown) {
     edgeSaveError.value = formatApiError(e)
@@ -5853,108 +5794,6 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onRunDialogKeydown)
 })
 
-// Sandbox command authoring ? graph-save payload. The graph save REPLACES
-// graph_nodes_json wholesale, so every command field must be serialised here
-// or it is wiped. Mirrors the backend contract (routes/pipelines.py +
-// sandbox_mode): sandbox_agent nodes carry ONLY the agent_commands list
-// (the scalar agent_command field was removed in FAR-820 — the backend
-// PipelineGraphNode no longer declares it, so any scalar save is silently
-// dropped and the runtime join would crash on a missing list). The joiner is
-// persisted as a non-empty string — a null joiner would crash the runtime
-// join (None.join), so an unset joiner saves the " && " default. Non-sandbox
-// nodes never gain command mutations here: the commands editor is
-// sandbox-gated and the spread round-trips whatever the graph already
-// carried (FAR-488a syncs a bound Agent's row from a node-level command —
-// the editor must not fabricate one).
-/** One command row as text: strings stay verbatim, a nullish row is empty, and
- * anything else (a structured row) is serialised so it round-trips. */
-function commandRowText(command: unknown): string {
-  if (typeof command === 'string') return command
-  if (command == null) return ''
-  return JSON.stringify(command)
-}
-
-function nodeCommandFields(n: EditorNode): {
-  agent_commands?: string[] | null
-  commands_concatenation_string?: string | null
-} {
-  if (n.node_type !== 'sandbox_agent') {
-    return {}
-  }
-  const rows = (Array.isArray(n.agent_commands) ? n.agent_commands : [])
-    .map(commandRowText)
-    .filter((c) => c.trim() !== '')
-  if (rows.length === 0) {
-    return { agent_commands: null, commands_concatenation_string: null }
-  }
-  const joiner = typeof n.commands_concatenation_string === 'string' && n.commands_concatenation_string.length > 0
-    ? n.commands_concatenation_string
-    : ' && '
-  return { agent_commands: rows, commands_concatenation_string: joiner }
-}
-
-// View-only / UI-only keys that must never leak into a graph-save payload.
-// rawNodes come from the GET /graph response (every key is a PipelineGraphNode
-// field) or addNode, so none occur in practice today — this block is durable
-// insurance against UI-state markers (VueFlow node fields like type/data/
-// selected/dragging/dimensions, editor conveniences like hasCapabilityScope)
-// ever being merged into rawNodes and silently persisted. model_backend_id is
-// an Agent-level field (convert-to-agent endpoint), not a PipelineGraphNode
-// field; the model tolerates extras, but it is omitted for hygiene.
-// agent_command is the removed scalar (FAR-820); PipelineGraphNode no longer
-// declares it, so any legacy value must never be persisted.
-const VIEW_ONLY_NODE_KEYS = new Set([
-  'type',
-  'data',
-  'selected',
-  'dragging',
-  'dimensions',
-  'hasCapabilityScope',
-  'model_backend_id',
-  'agent_command',
-])
-
-// Build one node's save payload by spreading the raw node data — the GET
-// response is typed by PipelineGraphNode, so every model-accepted field
-// (template_id, composite_*, schema pins, ports, egress/resource/sandbox
-// config, autonomy_recommendation, command/prompt fields, ...) survives the
-// save — then layering the command normalisation on top. Position flows
-// through the spread exactly as the previous hand-maintained map sent it
-// (n.position, the graph's {x, y} — VueFlow drag state is not synced).
-// The payload is a plain record: it is spread from the raw node and validated
-// against the canonical graph, not against the generated client's body type.
-function buildNodePayload(n: EditorNode): Record<string, unknown> {
-  const payload: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(n)) {
-    if (!VIEW_ONLY_NODE_KEYS.has(key)) payload[key] = value
-  }
-  payload.node_type = n.node_type || 'agent'
-  Object.assign(payload, nodeCommandFields(n))
-  return payload
-}
-
-function buildEdgePayload(e: EditorEdge): Record<string, unknown> {
-  // Start from the backend edge object so fields added to the graph contract
-  // (including masked HITL config) survive an editor round-trip. Only VueFlow
-  // coordinates/aliases are normalised here; routing metadata must not be
-  // reconstructed from edge_type because imported snapshots can carry it on
-  // any edge kind.
-  const payload: Record<string, unknown> = { ...e }
-  delete payload.source
-  delete payload.target
-  delete payload.type
-  delete payload.data
-  payload.id = e.id
-  payload.source_node_id = e.source_node_id || e.source
-  payload.target_node_id = e.target_node_id || e.target
-  payload.edge_type = e.edge_type || 'normal'
-  payload.condition_expression = e.condition_expression ?? null
-  payload.hitl_review_config = e.hitl_review_config ?? null
-  payload.source_port = e.source_port || 'out'
-  payload.target_port = e.target_port || 'in'
-  return payload
-}
-
 async function saveGraph() {
   if (graphReadOnly.value) return
   savingGraph.value = true
@@ -6160,46 +5999,29 @@ const viewRawEdges = ref<EditorEdge[]>([])
 const viewFlowNodes = ref<CanvasNodeProjection[]>([])
 const viewFlowEdges = ref<CanvasFlowEdge[]>([])
 
-const HISTORIC_SECRET_FIELDS = [
-  'env_vars',
-  'context_files',
-  'composite_parameter_values',
-  'parameter_overrides',
-] as const
-
-/** Strip the credential-bearing fields from a frozen node/edge and its `data` wrapper. */
-function stripHistoricSecrets<T extends object>(value: T): T {
-  if (!value || typeof value !== 'object') return value
-  const stripped = { ...value }
-  const record = stripped as Record<string, unknown>
-  for (const field of HISTORIC_SECRET_FIELDS) delete record[field]
-  if (isPlainRecord(record.data)) record.data = Object.fromEntries(Object.entries(record.data).filter(([key]) => !(HISTORIC_SECRET_FIELDS as readonly string[]).includes(key)))
-  return stripped
-}
-
 /** VueFlow's v-model: the frozen snapshot graph while viewing, live otherwise. */
 const displayNodes = computed<CanvasNodeProjection[]>({
-  get: () => (isViewing.value ? viewFlowNodes.value.map((n) => stripHistoricSecrets(n)) : flowNodes.value),
+  get: () => (isViewing.value ? stripHistoricList(viewFlowNodes.value) : flowNodes.value),
   set: (value) => {
-    if (isViewing.value) viewFlowNodes.value = value.map((n) => stripHistoricSecrets(n))
+    if (isViewing.value) viewFlowNodes.value = stripHistoricList(value)
     else flowNodes.value = value
   },
 })
 
 const displayEdges = computed<CanvasFlowEdge[]>({
-  get: () => (isViewing.value ? viewFlowEdges.value.map((e) => stripHistoricSecrets(e)) : flowEdges.value),
+  get: () => (isViewing.value ? stripHistoricList(viewFlowEdges.value) : flowEdges.value),
   set: (value) => {
-    if (isViewing.value) viewFlowEdges.value = value.map((e) => stripHistoricSecrets(e))
+    if (isViewing.value) viewFlowEdges.value = stripHistoricList(value)
     else flowEdges.value = value
   },
 })
 
 /** What the inspector reads: the graph the canvas is showing. */
 const inspectSourceNodes = computed<EditorNode[]>(() =>
-  isViewing.value ? viewRawNodes.value.map((n) => stripHistoricSecrets(n)) : rawNodes.value,
+  isViewing.value ? stripHistoricList(viewRawNodes.value) : rawNodes.value,
 )
 const inspectSourceEdges = computed<EditorEdge[]>(() =>
-  isViewing.value ? viewRawEdges.value.map((e) => stripHistoricSecrets(e)) : rawEdges.value,
+  isViewing.value ? stripHistoricList(viewRawEdges.value) : rawEdges.value,
 )
 
 const isViewing = computed(
@@ -6283,17 +6105,6 @@ const viewedVersionAuthor = computed(() => {
   const createdBy = viewSnapshot.value?.created_by
   return createdBy ? shortId(createdBy) : t('views.PipelineEditorView.historic_unknown_author')
 })
-
-/** The recorded graph entries as the editor's node/edge shapes (the recorder
- *  writes the same contract `GET /graph` returns); a non-array carries none. */
-function historicItems<T>(value: unknown): T[] { return Array.isArray(value) ? (value as T[]) : [] }
-
-/** Parse a snapshot's frozen graph payload; a response without a graph object
- *  means this version's graph was not supplied, so render the graceful miss. */
-function readHistoricGraph(value: unknown): { nodes: EditorNode[]; edges: EditorEdge[] } | null {
-  if (!isPlainRecord(value)) return null
-  return { nodes: historicItems<EditorNode>(value.nodes), edges: historicItems<EditorEdge>(value.edges) }
-}
 
 async function loadViewedSnapshot(id: string): Promise<void> {
   versionDetailStatus.value = 'loading'

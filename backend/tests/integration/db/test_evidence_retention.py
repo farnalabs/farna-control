@@ -69,7 +69,7 @@ def _add_evidence(
     key: str,
     *,
     created_at: datetime,
-    subject_type: str = "eval",
+    subject_type: str = "check",
     subject_id: str = "subject-1",
     value: Any = None,
 ) -> Evidence:
@@ -80,7 +80,7 @@ def _add_evidence(
         subject_id=subject_id,
         value=value,
         observed_at=created_at,
-        producer_type="eval",
+        producer_type="check",
         created_at=created_at,
     )
     session.add(row)
@@ -356,10 +356,10 @@ async def test_concurrent_insert_with_old_created_at_survives_sweep(
         "id": uuid.uuid4(),
         "organisation_id": org,
         "key": "race.key",
-        "subject_type": "eval",
+        "subject_type": "check",
         "subject_id": "race-subject",
         "value": None,
-        "producer_type": "eval",
+        "producer_type": "check",
         "observed_at": _utc_days_ago(100),
         "created_at": _utc_days_ago(100),
     }

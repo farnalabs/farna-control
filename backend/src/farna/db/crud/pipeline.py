@@ -42,7 +42,7 @@ from farna.db.crud.pipeline_owner import ACCOUNTABILITY_OWNER_FIELDS, validate_a
 from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -868,7 +868,7 @@ async def soft_delete_pipeline(
     """Mark a pipeline as deleted (soft delete). Returns None if not found or already deleted.
 
     ``deleted_by`` stamps the deleting account onto ``Pipeline.deleted_by`` for
-    audit (mirrors the eval models' soft-delete wiring). It is optional so the
+    audit (mirrors the check models' soft-delete wiring). It is optional so the
     MCP/hard-delete paths that call this without a principal keep working.
     """
     stmt = update(Pipeline).where(Pipeline.id == pipeline_id, Pipeline.deleted_at.is_(None))
@@ -884,7 +884,7 @@ async def restore_pipeline(session: AsyncSession, pipeline_id: uuid.UUID, *, org
 
     Clears both ``deleted_at`` and ``deleted_by`` so a restored row never
     carries a stale ``deleted_by`` stamp with ``deleted_at IS NULL`` (restores
-    the audit state to exactly what soft_delete wrote, mirrored by the eval
+    the audit state to exactly what soft_delete wrote, mirrored by the check
     models' restore wiring).
     """
     stmt = update(Pipeline).where(Pipeline.id == pipeline_id, Pipeline.deleted_at.is_not(None))
@@ -1143,15 +1143,15 @@ async def _clone_pipeline_config(
         _sanitise_log_value(pipeline_id),
         _sanitise_log_value(name),
     )
-    # FAR-1666: a clone cannot carry the source's declared policy gates. Evals
-    # are not cloned and a gate row is eval-keyed with a hard cross-pipeline
+    # FAR-1666: a clone cannot carry the source's declared policy gates. Checks
+    # are not cloned and a gate row is check-keyed with a hard cross-pipeline
     # binding check, so a copied declaration could never converge (reconcile
     # would 422). Strip the blocks through the shared helper and disclose what
     # was dropped — never a silent drop.
     cloned_nodes, dropped_policy_gates = strip_declared_policy_gates(snapshot.graph_nodes_json)
     if dropped_policy_gates:
         _log.warning(
-            "policy_gate declaration(s) dropped on clone of pipeline %s (evals/gates are not cloned): %s",
+            "policy_gate declaration(s) dropped on clone of pipeline %s (checks/gates are not cloned): %s",
             _sanitise_log_value(pipeline_id),
             "; ".join(dropped_policy_gates),
         )
@@ -1181,7 +1181,7 @@ async def _clone_pipeline_config(
     )
     session.add(cloned)
     await session.flush()
-    # FAR-1593: a clone carries no eval rows (FAR-1666 — evals are not
+    # FAR-1593: a clone carries no check rows (FAR-1666 — checks are not
     # cloned), so it must materialise the org's applied guardrail config
     # exactly like a fresh create, in the same transaction.
     from farna.core.guardrails.materialise import seed_org_guardrail_rows_for_pipeline
@@ -1259,7 +1259,7 @@ def _warn_policy_gate_pins_dropped(
     """Disclose a clone's dropped policy-gate pin pair, loudly (FAR-1698).
 
     A clone cannot carry the source's policy-gate pins: the clone has no gate
-    rows (evals and gates are never cloned), so the pins would reference the
+    rows (checks and gates are never cloned), so the pins would reference the
     source's gates and declare a pinned universe that suppresses the clone's
     own gates. Never a silent drop — mirrors the FAR-1666 declared-gate strip
     warning. No-op when the source carried no pins.
@@ -1267,7 +1267,7 @@ def _warn_policy_gate_pins_dropped(
     if not source_pins:
         return
     _log.warning(
-        "policy_gate pin(s) dropped on clone of pipeline %s (evals/gates are not cloned): %d pin(s) on snapshot v%s",
+        "policy_gate pin(s) dropped on clone of pipeline %s (checks/gates are not cloned): %d pin(s) on snapshot v%s",
         _sanitise_log_value(pipeline_id),
         len(source_pins),
         snapshot_version,
@@ -1294,8 +1294,8 @@ async def _clone_snapshots(
     snap_count = 0
     for snap in snapshots:
         # FAR-1666: a cloned snapshot must not carry a declared ``policy_gate``
-        # block either. Evals (and their gate rows) are not cloned, and a gate
-        # row is eval-keyed with a hard cross-pipeline binding check — rolling
+        # block either. Checks (and their gate rows) are not cloned, and a gate
+        # row is check-keyed with a hard cross-pipeline binding check — rolling
         # the clone back to this snapshot would replay the block through
         # ``reconcile_graph_policy_gates`` and 422 on the foreign binding.
         # Strip through the SAME shared helper the clone-config path uses, and
@@ -1307,19 +1307,19 @@ async def _clone_snapshots(
             graph_json["nodes"] = cloned_nodes
         if dropped_policy_gates:
             _log.warning(
-                "policy_gate declaration(s) dropped on clone of snapshot %s of pipeline %s (evals/gates are not cloned): %s",
+                "policy_gate declaration(s) dropped on clone of snapshot %s of pipeline %s (checks/gates are not cloned): %s",
                 _sanitise_log_value(str(snap["snapshot_version"])),
                 _sanitise_log_value(str(source_id)),
                 "; ".join(dropped_policy_gates),
             )
         # FAR-1698 — policy-gate pins are the exception to the FAR-967 F10
-        # carry rule. A clone has NO gate rows (evals and gates are never
+        # carry rule. A clone has NO gate rows (checks and gates are never
         # cloned; declared gate blocks are stripped per FAR-1666), and
         # ``_build_policy_gate_pins`` stores only the SOURCE's
-        # ``policy_gate_id`` / ``eval_id`` / ``action`` / ``node_id`` /
+        # ``policy_gate_id`` / ``check_id`` / ``action`` / ``node_id`` /
         # ``evaluation_mode``. Carrying
         # them would pin foreign gates AND — worse — declare a "pinned
-        # universe" in ``_build_eval_defs_by_node``, under which the clone's
+        # universe" in ``_build_check_defs_by_node``, under which the clone's
         # OWN gates are unpinned and every clone gate block is silently
         # downgraded to warn. Strip the pair to NULL so the clone falls back to
         # its own live gates; disclose the drop, never silently.
@@ -1334,6 +1334,10 @@ async def _clone_snapshots(
             snapshot_version=snap["snapshot_version"],
             account_id=snap["account_id"],
             environment_profile_id=snap["environment_profile_id"],
+            # FAR-3512: per-node profile pins are part of the frozen snapshot
+            # contract; a clone carrying them verbatim stays independently
+            # reproducible (deep-copied so the two rows share no mutable state).
+            environment_profile_pins_json=copy.deepcopy(snap.get("environment_profile_pins_json")),
             graph_json=graph_json,
             connector_bindings_json=copy.deepcopy(snap["connector_bindings_json"]),
             schema_pins_json=copy.deepcopy(snap["schema_pins_json"]),
@@ -1420,6 +1424,7 @@ def _snapshot_to_dict(snap: PipelineSnapshot, pins: list[dict[str, Any]]) -> dic
         "snapshot_version": snap.snapshot_version,
         "account_id": snap.account_id,
         "environment_profile_id": snap.environment_profile_id,
+        "environment_profile_pins_json": copy.deepcopy(getattr(snap, "environment_profile_pins_json", None)),
         "graph_json": copy.deepcopy(snap.graph_json),
         "connector_bindings_json": copy.deepcopy(snap.connector_bindings_json),
         "schema_pins_json": copy.deepcopy(snap.schema_pins_json),
@@ -1759,7 +1764,7 @@ def graph_update_audit_payload(
 # ---------------------------------------------------------------------------
 #
 # The runtime engine resolves gating ONLY from ``policy_gates`` rows joined to
-# evals (``PipelineExecutor._load_eval_defs_for_pipeline``). A ``policy_gate``
+# checks (``PipelineExecutor._load_check_defs_for_pipeline``). A ``policy_gate``
 # block carried in ``graph_nodes_json`` therefore governs nothing on its own:
 # the graph write must translate each declared block into the corresponding row
 # lifecycle (create / update / soft-delete).
@@ -1781,16 +1786,16 @@ def graph_update_audit_payload(
 # FAR-1666: the writers that can legitimately carry a declaration they cannot
 # materialise — workflow import, library/template install and clone — do NOT
 # reject; a bundle/template/clone may contain a gate the destination cannot
-# reference (evals/gates are not copied), so they STRIP the declared blocks
+# reference (checks/gates are not copied), so they STRIP the declared blocks
 # through ``strip_declared_policy_gates`` and record what was dropped. Snapshot
 # rollback, which is a graph write, translates through
 # ``reconcile_graph_policy_gates`` directly.
 #
-# The per-eval advisory lock is SHARED with the FAR-1106 authoring routes:
+# The per-check advisory lock is SHARED with the FAR-1106 authoring routes:
 # both the declarative translation here and the in-product
-# ``/evals/{eval_id}/policy-gate`` writers reach
+# ``/checks/{check_id}/policy-gate`` writers reach
 # ``farna.db.crud._gate_advisory_lock.with_gate_advisory_lock`` — the SAME
-# ``policy_gate:<eval_id>`` key through ``hashtext``. The helper lives in a
+# ``policy_gate:<check_id>`` key through ``hashtext``. The helper lives in a
 # neutral ``db``-side module (FAR-1688) because the
 # ``db-does-not-import-core`` import-linter contract forbids
 # ``farna.db`` -> ``farna.api``, so neither layer may own the other's copy;
@@ -1800,7 +1805,7 @@ _POLICY_GATE_ACTIONS = ("warn", "block")
 
 
 def _iter_declared_policy_gates(nodes: list[dict[str, Any]]) -> list[tuple[str, str, str]]:
-    """Yield ``(eval_id, node_id, action)`` for every node carrying a gate block.
+    """Yield ``(check_id, node_id, action)`` for every node carrying a gate block.
 
     A malformed / absent block simply declares no gate on that node and is
     skipped here (the graph model has already validated any block that reached
@@ -1814,33 +1819,33 @@ def _iter_declared_policy_gates(nodes: list[dict[str, Any]]) -> list[tuple[str, 
         node_id = node.get("id")
         if not isinstance(gate, dict) or node_id is None:
             continue
-        eval_id = gate.get("eval_id")
-        if eval_id is None:
+        check_id = gate.get("check_id")
+        if check_id is None:
             continue
-        declared.append((str(eval_id), str(node_id), str(gate.get("action"))))
+        declared.append((str(check_id), str(node_id), str(gate.get("action"))))
     return declared
 
 
 def _declared_policy_gates(nodes: list[dict[str, Any]]) -> dict[str, dict[str, str]]:
-    """Map ``eval_id`` -> ``{"node_id", "action"}`` for a graph's declared gates."""
-    return {eval_id: {"node_id": node_id, "action": action} for eval_id, node_id, action in _iter_declared_policy_gates(nodes)}
+    """Map ``check_id`` -> ``{"node_id", "action"}`` for a graph's declared gates."""
+    return {check_id: {"node_id": node_id, "action": action} for check_id, node_id, action in _iter_declared_policy_gates(nodes)}
 
 
 def _reject_duplicate_policy_gates(nodes: list[dict[str, Any]]) -> None:
-    """Reject two nodes declaring a gate on the same eval (FAR-1109).
+    """Reject two nodes declaring a gate on the same check (FAR-1109).
 
-    ``policy_gates`` carries ``UNIQUE(eval_id) WHERE deleted_at IS NULL`` — one
-    LIVE gate per eval — so two declarations can never converge. Fail loudly
+    ``policy_gates`` carries ``UNIQUE(check_id) WHERE deleted_at IS NULL`` — one
+    LIVE gate per check — so two declarations can never converge. Fail loudly
     instead of silently keeping the last, which would leave permanent drift.
     """
     seen: dict[str, str] = {}
-    for eval_id, node_id, _action in _iter_declared_policy_gates(nodes):
-        if eval_id in seen:
+    for check_id, node_id, _action in _iter_declared_policy_gates(nodes):
+        if check_id in seen:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=(f"policy_gate eval_id {eval_id} is declared on more than one node ({seen[eval_id]} and {node_id}); an eval may carry at most one live gate"),
+                detail=(f"policy_gate check_id {check_id} is declared on more than one node ({seen[check_id]} and {node_id}); an check may carry at most one live gate"),
             )
-        seen[eval_id] = node_id
+        seen[check_id] = node_id
 
 
 def reject_declared_policy_gates(nodes: list[dict[str, Any]], *, surface: str) -> None:
@@ -1865,11 +1870,11 @@ def reject_declared_policy_gates(nodes: list[dict[str, Any]], *, surface: str) -
     declared = _declared_policy_gates(nodes)
     if not declared:
         return
-    eval_ids = ", ".join(sorted(declared))
+    check_ids = ", ".join(sorted(declared))
     raise HTTPException(
         status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail=(
-            f"{surface} cannot persist a declared policy_gate block (eval_id(s): {eval_ids}); "
+            f"{surface} cannot persist a declared policy_gate block (check_id(s): {check_ids}); "
             "only the pipeline graph write (REST graph PUT / MCP update_pipeline_graph) "
             "translates a declared gate into a PolicyGate row. Author the gate through that "
             "path instead of storing it directly in graph_nodes_json."
@@ -1877,46 +1882,46 @@ def reject_declared_policy_gates(nodes: list[dict[str, Any]], *, surface: str) -
     )
 
 
-async def _load_gate_eval_for_node(
+async def _load_gate_check_for_node(
     session: AsyncSession,
     *,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     node_id: str,
-) -> Eval:
-    """Load the eval a declared gate binds to, validating the binding.
+) -> Check:
+    """Load the check a declared gate binds to, validating the binding.
 
-    The gate is the eval's gate (the DB binds one gate per eval, one eval per
-    node), so the declared ``eval_id`` must resolve to a live, node-scoped eval
+    The gate is the check's gate (the DB binds one gate per check, one check per
+    node), so the declared ``check_id`` must resolve to a live, node-scoped check
     of THIS pipeline whose ``node_id`` is the node carrying the block. A
-    violation is a 422 — a missing eval, a cross-pipeline reference or a
-    non-node-scoped eval can never converge and must fail loudly, never persist
+    violation is a 422 — a missing check, a cross-pipeline reference or a
+    non-node-scoped check can never converge and must fail loudly, never persist
     a gate that governs a different node/pipeline than the config declares.
     """
     row = (
         await session.execute(
-            select(Eval).where(
-                Eval.id == eval_id,
-                Eval.organisation_id == org_id,
-                Eval.deleted_at.is_(None),
+            select(Check).where(
+                Check.id == check_id,
+                Check.organisation_id == org_id,
+                Check.deleted_at.is_(None),
             )
         )
     ).scalar_one_or_none()
     if row is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"policy_gate references eval {eval_id} which does not exist in this organisation",
+            detail=f"policy_gate references check {check_id} which does not exist in this organisation",
         )
     if str(row.pipeline_id) != str(pipeline_id):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"policy_gate references eval {eval_id} which belongs to a different pipeline",
+            detail=f"policy_gate references check {check_id} which belongs to a different pipeline",
         )
     if row.node_id is None or str(row.node_id) != str(node_id):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"policy_gate on node {node_id} references eval {eval_id} which is not bound to that node",
+            detail=f"policy_gate on node {node_id} references check {check_id} which is not bound to that node",
         )
     return row
 
@@ -1933,7 +1938,7 @@ async def _audit_gate_translation(
     """Best-effort gate audit event (parity with the authoring routes).
 
     A failed audit never blocks the graph write — the same fail-open contract
-    the ``/evals/{eval_id}/policy-gate`` routes use.
+    the ``/checks/{check_id}/policy-gate`` routes use.
     """
     try:
         await append_audit_event(
@@ -1948,7 +1953,7 @@ async def _audit_gate_translation(
     except Exception:
         _log.exception(
             "policy_gate.graph_translation_audit_failed",
-            extra={"org_id": str(org_id), "eval_id": str(gate.eval_id)},
+            extra={"org_id": str(org_id), "check_id": str(gate.check_id)},
         )
 
 
@@ -1957,12 +1962,12 @@ async def _ensure_declared_gate(
     *,
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
-    eval_row: Eval,
+    check_row: Check,
     action: str,
 ) -> None:
     """Create the gate row for a declared block, or update it in place.
 
-    Runs under the per-eval advisory lock. A live row with the same action is a
+    Runs under the per-check advisory lock. A live row with the same action is a
     no-op (so a repeated ``farna-control apply`` is idempotent — no id/version churn);
     a live row with a different action is updated IN PLACE (version bump +
     ``pre_version_raw`` snapshot, mirroring the authoring route); no live row is
@@ -1976,13 +1981,13 @@ async def _ensure_declared_gate(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"policy_gate action {action!r} must be one of {list(_POLICY_GATE_ACTIONS)}",
         )
-    eval_id = eval_row.id
+    check_id = check_row.id
 
     async def _do() -> None:
         live = (
             await session.execute(
                 select(PolicyGate).where(
-                    PolicyGate.eval_id == eval_id,
+                    PolicyGate.check_id == check_id,
                     PolicyGate.organisation_id == org_id,
                     PolicyGate.deleted_at.is_(None),
                 )
@@ -1991,8 +1996,8 @@ async def _ensure_declared_gate(
         if live is None:
             gate = PolicyGate(
                 organisation_id=org_id,
-                eval_id=eval_id,
-                node_id=eval_row.node_id,
+                check_id=check_id,
+                node_id=check_row.node_id,
                 action=action,
                 version=1,
                 enabled=True,
@@ -2007,7 +2012,7 @@ async def _ensure_declared_gate(
                 event_type="policy_gate.created",
                 gate=gate,
                 payload_json={
-                    "eval_id": str(eval_id),
+                    "check_id": str(check_id),
                     "action": gate.action,
                     "version": gate.version,
                     "enabled": gate.enabled,
@@ -2027,7 +2032,7 @@ async def _ensure_declared_gate(
             event_type="policy_gate.updated",
             gate=live,
             payload_json={
-                "eval_id": str(eval_id),
+                "check_id": str(check_id),
                 "action": live.action,
                 "version": live.version,
                 "pre_version_raw": {"action": previous_action},
@@ -2035,7 +2040,7 @@ async def _ensure_declared_gate(
             },
         )
 
-    await with_gate_advisory_lock(eval_id, session, _do)
+    await with_gate_advisory_lock(check_id, session, _do)
 
 
 async def _soft_delete_declared_gate(
@@ -2043,12 +2048,12 @@ async def _soft_delete_declared_gate(
     *,
     org_id: uuid.UUID,
     account_id: uuid.UUID | None,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
 ) -> None:
     """Soft-delete the live gate a removed graph block leaves behind.
 
     Never a hard delete (``PolicyGateDecision`` rows may restrict against the
-    gate). Runs under the per-eval advisory lock so it cannot race a concurrent
+    gate). Runs under the per-check advisory lock so it cannot race a concurrent
     authoring create.
     """
 
@@ -2056,7 +2061,7 @@ async def _soft_delete_declared_gate(
         live = (
             await session.execute(
                 select(PolicyGate).where(
-                    PolicyGate.eval_id == eval_id,
+                    PolicyGate.check_id == check_id,
                     PolicyGate.organisation_id == org_id,
                     PolicyGate.deleted_at.is_(None),
                 )
@@ -2073,10 +2078,10 @@ async def _soft_delete_declared_gate(
             account_id=account_id,
             event_type="policy_gate.deleted",
             gate=live,
-            payload_json={"eval_id": str(eval_id), "action": action},
+            payload_json={"check_id": str(check_id), "action": action},
         )
 
-    await with_gate_advisory_lock(eval_id, session, _do)
+    await with_gate_advisory_lock(check_id, session, _do)
 
 
 async def reconcile_graph_policy_gates(
@@ -2093,13 +2098,13 @@ async def reconcile_graph_policy_gates(
     The declarative source of truth for a pipeline's gates is its graph's
     ``policy_gate`` blocks: a block with no live row is created, a changed
     block updates its row in place, and a block that disappeared from the graph
-    soft-deletes its row. Comparison is per eval across the PREVIOUS and NEW
-    graphs, so only evals the graph actually names are managed — a gate authored
-    through the evals API for an eval the graph never declared is left
+    soft-deletes its row. Comparison is per check across the PREVIOUS and NEW
+    graphs, so only checks the graph actually names are managed — a gate authored
+    through the checks API for an check the graph never declared is left
     untouched.
 
     Runs in the caller's transaction (the graph write and its gate rows commit
-    or roll back together) and under FAR-1106's per-eval advisory lock, so the
+    or roll back together) and under FAR-1106's per-check advisory lock, so the
     declarative and in-product surfaces serialise.
     """
     _reject_duplicate_policy_gates(new_nodes)
@@ -2109,19 +2114,19 @@ async def reconcile_graph_policy_gates(
     if not affected:
         return
     try:
-        for eval_key in affected:
+        for check_key in affected:
             try:
-                eval_uuid = uuid.UUID(eval_key)
+                check_uuid = uuid.UUID(check_key)
             except ValueError:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=f"policy_gate eval_id {eval_key!r} is not a valid UUID",
+                    detail=f"policy_gate check_id {check_key!r} is not a valid UUID",
                 ) from None
-            want = desired.get(eval_key)
+            want = desired.get(check_key)
             if want is not None:
-                eval_row = await _load_gate_eval_for_node(
+                check_row = await _load_gate_check_for_node(
                     session,
-                    eval_id=eval_uuid,
+                    check_id=check_uuid,
                     org_id=org_id,
                     pipeline_id=pipeline_id,
                     node_id=want["node_id"],
@@ -2130,15 +2135,15 @@ async def reconcile_graph_policy_gates(
                     session,
                     org_id=org_id,
                     account_id=account_id,
-                    eval_row=eval_row,
+                    check_row=check_row,
                     action=want["action"],
                 )
-            elif previous.get(eval_key) is not None:
+            elif previous.get(check_key) is not None:
                 await _soft_delete_declared_gate(
                     session,
                     org_id=org_id,
                     account_id=account_id,
-                    eval_id=eval_uuid,
+                    check_id=check_uuid,
                 )
     finally:
         # ``with_gate_advisory_lock`` sets ``SET LOCAL statement_timeout = '5s'``
@@ -2155,8 +2160,8 @@ def strip_declared_policy_gates(
     """Remove every node-attached ``policy_gate`` block from a graph (FAR-1666).
 
     Clone, workflow-import and template-install writers cannot carry the
-    source's ``PolicyGate`` rows: evals are not copied, and a gate row is
-    eval-keyed with a hard cross-pipeline binding check, so a copied
+    source's ``PolicyGate`` rows: checks are not copied, and a gate row is
+    check-keyed with a hard cross-pipeline binding check, so a copied
     declaration would either fail reconciliation (422) or persist as an INERT
     block that governs nothing (``PipelineExecutor`` resolves gating from
     ``policy_gates`` rows only). Those writers therefore STRIP the declaration
@@ -2164,7 +2169,7 @@ def strip_declared_policy_gates(
     disclose exactly what was removed rather than leave silent drift.
 
     Returns ``(stripped_nodes, dropped)`` where ``dropped`` holds one
-    ``"node <id> (eval <id>)"`` label per removed block, in graph order. The
+    ``"node <id> (check <id>)"`` label per removed block, in graph order. The
     caller's ``nodes`` are never mutated: a gate-bearing node is shallow-copied
     without its ``policy_gate`` key; every other node passes through untouched.
     """
@@ -2177,10 +2182,10 @@ def strip_declared_policy_gates(
         cleaned = dict(node)
         gate = cleaned.pop("policy_gate", None)
         stripped.append(cleaned)
-        eval_id = gate.get("eval_id") if isinstance(gate, dict) else None
+        check_id = gate.get("check_id") if isinstance(gate, dict) else None
         node_label = _sanitise_log_value(str(node.get("id")))
-        eval_label = _sanitise_log_value(str(eval_id))
-        dropped.append(f"node {node_label} (eval {eval_label})")
+        check_label = _sanitise_log_value(str(check_id))
+        dropped.append(f"node {node_label} (check {check_label})")
     return stripped, dropped
 
 

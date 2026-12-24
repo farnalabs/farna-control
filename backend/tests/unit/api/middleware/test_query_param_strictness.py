@@ -201,7 +201,7 @@ _SHIPPED_CALLER_QUERIES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/api/v1/triggers", "pipeline_id=11111111-1111-1111-1111-111111111111&page_size=100"),
     ("GET", "/api/v1/agents", ""),
     ("GET", "/api/v1/model-backends", "page=1&page_size=100"),
-    ("GET", "/api/v1/evals", "page=1&page_size=100&eval_type=model_judge"),
+    ("GET", "/api/v1/checks", "page=1&page_size=100&check_type=model_judge"),
     ("GET", "/api/v1/registry/primitives", "primitive_type=workflow&page_size=100"),
     (
         "GET",
@@ -266,7 +266,7 @@ _SHIPPED_CALLER_QUERIES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/api/v1/triggers", "page=1&page_size=100"),
     ("GET", "/api/v1/agents", "page=1&page_size=100"),
     ("GET", "/api/v1/admin/users", "page=1&page_size=100"),
-    ("GET", "/api/v1/evals", "page=1&page_size=100"),
+    ("GET", "/api/v1/checks", "page=1&page_size=100"),
     ("GET", "/api/v1/pipelines/11111111-1111-1111-1111-111111111111/graph", ""),
     # --- Deploy-time E2E harness, CI workflows and documented examples ----
     # These run against a real deployment (deploy.yml), so an undeclared
@@ -288,10 +288,10 @@ _SHIPPED_CALLER_QUERIES: tuple[tuple[str, str, str], ...] = (
     ("GET", "/api/v1/dashboard/trends", "days=7"),
     ("GET", "/api/v1/admin/costs", "group_by=team&period=month"),
     ("GET", "/api/v1/registry/verify/abc", "public_key_hex=deadbeef"),
-    ("GET", "/api/v1/evals/leaderboard", "group_by=pipeline"),
+    ("GET", "/api/v1/checks/leaderboard", "group_by=pipeline"),
     (
         "GET",
-        "/api/v1/eval-coverage-gap",
+        "/api/v1/check-coverage-gap",
         "variant_group_id=x&batch_id=y&min_runs=3&threshold=0.15",
     ),
 )

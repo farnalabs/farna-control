@@ -357,7 +357,9 @@ def _model_status_vocabulary() -> frozenset[str]:
 
     checks = [c for c in Run.__table_args__ if isinstance(c, CheckConstraint)]
     check = next(c for c in checks if c.name == "ck_runs_status")
-    return frozenset(re.findall(r"'([a-z_]+)'", check.sqltext.text))
+    from farna.vocab_compat import from_storage_status
+
+    return frozenset(str(from_storage_status(value)) for value in re.findall(r"'([a-z_]+)'", check.sqltext.text))
 
 
 def _non_terminal_statuses() -> frozenset[str]:

@@ -30,6 +30,18 @@ _BASELINE_PRIVILEGES = (_VERSIONS / "0352_baseline_privileges.py").read_text(enc
 #: coverage check asserting that the baseline protects the table.
 _BASELINE_TABLE_NAMES: dict[str, str] = {
     "farna_journey_facts": "modulo_journey_facts",
+    # Eval->Check rename (ADR 075, migration 0386). R1 is expand-only: the
+    # frozen baseline creates and RLS-protects the legacy names, while 0386
+    # ADDITIVELY creates the new Check tables with their own RLS policies
+    # (verified in test_migration_0386_eval_to_check_rename.py). Mapping back
+    # keeps this baseline gate asserting the legacy table's baseline posture;
+    # the legacy table is intentionally retained until the R2 contract release.
+    "checks": "evals",
+    "check_suites": "eval_suites",
+    "check_datasets": "eval_datasets",
+    "check_cases": "eval_cases",
+    "check_results": "eval_results",
+    "check_suite_runs": "suite_runs",
 }
 
 
@@ -47,19 +59,37 @@ def _load_version_module(filename: str) -> ModuleType:
 #: The rename migration is loaded so the guard test below can prove the mapping
 #: above tracks a real rename rather than a stray string.
 _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
+#: The Eval->Check R1 migration (ADR 075). It creates the Check tables
+#: additively (no rename); the guard below proves each additive mapping names a
+#: table 0386 actually creates while the baseline protects its legacy shape.
+_EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
+
+
+_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset({"invitations", "onboarding_dismissal", "policy_decisions", "ticket_to_pr_deliveries"})
 
 
 def _org_scoped_tables() -> set[str]:
-    # ``organisations`` is the root tenant (no RLS by design). ``invitations`` is
-    # excluded because its RLS is NOT in the frozen baseline: migration 0368
-    # enabled it later, together with the scoped pre-auth bootstrap grant, so the
-    # ``0351_baseline_rls`` text legitimately does not name it. Its policy shape
-    # is pinned by ``tests/integration/test_rls_policy_gate.py`` instead.
-    # ``onboarding_dismissal`` is excluded for the same reason: it is created
-    # post-baseline by migration 0382, which enables and forces its RLS with the
-    # org+account isolation policy, so ``0351_baseline_rls`` legitimately does
-    # not name it; its policy shape is pinned by the same RLS policy gate.
-    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations", "invitations", "onboarding_dismissal"}}
+    return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
+
+
+def test_policy_decisions_migration_enables_and_forces_rls() -> None:
+    """Migration 0389 owns RLS for policy_decisions; FORCE must not be lost."""
+    migration = _load_version_module("0389_policy_decisions.py")
+    source = (_VERSIONS / "0389_policy_decisions.py").read_text(encoding="utf-8")
+    assert migration.revision == "0389_policy_decisions"
+    assert "ALTER TABLE public.policy_decisions ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.policy_decisions FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.policy_decisions" in source
+
+
+def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
+    """Migration 0393 owns RLS for ticket_to_pr_deliveries; FORCE must not be lost."""
+    migration = _load_version_module("0393_ticket_to_pr_deliveries.py")
+    source = (_VERSIONS / "0393_ticket_to_pr_deliveries.py").read_text(encoding="utf-8")
+    assert migration.revision == "0393_ticket_to_pr_deliveries"
+    assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.ticket_to_pr_deliveries" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:
@@ -73,31 +103,38 @@ def test_baseline_preserves_org_isolation_and_force_rls() -> None:
     policy_tables = {line.split("public.", 1)[1].split(" ", 1)[0] for line in _BASELINE_RLS.splitlines() if "CREATE POLICY rls_org_isolation ON public." in line}
     assert {"agents", "runs"} <= policy_tables
     assert "CREATE POLICY rls_org_isolation ON public.pipelines" in _BASELINE_RLS or "pipelines" in _BASELINE_RLS
+    # The baseline names the PRE-rename table; org_tables uses the current ORM
+    # name, while the baseline-text (policy/force) assertions use the old name.
     assert "CREATE POLICY rls_org_isolation ON public.eval_datasets" in _BASELINE_RLS or "eval_datasets" in _BASELINE_RLS
-    assert {"agents", "eval_datasets", "pipelines", "runs"} <= org_tables
+    assert {"agents", "check_datasets", "pipelines", "runs"} <= org_tables
     assert {"agents", "runs"} <= policy_tables
     assert {"agents", "eval_datasets"} <= force_tables
     assert "pipelines" in _BASELINE_RLS
     assert "runs" in _BASELINE_RLS
 
 
-def test_rename_map_covers_exactly_the_post_baseline_renamed_tables() -> None:
-    """The baseline RLS gate may only lean on a rename that actually happens.
+def test_rename_map_covers_post_baseline_renamed_and_r1_additive_tables() -> None:
+    """The baseline RLS gate may only lean on a real baseline object.
 
     A post-rename ORM table is absent from the shipped baseline, so it is
-    asserted under its pre-rename name. That is only sound if the baseline
-    enables RLS on the pre-rename name AND the rename migration genuinely
-    renames that table. Anything else would be a table whose RLS the gate
-    silently stopped checking.
+    asserted under its post-baseline name: for 0362 that is a real rename; for
+    the 0386 Eval->Check R1 migration it is an additive new table whose legacy
+    counterpart is still created and RLS-protected by the baseline (and the new
+    table's own RLS is pinned by the 0386 tests). Anything else would be a table
+    whose RLS the gate silently stopped checking.
     """
+    eval_renames = set(_EVAL_TO_CHECK_MIGRATION._TABLE_RENAMES)
+    eval_additive_tables = set(_EVAL_TO_CHECK_MIGRATION._NEW_TABLES)
     for new_name, old_name in _BASELINE_TABLE_NAMES.items():
         assert new_name in _org_scoped_tables(), f"{new_name} is not an org-scoped ORM table"
         assert f"ALTER TABLE public.{old_name} ENABLE ROW LEVEL SECURITY;" in _BASELINE_RLS
         # Prove the map is needed: the baseline does not name the new table.
         assert f"ALTER TABLE public.{new_name} ENABLE ROW LEVEL SECURITY;" not in _BASELINE_RLS
-        # Prove the map is bound to a real table rename in the migration.
-        assert old_name == _RENAME_MIGRATION._OLD_TABLE
-        assert new_name == _RENAME_MIGRATION._NEW_TABLE
+        # Prove the map is bound either to 0362's real rename or to a table 0386
+        # additively creates while the baseline protects the legacy table.
+        is_legacy_rename = old_name == _RENAME_MIGRATION._OLD_TABLE and new_name == _RENAME_MIGRATION._NEW_TABLE
+        is_eval_additive = (old_name, new_name) in eval_renames and new_name in eval_additive_tables
+        assert is_legacy_rename or is_eval_additive
 
 
 def test_baseline_preserves_database_role_posture() -> None:

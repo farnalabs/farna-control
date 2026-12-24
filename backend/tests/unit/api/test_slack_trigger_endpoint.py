@@ -26,6 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from farna.api.dependencies import _get_engine, get_db_session, get_system_db_session
 from farna.api.main import app
 from farna.auth.jwt import AuthenticatedPrincipal
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.trigger_engine import (
     DuplicateWebhookError,
     PipelineRateLimitError,
@@ -39,6 +40,7 @@ from farna.core.trigger_engine.slack_app_mention import (
     SlackSignatureError,
     SlackTimestampExpiredError,
 )
+from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import _ProvisionedSystemSettings, make_system_session_mock
 from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
@@ -333,6 +335,30 @@ def test_app_mention_ack_carries_dispatched_execution_origin(client: TestClient)
 
     assert resp.status_code == 202
     assert resp.json()["execution_origin"] == "dispatched"
+
+
+def test_app_mention_unbound_installation_slot_returns_409(client: TestClient) -> None:
+    body = _event_body()
+    ts = str(int(time.time()))
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+    with (
+        patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.slack.set_rls_org"),
+        patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
+    ):
+        snap_mock = MagicMock()
+        snap_mock.id = uuid.uuid4()
+        snap.return_value = snap_mock
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/slack",
+            content=body,
+            headers={**_headers(ts, body), "Content-Type": "application/json"},
+        )
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert error.slot in detail
+    assert error.requirement in detail
 
 
 def test_app_mention_bad_signature_returns_401(client: TestClient) -> None:
@@ -1127,3 +1153,21 @@ async def test_verify_slack_delivery_legacy_plaintext_accepted_with_dated_warnin
     assert org_id == _ORG_ID
     assert "trigger_secret.legacy_plaintext" in caplog.text
     assert "signing_secret" in caplog.text
+
+
+async def test_create_slack_snapshot_maps_environment_profile_binding_error_to_422() -> None:
+    from farna.api.routes.slack import _create_slack_snapshot
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    trigger = MagicMock()
+    trigger.active = False
+    trigger.pipeline_id = uuid.uuid4()
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock, side_effect=error),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await _create_slack_snapshot(session=AsyncMock(), trigger=trigger, trigger_id=_TRIGGER_ID, org_id=_ORG_ID)
+
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

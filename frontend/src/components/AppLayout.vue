@@ -49,13 +49,46 @@
           />
         </div>
         <DemoBanner />
-        <OnboardingBanner />
         <FirstRunWizardModal />
         <div class="px-6">
           <ProductAnalyticsConsentPrompt />
         </div>
       </div>
       <Breadcrumb class="px-6 pt-4 pb-3" />
+      <!--
+        FAR-3450: State D of the feature-enablement design. A route whose
+        feature flag the person chose to hide from their sidebar still renders
+        normally (URL / command-palette reachability is preserved); this one
+        line above the page content explains why the sidebar row is missing and
+        offers the Show it action, which writes the preference without
+        navigating.
+      -->
+      <div
+        v-if="hiddenFromSidebar"
+        class="mx-6 mb-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/40 px-4 py-2"
+        data-testid="hidden-from-sidebar-banner"
+      >
+        <div>
+          <p class="text-sm text-muted-foreground">
+            {{ $t('components.AppLayout.hidden_from_sidebar') }}
+          </p>
+          <p
+            v-if="showHiddenFeatureFailed"
+            class="text-xs text-destructive"
+            role="alert"
+          >
+            {{ $t('components.AppLayout.show_it_failed') }}
+          </p>
+        </div>
+        <Button
+          variant="secondary"
+          size="sm"
+          data-testid="hidden-from-sidebar-show"
+          @click="showHiddenFeature"
+        >
+          {{ $t('components.AppLayout.show_it') }}
+        </Button>
+      </div>
       <!--
         FAR-2582: the authenticated shell must NEVER paint a public credential
         FORM in its content region. `setAccessToken()` flips App's
@@ -108,11 +141,12 @@ import { useAssistantPermissions } from "../composables/useAssistantPermissions"
 import { useDataFetch } from "../composables/useDataFetch";
 import { useLicenceAccess } from "../composables/useLicenceAccess";
 import { usePlanStore } from "../stores/planStore";
+import { useFeatureVisibilityStore } from "../stores/featureVisibility";
+import { resolveRouteFeatureFlag } from "../config/navigation";
 import Breadcrumb from "./Breadcrumb.vue";
 import AssistantPanel from "./assistant/AssistantPanel.vue";
 import AppSidebar from "./AppSidebar.vue";
 import { applyPrimeVueTokenBridge } from "../lib/primevue-theme";
-import OnboardingBanner from "./onboarding/OnboardingBanner.vue";
 import FirstRunWizardModal from "./onboarding/FirstRunWizardModal.vue";
 import DbCapacityBanner from "./DbCapacityBanner.vue";
 import DemoBanner from "./DemoBanner.vue";
@@ -121,9 +155,11 @@ import SpotlightOverlay from "./onboarding/SpotlightOverlay.vue";
 import ProductAnalyticsConsentPrompt from "./product-analytics/ProductAnalyticsConsentPrompt.vue";
 import LicenceRenewalNotice from "./licence/LicenceRenewalNotice.vue";
 import LoadingSpinner from "./shared/LoadingSpinner.vue";
+import Button from "./ui/Button.vue";
 import type { components } from "../lib/api/schema";
 
 const planStore = usePlanStore();
+const featureVisibilityStore = useFeatureVisibilityStore();
 const { canUseAssistant } = useAssistantPermissions();
 const commandPaletteRef = ref<InstanceType<typeof CommandPalette> | null>(null);
 
@@ -267,6 +303,25 @@ provide(LICENCE_STATUS_INJECTION_KEY, {
 const route = useRoute();
 const router = useRouter();
 
+// FAR-3450: the manifest feature flag governing the current route (including
+// inherited flags on nested/detail routes), and whether the person has chosen
+// to hide that feature from their sidebar.
+const routeFeatureFlag = computed(() => resolveRouteFeatureFlag(route));
+const hiddenFromSidebar = computed(() => {
+  const flag = routeFeatureFlag.value;
+  return flag !== null && featureVisibilityStore.preferenceFor(flag) === "hide";
+});
+
+const showHiddenFeatureFailed = ref(false);
+
+async function showHiddenFeature(): Promise<void> {
+  const flag = routeFeatureFlag.value;
+  if (flag === null) return;
+  showHiddenFeatureFailed.value = false;
+  const applied = await featureVisibilityStore.show(flag);
+  showHiddenFeatureFailed.value = !applied;
+}
+
 // FAR-2582: routes that present a credential FORM and must never be rendered
 // inside the authenticated content region. AppLayout only ever mounts for an
 // authenticated session (App.vue owns the auth gate), so membership of the
@@ -326,5 +381,6 @@ function nextFrame(): Promise<void> {
 
 onMounted(() => {
   planStore.fetchPlan().catch(() => {});
+  void featureVisibilityStore.fetchPreferences();
 });
 </script>

@@ -96,32 +96,32 @@ CONTRIBUTION_PUBLISHED = "published"
 
 
 # ---------------------------------------------------------------------------
-# Eval posture (FAR-2940, extended by FAR-2971) — check, not gate
+# Check posture (FAR-2940, extended by FAR-2971) — check, not gate
 # ---------------------------------------------------------------------------
-# No SHIPPED entry currently pins a QUALITY eval (a ``model_judge`` eval that
+# No SHIPPED entry currently pins a QUALITY check (a ``model_judge`` check that
 # fails on a plausible bad output), so every job-shaped entry states visibly
 # that it carries none. The platform can now carry one: FAR-2971 added the
-# ``eval`` primitive type and made it pinnable, and install/upgrade materialise
-# a pinned eval as a real ``evals`` row bound to the installed pipeline. No
+# ``check`` primitive type and made it pinnable, and install/upgrade materialise
+# a pinned check as a real ``checks`` row bound to the installed pipeline. No
 # seeded entry pins one yet — the catalogue work that removes this label per
-# entry is tracked separately, and an eval is never invented here.
+# entry is tracked separately, and an check is never invented here.
 #
 # Remaining limits at the time of writing:
-# * the install bundle does not import evals and strips any declared
-#   ``policy_gate`` block; a pinned eval is materialised as a pipeline-scoped
-#   eval definition (not a node-bound PolicyGate);
-# * the only in-library eval carrier, a composite's ``output_validation``, runs
+# * the install bundle does not import checks and strips any declared
+#   ``policy_gate`` block; a pinned check is materialised as a pipeline-scoped
+#   check definition (not a node-bound PolicyGate);
+# * the only in-library check carrier, a composite's ``output_validation``, runs
 #   ``regex`` / ``json_schema`` only and refuses ``model_judge`` (ADR 066 D11);
-# * an agent's ``evals`` column round-trips through install/import but has no
+# * an agent's ``checks`` column round-trips through install/import but has no
 #   runtime consumer, so writing one there is inert.
 #
 # Every job-shaped entry therefore states visibly — via the library tag below,
 # which the list/get API returns and the library card renders among its first
-# tags — that it carries no quality eval. The label is deliberately about the
-# eval, not about gating: a manual/``human_only`` HITL gate is a real,
+# tags — that it carries no quality check. The label is deliberately about the
+# check, not about gating: a manual/``human_only`` HITL gate is a real,
 # engine-enforced gate, and this label never denies one. See
-# ``tests/unit/library_service/test_eval_posture.py`` for the pins.
-NO_QUALITY_EVAL_TAG = "no-quality-eval"
+# ``tests/unit/library_service/test_check_posture.py`` for the pins.
+NO_QUALITY_CHECK_TAG = "no-quality-check"
 
 
 def _build_builtin(
@@ -145,12 +145,12 @@ def _build_builtin(
     org so they are visible to every organisation, and are ``tier="native"``.
 
     Every job-shaped entry (``ENTRY_PRIMITIVE_TYPES``) is stamped with the
-    ``no-quality-eval`` label here, once, so a new entry cannot ship without it.
+    ``no-quality-check`` label here, once, so a new entry cannot ship without it.
     It is placed FIRST because the library card renders only the first three
     tags (``LibraryPrimitiveCard.vue``).
     """
-    if primitive_type in ENTRY_PRIMITIVE_TYPES and NO_QUALITY_EVAL_TAG not in tags:
-        tags = [NO_QUALITY_EVAL_TAG, *tags]
+    if primitive_type in ENTRY_PRIMITIVE_TYPES and NO_QUALITY_CHECK_TAG not in tags:
+        tags = [NO_QUALITY_CHECK_TAG, *tags]
     p = LibraryPrimitive(
         id=uuid.UUID(pid),
         organisation_id=BUILTIN_ORG_ID,
@@ -430,7 +430,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "required": ["result"],
             },
             "output_validation": {
-                "eval_definitions": [
+                "check_definitions": [
                     {
                         "name": "first_word_approved_rejected",
                         "type": "regex",
@@ -479,7 +479,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "required": ["result"],
             },
             "output_validation": {
-                "eval_definitions": [
+                "check_definitions": [
                     {
                         "name": "first_word_true_false",
                         "type": "regex",
@@ -613,7 +613,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "required": ["result"],
             },
             "output_validation": {
-                "eval_definitions": [
+                "check_definitions": [
                     {
                         "name": "first_word_category",
                         "type": "regex",
@@ -733,7 +733,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "required": ["structured"],
             },
             "output_validation": {
-                "eval_definitions": [
+                "check_definitions": [
                     {
                         "name": "valid_json_schema",
                         "type": "json_schema",
@@ -791,7 +791,7 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
                 "required": ["result"],
             },
             "output_validation": {
-                "eval_definitions": [
+                "check_definitions": [
                     {
                         "name": "valid_complexity_size",
                         "type": "regex",

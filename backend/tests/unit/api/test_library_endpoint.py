@@ -1008,7 +1008,7 @@ async def test_materialise_template_agent_copies_the_primitive_content() -> None
     assert kwargs["required_environment_capabilities"] == ["egress:github"]
     assert kwargs["retry_policy"] == {"max_retries": 2}
     assert kwargs["token_budget"] == 5000
-    assert kwargs["evals"] is None
+    assert kwargs["checks"] is None
     assert kwargs["model_backend_id"] == backend_id
     # The primitive is persisted in this org, so provenance is recorded.
     assert kwargs["library_id"] == primitive.id
@@ -1063,7 +1063,7 @@ async def test_materialise_template_agent_pins_schema_slug_divergence() -> None:
         "prompt_template": "Write requirements",
         "input_schema": "prd-input",
         "output_schema": "requirements-output",
-        "evals": [{"name": "quality"}],
+        "checks": [{"name": "quality"}],
     }
     created = MagicMock(id=uuid.uuid4())
 
@@ -1083,7 +1083,7 @@ async def test_materialise_template_agent_pins_schema_slug_divergence() -> None:
     kwargs = create_agent_mock.await_args.kwargs
     assert kwargs["input_schema_id"] is None
     assert kwargs["output_schema_id"] is None
-    assert kwargs["evals"] == [{"name": "quality"}]
+    assert kwargs["checks"] == [{"name": "quality"}]
 
 
 @pytest.mark.asyncio
@@ -1376,14 +1376,14 @@ def test_create_pipeline_from_template_strips_declared_policy_gate(client: TestC
     """FAR-1666: a library template declaring a policy_gate block installs with the block stripped.
 
     The create-pipeline path persists ``graph_nodes_json`` directly and the node
-    conversion does not carry a declared gate through (evals and gates are not
+    conversion does not carry a declared gate through (checks and gates are not
     cloned), so the block is stripped through the shared helper and a warning is
     recorded rather than persisting an INERT declaration.
     """
     primitive_id = uuid.uuid4()
     primitive = _make_primitive(pid=primitive_id)
     primitive.content_json["graph_nodes"][0]["policy_gate"] = {
-        "eval_id": str(uuid.uuid4()),
+        "check_id": str(uuid.uuid4()),
         "action": "block",
     }
     pipeline = _make_pipeline()

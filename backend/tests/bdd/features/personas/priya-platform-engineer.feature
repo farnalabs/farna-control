@@ -47,13 +47,13 @@ Feature: Priya — Platform Engineer at a Scaling Org
     When variant A routes to Claude Sonnet
     And variant B routes to GPT-4o
     And both variants run against the same input
-    Then each variant produces a result with eval scores
-    And I can compare eval scores side-by-side
+    Then each variant produces a result with check scores
+    And I can compare check scores side-by-side
 
-  @goal-priya-eval-gate @awaiting-implementation
-  Scenario: Priya enforces minimum eval thresholds per team
-    Given team "alpha" has eval suite with pass_threshold 0.85
-    When a pipeline run completes with eval score 0.72
+  @goal-priya-check-gate @awaiting-implementation
+  Scenario: Priya enforces minimum check thresholds per team
+    Given team "alpha" has check suite with pass_threshold 0.85
+    When a pipeline run completes with check score 0.72
     Then the run is marked "failed"
     And the output is not promoted to the next stage
 
@@ -77,13 +77,13 @@ Feature: Priya — Platform Engineer at a Scaling Org
   Scenario: Priya sees org-wide adoption metrics
     Given 3 teams are using Modulo with active pipelines
     When I navigate to the organisation dashboard
-    Then I see total runs, active pipelines, and avg eval pass rate
+    Then I see total runs, active pipelines, and avg check pass rate
     And I see token spend broken down by team
 
   @goal-priya-feedback-loop @awaiting-implementation
-  Scenario: Priya's HITL rejections grow the eval suite automatically
+  Scenario: Priya's HITL rejections grow the check suite automatically
     Given a HITL rejection on node "ticket-writer" with reason "missing edge case"
     When the rejection is recorded
     Then a FeedbackRecord is created
-    And the eval suite for "ticket-writer" is proposed for expansion
-    And I can review and approve the new eval case
+    And the check suite for "ticket-writer" is proposed for expansion
+    And I can review and approve the new check case

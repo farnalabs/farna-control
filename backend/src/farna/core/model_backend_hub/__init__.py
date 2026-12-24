@@ -26,6 +26,12 @@ from farna.core.plugin_registry import get_plugin_registry
 from farna.core.provider_endpoints import PROVIDER_BASE_URLS
 from farna.core.secrets_backend import SecretsBackend
 from farna.model_backends.base import HealthResult, ModelBackendBase
+from farna.model_endpoint_capabilities import (
+    GENERIC_NON_OPENAI_ADAPTER_CLASSES,
+    NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS,
+    NON_OPENAI_ADAPTER_CLASSES,
+    OPENAI_COMPATIBLE_PROVIDERS,
+)
 from farna.util import sanitise_log_value
 
 logger = logging.getLogger(__name__)
@@ -647,14 +653,9 @@ def _parse_fallback_ids(row: Any) -> list[uuid.UUID] | None:
     return parsed
 
 
-_NON_OPENAI_COMPATIBLE: dict[str, str] = {
-    "anthropic": "AnthropicBackend",
-    "cohere": "CohereBackend",
-    "gemini": "GeminiBackend",
-    "mistral": "MistralBackend",
-}
+_NON_OPENAI_COMPATIBLE: dict[str, str] = dict(GENERIC_NON_OPENAI_ADAPTER_CLASSES)
 
-_OPENAI_COMPATIBLE_BACKENDS: dict[str, str | None] = {
+_OPENAI_COMPATIBLE_BACKEND_URLS: dict[str, str | None] = {
     "ai21": PROVIDER_BASE_URLS["ai21"],
     "deepseek": PROVIDER_BASE_URLS["deepseek"],
     "fireworks": PROVIDER_BASE_URLS["fireworks"],
@@ -674,6 +675,18 @@ _OPENAI_COMPATIBLE_BACKENDS: dict[str, str | None] = {
     "togetherai": PROVIDER_BASE_URLS["togetherai"],
     "vllm": "http://localhost:8000/v1",
 }
+
+
+def _resolve_openai_compatible_backends(
+    urls: dict[str, str | None],
+) -> dict[str, str | None]:
+    if set(urls) != OPENAI_COMPATIBLE_PROVIDERS:
+        raise RuntimeError(f"OpenAI-compatible provider URL table drifted from the shared capability topology: missing={sorted(OPENAI_COMPATIBLE_PROVIDERS - set(urls))} extra={sorted(set(urls) - OPENAI_COMPATIBLE_PROVIDERS)}")
+    return {provider: urls[provider] for provider in sorted(OPENAI_COMPATIBLE_PROVIDERS)}
+
+
+_OPENAI_COMPATIBLE_BACKENDS: dict[str, str | None] = _resolve_openai_compatible_backends(_OPENAI_COMPATIBLE_BACKEND_URLS)
+
 
 # FAR-2046: the single source of truth for which providers can consume an
 # operator-supplied custom endpoint (``creds.base_url``). The API rejects a
@@ -698,13 +711,9 @@ def supports_custom_base_url(provider: str) -> bool:
 
 
 # FIX 3 (FAR-898): providers routed through OpenAICompatibleBackend that do
-# NOT support OpenAI-style ``response_format`` json_schema.  These providers
-# either 400 or silently strip the ``response_format`` field, so their
-# ``supports_native_structured_output`` flag must be overridden to False at
-# build time.  The default stays True for the rest (OpenAI, DeepSeek, etc.).
-_NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS: frozenset[str] = frozenset(
-    {"ollama", "llamacpp", "localai", "tgi", "vllm"},
-)
+# NOT support OpenAI-style ``response_format`` json_schema. Shared with the
+# binding-snapshot capability derivation so both read one source of truth.
+_NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS: frozenset[str] = NO_NATIVE_STRUCTURED_OUTPUT_PROVIDERS
 
 
 def _backend_class(provider: str, class_name: str) -> Callable[..., ModelBackendBase]:
@@ -869,7 +878,7 @@ def _build_bedrock_backend(
         raise ValueError("Missing 'aws_access_key_id' in credentials for provider 'bedrock'")
     if "aws_secret_access_key" not in creds:
         raise ValueError("Missing 'aws_secret_access_key' in credentials for provider 'bedrock'")
-    return _backend_class("bedrock", "BedrockBackend")(
+    return _backend_class("bedrock", NON_OPENAI_ADAPTER_CLASSES["bedrock"])(
         aws_access_key_id=creds["aws_access_key_id"],
         aws_secret_access_key=creds["aws_secret_access_key"],
         model_id=model_id,
@@ -889,7 +898,7 @@ def _build_vertexai_backend(
         return None
     if "project" not in creds:
         raise ValueError("Missing 'project' in credentials for provider 'vertexai'")
-    return _backend_class("vertexai", "VertexAIBackend")(
+    return _backend_class("vertexai", NON_OPENAI_ADAPTER_CLASSES["vertexai"])(
         project=creds["project"],
         model_id=model_id,
         location=creds.get("location", "us-central-1"),
@@ -1006,7 +1015,7 @@ def _build_azure_openai_backend(
     if not azure_endpoint:
         raise ValueError("Missing 'azure_endpoint' in credentials for provider 'azure_openai'")
     api_version = creds.get("api_version", "2024-10-01-preview")
-    return _backend_class("azure_openai", "AzureOpenAIBackend")(
+    return _backend_class("azure_openai", NON_OPENAI_ADAPTER_CLASSES["azure_openai"])(
         api_key=creds["api_key"],
         model_id=model_id,
         azure_endpoint=azure_endpoint,
@@ -1027,7 +1036,7 @@ def _build_watsonx_backend(
     _require_api_key(provider, creds)
     if "project_id" not in creds:
         raise ValueError("Missing 'project_id' in credentials for provider 'watsonx'")
-    return _backend_class("watsonx", "WatsonXBackend")(
+    return _backend_class("watsonx", NON_OPENAI_ADAPTER_CLASSES["watsonx"])(
         api_key=creds["api_key"],
         model_id=model_id,
         project_id=creds["project_id"],

@@ -1,0 +1,140 @@
+"""Adapter-free installation binding validation for the shared run-creation mint gate.
+
+The composition root owns the binding decision: it resolves the installation's
+execution-environment provider through
+:func:`farna.composition_root.selection.select_execution_environment_provider`
+and asks the core controller to judge the provider's structural capability
+manifest/probe. It imports no concrete adapter, so the DB run-creation seam can
+call it without making ``farna.core`` transitively import ``farna.adapters``.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterable
+from typing import Any
+
+from farna.composition_root.selection import (
+    EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+    select_execution_environment_provider,
+)
+from farna.core.controller import decide_binding
+from farna.core.runtime_provider.execution_environment_capabilities import (
+    build_execution_environment_manifest,
+    build_execution_environment_probe,
+    execution_environment_provider_identity,
+)
+from farna.execution_environment_capabilities import EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+from farna.ports import (
+    BindingDecision,
+    BindingRefusedError,
+    UnboundSlotError,
+)
+
+SANDBOX_TEST_REQUIRED_CAPABILITIES: frozenset[str] = EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES
+
+
+def require_execution_environment_binding(
+    provider: Any,
+    *,
+    required_capabilities: Iterable[str] = SANDBOX_TEST_REQUIRED_CAPABILITIES,
+    optional_capabilities: Iterable[str] = (),
+) -> BindingDecision:
+    """Return the eligible decision or raise a named refusal error.
+
+    The adapter-free twin of
+    :func:`farna.composition_root.execution_environment.require_execution_environment_binding`:
+    it derives the same structural manifest/probe view of *provider* and judges
+    it through the core controller.
+    """
+    identity = execution_environment_provider_identity(provider)
+    manifest = build_execution_environment_manifest(provider, adapter_identity=identity)
+    probe = build_execution_environment_probe(provider, manifest=manifest)
+    decision = decide_binding(
+        manifest,
+        probe,
+        required_capabilities=required_capabilities,
+        optional_capabilities=optional_capabilities,
+    )
+    if not decision.eligible:
+        raise BindingRefusedError(decision, adapter_identity=identity)
+    return decision
+
+
+def resolve_provider_hub(hub: Any | None) -> Any:
+    """Return *hub*, building a fresh one when absent; fail closed on build failure.
+
+    A hub build failure means the installation genuinely has no
+    execution-environment provider available, so it is surfaced as the same
+    :class:`UnboundSlotError` naming the unbound required slot and
+    requirement (with the build error as the cause), never an opaque error.
+    """
+    if hub is not None:
+        return hub
+    from farna.core.runtime_provider import build_hub
+
+    try:
+        return build_hub()
+    except Exception as exc:
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=f"execution-environment provider hub could not be built: {exc}",
+        ) from exc
+
+
+def validate_installation_bindings(
+    profile: Any | None,
+    *,
+    hub: Any | None = None,
+) -> BindingDecision:
+    """Select and validate the installation's execution-environment binding.
+
+    A profile-less pipeline/snapshot (``profile is None``) resolves the
+    default execution-environment route through the hub's registered ``e2b``
+    provider; when no default-route provider is available, or the hub cannot
+    be built, the installation fails closed with
+    :class:`UnboundSlotError` naming the slot and requirement.
+    """
+    from farna.core.runtime_provider import ProviderNotConfiguredError
+
+    resolved_hub = resolve_provider_hub(hub)
+    provider = select_execution_environment_provider(
+        profile,
+        hub=resolved_hub,
+        unbound_error_types=(ProviderNotConfiguredError,),
+    )
+    return require_execution_environment_binding(provider)
+
+
+async def validate_snapshot_installation_bindings(
+    session: Any,
+    snapshot: Any,
+    *,
+    hub: Any | None = None,
+) -> BindingDecision:
+    """Validate the frozen snapshot's bound installation slot at run-creation mint."""
+    from farna.db.crud.environment_profile import get_environment_profile
+
+    raw_profile_id = getattr(snapshot, "environment_profile_id", None)
+    if raw_profile_id is None:
+        return validate_installation_bindings(None, hub=hub)
+    if not isinstance(raw_profile_id, uuid.UUID):
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=f"bound environment profile id {raw_profile_id!r} is not a valid profile UUID",
+        )
+    profile = await get_environment_profile(session, raw_profile_id)
+    if profile is None:
+        raise UnboundSlotError(
+            EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT,
+            cause=f"bound environment profile {raw_profile_id} was not found",
+        )
+    return validate_installation_bindings(profile, hub=hub)
+
+
+__all__ = [
+    "SANDBOX_TEST_REQUIRED_CAPABILITIES",
+    "require_execution_environment_binding",
+    "validate_installation_bindings",
+    "validate_snapshot_installation_bindings",
+]

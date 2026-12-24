@@ -43,7 +43,7 @@ const graph = vi.hoisted(() => {
     nodes: [node('a', 0), node('b', 200), node('c', 400)],
     edges: [
       edge('gate', 'a', 'b', {
-        hitl_review_config: { label: 'Gate', human_only: true, eval_condition: { eval_name: 'quality' } },
+        hitl_review_config: { label: 'Gate', human_only: true, check_condition: { check_name: 'quality' } },
       }),
       edge('llm', 'b', 'c', { edge_type: 'llm', routing_label: 'retry' }),
     ],

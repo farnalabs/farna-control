@@ -19,7 +19,7 @@ function node(nodeKey: string): SystemMapNode {
     pipeline_id: null,
     connector_instance_id: null,
     owner_team_id: null,
-    eval_id: null,
+    check_id: null,
     position_x: '0',
     position_y: '0',
     deleted_at: null,

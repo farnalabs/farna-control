@@ -40,7 +40,7 @@ def _make_mock_agent(name: str = "test", **kwargs) -> MagicMock:
     a.prompt_version_history = kwargs.get("prompt_version_history", [])
     a.model_backend_id = None
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.max_input_length = None
@@ -314,7 +314,7 @@ def get_agent_versions(name: str, client, request):
             "created_at": "",
             "notes": "",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         },
         {
             "version": "2",
@@ -322,7 +322,7 @@ def get_agent_versions(name: str, client, request):
             "created_at": "",
             "notes": "",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         },
     ]
     with (

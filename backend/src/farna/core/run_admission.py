@@ -426,7 +426,7 @@ _RECONCILE_RUNS_SQL = text(
     "  WHEN claim_count <= :retry_budget THEN 'pending' "
     "  ELSE 'failed' "
     "END, "
-    "error_code = 'heartbeat_stale', "
+    "error_code = 'harness.heartbeat_stale', "
     "error_detail = :detail, "
     "completed_at = CASE "
     "  WHEN claim_count <= :retry_budget THEN NULL "
@@ -536,8 +536,9 @@ _DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase
 # * ``cancellation_requested = false`` — parity with the sibling arm; the
 #   cancel path owns a cancellation-requested row.
 #
-# The recorded code is the sibling arm's raw ``heartbeat_stale`` spelling (the
-# read boundary canonicalizes it to the registered ``harness.heartbeat_stale``,
+# The recorded code is the registered canonical ``harness.heartbeat_stale``
+# (the sibling arm writes the same canonical value; the legacy raw
+# ``heartbeat_stale`` alias still resolves to it at the read boundary,
 # guidance: "Heartbeat stale past threshold; concurrency slot force-released by
 # reconciliation"). That is the established ``harness.*`` vocabulary for this
 # outcome: it names a harness/executor failure, NOT a pipeline code failure, and
@@ -552,7 +553,7 @@ _DEAD_HEARTBEAT_REAP_DETAIL = "Slot reconciliation: node started (dispatch_phase
 _REAP_DEAD_HEARTBEAT_NODE_STARTED_SQL = text(
     "UPDATE runs SET "
     "status = 'failed', "
-    "error_code = 'heartbeat_stale', "
+    "error_code = 'harness.heartbeat_stale', "
     "error_detail = :detail, "
     "completed_at = :completed_at, "
     "dispatched_at = NULL, "
@@ -1179,7 +1180,7 @@ def derive_ci_failure_coalesce_key(raw_payload: dict[str, Any] | None) -> str | 
     the head SHA and is never suppressed. Shape: ``ci-failure:pr:<n>:sha:<sha>``.
 
     Returns ``None`` (no coalescing) for anything that is not a CI-failure
-    delivery — the merge-queue conflict / migration-collision payloads carry
+    delivery — the legacy merge-pipeline conflict / migration-collision payloads carry
     ``phase`` and no ``prNumber``. ``branch-fixer.yml`` and
     ``pr-conflict-reconcile.yml`` now resolve and send the PR's current head
     SHA, so their repeats for an unchanged commit coalesce as well; a caller

@@ -11,7 +11,7 @@ const props = defineProps<{
 const { t } = useI18n()
 
 // Error-class → pill styling. The first dotted segment of a canonical code is
-// its class (agent / harness / sandbox / node / connector / capacity / eval /
+// its class (agent / harness / sandbox / node / connector / capacity / check /
 // config / contract / run). Unknown classes fall back to muted.
 const CLASS_STYLES: Record<string, string> = {
   agent: 'bg-destructive/10 text-destructive-text',
@@ -24,9 +24,9 @@ const CLASS_STYLES: Record<string, string> = {
   // Styling is keyed on the code's CLASS (first dotted segment), so this covers
   // every ``model.*`` code. It carries the billing fault
   // ``model.insufficient_funds`` — a hard blocker only an operator can clear —
-  // so it uses the destructive styling of the other critical classes (agent/eval).
+  // so it uses the destructive styling of the other critical classes (agent/check).
   model: 'bg-destructive/10 text-destructive-text',
-  eval: 'bg-destructive/10 text-destructive-text',
+  check: 'bg-destructive/10 text-destructive-text',
   config: 'bg-warning/10 text-warning-text',
   contract: 'bg-warning/10 text-warning-text',
   run: 'bg-muted text-muted-foreground',

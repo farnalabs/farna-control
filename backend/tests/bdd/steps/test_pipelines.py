@@ -1057,11 +1057,11 @@ def another_run_active(request: pytest.FixtureRequest) -> None:
     request.node._other_run_active = True
 
 
-@given(parsers.parse('a running pipeline "{name}" with eval suite configured'))
-def pipeline_with_eval_suite(name: str, request: pytest.FixtureRequest) -> None:
+@given(parsers.parse('a running pipeline "{name}" with check suite configured'))
+def pipeline_with_check_suite(name: str, request: pytest.FixtureRequest) -> None:
     from tests.bdd.conftest import make_mock_pipeline, make_mock_run
 
-    mock_pipeline = make_mock_pipeline(name="eval-pipeline")
+    mock_pipeline = make_mock_pipeline(name="check-pipeline")
     request.node._mock_pipeline = mock_pipeline
     mock_run = make_mock_run(status="running", pipeline_id=mock_pipeline.id)
     request.node._mock_run = mock_run
@@ -1098,14 +1098,14 @@ def lock_wait_timeout_expires(request: pytest.FixtureRequest) -> None:
     request.node._error_code = "lock_timeout"
 
 
-@when("post-completion eval thresholds are not met")
-def eval_suite_fails(request: pytest.FixtureRequest) -> None:
+@when("post-completion check thresholds are not met")
+def check_suite_fails(request: pytest.FixtureRequest) -> None:
     mock_run = getattr(request.node, "_mock_run", None)
     if mock_run is not None:
         mock_run.status = "failed"
-        mock_run.error_detail = "eval_suite_blocked"
+        mock_run.error_detail = "check_suite_blocked"
     request.node._run_status = "failed"
-    request.node._error_code = "eval_suite_blocked"
+    request.node._error_code = "check_suite_blocked"
 
 
 @when("the human approves the gate")
@@ -1487,7 +1487,7 @@ def create_variant_group(client, request: pytest.FixtureRequest, patches: list[A
     mock_group.selection_strategy = "weighted"
     mock_group.run_count = 0
     mock_group.max_concurrent_runs = 5
-    mock_group.degraded_evals = False
+    mock_group.degraded_checks = False
     mock_group.created_at = None
     mock_group.updated_at = None
 

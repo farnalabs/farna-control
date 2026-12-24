@@ -162,7 +162,7 @@ def test_skips_when_a_fix_push_followed_an_approval(trailing_comment: bool) -> N
     the approval persists.
 
     An approval is no longer cleared by a later push (the owner's directive; the
-    merge train applies the same rule), so the same-SHA dispatch is skipped and
+    merge pipeline applies the same rule), so the same-SHA dispatch is skipped and
     no re-review is forced.
     """
     reviews = [_review("COMMENTED", PREVIOUS, at=BEFORE_REVIEW), _review("APPROVED", HEAD)]
@@ -174,7 +174,7 @@ def test_skips_when_a_fix_push_followed_an_approval(trailing_comment: bool) -> N
 
     assert skip is True
     assert "same SHA" in reason
-    verdict, _ = dedup.guard.decide(reviews, commits, HEAD)
+    verdict, _ = dedup.approval_verdict(reviews, commits, HEAD)
     assert verdict == "ok"
 
 

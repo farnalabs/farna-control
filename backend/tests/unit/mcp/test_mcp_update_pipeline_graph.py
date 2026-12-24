@@ -48,7 +48,7 @@ def _guardrail_row(node_id: uuid.UUID) -> SimpleNamespace:
         id=uuid.uuid4(),
         node_id=node_id,
         name="no-aws-keys",
-        eval_type="guardrail",
+        check_type="guardrail",
     )
 
 
@@ -809,3 +809,46 @@ class TestUpdatePipelineGraphTerminalVerdict:
 
         assert "error" not in result, result
         replace.assert_awaited_once()
+
+
+class TestUpdatePipelineGraphEnvironmentProfileBinding:
+    def setup_method(self) -> None:
+        _set_ctx(role="admin")
+
+    def teardown_method(self) -> None:
+        _clear_ctx()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.pipeline.get_pipeline")
+    @patch("farna.core.team_visibility.find_connector_team_mismatches", return_value=[])
+    @patch("farna.db.crud.guardrail_config.load_pipeline_guardrail_rows")
+    @patch("farna.db.crud.pipeline.replace_pipeline_graph")
+    async def test_environment_profile_binding_error_returns_validation_failed(
+        self,
+        mock_replace_graph: AsyncMock,
+        mock_guardrail_rows: AsyncMock,
+        mock_find_mismatches: AsyncMock,
+        mock_get_pipeline: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        pipeline_id = uuid.uuid4()
+        node_id = uuid.uuid4()
+        mock_get_pipeline.return_value = MagicMock(id=pipeline_id, owner_team_id=None, run_context_defaults={})
+        mock_guardrail_rows.return_value = []
+        mock_session.return_value.__aenter__.return_value = make_session_scope()
+        mock_replace_graph.side_effect = EnvironmentProfileBindingError(
+            "node profile missing",
+            error_code="node_environment_profile_invalid",
+        )
+        result = await update_pipeline_graph(
+            pipeline_id=str(pipeline_id),
+            nodes=[_graph_node(node_id)],
+            edges=[],
+        )
+        assert result["error"] == "validation_failed"
+        assert result["error_code"] == "node_environment_profile_invalid"
+        assert "node profile missing" in result["detail"]

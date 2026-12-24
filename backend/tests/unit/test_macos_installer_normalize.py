@@ -494,10 +494,10 @@ def _build_tools_step() -> str:
     return run
 
 
-def test_macos_intel_homebrew_withdrawal_is_explicit_and_actionable() -> None:
-    """FAR-2479: the Intel build must state why it no longer uses Homebrew."""
+def test_macos_shellcheck_install_is_pinned_and_actionable() -> None:
+    """FAR-2486: every macOS path uses the verified pinned ShellCheck archive."""
     run = _build_tools_step()
-    assert "Intel (x86_64) macOS is a Homebrew Tier-3 configuration with no bottles" in run
+    assert "pinned, SHA-256-verified ShellCheck release" in run
     assert "FAR-2486" in run
     assert 'test "$(uname -m)" =' in run
 
@@ -513,28 +513,21 @@ _X86_64_SHELLCHECK_SHA256 = "c2c15e08df0e8fbc374c335b230a7ee958c313fa5714817a59a
 _ARM64_SHELLCHECK_SHA256 = "339b930feb1ea764467013cc1f72d09cd6b869ebf1013296ba9055ab2ffbd26f"
 
 
-def test_macos_intel_build_tools_use_pinned_download_and_never_homebrew() -> None:
-    """FAR-2486: the x86_64 branch installs a pinned release, not a brew formula."""
+def test_macos_both_architectures_use_pinned_download_and_never_homebrew() -> None:
+    """FAR-2486: both architectures use the pinned release, not a brew formula."""
     run = _build_tools_step()
-    lines = [line.strip() for line in run.splitlines()]
-
-    x86_branch = next(index for index, line in enumerate(lines) if 'if [[ "$MACOS_ARCH" == x86_64 ]]; then' in line)
-    arm64_else = next(index for index, line in enumerate(lines) if line == "else" and index > x86_branch)
-    intel_branch = "\n".join(lines[x86_branch:arm64_else])
-
-    assert "bash scripts/macos/install-pinned-shellcheck.sh" in intel_branch
-    assert '"$MACOS_ARCH" "$SHELLCHECK_BIN_DIR"' in intel_branch
-    assert "$GITHUB_PATH" in intel_branch
-    assert "brew install" not in intel_branch
-    assert "brew update" not in intel_branch
+    assert 'bash scripts/macos/install-pinned-shellcheck.sh "$MACOS_ARCH" "$SHELLCHECK_BIN_DIR"' in run
+    assert "$GITHUB_PATH" in run
+    assert "brew install" not in run
+    assert "brew update" not in run
 
 
-def test_macos_arm64_build_tools_keep_the_homebrew_path() -> None:
-    """FAR-2486: arm64 behaviour is unchanged - Homebrew still installs shellcheck."""
+def test_macos_both_architectures_use_the_pinned_shellcheck_download() -> None:
+    """The dry-run and native paths use one pinned ShellCheck contract."""
     run = _build_tools_step()
-    arm64_section = run.split("else\n", 2)[1]
-    assert "brew update" in arm64_section
-    assert "brew install shellcheck" in arm64_section
+    assert 'bash scripts/macos/install-pinned-shellcheck.sh "$MACOS_ARCH" "$SHELLCHECK_BIN_DIR"' in run
+    assert "brew update" not in run
+    assert "brew install shellcheck" not in run
 
 
 def _pinned_shellcheck_script() -> str:
@@ -1303,8 +1296,13 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
     if os.name != "nt":
         entry_module._verify_bundled_binaries(exported)
 
+    # This fixture is the POSIX/macOS bundle layout even when the test runs on
+    # Windows, so use the existing platform-specific owner rather than the
+    # host-selected REQUIRED_BUNDLED_BINARIES tuple (which includes GarnetServer
+    # on Windows).
+    required_bundled_binaries = entry_module.POSIX_REQUIRED_BUNDLED_BINARIES
     symlinked = 0
-    for name in entry_module.REQUIRED_BUNDLED_BINARIES:
+    for name in required_bundled_binaries:
         binary = exported / name
         assert binary.exists(), name
         if not binary.is_symlink():
@@ -1317,9 +1315,10 @@ def test_macos_bundle_layout_binaries_resolve_at_the_launcher_exported_directory
     # POSIX creates the real relative symlinks the bundle ships; Windows may
     # materialise the same layout as copies, so only assert the shape there.
     if os.name != "nt":
-        assert symlinked == len(entry_module.REQUIRED_BUNDLED_BINARIES)
+        assert symlinked == len(required_bundled_binaries)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the macOS build-gate subprocess resolves POSIX bundled names; CI runs it on Linux and macOS")
 def test_macos_bundle_build_gate_passes_for_the_shipped_producer_contract(tmp_path: Path) -> None:
     """FAR-2554: the shipped launcher + shipped layout satisfy the build gate."""
     script = _bundle_build_script()
@@ -4207,7 +4206,7 @@ def test_macos_workflow_declares_and_passes_the_runner_image_ref() -> None:
     assert build["env"]["REQUIRE_RUNNER_IMAGE_PIN"] == "${{ inputs.require_runner_image_pin }}"
     step = next(step for step in build["steps"] if step.get("name") == "Build genuine native bundle")
     run = step["run"]
-    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN"' in run
+    assert 'scripts/macos/build-native-bundle.sh "$VERSION_NUM" "$PWD/build" "$MACOS_ARCH" "$RUNNER_IMAGE_REF" "$REQUIRE_RUNNER_IMAGE_PIN" "$PWD/mxc-artefact/$MXC_PLATFORM"' in run
     assert "inject_bundled_runner_image_ref.py" in run
     assert "Contents/Resources/bundle/backend/src/farna/db/bundled_runner_template.py" in run
 

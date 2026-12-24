@@ -52,7 +52,7 @@ def _make_owned_schema() -> MagicMock:
 
 _NODE_ID = uuid.UUID("00000000-0000-0000-0000-000000000080")
 _PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-000000000090")
-_EVAL_DEF_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b0")
+_CHECK_DEF_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b0")
 _RECORD_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c0")
 _TRIGGER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d0")
 _EVENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000e0")
@@ -209,33 +209,33 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
     ("runs_get_sqla", "GET", f"/api/v1/runs/{_RUN_ID}", SQLAlchemyError, 503, None, "database"),
     ("runs_cancel_prog", "POST", f"/api/v1/runs/{_RUN_ID}/cancel", ProgrammingError, 501, None, "database"),
     ("runs_io_prog", "GET", f"/api/v1/runs/{_RUN_ID}/io", ProgrammingError, 501, None, "database"),
-    # Evals
+    # Checks
     (
-        "evals_create_prog",
+        "checks_create_prog",
         "POST",
-        "/api/v1/evals",
+        "/api/v1/checks",
         ProgrammingError,
         501,
-        {"pipeline_id": str(_PIPELINE_ID), "name": "Test", "eval_type": "regex"},
+        {"pipeline_id": str(_PIPELINE_ID), "name": "Test", "check_type": "regex"},
         "database",
     ),
     (
-        "evals_create_sqla",
+        "checks_create_sqla",
         "POST",
-        "/api/v1/evals",
+        "/api/v1/checks",
         SQLAlchemyError,
         503,
-        {"pipeline_id": str(_PIPELINE_ID), "name": "Test", "eval_type": "regex"},
+        {"pipeline_id": str(_PIPELINE_ID), "name": "Test", "check_type": "regex"},
         "database",
     ),
-    ("evals_list_prog", "GET", "/api/v1/evals", ProgrammingError, 501, None, "database"),
-    ("evals_list_sqla", "GET", "/api/v1/evals", SQLAlchemyError, 503, None, "database"),
-    ("evals_get_prog", "GET", f"/api/v1/evals/{_EVAL_DEF_ID}", ProgrammingError, 501, None, "database"),
-    ("evals_get_sqla", "GET", f"/api/v1/evals/{_EVAL_DEF_ID}", SQLAlchemyError, 503, None, "database"),
-    ("evals_update_prog", "PUT", f"/api/v1/evals/{_EVAL_DEF_ID}", ProgrammingError, 501, {"name": "x"}, "database"),
-    ("evals_update_sqla", "PUT", f"/api/v1/evals/{_EVAL_DEF_ID}", SQLAlchemyError, 503, {"name": "x"}, "database"),
-    ("evals_delete_prog", "DELETE", f"/api/v1/evals/{_EVAL_DEF_ID}", ProgrammingError, 501, None, "database"),
-    ("evals_delete_sqla", "DELETE", f"/api/v1/evals/{_EVAL_DEF_ID}", SQLAlchemyError, 503, None, "database"),
+    ("checks_list_prog", "GET", "/api/v1/checks", ProgrammingError, 501, None, "database"),
+    ("checks_list_sqla", "GET", "/api/v1/checks", SQLAlchemyError, 503, None, "database"),
+    ("checks_get_prog", "GET", f"/api/v1/checks/{_CHECK_DEF_ID}", ProgrammingError, 501, None, "database"),
+    ("checks_get_sqla", "GET", f"/api/v1/checks/{_CHECK_DEF_ID}", SQLAlchemyError, 503, None, "database"),
+    ("checks_update_prog", "PUT", f"/api/v1/checks/{_CHECK_DEF_ID}", ProgrammingError, 501, {"name": "x"}, "database"),
+    ("checks_update_sqla", "PUT", f"/api/v1/checks/{_CHECK_DEF_ID}", SQLAlchemyError, 503, {"name": "x"}, "database"),
+    ("checks_delete_prog", "DELETE", f"/api/v1/checks/{_CHECK_DEF_ID}", ProgrammingError, 501, None, "database"),
+    ("checks_delete_sqla", "DELETE", f"/api/v1/checks/{_CHECK_DEF_ID}", SQLAlchemyError, 503, None, "database"),
     # Feedback system (all 9 routes)
     (
         "feedback_create_prog",
@@ -341,7 +341,7 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
         f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
         ProgrammingError,
         501,
-        {"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}, "node_id": str(_NODE_ID)},
+        {"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}, "node_id": str(_NODE_ID)},
         "database",
     ),
     (
@@ -350,7 +350,7 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
         f"/api/v1/feedback/proposals/{_RECORD_ID}/publish",
         SQLAlchemyError,
         503,
-        {"name": "x", "eval_type": "regex", "config": {"pattern": "42", "field": "answer"}, "node_id": str(_NODE_ID)},
+        {"name": "x", "check_type": "regex", "config": {"pattern": "42", "field": "answer"}, "node_id": str(_NODE_ID)},
         None,
     ),
     # Environment Profiles

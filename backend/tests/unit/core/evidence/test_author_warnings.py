@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.eval_engine.author_warnings import (
+from farna.core.check_engine.author_warnings import (
     AuthorWarning,
     _extract_evidence_keys_from_node,
     _graph_node_uuid,
@@ -29,12 +29,12 @@ from farna.core.eval_engine.author_warnings import (
     check_author_warnings,
 )
 from farna.db.models import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.evidence import Evidence
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 
-_AUTHOR_WARNINGS_LOGGER = "farna.core.eval_engine.author_warnings"
+_AUTHOR_WARNINGS_LOGGER = "farna.core.check_engine.author_warnings"
 
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
@@ -45,7 +45,7 @@ def _tables() -> list[Any]:
     return [
         Pipeline.__table__,
         PipelineEdge.__table__,
-        Eval.__table__,
+        Check.__table__,
         Evidence.__table__,
     ]
 
@@ -93,7 +93,7 @@ async def _seed_pipeline(
     return org_id, pipeline_id
 
 
-async def _seed_eval(
+async def _seed_check(
     session: AsyncSession,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
@@ -103,11 +103,11 @@ async def _seed_eval(
     deleted_at: datetime | None = None,
 ) -> None:
     session.add(
-        Eval(
+        Check(
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             account_id=uuid.uuid4(),
-            eval_type="guardrail",
+            check_type="guardrail",
             config_json=config,
             node_id=node_id,
             deleted_at=deleted_at,
@@ -126,10 +126,10 @@ async def _seed_evidence(
         Evidence(
             organisation_id=org_id,
             key=key,
-            subject_type="eval",
+            subject_type="check",
             subject_id=f"subject-{uuid.uuid4().hex[:8]}",
             value=value,
-            producer_type="eval",
+            producer_type="check",
         )
     )
     await session.commit()
@@ -169,9 +169,9 @@ async def test_no_producer_warns_when_key_has_no_producer(session: AsyncSession)
     assert "orphan.key" in warnings[0].message
 
 
-async def test_soft_deleted_eval_does_not_count_as_producer(session: AsyncSession) -> None:
+async def test_soft_deleted_check_does_not_count_as_producer(session: AsyncSession) -> None:
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(
+    await _seed_check(
         session,
         org_id,
         pipeline_id,
@@ -198,18 +198,18 @@ async def test_system_state_keys_are_guaranteed_producers(session: AsyncSession,
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_config_producer_suppresses_no_producer(session: AsyncSession) -> None:
+async def test_check_config_producer_suppresses_no_producer(session: AsyncSession) -> None:
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "gated.key"}, node_id=uuid.uuid4())
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "gated.key"}, node_id=uuid.uuid4())
 
     warnings = await _check(session, org_id, pipeline_id, "gated.key")
 
     assert warnings == []
 
 
-async def test_eval_nested_detection_config_counts_as_producer(session: AsyncSession) -> None:
+async def test_check_nested_detection_config_counts_as_producer(session: AsyncSession) -> None:
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"detection": {"evidence_key": "detected.key"}})
+    await _seed_check(session, org_id, pipeline_id, config={"detection": {"evidence_key": "detected.key"}})
 
     warnings = await _check(session, org_id, pipeline_id, "detected.key")
 
@@ -246,7 +246,7 @@ async def test_agent_command_evidence_key_counts_as_producer(session: AsyncSessi
 async def test_temporal_ordering_warns_when_producer_downstream(session: AsyncSession) -> None:
     binding_node, mid_node, producer_node = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     org_id, pipeline_id = await _seed_pipeline(session, edges=[(binding_node, mid_node), (mid_node, producer_node)])
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "racy.key"}, node_id=producer_node)
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "racy.key"}, node_id=producer_node)
 
     warnings = await _check(session, org_id, pipeline_id, "racy.key", binding_node_id=binding_node)
 
@@ -257,7 +257,7 @@ async def test_temporal_ordering_warns_when_producer_downstream(session: AsyncSe
 async def test_temporal_ordering_silent_when_producer_upstream(session: AsyncSession) -> None:
     producer_node, binding_node = uuid.uuid4(), uuid.uuid4()
     org_id, pipeline_id = await _seed_pipeline(session, edges=[(producer_node, binding_node)])
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "ordered.key"}, node_id=producer_node)
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "ordered.key"}, node_id=producer_node)
 
     warnings = await _check(session, org_id, pipeline_id, "ordered.key", binding_node_id=binding_node)
 
@@ -267,7 +267,7 @@ async def test_temporal_ordering_silent_when_producer_upstream(session: AsyncSes
 async def test_temporal_ordering_silent_when_same_node(session: AsyncSession) -> None:
     node = uuid.uuid4()
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "same.key"}, node_id=node)
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "same.key"}, node_id=node)
 
     warnings = await _check(session, org_id, pipeline_id, "same.key", binding_node_id=node)
 
@@ -283,7 +283,7 @@ async def test_recent_undefined_warns_on_null_values(session: AsyncSession) -> N
     org_id, pipeline_id = await _seed_pipeline(session)
     # A registered producer keeps condition (a) out of the way — the
     # three warning conditions are independent of each other.
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "flaky.key"}, node_id=uuid.uuid4())
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "flaky.key"}, node_id=uuid.uuid4())
     for value in (None, None, True):
         await _seed_evidence(session, org_id, "flaky.key", value)
 
@@ -295,7 +295,7 @@ async def test_recent_undefined_warns_on_null_values(session: AsyncSession) -> N
 
 async def test_recent_undefined_silent_when_all_values_defined(session: AsyncSession) -> None:
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "solid.key"}, node_id=uuid.uuid4())
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "solid.key"}, node_id=uuid.uuid4())
     for value in (True, False, 42):
         await _seed_evidence(session, org_id, "solid.key", value)
 
@@ -306,7 +306,7 @@ async def test_recent_undefined_silent_when_all_values_defined(session: AsyncSes
 
 async def test_recent_undefined_silent_when_evidence_store_dormant(session: AsyncSession) -> None:
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "fresh.key"}, node_id=uuid.uuid4())
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "fresh.key"}, node_id=uuid.uuid4())
 
     warnings = await _check(session, org_id, pipeline_id, "fresh.key")
 
@@ -346,7 +346,7 @@ async def test_unexpected_error_falls_back_to_warning(session: AsyncSession) -> 
 async def test_racy_binding_accumulates_warnings_but_still_binds(session: AsyncSession) -> None:
     binding_node, mid_node, producer_node = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
     org_id, pipeline_id = await _seed_pipeline(session, edges=[(binding_node, mid_node), (mid_node, producer_node)])
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "racy.key"}, node_id=producer_node)
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "racy.key"}, node_id=producer_node)
     await _seed_evidence(session, org_id, "racy.key", None)
 
     warnings = await _check(session, org_id, pipeline_id, "racy.key", binding_node_id=binding_node)
@@ -376,7 +376,7 @@ async def test_null_binding_node_warns_when_producer_known(session: AsyncSession
     """
     producer_node = uuid.uuid4()
     org_id, pipeline_id = await _seed_pipeline(session, edges=[(uuid.uuid4(), producer_node)])
-    await _seed_eval(
+    await _seed_check(
         session,
         org_id,
         pipeline_id,
@@ -439,10 +439,10 @@ async def test_bare_key_field_does_not_suppress_no_producer(session: AsyncSessio
     assert _codes(warnings) == {"no_producer"}
 
 
-async def test_bare_key_in_eval_config_does_not_suppress_no_producer(session: AsyncSession) -> None:
-    """Same for eval configs: ``{"key": "feature-flag"}`` is not evidence."""
+async def test_bare_key_in_check_config_does_not_suppress_no_producer(session: AsyncSession) -> None:
+    """Same for check configs: ``{"key": "feature-flag"}`` is not evidence."""
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"key": "feature-flag"})
+    await _seed_check(session, org_id, pipeline_id, config={"key": "feature-flag"})
 
     warnings = await _check(session, org_id, pipeline_id, "feature-flag")
 
@@ -452,7 +452,7 @@ async def test_bare_key_in_eval_config_does_not_suppress_no_producer(session: As
 async def test_bare_key_in_detection_does_not_suppress_no_producer(session: AsyncSession) -> None:
     """``{"detection": {"key": "threshold"}}`` is not an evidence-key reference."""
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"detection": {"key": "threshold"}})
+    await _seed_check(session, org_id, pipeline_id, config={"detection": {"key": "threshold"}})
 
     warnings = await _check(session, org_id, pipeline_id, "threshold")
 
@@ -565,7 +565,7 @@ async def test_node_producer_without_node_id_skips_temporal_ordering(session: As
 class _EvidenceStoreFailingSession:
     """Session proxy that fails every query against the evidence store.
 
-    Everything else (pipeline graph, edges, eval definitions) is delegated to
+    Everything else (pipeline graph, edges, check definitions) is delegated to
     the real in-memory session, so only condition (c)'s evidence read dies.
     """
 
@@ -582,7 +582,7 @@ async def test_evidence_store_query_failure_falls_back_to_recent_undefined(sessi
     """When the evidence-store read fails the check warns ``recent_undefined``
     (cannot determine → warn) instead of silently skipping condition (c)."""
     org_id, pipeline_id = await _seed_pipeline(session)
-    await _seed_eval(session, org_id, pipeline_id, config={"evidence_key": "flaky.probe"}, node_id=uuid.uuid4())
+    await _seed_check(session, org_id, pipeline_id, config={"evidence_key": "flaky.probe"}, node_id=uuid.uuid4())
 
     with caplog.at_level(logging.WARNING, logger=_AUTHOR_WARNINGS_LOGGER):
         warnings = await check_author_warnings(

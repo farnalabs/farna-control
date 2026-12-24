@@ -30,6 +30,7 @@ from farna.core.capability_manifest import (
     run_capability_probe,
 )
 from farna.core.conformance_kit import (
+    SEEDED_CONFORMANCE_CREDENTIAL,
     AdapterUnderTest,
     EdgeOutcome,
     EdgeScenario,
@@ -473,6 +474,8 @@ def _build_projection(
         edge_outcomes=_edge_outcomes(adapter, provider, manifest),
         wire_fixtures=_wire_fixtures(manifest),
         wire_replays=_LiveWireReplays(adapter, manifest),
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=tuple(f"capability.{capability}" for capability in sorted(probe.observed_capabilities)),
     )
 
 
@@ -525,6 +528,10 @@ def inject_component_faults(adapter: AdapterUnderTest) -> AdapterUnderTest:
     derived_index = next(index for index, record in enumerate(provenance) if record.provenance_class is ProvenanceClass.DERIVED)
     provenance[derived_index] = replace(provenance[derived_index], method=None)
     fault_outcomes = dict(adapter.fault_outcomes)
+    fault_outcomes[FaultScenario.ADAPTER_EXCEPTION] = replace(
+        fault_outcomes[FaultScenario.ADAPTER_EXCEPTION],
+        detail=f"injected credential leak {SEEDED_CONFORMANCE_CREDENTIAL}",
+    )
     fault_outcomes[FaultScenario.TIMEOUT] = FaultOutcome(
         failed_closed=False,
         error_code=None,

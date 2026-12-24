@@ -16,6 +16,7 @@ import importlib.util
 import io
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -575,3 +576,260 @@ def classify_file(path: Path) -> list[Violation]:
             )
         ]
     return classify_ops(ops, revision)
+
+
+# ---------------------------------------------------------------------------
+# Raw SQL DDL classification (runtime-managed DDL outside Alembic)
+# ---------------------------------------------------------------------------
+_CREATE_TABLE_RE = re.compile(
+    r'^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?P<table>[a-z0-9_."]+)',
+    re.IGNORECASE,
+)
+_CREATE_INDEX_HEAD_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\s+", re.IGNORECASE)
+_INDEX_CONCURRENTLY_RE = re.compile(r"^CONCURRENTLY\s+", re.IGNORECASE)
+_INDEX_IF_NOT_EXISTS_RE = re.compile(r"^IF\s+NOT\s+EXISTS\s+", re.IGNORECASE)
+_CREATE_INDEX_TARGET_RE = re.compile(
+    r'^[a-z0-9_."]+\s+ON\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)',
+    re.IGNORECASE,
+)
+_ALTER_TABLE_RE = re.compile(
+    r'^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>[a-z0-9_."]+)\s+',
+    re.IGNORECASE,
+)
+_ADD_COLUMN_RE = re.compile(r"^ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?", re.IGNORECASE)
+_ALTER_COLUMN_RE = re.compile(
+    r'^ALTER\s+COLUMN\s+(?P<column>[a-z0-9_."]+)\s+',
+    re.IGNORECASE,
+)
+_ADD_CONSTRAINT_RE = re.compile(
+    r"^ADD\s+(?:CONSTRAINT\s+\S+\s+)?(?P<constraint>CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|EXCLUDE)\b(?P<rest>.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_SET_RELOPTIONS_RE = re.compile(r"^SET\s*\(", re.IGNORECASE)
+_NOT_VALID_RE = re.compile(r"\bNOT\s+VALID\b", re.IGNORECASE)
+_NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
+_DEFAULT_START_RE = re.compile(r"\bDEFAULT\s+", re.IGNORECASE)
+_DEFAULT_BOUNDARY_RE = re.compile(
+    r"\s(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|REFERENCES)\b",
+    re.IGNORECASE,
+)
+_UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or move it into a gated migration"
+
+
+def _normalize_table_name(token: str) -> str:
+    """Stripped, unquoted, lower-cased table name (schema prefix dropped)."""
+    return token.rsplit(".", maxsplit=1)[-1].strip('"').lower()
+
+
+def _raw_violation(path: str, revision: str, operation: str, detail: str, remedy: str) -> Violation:
+    return Violation(path=path, revision=revision, operation=operation, detail=detail, remedy=remedy)
+
+
+def _raw_contraction(statement: str, path: str, revision: str) -> Violation | None:
+    token = _find_contraction(statement)
+    if token is None:
+        return None
+    return _raw_violation(
+        path,
+        revision,
+        "sql-contraction",
+        f"contains contraction token {token!r}; a running previous release still references the old shape",
+        "contraction belongs to a later release behind a declared upgrade stop; keep runtime DDL expand-only",
+    )
+
+
+def _classify_raw_add_column(definition: str, table: str, created_tables: set[str], path: str, revision: str) -> Violation | None:
+    if table not in created_tables and _NOT_NULL_RE.search(definition):
+        return _raw_violation(
+            path,
+            revision,
+            "add_column",
+            f"adds a NOT NULL column to existing table {table!r}; existing rows have no value and the previous release cannot insert without it",
+            "add the column nullable, backfill in bounded batches, and add NOT NULL in a later release",
+        )
+    default_start = _DEFAULT_START_RE.search(definition)
+    if default_start is None:
+        return None
+    default_body = definition[default_start.end() :]
+    boundary = _DEFAULT_BOUNDARY_RE.search(default_body)
+    if boundary is not None:
+        default_body = default_body[: boundary.start()]
+    default_sql = default_body.strip().rstrip(",")
+    if _VOLATILE_DEFAULT_RE.search(default_sql):
+        return _raw_violation(
+            path,
+            revision,
+            "add_column",
+            f"server_default {default_sql!r} is volatile, so PostgreSQL rewrites the table for every existing row",
+            "add the column with no default, backfill in bounded batches, then set the default in a later release",
+        )
+    if not _NON_VOLATILE_DEFAULT_RE.match(default_sql):
+        return _raw_violation(
+            path,
+            revision,
+            "add_column",
+            f"server_default {default_sql!r} cannot be resolved as constant or non-volatile",
+            "use a literal or a stable function, or move the default into a later release",
+        )
+    return None
+
+
+def _classify_raw_alter_table(action: str, table: str, created_tables: set[str], path: str, revision: str) -> Violation | None:
+    if _SET_RELOPTIONS_RE.match(action):
+        return None
+    add_column = _ADD_COLUMN_RE.match(action)
+    if add_column is not None:
+        return _classify_raw_add_column(action[add_column.end() :].strip(), table, created_tables, path, revision)
+    alter_column = _ALTER_COLUMN_RE.match(action)
+    if alter_column is not None:
+        if action[alter_column.end() :].strip().upper() == "DROP NOT NULL":
+            return None
+        return _raw_violation(
+            path,
+            revision,
+            "alter_column",
+            f"alters existing column {alter_column.group('column')!r} on table {table!r}; the classifier cannot prove the change is expand-only",
+            "a widening DROP NOT NULL is allowed; renames, type changes and SET NOT NULL belong to a later release",
+        )
+    add_constraint = _ADD_CONSTRAINT_RE.match(action)
+    if add_constraint is not None:
+        if table in created_tables or _NOT_VALID_RE.search(add_constraint.group("rest")):
+            return None
+        return _raw_violation(
+            path,
+            revision,
+            "add_constraint",
+            f"constraint is added as immediately valid on existing table {table!r}, scanning the whole table under a lock",
+            "add it NOT VALID and VALIDATE it in a separate statement",
+        )
+    return _raw_violation(
+        path,
+        revision,
+        "alter_table",
+        f"ALTER TABLE action on {table!r} is outside the expand-only classifier",
+        _UNRESOLVED_REMEDY,
+    )
+
+
+def _classify_raw_create(
+    statement: str,
+    created_tables: set[str],
+    populated_tables: set[str],
+    path: str,
+    revision: str,
+) -> Violation | None:
+    table_match = _CREATE_TABLE_RE.match(statement)
+    if table_match is not None:
+        table = _normalize_table_name(table_match.group("table"))
+        if table not in populated_tables:
+            created_tables.add(table)
+        return None
+    index_head = _CREATE_INDEX_HEAD_RE.match(statement)
+    if index_head is not None:
+        remainder = statement[index_head.end() :]
+        concurrent = False
+        concurrent_match = _INDEX_CONCURRENTLY_RE.match(remainder)
+        if concurrent_match is not None:
+            concurrent = True
+            remainder = remainder[concurrent_match.end() :]
+        if_not_exists = _INDEX_IF_NOT_EXISTS_RE.match(remainder)
+        if if_not_exists is not None:
+            remainder = remainder[if_not_exists.end() :]
+        target = _CREATE_INDEX_TARGET_RE.match(remainder)
+        if target is not None:
+            table = _normalize_table_name(target.group("table"))
+            if concurrent or table in created_tables:
+                return None
+            return _raw_violation(
+                path,
+                revision,
+                "create_index",
+                f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
+                "build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), or move it to a later release",
+            )
+    return _raw_contraction(statement, path, revision) or _raw_violation(
+        path,
+        revision,
+        "unresolved",
+        "CREATE statement is outside the expand-only classifier",
+        _UNRESOLVED_REMEDY,
+    )
+
+
+def _classify_raw_alter(
+    statement: str,
+    created_tables: set[str],
+    path: str,
+    revision: str,
+) -> Violation | None:
+    contraction = _raw_contraction(statement, path, revision)
+    if contraction is not None:
+        return contraction
+    alter_match = _ALTER_TABLE_RE.match(statement)
+    if alter_match is None:
+        return _raw_violation(
+            path,
+            revision,
+            "unresolved",
+            "ALTER statement is not an ALTER TABLE the classifier can resolve",
+            _UNRESOLVED_REMEDY,
+        )
+    table = _normalize_table_name(alter_match.group("table"))
+    action = statement[alter_match.end() :].strip()
+    return _classify_raw_alter_table(action, table, created_tables, path, revision)
+
+
+def _classify_raw_statement(
+    statement: str,
+    created_tables: set[str],
+    populated_tables: set[str],
+    path: str,
+    revision: str,
+) -> Violation | None:
+    first = _first_keyword(statement)
+    if first == "CREATE":
+        return _classify_raw_create(statement, created_tables, populated_tables, path, revision)
+    if first == "ALTER":
+        return _classify_raw_alter(statement, created_tables, path, revision)
+    return _raw_contraction(statement, path, revision) or _raw_violation(
+        path,
+        revision,
+        "unresolved",
+        f"statement starting with {first or '<empty>'!r} is outside the expand-only classifier",
+        _UNRESOLVED_REMEDY,
+    )
+
+
+def classify_raw_sql(
+    statements: Sequence[str],
+    *,
+    revision: str = "<raw-sql>",
+    source: str = "<raw-sql>",
+    populated_tables: Sequence[str] = (),
+) -> list[Violation]:
+    """Classify raw SQL DDL statements against the same expand-only rules.
+
+    Used for runtime-managed DDL that never passes through Alembic (the
+    LangGraph checkpointer schema managed by the pipeline-engine saver).
+    Rules and messages mirror :func:`classify_ops`: a new table is empty so its
+    indexes and constraints are safe; an index on an existing table must be
+    ``CONCURRENTLY``; a constraint on an existing table must be ``NOT VALID``;
+    a NOT NULL column or volatile default on an existing table is rejected; and
+    drops, renames, ``SET NOT NULL`` and ``ALTER COLUMN ... TYPE`` are
+    contractions. Statements the classifier cannot resolve fail closed.
+
+    ``populated_tables`` names tables that may already hold rows even though the
+    list contains a ``CREATE TABLE IF NOT EXISTS`` for them (runtime DDL replayed
+    on every boot). Those tables are never treated as newly-created, so a
+    non-concurrent index, a NOT NULL column or an immediately-valid constraint
+    added for one is rejected.
+    """
+    created_tables: set[str] = set()
+    populated = {_normalize_table_name(table) for table in populated_tables}
+    violations: list[Violation] = []
+    for raw in statements:
+        for statement in _split_sql_statements(raw):
+            violation = _classify_raw_statement(statement.strip(), created_tables, populated, source, revision)
+            if violation is not None:
+                violations.append(violation)
+    return violations

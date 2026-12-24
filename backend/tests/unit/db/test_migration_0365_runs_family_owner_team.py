@@ -148,7 +148,7 @@ CREATE TABLE runs (
     owner_team_id text,
     owner_unresolved boolean
 );
-CREATE TABLE suite_runs (id text primary key, owner_team_id text, owner_unresolved boolean, extra text);
+CREATE TABLE check_suite_runs (id text primary key, owner_team_id text, owner_unresolved boolean, extra text);
 CREATE TABLE run_attempts (run_id text, owner_team_id text);
 CREATE TABLE run_node_outputs (run_id text, node_id text, owner_team_id text);
 """
@@ -174,7 +174,7 @@ def test_portable_passes_resolve_and_mark_against_real_rows() -> None:
                 ('r_org', 'p_org', NULL, NULL),
                 ('r_moved', 'p_moved', NULL, NULL),
                 ('r_stamped', 'p_team', 'team-z', NULL);
-            INSERT INTO suite_runs VALUES
+            INSERT INTO check_suite_runs VALUES
                 ('s_never', NULL, NULL, '{"pipeline_id": "p_team"}'),
                 ('s_moved', NULL, NULL, '{"pipeline_id": "p_moved"}');
             INSERT INTO run_attempts VALUES ('r_never', NULL), ('r_moved', NULL);

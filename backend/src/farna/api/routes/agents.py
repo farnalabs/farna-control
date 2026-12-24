@@ -5,11 +5,11 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import datetime
-from typing import Any, ClassVar, cast
+from typing import Any, ClassVar, TypeVar, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from langchain_core.messages import BaseMessage
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -28,6 +28,7 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_catalogue import agent_content_diverged
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.line_diff import iter_line_diffs
@@ -44,7 +45,7 @@ from farna.db.crud.agent import (
     create_agent,
     delete_agent,
     get_agent,
-    get_eval_results_with_defs,
+    get_check_results_with_defs,
     get_prompt_version,
     list_agents,
     rollback_prompt_version,
@@ -82,6 +83,7 @@ _CODE_AGENTS_REPLACE_BINDINGS_ENDPOINT = "agents.replace_bindings_endpoint"
 
 
 _log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 router = APIRouter(prefix="/api/v1/agents", tags=["agents"])
 
@@ -113,7 +115,7 @@ class AgentCreate(BaseModel):
     prompt_template: str = Field(min_length=1)
     model_backend_id: uuid.UUID
     connector_type_refs: ClassVar[list[dict[str, Any]]] = []
-    evals: ClassVar[list[dict[str, Any]]] = []
+    checks: ClassVar[list[dict[str, Any]]] = []
     retry_policy: ClassVar[dict[str, Any]] = {}
     token_budget: int | None = Field(default=None, ge=0)
     max_input_length: int | None = Field(default=None, ge=0)
@@ -141,7 +143,7 @@ class AgentUpdate(BaseModel):
     prompt_template: str | None = None
     model_backend_id: uuid.UUID | None = None
     connector_type_refs: list[dict[str, Any]] | None = None
-    evals: list[dict[str, Any]] | None = None
+    checks: list[dict[str, Any]] | None = None
     retry_policy: dict[str, Any] | None = None
     token_budget: int | None = Field(default=None, ge=0)
     max_input_length: int | None = Field(default=None, ge=0)
@@ -166,6 +168,15 @@ class AgentUpdate(BaseModel):
     parameter_schema_id: uuid.UUID | None = None
 
 
+class CatalogueSourceResponse(BaseModel):
+    """Immutable "based on" provenance of an Agent copy from the Agents catalogue."""
+
+    identifier: str
+    version: str
+    digest: str
+    provenance_class: str
+
+
 class AgentResponse(BaseModel):
     id: uuid.UUID
     organisation_id: uuid.UUID
@@ -180,7 +191,7 @@ class AgentResponse(BaseModel):
     prompt_version_history: list[dict[str, Any]]
     model_backend_id: uuid.UUID | None
     connector_type_refs: list[dict[str, Any]]
-    evals: list[dict[str, Any]] | None
+    checks: list[dict[str, Any]] | None
     retry_policy: dict[str, Any]
     token_budget: int | None
     max_input_length: int | None
@@ -189,6 +200,8 @@ class AgentResponse(BaseModel):
     required_environment_capabilities: list[str]
     template_id: uuid.UUID | None
     agent_commands: list[str] | None
+    catalogue_source: CatalogueSourceResponse | None = None
+    diverged_from_source: bool = False
     # The parameter schema whose sets/overrides the pipeline editor offers for
     # this agent (the Agent model already carries it). Optional on the wire so
     # older pinned payloads that omit it still validate.
@@ -200,6 +213,48 @@ class AgentResponse(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @field_validator("catalogue_source", mode="before")
+    @classmethod
+    def _normalise_catalogue_source(cls, value: Any) -> Any:
+        if value is None or isinstance(value, (dict, CatalogueSourceResponse)):
+            return value
+        return None
+
+    @field_validator("diverged_from_source", mode="before")
+    @classmethod
+    def _normalise_diverged_flag(cls, value: Any) -> bool:
+        return value if isinstance(value, bool) else False
+
+    @model_validator(mode="after")
+    def _derive_diverged_from_source(self) -> "AgentResponse":
+        source = self.catalogue_source
+        if source is None:
+            return self.model_copy(update={"diverged_from_source": False})
+        diverged = agent_content_diverged(
+            name=self.name,
+            description=self.description,
+            is_executable=self.is_executable,
+            prompt_template=self.prompt_template,
+            model_backend_id=self.model_backend_id,
+            input_schema_id=self.input_schema_id,
+            input_schema_version=self.input_schema_version,
+            output_schema_id=self.output_schema_id,
+            output_schema_version=self.output_schema_version,
+            template_id=self.template_id,
+            parameter_schema_id=self.parameter_schema_id,
+            schema_profile=self.schema_profile,
+            agent_commands=self.agent_commands,
+            required_environment_capabilities=self.required_environment_capabilities,
+            connector_type_refs=self.connector_type_refs,
+            checks=self.checks,
+            retry_policy=self.retry_policy,
+            token_budget=self.token_budget,
+            max_input_length=self.max_input_length,
+            prompt_always_visible=self.prompt_always_visible,
+            source_digest=source.digest,
+        )
+        return self.model_copy(update={"diverged_from_source": diverged})
 
     @field_validator("connector_type_refs", mode="before")
     @classmethod
@@ -225,7 +280,7 @@ class AgentListResponse(BaseModel):
 
 
 class PromptOptimizeRequest(BaseModel):
-    eval_result_ids: list[uuid.UUID] = Field(min_length=1)
+    check_result_ids: list[uuid.UUID] = Field(min_length=1)
     model_backend_id: uuid.UUID | None = None
 
 
@@ -240,7 +295,7 @@ class ApplyOptimizedPromptRequest(BaseModel):
     suggested_prompt: str = Field(min_length=1)
     rationale: str | None = None
     optimize_version: str | None = None
-    eval_result_ids: list[uuid.UUID] | None = None
+    check_result_ids: list[uuid.UUID] | None = None
 
 
 class PromptVersionListEntry(BaseModel):
@@ -248,7 +303,7 @@ class PromptVersionListEntry(BaseModel):
     created_at: str
     notes: str
     optimized_from: str | None = None
-    eval_result_ids: ClassVar[list[str]] = []
+    check_result_ids: ClassVar[list[str]] = []
 
 
 class PromptVersionDetail(BaseModel):
@@ -257,7 +312,7 @@ class PromptVersionDetail(BaseModel):
     created_at: str
     notes: str
     optimized_from: str | None = None
-    eval_result_ids: ClassVar[list[str]] = []
+    check_result_ids: ClassVar[list[str]] = []
 
 
 class PromptDiffRequest(BaseModel):
@@ -364,7 +419,7 @@ def _validate_generic_agent(
     name: str,
     is_executable: bool,
     description: str | None,
-    evals: list[dict[str, Any]],
+    checks: list[dict[str, Any]],
     library_id: uuid.UUID | None,
 ) -> None:
     """Validate criteria for generic (non-library) agents.
@@ -379,9 +434,9 @@ def _validate_generic_agent(
       - A non-executable agent (template or blueprint) MUST also have a
         ``description``, since it serves as documentation for future agents.
       - Executable generic agents with *novel schema pairs* (no matching
-        library primitive) SHOULD define at least one eval for quality
+        library primitive) SHOULD define at least one check for quality
         assurance.  In alpha this is a logged advisory; in production it
-        becomes a hard requirement (see PRD §15 — "require eval rubric
+        becomes a hard requirement (see PRD §15 — "require check rubric
         before production promotion").
     """
     if library_id is not None:
@@ -390,18 +445,18 @@ def _validate_generic_agent(
     if is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Generic agent '{name}' has no description. User-defined executable agents must include a description so that pipeline authors can understand the agent's purpose."),
+            detail=(f"Generic agent '{name}' has no description. User-defined executable Agent definitions must include a description so that pipeline authors can understand the Agent definition's purpose."),
         )
 
     if not is_executable and not description:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint agents must include a description that documents the intended use of the agent."),
+            detail=(f"Non-executable agent '{name}' has no description. Template and blueprint Agent definitions must include a description that documents the intended use of the Agent definition."),
         )
 
-    if is_executable and not evals:
+    if is_executable and not checks:
         _log.warning(
-            "Generic executable agent '%s' has no eval definitions. Per PRD §8.2, generic agents are experimental and require an eval rubric before production promotion. Consider adding at least one eval before deploying this agent in a production pipeline.",
+            "Generic executable agent '%s' has no check definitions. Per PRD §8.2, generic agents are experimental and require an check rubric before production promotion. Consider adding at least one check before deploying this agent in a production pipeline.",
             _sanitise_log_value(name),
         )
 
@@ -434,6 +489,7 @@ def _validate_agent_git_content(
 async def list_agents_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    catalogue_only: bool = Query(default=False),
     session: AsyncSession = Depends(get_db_session),
     # FAR-681 QA: any-credential so declarative apply can resolve agent
     # name-refs with an mk_ org API key (the other five apply-moved list
@@ -447,7 +503,13 @@ async def list_agents_endpoint(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            result = await list_agents(session, org_id=principal.organisation_id, page=page, page_size=page_size)
+            result = await list_agents(
+                session,
+                org_id=principal.organisation_id,
+                page=page,
+                page_size=page_size,
+                catalogue_only=catalogue_only,
+            )
     except ProgrammingError:
         _log.exception("agents.list_agents_endpoint")
         raise HTTPException(
@@ -492,7 +554,7 @@ async def create_agent_endpoint(
         name=req.name,
         is_executable=req.is_executable,
         description=req.description,
-        evals=req.evals,
+        checks=req.checks,
         library_id=req.library_id,
     )
     # FAR-220: git-sourced content refs on Agent rows get the SAME save-time pin
@@ -528,7 +590,7 @@ async def create_agent_endpoint(
                 is_executable=req.is_executable,
                 description=req.description,
                 connector_type_refs=req.connector_type_refs,
-                evals=req.evals,
+                checks=req.checks,
                 retry_policy=req.retry_policy,
                 token_budget=req.token_budget,
                 max_input_length=req.max_input_length,
@@ -605,14 +667,14 @@ async def get_agent_endpoint(
     return AgentResponse.model_validate(agent)
 
 
-async def _run_org_scoped_query[T](
+async def _run_org_scoped_query(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
     session: AsyncSession,
     principal: TenantPrincipal,
-    op: Callable[[], Awaitable[T]],
+    op: Callable[[], Awaitable[_T]],
     *,
     code: str,
     with_user_context: bool = False,
-) -> T:
+) -> _T:
     """Run ``op`` inside an org-scoped transaction, mapping DB failures."""
     try:
         async with session.begin():
@@ -768,12 +830,12 @@ async def update_agent_endpoint(
     merged_name = req.name if req.name is not None else agent.name
     merged_is_executable = req.is_executable if req.is_executable is not None else agent.is_executable
     merged_description = req.description if req.description is not None else agent.description
-    merged_evals = req.evals if req.evals is not None else (agent.evals or [])
+    merged_checks = req.checks if req.checks is not None else (agent.checks or [])
     _validate_generic_agent(
         name=merged_name,
         is_executable=merged_is_executable,
         description=merged_description,
-        evals=merged_evals,
+        checks=merged_checks,
         library_id=agent.library_id,
     )
 
@@ -791,12 +853,12 @@ async def update_agent_endpoint(
     return await _write_agent_patch(session, agent_id=agent_id, updates=updates, principal=principal)
 
 
-def _require_eval_result_ids(req: PromptOptimizeRequest) -> None:
-    """Reject an optimize request with no eval results to learn from."""
-    if not req.eval_result_ids:
+def _require_check_result_ids(req: PromptOptimizeRequest) -> None:
+    """Reject an optimize request with no check results to learn from."""
+    if not req.check_result_ids:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="At least one eval_result_id is required",
+            detail="At least one check_result_id is required",
         )
 
 
@@ -828,14 +890,14 @@ def _flatten_message_content(content: Any) -> str:
 
 async def _run_prompt_optimization(
     source_template: str,
-    eval_results: list[dict[str, Any]] | None,
-    eval_defs: dict[str, Any] | None,
+    check_results: list[dict[str, Any]] | None,
+    check_defs: dict[str, Any] | None,
     llm_call: LLMCallable,
 ) -> OptimizationResult:
     """Run the optimizer, mapping its failure modes to HTTP responses."""
     try:
         optimizer = PromptOptimizer(llm_call)
-        return await optimizer.optimize(source_template, eval_results, eval_defs)
+        return await optimizer.optimize(source_template, check_results, check_defs)
     except OptimizationFailedError:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -860,7 +922,7 @@ async def optimize_prompt(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission(_CODE_AGENT_UPDATE),
 ) -> PromptOptimizeResponse:
-    _require_eval_result_ids(req)
+    _require_check_result_ids(req)
     agent = _require_owned_agent(
         await _run_org_scoped_query(
             session,
@@ -872,17 +934,17 @@ async def optimize_prompt(
     )
     source_template = _resolve_source_template_or_404(agent, version)
 
-    eval_results, eval_defs = await _run_org_scoped_query(
+    check_results, check_defs = await _run_org_scoped_query(
         session,
         principal,
-        lambda: get_eval_results_with_defs(session, req.eval_result_ids, principal.organisation_id),
+        lambda: get_check_results_with_defs(session, req.check_result_ids, principal.organisation_id),
         code=_CODE_AGENTS_OPTIMIZE_PROMPT,
     )
 
-    if not eval_results:
+    if not check_results:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="No eval results found for the given IDs",
+            detail="No check results found for the given IDs",
         )
 
     backend_id = req.model_backend_id or agent.model_backend_id
@@ -925,7 +987,7 @@ async def optimize_prompt(
         reply = await backend.invoke(messages)
         return _flatten_message_content(reply.content)
 
-    result = await _run_prompt_optimization(source_template, eval_results, eval_defs, _llm_call)
+    result = await _run_prompt_optimization(source_template, check_results, check_defs, _llm_call)
 
     history = list(agent.prompt_version_history or [])
     next_version = f"v{len(history) + 1}"
@@ -966,7 +1028,7 @@ async def apply_optimized_prompt(
                 notes=req.rationale,
                 version_label=version,
                 optimized_from=req.optimize_version,
-                eval_result_ids=req.eval_result_ids,
+                check_result_ids=req.check_result_ids,
             )
     except IntegrityError:
         _log.exception(_CODE_AGENTS_APPLY_OPTIMIZED_PROMPT)
@@ -1045,7 +1107,7 @@ async def list_prompt_versions(
             created_at=e["created_at"],
             notes=e.get("notes", ""),
             optimized_from=e.get("optimized_from"),
-            eval_result_ids=e.get("eval_result_ids", []),
+            check_result_ids=e.get("check_result_ids", []),
         )
         for e in reversed(history)
     ]
@@ -1095,7 +1157,7 @@ async def get_prompt_version_endpoint(
         created_at=entry.get("created_at", ""),
         notes=entry.get("notes", ""),
         optimized_from=entry.get("optimized_from"),
-        eval_result_ids=entry.get("eval_result_ids", []),
+        check_result_ids=entry.get("check_result_ids", []),
     )
 
 

@@ -30,7 +30,7 @@ from farna.api.constants import (
     MSG_PIPELINE_NOT_FOUND,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     deny_break_glass_mint,
@@ -53,6 +53,7 @@ from farna.api.routes.runs import (
     pipeline_not_runnable_http,
     triggers_paused_http,
 )
+from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.api.team_scope import (
     enforce_principal_team_scope,
     evaluate_team_gate,
@@ -68,6 +69,7 @@ from farna.core.cron_helpers import (
     compute_next_fire,
     validate_cron_expression,
 )
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -97,6 +99,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
 _CODE_TRIGGER_LIST = "trigger.list"
@@ -148,6 +151,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "tracker_actions",
         "tracker_states",
         "tracker_mapping",
+        "ticket_to_pr",
         # Rate-limit keying (TriggerEngine._compute_rate_limit_key)
         "key_fields",
         "match_mode",
@@ -172,7 +176,7 @@ _RECOGNISED_TRIGGER_CONFIG_KEYS: frozenset[str] = frozenset(
         "cost_per_llm_case",
         "suite_ceiling",
         "entity_thresholds",
-        "eval_definition_version",
+        "check_definition_version",
         # No-delivery streak config (core/trigger_streak.py — FAR-190/FAR-1387)
         # threshold + legacy fallback + per-trigger min window + cron opt-in
         "max_no_delivery_streak",
@@ -411,6 +415,34 @@ async def _require_team_gate_in_txn(
     return current
 
 
+def _connector_binding_id(raw: Any) -> str | None:
+    """Parse a connector id as a UUID string, or return ``None`` when invalid."""
+    try:
+        return str(uuid.UUID(str(raw)))
+    except ValueError:
+        return None
+
+
+def _ticket_to_pr_bindings(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    ticket_to_pr = (config or {}).get("ticket_to_pr")
+    if not isinstance(ticket_to_pr, dict):
+        return []
+    bindings: list[dict[str, Any]] = []
+    for field in ("tracker_connector_instance_id", "source_host_connector_instance_id"):
+        nested = ticket_to_pr.get(field)
+        if nested in (None, ""):
+            continue
+        parsed = _connector_binding_id(nested)
+        if parsed is None:
+            _log.warning(
+                "triggers.ticket_to_pr_connector_not_a_uuid",
+                extra={"field": field, "value": str(nested)[:100]},
+            )
+            continue
+        bindings.append({"node_id": f"ticket_to_pr.{field}", "connector_instance_id": parsed})
+    return bindings
+
+
 async def _validate_connector_instance_team_scope(
     session: AsyncSession,
     *,
@@ -452,26 +484,23 @@ async def _validate_connector_instance_team_scope(
     unchanged reference is not re-judged, so an unrelated edit to a trigger
     that already carries one can never be blocked by this gate.
     """
+    bindings: list[dict[str, Any]] = []
     raw = (config or {}).get("connector_instance_id")
-    if raw is None or raw == "":
-        return
-    if previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id):
-        return
-    try:
-        connector_id = uuid.UUID(str(raw))
-    except ValueError:
-        # Not a UUID: it can never resolve to a connector row, so it can never
-        # read one's credentials — the fire job's own parse fails loudly.
-        _log.warning(
-            "triggers.connector_instance_id_not_a_uuid",
-            extra={"value": str(raw)[:100]},
-        )
+    unchanged = previous_connector_instance_id is not None and str(raw) == str(previous_connector_instance_id)
+    if raw not in (None, "") and not unchanged:
+        parsed = _connector_binding_id(raw)
+        if parsed is None:
+            _log.warning("triggers.connector_instance_id_not_a_uuid", extra={"value": str(raw)[:100]})
+        else:
+            bindings.append({"node_id": None, "connector_instance_id": parsed})
+    bindings.extend(_ticket_to_pr_bindings(config))
+    if not bindings:
         return
     await enforce_connector_team_gate(
         session,
         org_id=org_id,
         owner_team_id=pipeline_owner_team_id,
-        bindings=[{"node_id": None, "connector_instance_id": str(connector_id)}],
+        bindings=bindings,
         find_mismatches=find_connector_team_mismatches,
     )
 
@@ -1776,7 +1805,13 @@ async def _record_manual_test_run(
 
     Raised as part of the ``manual`` dispatch branch in ``test_trigger``.
     """
-    snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    try:
+        snapshot = await create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=principal.account_id)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: typed 422 for a mint-time node environment-profile refusal;
+        # the route transaction unwinds so no snapshot/run/event row persists.
+        _log.warning("triggers.test_trigger environment_profile_binding_invalid trigger=%s: %s", trigger.id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1791,6 +1826,7 @@ async def _record_manual_test_run(
         input_payload=payload,
         account_id=principal.account_id,
         trigger_id=trigger.id,
+        connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
     )
     event.run_id = run.id
     return str(run.id)
@@ -1910,6 +1946,8 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
     except Exception:

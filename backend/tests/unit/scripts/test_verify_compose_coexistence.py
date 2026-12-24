@@ -255,6 +255,149 @@ def test_reconnect_assertion_records_failure_on_a_500_response(tmp_path: Path) -
     assert "HTTP 500" in recorded.evidence["read_error"]
 
 
+_FROM_PRE_READ_ERROR = "from-events-before-disconnect returned HTTP 500 (expected (200, 201, 202)); body: previous release lacks the durable run-event fix"
+
+
+def test_reconnect_assertion_passes_when_candidate_replays_events_despite_from_pre_read_error(tmp_path: Path) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    rehearsal.read_run_events = lambda *a, **k: [{"seq": 1, "event_type": "started"}]  # type: ignore[method-assign]
+
+    rehearsal.assert_events_across_reconnect("to-token", [], from_events_read_error=_FROM_PRE_READ_ERROR)
+
+    recorded = rehearsal.result[-1]
+    assert recorded.expected == "pass"
+    assert recorded.status == "PASS"
+    assert recorded.matches_expectation is True
+    assert recorded.evidence["from_events_read_error"] == _FROM_PRE_READ_ERROR
+    assert recorded.evidence["from_events_count"] == 0
+    assert recorded.evidence["to_events_count"] == 1
+    assert "previous release events pre-read failed" in recorded.detail
+    assert "HTTP 500" in recorded.detail
+
+
+def test_reconnect_assertion_fails_when_candidate_errors_despite_from_pre_read_error(tmp_path: Path) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    rehearsal._curl = lambda *a, **k: (500, {"detail": "candidate events endpoint failed"}, "body")  # type: ignore[method-assign]
+
+    rehearsal.assert_events_across_reconnect("to-token", [], from_events_read_error=_FROM_PRE_READ_ERROR)
+
+    recorded = rehearsal.result[-1]
+    assert recorded.expected == "pass"
+    assert recorded.status == "FAIL"
+    assert recorded.matches_expectation is False
+    assert recorded.evidence["from_events_read_error"] == _FROM_PRE_READ_ERROR
+    assert "HTTP 500" in recorded.evidence["read_error"]
+    assert "previous release events pre-read failed" in recorded.detail
+    assert "Reading the events endpoint failed" in recorded.detail
+
+
+def test_reconnect_assertion_fails_when_candidate_returns_no_events_despite_from_pre_read_error(tmp_path: Path) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    rehearsal.read_run_events = lambda *a, **k: []  # type: ignore[method-assign]
+
+    rehearsal.assert_events_across_reconnect("to-token", [], from_events_read_error=_FROM_PRE_READ_ERROR)
+
+    recorded = rehearsal.result[-1]
+    assert recorded.expected == "pass"
+    assert recorded.status == "FAIL"
+    assert recorded.matches_expectation is False
+    assert recorded.evidence["from_events_read_error"] == _FROM_PRE_READ_ERROR
+    assert recorded.evidence["to_events_count"] == 0
+    assert "previous release events pre-read failed" in recorded.detail
+    assert "The durable log returned no events for the run." in recorded.detail
+
+
+def test_execute_tolerates_from_pre_read_failure_and_still_evaluates_c(tmp_path: Path, capsys: Any) -> None:
+    rehearsal = _base_rehearsal(tmp_path)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+    calls: list[str] = []
+
+    def fake_read_run_events(name: str, port: int, token: str, run_id: str, since_seq: int) -> list[dict[str, Any]]:
+        calls.append(name)
+        if name == "from-events-before-disconnect":
+            raise RehearsalError(_FROM_PRE_READ_ERROR)
+        return [{"seq": 1, "event_type": "started"}]
+
+    def fake_revisions(name: str) -> tuple[str, ...]:
+        if name == "database-revisions-before-migration":
+            return ("0373_licence_gate",)
+        return ("0375_eval_collection_pins",)
+
+    rehearsal.command = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.compose = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.wait_ready = lambda *a, **k: {}  # type: ignore[method-assign]
+    rehearsal._seed = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.login = lambda *a, **k: "token"  # type: ignore[method-assign]
+    rehearsal.read_run_events = fake_read_run_events  # type: ignore[method-assign]
+    rehearsal.snapshot_database = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.write_probe_row = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.database_revisions = fake_revisions  # type: ignore[method-assign]
+    rehearsal.alembic_heads_in_image = lambda *a, **k: "0375_eval_collection_pins"  # type: ignore[method-assign]
+    rehearsal.assert_from_serves = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_from_readiness = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_handover = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_queue_shared = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_seeded_data = lambda *a, **k: calls.append("assert_seeded_data")  # type: ignore[method-assign]
+
+    module._execute(rehearsal)
+
+    assert "from-events-before-disconnect" in calls
+    assert "to-reconnect-events" in calls
+    assert "assert_seeded_data" in calls
+    recorded = rehearsal.result[-1]
+    assert recorded.assertion_id == "C-events-across-reconnect"
+    assert recorded.status == "PASS"
+    assert recorded.matches_expectation is True
+    assert recorded.evidence["from_events_read_error"] == _FROM_PRE_READ_ERROR
+    assert recorded.evidence["to_events_count"] == 1
+    captured = capsys.readouterr()
+    assert "previous release events pre-read failed" in captured.err
+    assert "HTTP 500" in captured.err
+
+
+def test_execute_redacts_credentials_from_from_pre_read_warning(tmp_path: Path, capsys: Any) -> None:
+    leaked_secret = "minted-token-UNIQUE-pre-read-123"
+    evidence = Evidence(tmp_path / "evidence", secrets={leaked_secret})
+    rehearsal = _base_rehearsal(tmp_path, evidence=evidence)
+    rehearsal._seeded = {"inflight_run_id": "run-1"}
+
+    def fake_read_run_events(name: str, port: int, token: str, run_id: str, since_seq: int) -> list[dict[str, Any]]:
+        if name == "from-events-before-disconnect":
+            raise RehearsalError(f"from-events-before-disconnect failed with {leaked_secret}")
+        return [{"seq": 1, "event_type": "started"}]
+
+    def fake_revisions(name: str) -> tuple[str, ...]:
+        if name == "database-revisions-before-migration":
+            return ("0373_licence_gate",)
+        return ("0375_eval_collection_pins",)
+
+    rehearsal.command = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.compose = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.wait_ready = lambda *a, **k: {}  # type: ignore[method-assign]
+    rehearsal._seed = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.login = lambda *a, **k: "token"  # type: ignore[method-assign]
+    rehearsal.read_run_events = fake_read_run_events  # type: ignore[method-assign]
+    rehearsal.snapshot_database = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.write_probe_row = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.database_revisions = fake_revisions  # type: ignore[method-assign]
+    rehearsal.alembic_heads_in_image = lambda *a, **k: "0375_eval_collection_pins"  # type: ignore[method-assign]
+    rehearsal.assert_from_serves = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_from_readiness = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_handover = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_queue_shared = lambda *a, **k: None  # type: ignore[method-assign]
+    rehearsal.assert_seeded_data = lambda *a, **k: None  # type: ignore[method-assign]
+
+    module._execute(rehearsal)
+
+    captured = capsys.readouterr()
+    assert "previous release events pre-read failed" in captured.err
+    assert leaked_secret not in captured.err
+    assert "[REDACTED]" in captured.err
+
+
 # --------------------------------------------------------------------------
 # Image / tag validation
 # --------------------------------------------------------------------------

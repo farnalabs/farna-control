@@ -14,11 +14,28 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
-from farna.core.composite_engine.expander import expand_composites_in_graph
+from farna.core.composite_engine.expander import (
+    ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
+    ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD,
+    NODE_ENV_PROFILE_INVALID,
+    RESOLVED_ENVIRONMENT_PROFILE_FIELD,
+    EnvironmentProfileBindingError,
+    build_pin_entry,
+    canonical_profile_id_text,
+    canonical_profile_runtime_digest,
+    expand_composites_in_graph,
+    is_environment_profile_team_mismatch,
+    profile_missing_error,
+    profile_team_mismatch_error,
+    resolve_node_environment_profile_binding_for_mint,
+    validate_effective_environment_profile_capabilities,
+)
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.model_class_registry import ModelClassResolutionError, resolve_graph_model_classes
+from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
@@ -810,19 +827,19 @@ async def _load_policy_gate_rows_for_pipeline(
     pipeline_id: uuid.UUID,
     organisation_id: uuid.UUID,
 ) -> list[PolicyGate]:
-    """Load live, enabled PolicyGate rows bound to a pipeline's evals.
+    """Load live, enabled PolicyGate rows bound to a pipeline's checks.
 
-    Joins through ``evals`` (PolicyGate.eval_id → Eval.id) to scope to the
+    Joins through ``checks`` (PolicyGate.check_id → Check.id) to scope to the
     pipeline.  Excludes soft-deleted gates AND disabled gates (§3.1 /
     criterion 14: disabled gates are NOT pinned at creation).
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     stmt = (
         select(PolicyGate)
-        .join(Eval, (PolicyGate.eval_id == Eval.id) & (PolicyGate.organisation_id == Eval.organisation_id))
+        .join(Check, (PolicyGate.check_id == Check.id) & (PolicyGate.organisation_id == Check.organisation_id))
         .where(
-            Eval.pipeline_id == pipeline_id,
+            Check.pipeline_id == pipeline_id,
             PolicyGate.organisation_id == organisation_id,
             PolicyGate.deleted_at.is_(None),
             PolicyGate.enabled.is_(True),
@@ -834,7 +851,7 @@ async def _load_policy_gate_rows_for_pipeline(
 def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     """Serialize PolicyGate rows into snapshot pin entries (§3.2).
 
-    Each entry carries ``policy_gate_id``, ``eval_id``, ``action``,
+    Each entry carries ``policy_gate_id``, ``check_id``, ``action``,
     ``node_id``, and ``evaluation_mode`` — enough identity to reconstruct the
     gate's evaluation context, detect accidental corruption of the action
     field, and freeze the run's evaluation mode for the gate's whole
@@ -851,7 +868,7 @@ def _build_policy_gate_pins(rows: list[PolicyGate]) -> list[dict[str, Any]]:
     return [
         {
             "policy_gate_id": str(row.id),
-            "eval_id": str(row.eval_id),
+            "check_id": str(row.check_id),
             "action": row.action,
             "node_id": str(row.node_id),
             # FAR-1749: carry the gate's evaluation mode so a run-time gate
@@ -879,7 +896,7 @@ def _fingerprint_policy_gate_pins(pins: list[dict[str, Any]] | None) -> str | No
     **Different empty-set semantics from the guardrail predecessor:**
     an empty list ``[]`` produces a deterministic digest (empty ≠ absent).
     """
-    from farna.core.eval_engine.policy_gate import fingerprint_policy_gate_pins
+    from farna.core.check_engine.policy_gate import fingerprint_policy_gate_pins
 
     return fingerprint_policy_gate_pins(pins)
 
@@ -946,6 +963,7 @@ class _SnapshotSource:
     connectors_by_id: dict[uuid.UUID, ConnectorInstance]
     schema_models_by_id: dict[uuid.UUID, Schema]
     backends_by_id: dict[uuid.UUID, ModelBackend]
+    environment_profile_pins: dict[str, Any] | None = None
 
 
 @dataclass
@@ -953,6 +971,163 @@ class _SnapshotAttempt:
     """Per-attempt state: did the version read complete before an error?"""
 
     version_read_completed: bool = False
+
+
+def _coerce_profile_id_text(value: Any) -> str | None:
+    if isinstance(value, uuid.UUID):
+        return str(value)
+    if isinstance(value, str):
+        try:
+            return str(uuid.UUID(value))
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+async def _load_profiles_for_pins(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    profile_ids: set[str],
+) -> dict[str, EnvironmentProfile]:
+    if not profile_ids:
+        return {}
+    parsed: dict[uuid.UUID, str] = {}
+    for raw in profile_ids:
+        canonical = canonical_profile_id_text(raw)
+        if canonical is None:
+            continue
+        try:
+            parsed[uuid.UUID(canonical)] = canonical
+        except (TypeError, ValueError):
+            continue
+    if not parsed:
+        return {}
+    # Team-blind, org-scoped read: the caller's team RLS context must not hide
+    # a team-private profile owned by the pipeline's owner team (the explicit
+    # team-visibility check in the caller then judges the match).
+    async with team_blind_org_scope(session, org_id):
+        rows = (
+            (
+                await session.execute(
+                    select(EnvironmentProfile).where(
+                        EnvironmentProfile.id.in_(list(parsed)),
+                        EnvironmentProfile.organisation_id == org_id,
+                        EnvironmentProfile.deleted_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return {str(row.id): row for row in rows}
+
+
+async def _build_environment_profile_pins(  # NOSONAR S3776 - one documented snapshot pin builder contract
+    session: AsyncSession,
+    pipeline: Pipeline,
+    nodes: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    pipeline_default = getattr(pipeline, "environment_profile_id", None)
+    pipeline_default_text = _coerce_profile_id_text(pipeline_default)
+    leaves = [n for n in nodes if n.get("node_type") == "sandbox_agent"]
+    if not leaves and pipeline_default_text is None:
+        return None
+    flag_on = False
+    if leaves:
+        flag_on = await resolve_node_environment_profile_binding_for_mint(org_id=getattr(pipeline, "organisation_id", None), session=session)
+    owner_team_id = getattr(pipeline, "owner_team_id", None)
+    leaf_meta: list[tuple[dict[str, Any], str, str | None, str | None]] = []
+    alias_declared = False
+    for node in leaves:
+        node_id = str(node.get("id"))
+        effective_raw = node.get(RESOLVED_ENVIRONMENT_PROFILE_FIELD)
+        effective = canonical_profile_id_text(effective_raw)
+        scope_source = node.get(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD)
+        node.pop(ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD, None)
+        if not flag_on:
+            node.pop(RESOLVED_ENVIRONMENT_PROFILE_FIELD, None)
+        if node.get("environment_profile_id") is not None or (isinstance(scope_source, str) and scope_source.startswith("composite:")):
+            alias_declared = True
+        leaf_meta.append((node, node_id, effective, str(scope_source) if scope_source is not None else None))
+
+    if not flag_on and alias_declared:
+        raise EnvironmentProfileBindingError(
+            "node and composite environment_profile_id bindings require the node_environment_profile_binding feature flag to be enabled",
+            error_code=NODE_ENV_PROFILE_INVALID,
+        )
+
+    profile_ids: set[str] = set()
+    if pipeline_default_text is not None:
+        profile_ids.add(pipeline_default_text)
+    if flag_on:
+        profile_ids.update(effective for _, _, effective, _ in leaf_meta if effective is not None)
+    profiles_by_id = await _load_profiles_for_pins(session, pipeline.organisation_id, profile_ids)
+
+    if pipeline_default_text is not None:
+        default_profile = profiles_by_id.get(pipeline_default_text)
+        if default_profile is None:
+            raise profile_missing_error(node_id="pipeline_default", effective_profile_id=pipeline_default_text, scope_source="pipeline_default")
+        if is_environment_profile_team_mismatch(default_profile, owner_team_id):
+            raise profile_team_mismatch_error(node_id="pipeline_default", effective_profile_id=pipeline_default_text, scope_source="pipeline_default")
+
+    # FAR-3512: mint validates capability compatibility and the profile's
+    # wall-clock ceiling for every effective leaf (node, composite-inherited or
+    # pipeline-default), before any snapshot/run row is persisted. Composite
+    # bindings can only be expanded here, so save-time validation cannot see
+    # the leaves.
+    agent_ids = _ids(node.get("agent_id") for node, *_ in leaf_meta if node.get("agent_id") is not None)
+    agents_by_id: dict[uuid.UUID, Agent] = {}
+    if agent_ids:
+        agent_rows = (await session.execute(select(Agent).where(Agent.id.in_(agent_ids), Agent.organisation_id == pipeline.organisation_id))).scalars().all()
+        agents_by_id = {row.id: row for row in agent_rows if getattr(row, "id", None) is not None}
+    transport_cap = int(get_settings().saq_run_timeout)
+
+    def _validate_leaf_profile(node: dict[str, Any], node_id: str, scope_source: str | None, profile: Any) -> None:
+        agent = None
+        raw_agent_id = node.get("agent_id")
+        if raw_agent_id is not None:
+            try:
+                agent = agents_by_id.get(uuid.UUID(str(raw_agent_id)))
+            except (TypeError, ValueError):
+                agent = None
+        validate_effective_environment_profile_capabilities(
+            node_id=node_id,
+            scope_source=scope_source,
+            node=node,
+            profile=profile,
+            agent=agent,
+            transport_cap=transport_cap,
+        )
+
+    if not flag_on:
+        for node, node_id, effective, scope_source in leaf_meta:
+            if effective is None:
+                continue
+            profile = profiles_by_id.get(effective)
+            if profile is not None:
+                _validate_leaf_profile(node, node_id, scope_source, profile)
+        return None
+
+    entries: dict[str, Any] = {}
+    for _node, node_id, effective, scope_source in leaf_meta:
+        digest: str | None = None
+        if effective is not None:
+            profile = profiles_by_id.get(effective)
+            if profile is None:
+                raise profile_missing_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
+            if is_environment_profile_team_mismatch(profile, owner_team_id):
+                raise profile_team_mismatch_error(node_id=node_id, effective_profile_id=effective, scope_source=scope_source)
+            _validate_leaf_profile(_node, node_id, scope_source, profile)
+            digest = canonical_profile_runtime_digest(profile)
+        entries[node_id] = build_pin_entry(
+            effective_profile_id=effective,
+            scope_source=scope_source if effective is not None else None,
+            profile_runtime_digest=digest,
+        )
+    return {
+        "schemaVersion": ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
+        "leaves": entries,
+    }
 
 
 async def _copy_live_graph_for_snapshot(
@@ -973,7 +1148,9 @@ async def _copy_live_graph_for_snapshot(
         org_id=pipeline.organisation_id,
         nodes=nodes,
         edges=edge_dicts,
+        pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
     )
+    environment_profile_pins = await _build_environment_profile_pins(session, pipeline, nodes)
 
     agents, _, parameter_schema_ids = await _materialize_agent_fields(session, nodes)
     parameter_bindings = await _resolve_parameter_bindings(session, nodes, parameter_schema_ids)
@@ -988,6 +1165,7 @@ async def _copy_live_graph_for_snapshot(
         connectors_by_id=connectors_by_id,
         schema_models_by_id=schema_models_by_id,
         backends_by_id=backends_by_id,
+        environment_profile_pins=environment_profile_pins,
     )
 
 
@@ -1101,6 +1279,7 @@ async def _insert_snapshot_once(
         # was simply never written. NULL = unbound, i.e. the historical default
         # route (provider_type "none").
         environment_profile_id=pipeline.environment_profile_id,
+        environment_profile_pins_json=source.environment_profile_pins,
         version_kind=version_kind,
         created_kind=created_kind,
         draft=draft,

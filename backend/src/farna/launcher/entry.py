@@ -66,6 +66,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -275,6 +276,7 @@ def run_start(
     bin_dir: Path | None = None,
     clear_degraded: bool = False,
     serve: Callable[[str, int, threading.Event], None] | None = None,
+    upgrade_boot: bool = False,
 ) -> int:
     """Boot the single-install stack and serve the API until signalled.
 
@@ -283,10 +285,21 @@ def run_start(
     uvicorn seam (tests substitute a stub); it blocks until its
     ``stop_event`` is set. ``clear_degraded`` removes a persisted
     terminal-degraded record before the boot (the resume path).
+    ``upgrade_boot`` marks the upgrade flow's own health-gated boot of the
+    target release, which the marker gate must let through.
     """
     # FIRST ACTION — before any other modulo import (ADR 031 Decision 2).
     env_safety.scrub_os_environment()
     effective_data_dir = data_dir if data_dir is not None else default_data_dir()
+    fallback_launcher = _assert_upgrade_marker_allows_start(effective_data_dir, upgrade_boot=upgrade_boot)
+    if fallback_launcher is not None:
+        _reexec_previous_release(
+            fallback_launcher,
+            data_dir=effective_data_dir,
+            detach=detach,
+            bin_dir=bin_dir,
+            clear_degraded=clear_degraded,
+        )
     if detach:
         return _start_detached(effective_data_dir, bin_dir, clear_degraded=clear_degraded)
     return _run_foreground(effective_data_dir, bin_dir=bin_dir, clear_degraded=clear_degraded, serve=serve)
@@ -397,6 +410,322 @@ def _shutdown_supervisor_after_boot_error(supervisor: Any) -> None:
         supervisor.shutdown()
     except (OSError, RuntimeError):
         _log.exception("supervisor.shutdown_failed during boot error handling")
+
+
+def _running_release_version_dir() -> str | None:
+    """The ``versions/<version>`` directory name this module is executing from.
+
+    Returns ``None`` for a dev checkout or wheel install (no ``versions``
+    segment in the module's path).
+    """
+    resolved = Path(__file__).resolve()
+    for parent in resolved.parents:
+        if parent.name == "versions":
+            return resolved.relative_to(parent).parts[0]
+    return None
+
+
+def _upgrade_marker_install_root(marker: dict[str, Any]) -> Path:
+    """The install root that owns the interrupted upgrade recorded in *marker*.
+
+    Prefer the root recorded by the upgrade in the marker (the data dir's own
+    install root), then the root of the running bundle (this module resolves
+    under ``<root>/versions/<version>/...``), and only then the default-root
+    contract.
+    """
+    recorded = marker.get("install_root")
+    if isinstance(recorded, str) and recorded:
+        return Path(recorded)
+    resolved = Path(__file__).resolve()
+    for parent in resolved.parents:
+        if parent.name == "versions":
+            return parent.parent
+    from farna.launcher.upgrade import default_install_root
+
+    return default_install_root()
+
+
+def _load_upgrade_marker(marker_path: Path) -> dict[str, Any] | None:
+    """Read the upgrade marker, or ``None`` when no marker file exists."""
+    from farna.launcher.supervisor import read_upgrade_marker
+
+    marker = read_upgrade_marker(marker_path)
+    if not isinstance(marker, dict):
+        if marker_path.is_file():
+            raise BootError(f"upgrade recovery marker {marker_path} is unreadable or not a JSON object; refusing native start")
+        return None
+    return marker
+
+
+def _validated_upgrade_marker(marker: dict[str, Any], marker_path: Path) -> tuple[str, bool, Any]:
+    """Validate the marker state and fallback flag, returning them plus previous_version."""
+    from farna.launcher.upgrade import (
+        UPGRADE_MARKER_ACKNOWLEDGED,
+        UPGRADE_MARKER_COMMITTED,
+        UPGRADE_MARKER_FALLBACK,
+        UPGRADE_MARKER_INTENT,
+    )
+
+    known_states = {UPGRADE_MARKER_INTENT, UPGRADE_MARKER_COMMITTED, UPGRADE_MARKER_FALLBACK, UPGRADE_MARKER_ACKNOWLEDGED}
+    state = marker.get("state")
+    if not isinstance(state, str) or state not in known_states:
+        raise BootError(f"upgrade recovery marker {marker_path} has invalid state {state!r}; refusing start. Repair or remove the corrupt marker after review.")
+    fallback_used = marker.get("fallback_used", False)
+    if not isinstance(fallback_used, bool):
+        raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_used {fallback_used!r}; refusing native start")
+    return state, fallback_used, marker.get("previous_version")
+
+
+def _refuse_orchestrated_upgrade_start(state: str, marker_path: Path) -> None:
+    if os.environ.get("FARNA_CONTROL_ORCHESTRATOR", "").lower() in {"1", "true", "yes"}:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing orchestrated start. The orchestrator owns rollback; the product will not restore or roll back automatically.")
+
+
+def _refuse_replayed_upgrade_fallback(state: str, fallback_used: bool, marker_path: Path) -> None:
+    from farna.launcher.upgrade import UPGRADE_MARKER_FALLBACK
+
+    if state == UPGRADE_MARKER_FALLBACK or fallback_used is True:
+        raise BootError(f"upgrade recovery state is {state!r} in {marker_path}; refusing native start. A previous release already ran once; acknowledge the failed upgrade before retrying.")
+
+
+def _previous_release_ships_upgrade_gate(previous_link: Path) -> bool:
+    """Whether a release dir ships the marker gate and the acknowledgement CLI.
+
+    The one-shot fallback contract is only enforceable when the release that
+    ``current`` would point at ships the boot gate (which consumes the one-shot
+    token) AND its CLI exposes ``acknowledge-upgrade-failure``. A release that
+    predates FAR-3453 has neither, so swapping ``current`` to it would bypass
+    the gate and strand the acknowledgement command the refusal names.
+    """
+    from farna.launcher.upgrade import UPGRADE_MARKER_GATE_CAPABILITY
+
+    source_root = previous_link / "backend" / "src" / "farna"
+    try:
+        upgrade_source = (source_root / "launcher" / "upgrade.py").read_text(encoding="utf-8")
+        entry_source = (source_root / "launcher" / "entry.py").read_text(encoding="utf-8")
+        cli_source = (source_root / "cli" / "main.py").read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return UPGRADE_MARKER_GATE_CAPABILITY in upgrade_source and "_assert_upgrade_marker_allows_start" in entry_source and "acknowledge-upgrade-failure" in cli_source
+
+
+def _refuse_unenforceable_previous_release(
+    previous_version: str,
+    previous_link: Path,
+    marker: dict[str, Any],
+    marker_path: Path,
+) -> BootError:
+    """Fail closed rather than fall back to a release that cannot enforce the gate."""
+    snapshot = marker.get("pre_upgrade_snapshot")
+    snapshot_hint = f" The pre-upgrade snapshot is at {snapshot}." if isinstance(snapshot, str) and snapshot else ""
+    return BootError(
+        f"upgrade recovery marker {marker_path} requires a fallback to release {previous_version!r}, but {previous_link} "
+        "predates the upgrade-marker gate: it cannot enforce the one-shot refusal or provide `acknowledge-upgrade-failure`, "
+        "so swapping `current` to it would bypass the gate and strand the acknowledgement. Refusing native start without "
+        "changing `current`, so this release's CLI remains active."
+        f"{snapshot_hint} Review the failed upgrade, then run `farna-control acknowledge-upgrade-failure` and retry "
+        "`farna-control start`."
+    )
+
+
+def _validated_previous_version(previous_version: Any, marker_path: Path) -> str:
+    """The marker's previous release, validated as one safe path segment."""
+    if not isinstance(previous_version, str) or not previous_version:
+        raise BootError(f"upgrade recovery marker {marker_path} has no previous release; refusing native start")
+    from farna.launcher.upgrade import UpgradeError, _validate_version_segment
+
+    try:
+        _validate_version_segment(previous_version)
+    except UpgradeError as exc:
+        raise BootError(f"upgrade recovery marker {marker_path} names invalid previous release {previous_version!r}; refusing native start") from exc
+    return previous_version
+
+
+def _is_running_previous_release(previous_version: Any) -> bool:
+    """Whether this process is executing the marker's previous release."""
+    return isinstance(previous_version, str) and bool(previous_version) and _running_release_version_dir() == previous_version
+
+
+def _is_in_flight_upgrade_boot(marker: dict[str, Any], state: str, fallback_used: bool) -> bool:
+    """Whether this process is the upgrade flow's own target-release boot.
+
+    Only an ``intent`` marker whose ``target_version`` is the release this
+    process runs from qualifies; the explicit flag alone cannot bypass the
+    gate for a different release or marker state.
+    """
+    from farna.launcher.upgrade import UPGRADE_MARKER_INTENT
+
+    if state != UPGRADE_MARKER_INTENT or fallback_used:
+        return False
+    target_version = marker.get("target_version")
+    return isinstance(target_version, str) and target_version == _running_release_version_dir()
+
+
+def _allow_running_previous_release_start(
+    *,
+    data_dir: Path,
+    marker: dict[str, Any],
+    marker_path: Path,
+    state: str,
+    fallback_used: bool,
+    recover: bool,
+) -> bool:
+    """Whether the previous release itself may start without another fallback."""
+    from farna.launcher.upgrade import (
+        UPGRADE_MARKER_FALLBACK,
+        UPGRADE_MARKER_INTENT,
+        update_upgrade_marker,
+    )
+
+    if state == UPGRADE_MARKER_INTENT and not fallback_used:
+        # Pre-swap crash: `current` still points at the previous release.
+        return True
+    if state != UPGRADE_MARKER_FALLBACK or not fallback_used:
+        return False
+    consumed = marker.get("fallback_boot_consumed", False)
+    if not isinstance(consumed, bool):
+        raise BootError(f"upgrade recovery marker {marker_path} has non-boolean fallback_boot_consumed {consumed!r}; refusing native start")
+    if consumed:
+        return False
+    # The one fallback boot is allowed exactly once: the real start consumes
+    # the token so a later start refuses until acknowledged.
+    if recover:
+        update_upgrade_marker(
+            data_dir,
+            state=UPGRADE_MARKER_FALLBACK,
+            fallback_used=True,
+            fallback_boot_consumed=True,
+        )
+    return True
+
+
+def _validated_previous_release_link(
+    marker: dict[str, Any],
+    marker_path: Path,
+    previous_version: Any,
+    install_root: Path | None,
+) -> tuple[str, Path, Path]:
+    """Validate the marker's previous release and locate its release directory."""
+    validated_version = _validated_previous_version(previous_version, marker_path)
+    resolved_root = install_root if install_root is not None else _upgrade_marker_install_root(marker)
+    previous_link = resolved_root / "versions" / validated_version
+    if not previous_link.is_dir():
+        raise BootError(f"upgrade recovery marker names missing previous release {validated_version!r}; refusing native start")
+    if not _previous_release_ships_upgrade_gate(previous_link):
+        raise _refuse_unenforceable_previous_release(validated_version, previous_link, marker, marker_path)
+    return validated_version, previous_link, resolved_root
+
+
+def _perform_upgrade_fallback(
+    *,
+    data_dir: Path,
+    resolved_root: Path,
+    previous_version: str,
+    previous_link: Path,
+    marker_path: Path,
+) -> Path:
+    """Swap ``current`` to the previous release and record the one-shot fallback."""
+    from farna.launcher.upgrade import UPGRADE_MARKER_FALLBACK, atomic_symlink_swap, update_upgrade_marker
+
+    launcher = previous_link / "launcher"
+    if not launcher.is_file():
+        raise BootError(f"upgrade recovery marker names previous release {previous_version!r} with no launcher at {launcher}; refusing native start")
+    atomic_symlink_swap(resolved_root / "current", f"versions/{previous_version}")
+    update_upgrade_marker(
+        data_dir,
+        state=UPGRADE_MARKER_FALLBACK,
+        fallback_used=True,
+        fallback_boot_consumed=False,
+    )
+    from farna.util import sanitise_log_value
+
+    _log.error(
+        "launcher.upgrade_fallback_once previous_version=%s marker=%s",
+        sanitise_log_value(previous_version),
+        sanitise_log_value(marker_path),
+    )
+    return launcher
+
+
+def _assert_upgrade_marker_allows_start(data_dir: Path, *, recover: bool = True, install_root: Path | None = None, upgrade_boot: bool = False) -> Path | None:
+    """Refuse or recover an interrupted upgrade before spawning children.
+
+    ``recover=False`` is the read-only pre-start check (systemd ExecStartPre):
+    it validates that a native start could proceed and never mutates the
+    ``current`` symlink or the marker, so the real start performs the one-shot
+    fallback exactly once. ``upgrade_boot`` marks the upgrade flow's own
+    health-gated boot of the target release, which passes the gate while the
+    marker is ``intent`` for that release.
+
+    Returns the previous release's launcher path when the caller must re-exec
+    it for the one-shot fallback boot; returns ``None`` when start may proceed
+    in this process (no marker, committed/acknowledged, already the previous
+    release's fallback boot, the in-flight upgrade boot, or the read-only
+    pre-start check).
+    """
+    from farna.launcher.upgrade import (
+        UPGRADE_MARKER_COMMITTED,
+        UPGRADE_MARKER_FILENAME,
+        _upgrade_marker_recovery_resolved,
+    )
+
+    marker_path = data_dir / UPGRADE_MARKER_FILENAME
+    marker = _load_upgrade_marker(marker_path)
+    if marker is None:
+        return None
+    if "state" not in marker and "fallback_used" not in marker:
+        return None
+    state, fallback_used, previous_version = _validated_upgrade_marker(marker, marker_path)
+    if _upgrade_marker_recovery_resolved(state, fallback_used):
+        return None
+    if state == UPGRADE_MARKER_COMMITTED:
+        # Cleanly committed markers resolved above, so this is the inconsistent
+        # committed + fallback_used=True combination: fail closed here too, not
+        # only in the upgrade guard.
+        raise BootError(f"upgrade recovery marker {marker_path} is inconsistent: state 'committed' with fallback_used=True; refusing native start. A fallback boot is not a committed upgrade. Review the failed upgrade and run `farna-control acknowledge-upgrade-failure` before retrying.")
+    if upgrade_boot and _is_in_flight_upgrade_boot(marker, state, fallback_used):
+        return None
+    _refuse_orchestrated_upgrade_start(state, marker_path)
+    if _is_running_previous_release(previous_version) and _allow_running_previous_release_start(
+        data_dir=data_dir,
+        marker=marker,
+        marker_path=marker_path,
+        state=state,
+        fallback_used=fallback_used,
+        recover=recover,
+    ):
+        return None
+    _refuse_replayed_upgrade_fallback(state, fallback_used, marker_path)
+    validated_version, previous_link, resolved_root = _validated_previous_release_link(marker, marker_path, previous_version, install_root)
+    if not recover:
+        return None
+    return _perform_upgrade_fallback(
+        data_dir=data_dir,
+        resolved_root=resolved_root,
+        previous_version=validated_version,
+        previous_link=previous_link,
+        marker_path=marker_path,
+    )
+
+
+def _reexec_previous_release(
+    launcher: Path,
+    *,
+    data_dir: Path,
+    detach: bool,
+    bin_dir: Path | None,
+    clear_degraded: bool,
+) -> None:
+    """Replace this process with the previous release's own launcher."""
+    argv = [str(launcher), "start", "--data-dir", str(data_dir)]
+    if detach:
+        argv.append("--detach")
+    if clear_degraded:
+        argv.append("--clear-degraded")
+    if bin_dir is not None:
+        argv.extend(["--bin-dir", str(bin_dir)])
+    _log.error("launcher.upgrade_fallback_reexec launcher=%s", launcher)
+    os.execv(str(launcher), argv)  # noqa: S606 - re-exec the previous release's launcher
 
 
 def _assert_not_degraded(data_dir: Path, degraded_path: Path, clear_degraded: bool) -> None:
@@ -516,6 +845,11 @@ def _run_foreground(
             _assert_not_degraded(data_dir, degraded_path, clear_degraded)
             env_safety.assert_no_ambient_service_urls(data_dir)
             _verify_bundled_binaries(effective_bin_dir)
+            # A restore whose CLI process died after the replay commit is
+            # finished here, BEFORE any launcher state is loaded or created, so
+            # the boot runs on the completed restore (a mixed-key database
+            # never serves).
+            _complete_pending_restore_before_boot(data_dir, effective_bin_dir)
             secrets = secrets_file.load_or_create(data_dir / SECRETS_FILENAME)
             launcher_state = _load_or_init_state(data_dir, secrets, state_module)
             # FAR-3070: establish the Docker endpoint BEFORE the API serves and
@@ -595,6 +929,34 @@ def _boot_failure_message(exc: Exception, bin_dir: Path) -> str:
     if isinstance(exc, FileNotFoundError):
         return f"{text} (bundled binaries not found at {bin_dir} - install the bundled runtime or pass --bin-dir)"
     return text
+
+
+def _complete_pending_restore_before_boot(data_dir: Path, bin_dir: Path) -> bool:
+    """Complete a data-dir restore the CLI committed but did not finish.
+
+    The producer is ``farna-control restore``: it writes a restore marker
+    before the replay commit and updates it after every post-commit step. A
+    crash between two steps leaves the marker pending; the next ``start``
+    finishes the remaining steps in protocol order (checkpoint re-insertion,
+    credential re-encryption, posture re-run, data-directory adoption) instead
+    of refusing, and a replay that never committed is discarded (the database
+    is unchanged). Called BEFORE any launcher state is loaded or created so the
+    whole boot sees the adopted data dir.
+
+    The marker read is the light ``farna.launcher.restore`` import; the heavy
+    restore implementation (psycopg, click) loads only when a marker says work
+    is pending, so a normal boot imports neither.
+    """
+    from farna.launcher.restore import restore_is_pending
+
+    if not restore_is_pending(data_dir):
+        return False
+    from farna.cli.backup import complete_pending_restore
+
+    completed = complete_pending_restore(data_dir, bin_dir=bin_dir)
+    if completed:
+        _log.info("launcher.pending_restore_completed path=%s", data_dir)
+    return completed
 
 
 def _verify_bundled_binaries(bin_dir: Path) -> None:
@@ -883,6 +1245,7 @@ _SAQ_CHILD_ENV_KEYS: tuple[str, ...] = (
     # A worker that lacks these resolves Community while the API reports Team.
     "FARNA_CONTROL_LICENSE_KEY",
     "FARNA_CONTROL_LICENSE_PUBLIC_KEY",
+    "SAQ_WORKER_DB_POOL_SIZE",
 )
 
 
@@ -908,6 +1271,53 @@ def _head_check_engine(settings: Any) -> Any:
     engine_url, ssl_arg = split_engine_sslmode(settings.database_url)
     connect_args: dict[str, Any] = {"ssl": ssl_arg} if ssl_arg is not None else {}
     return create_async_engine(engine_url, poolclass=NullPool, connect_args=connect_args)
+
+
+def _saq_runs_worker_count(settings: Any) -> int:
+    raw_worker_count = getattr(settings, "saq_runs_worker_count", 2)
+    try:
+        runs_worker_count = int(raw_worker_count)
+    except (TypeError, ValueError):
+        runs_worker_count = 2
+    return max(1, min(4, runs_worker_count))
+
+
+def _saq_runs_worker_name(index: int) -> str:
+    return "saq-runs" if index == 0 else f"saq-runs-{index + 1}"
+
+
+def _saq_child_env(base: dict[str, str], composed: dict[str, str]) -> dict[str, str]:
+    env = dict(base)
+    for key in _SAQ_CHILD_ENV_KEYS:
+        if composed.get(key):
+            env[key] = composed[key]
+    if not env.get("SAQ_WORKER_DB_POOL_SIZE"):
+        env["SAQ_WORKER_DB_POOL_SIZE"] = "20"
+    return env
+
+
+def _saq_runs_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+    runs_worker_count: int,
+    index: int,
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env["SAQ_RUNS_WORKER_COUNT"] = str(runs_worker_count)
+    env["SAQ_RUNS_WORKER_INDEX"] = str(index)
+    return env
+
+
+def _saq_system_child_env(
+    base: dict[str, str],
+    *,
+    composed: dict[str, str],
+) -> dict[str, str]:
+    env = _saq_child_env(base, composed)
+    env.pop("SAQ_RUNS_WORKER_COUNT", None)
+    env.pop("SAQ_RUNS_WORKER_INDEX", None)
+    return env
 
 
 def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) -> None:
@@ -941,12 +1351,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
             head_cache[0] = asyncio.run(_check_head())
         return head_cache[0]
 
-    def _child_env(base: dict[str, str]) -> dict[str, str]:
-        env = dict(base)
-        for key in _SAQ_CHILD_ENV_KEYS:
-            if composed.get(key):
-                env[key] = composed[key]
-        return env
+    runs_worker_count = _saq_runs_worker_count(settings)
 
     # The runs worker is launched through saq_supervised: `python -m saq` owns
     # its own __main__, so it is the only worker that cannot arm the kernel
@@ -955,10 +1360,24 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
     # execs the exact SAQ argv. The system worker arms itself and stays direct.
     from farna.core.saq_supervised import RUNS_SETTINGS_MODULE
 
-    for name, module_argv in (
-        ("saq-runs", [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]),
-        ("saq-system", [sys.executable, "-B", "-m", "farna.core.saq_worker"]),
-    ):
+    runs_argv = [sys.executable, "-B", "-m", "farna.core.saq_supervised", RUNS_SETTINGS_MODULE]
+    system_argv = [sys.executable, "-B", "-m", "farna.core.saq_worker"]
+    child_defs: list[tuple[str, list[str], Callable[[dict[str, str]], dict[str, str]]]] = [
+        (
+            _saq_runs_worker_name(index),
+            runs_argv,
+            partial(
+                _saq_runs_child_env,
+                composed=composed,
+                runs_worker_count=runs_worker_count,
+                index=index,
+            ),
+        )
+        for index in range(runs_worker_count)
+    ]
+    child_defs.append(("saq-system", system_argv, partial(_saq_system_child_env, composed=composed)))
+
+    for name, module_argv, env_builder in child_defs:
 
         def _build_argv(argv: list[str] = module_argv) -> list[str]:
             return list(argv)
@@ -968,7 +1387,7 @@ def _add_saq_children(supervisor: Any, settings: Any, composed: dict[str, str]) 
                 name=name,
                 argv_builder=_build_argv,
                 start_condition=_head_ready,
-                env_builder=_child_env,
+                env_builder=env_builder,
                 shutdown_priority=0,
             )
         )
@@ -1318,14 +1737,31 @@ def _encode_resp_command(*parts: str) -> bytes:
     return b"".join(encoded)
 
 
-def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> bool:
-    """AUTH + PING Garnet over a raw RESP socket.
+_RESP_PING_TIMEOUT_SECONDS = 5.0
 
-    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; any
-    connection failure or unexpected reply returns False, matching the
-    exit-code semantics of the POSIX redis-cli probe.
+
+def _resp_ping(
+    host: str,
+    port: int,
+    password: str,
+    *,
+    timeout: float = _RESP_PING_TIMEOUT_SECONDS,
+) -> bool | ProbeOutcome:
+    """AUTH + PING Garnet over a raw RESP socket (tri-state probe).
+
+    True only when AUTH answers ``+OK`` and PING answers ``+PONG``; a
+    non-``+OK``/``+PONG`` reply (e.g. ``-ERR``) is a real unhealthy verdict
+    and returns False. Connection refused means the server is definitively
+    not accepting connections, so it also returns False (unhealthy). Every
+    other socket failure — connect/read timeout, connection reset/aborted or
+    any other OSError — is inconclusive (the probe could not get an answer),
+    so it maps to :attr:`ProbeOutcome.UNAVAILABLE` and the supervisor leaves
+    the child alone (process-exit polling still catches a real death).
     """
+    import errno
     import socket
+
+    from farna.launcher.supervisor import ProbeOutcome
 
     try:
         with socket.create_connection((host, port), timeout=timeout) as sock:
@@ -1338,8 +1774,10 @@ def _resp_ping(host: str, port: int, password: str, *, timeout: float = 5.0) -> 
                 stream.write(_encode_resp_command("PING"))
                 stream.flush()
                 return stream.readline().strip() == b"+PONG"
-    except OSError:
-        return False
+    except OSError as exc:
+        if isinstance(exc, ConnectionRefusedError) or exc.errno == errno.ECONNREFUSED:
+            return False
+        return ProbeOutcome.UNAVAILABLE
 
 
 def _poll_pending_probes(pending: dict[str, Callable[[], bool | ProbeOutcome]]) -> None:

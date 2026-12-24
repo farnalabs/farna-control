@@ -25,21 +25,37 @@ status: partial
 
 Assistant is the in-app AI assistant (PRD §8.23). The user-facing surface
 (`/api/v1/assistant/sessions*`, `/assistant`) provides persistent multi-turn sessions with SSE
-streaming and message CRUD. The assistant has no UI navigation or interaction capability:
-browser UI driving (click/fill/select/press/extract) and the navigation tools
-(`navigate`, `go_back`, `get_url`, `get_manifest`) are removed. The stream advertises and
-dispatches only MCP tool definitions, filtering out any MCP definition whose name is in
-the removed-tool set. A model call for any removed navigation or browser-driving tool
-fails fast with an SSE `event: error` frame on the HTTP 200 stream instead of executing.
-The `/assistant`
-page is a single-conversation chat surface with a New conversation action and no session
-tabs, history drawer, skills or context-source management UI. The admin surface
-(`/api/v1/admin/assistant`,
-`/admin/assistant`, `/settings/assistant`) manages org-level assistant config (provider,
-model, system prompt, access list), reusable org/user skills, and context sources.
-Using the assistant needs the `runner` org role or higher. The admin page also records an
-access list (users, teams, org roles). That list is saved but is not consulted by any
-assistant route, so it does not grant or restrict access.
+streaming and message CRUD. System-wide capability policy selects one of four additive tiers:
+`disabled`, `chat_only`, `ui_read`, or `full`. `chat_only` permits conversation only; `ui_read` additionally permits page-context reading;
+`full` additionally permits MCP tool execution and edits. The server enforces these
+capabilities for chat access, page-context inclusion, MCP tool exposure, and tool execution.
+Navigation and browser-driving tools (including navigate, go_back, get_url, get_manifest,
+click, fill, select, press, extract, and wait) remain unavailable at every tier, and calls for
+removed tools fail with an SSE `event: error` frame on the HTTP 200 stream instead of
+executing.
+The `/assistant` page is a single-conversation chat surface with the chat body, message input
+and a New conversation action only: no session tabs, history drawer, skills or context-source
+management UI, and the shared chat component offers no slash-command menu in assistant-only
+mode. The route carries `feature_flag: assistant` (a disabled flag redirects to the locked
+page) and `visibility: unreleased` (dev mode required). The page also runs a fail-closed access
+check before it renders or requests any session: the `runner` org role, a loaded plan whose
+assistant feature flag and dev-mode visibility hold, and the capability endpoint's chat
+capability. It waits on a loading state until the plan and capability checks settle (both
+bounded by a timeout); a failed or malformed check shows the unavailable state with a Try
+again action, and a policy refusal shows the unavailable state naming the cause, with no chat
+input, New conversation control or session request. The backend remains the enforcement point
+for every capability. The admin surface
+(`/api/v1/admin/assistant`, `/admin/assistant`, `/settings/assistant`) manages org-level
+assistant config (provider, model, system prompt, access list, and optional organisation-scoped
+`model_backend_id`),
+reusable org/user skills, and context sources. System administrators select the system-wide
+capability tier on the Features page. Using the assistant needs the `runner` org role or
+higher. The admin page also records an access list (users, teams, org roles). That list is
+saved but is not consulted by any assistant route, so it does not grant or restrict access.
+The Alpha hard-disable remains active: the effective tier is `disabled`, the default is off,
+and organisation overrides or licence entitlements cannot enable the assistant. A future
+release must deliberately lift the hard-disable before a non-disabled tier can take effect.
+
 
 ## Behaviors
 
@@ -53,16 +69,30 @@ assistant route, so it does not grant or restrict access.
 - [x] Streaming: `POST /api/v1/assistant/sessions/{id}/stream` returns an SSE stream of the
       LLM response for the session history
       <!-- behaviour: assistant-03 | tests: none -->
-- [x] The assistant exposes no navigation or interaction tools: the stream advertises
-      only MCP tool definitions (excluding any matching a removed-tool name) and a model
-      call for a removed navigation or browser-driving tool (such as `get_manifest` or
-      `click`) fails fast with an SSE `event: error` frame on the HTTP 200 stream instead
-      of executing
-      <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools -->
+- [x] Capability enforcement: the server applies the selected tier to assistant access and
+      stream behaviour. Below `chat_only`, assistant chat routes are denied; below `ui_read`,
+      page context is omitted and MCP tools are not advertised; below `full`, MCP tool calls are
+      denied without execution. Navigation and browser-driving tools (such as `get_manifest`
+      or `click`) remain unavailable at every tier and fail fast with an SSE `event: error`
+      frame on the HTTP 200 stream instead of executing
+      <!-- behaviour: assistant-04 | tests: backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_get_manifest_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_stream_tool_events_rejects_ui_driving_tool_call, backend/tests/unit/api/test_assistant_routes.py::test_get_all_tool_definitions_returns_only_mcp_tools, backend/tests/unit/api/test_assistant_feature_gate.py::test_capability_chat_gate_denies_with_feature_required_when_tier_disabled, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_tools_param_below_ui_read_omits_navigation_and_mcp, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_system_prompt_ignores_page_context_below_ui_read, backend/tests/unit/api/test_assistant_feature_gate.py::test_stream_tool_events_denies_navigation_and_mcp_below_tiers -->
 - [x] Admin config: `GET/PUT /api/v1/admin/assistant/config` reads and updates the
-      assistant's provider/model/prompt/access settings with feature-flag + org
-      scoping; `GET /available-providers` lists selectable providers
-      <!-- behaviour: assistant-05 | tests: none -->
+      assistant's provider/model/prompt/access settings, including the optional organisation-scoped
+      `model_backend_id`; `GET /available-providers` lists selectable providers
+      <!-- behaviour: assistant-05 | tests: backend/tests/unit/api/test_admin_assistant_routes.py::test_update_config_persists_valid_model_backend_id, backend/tests/unit/api/test_admin_assistant_routes.py::test_update_config_rejects_model_backend_from_another_org -->
+- [x] System-wide capability policy: `GET/PUT
+      /api/v1/admin/feature-flags/assistant-capability` exposes the four tiers
+      (`disabled`, `chat_only`, `ui_read`, `full`) and their derived capabilities. A system
+      administrator controls the tier from the Features page; the stored policy defaults to
+      `disabled`, and the Alpha hard-disable forces the effective tier to `disabled` and
+      rejects attempts to select a non-disabled tier until a future release deliberately
+      lifts that hard-disable. Organisation feature overrides and licence entitlements do
+      not enable the assistant
+      <!-- behaviour: assistant-13 | tests: backend/tests/unit/api/test_admin_feature_flags.py::test_get_returns_stored_effective_hard_disabled_and_catalogue, backend/tests/unit/api/test_admin_feature_flags.py::test_get_defaults_to_disabled_when_no_policy_stored, backend/tests/unit/api/test_admin_feature_flags.py::test_put_rejects_non_disabled_tier_while_hard_disabled, backend/tests/unit/api/test_admin_feature_flags.py::test_put_allows_tier_after_hard_disable_lifted, backend/tests/unit/api/test_admin_feature_flags.py::test_get_requires_system_admin, backend/tests/unit/api/test_assistant_feature_gate.py::test_org_override_does_not_enable_the_assistant, frontend/src/__tests__/AdminFeaturesView.spec.ts::shows the assistant access card with tiers and a hard-disabled note for system admins, frontend/src/__tests__/AdminFeaturesView.spec.ts::saves the chosen capability tier and applies the response -->
+- [x] Capability endpoint: authenticated clients can call `GET
+      /api/v1/me/assistant/capabilities` even when the assistant is disabled. It returns the
+      effective tier, capability list, and `ui_read` / `edits` booleans for client gating
+      <!-- behaviour: assistant-14 | tests: backend/tests/unit/api/test_assistant_feature_gate.py::test_capabilities_endpoint_is_reachable_when_the_assistant_is_disabled, backend/tests/unit/api/test_assistant_feature_gate.py::test_capabilities_endpoint_reports_the_reported_tier -->
 - [x] Admin skills CRUD (`GET/POST /api/v1/admin/assistant/skills`,
       `PUT/DELETE /api/v1/admin/assistant/skills/{skill_id}`): org-level
       reusable skills named `org:...`. Users manage their OWN skills through

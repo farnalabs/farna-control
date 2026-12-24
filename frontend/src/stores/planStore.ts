@@ -12,6 +12,12 @@ import { formatApiError } from "../lib/api/formatError";
 import { registerSyncHandlers, disposeSyncHandlers } from "./syncRegistry";
 import { flagCacheKey, parseFlagCache, serializeFlagCache } from "../config/flagCache";
 import { decodeJwtPayload, principalSubject } from "../lib/jwt";
+import {
+  computeFeatureState,
+  validFlagPosition,
+  type FeatureState,
+  type FlagPositionValue,
+} from "../composables/featureEnablement";
 import type { EventBusEvent } from "@/types/events";
 
 interface ApiResult<T> {
@@ -51,7 +57,13 @@ interface PlanPayload {
     org_id?: string | null;
   };
   dev_mode?: boolean;
-  flags: Array<{ name: string; currently_active: boolean; source?: string }>;
+  flags: Array<{
+    name: string;
+    description: string;
+    currently_active: boolean;
+    source?: string;
+    organisation_position?: string | null;
+  }>;
   entitlements?: PlanEntitlement[];
 }
 
@@ -247,6 +259,15 @@ export const usePlanStore = defineStore("plan", () => {
   // older payload predates the field. Absence is the signal to fall back to
   // the pre-FAR-3311 inference for that one flag, never to guess.
   const flagSourceByName = ref<Record<string, FeatureFlagSource>>({});
+  // FAR-3345/3450: the organisation's own enablement position per flag
+  // (`off`/`available`/`on`, or null = no explicit entry). Carried on the same
+  // plan payload so the sidebar can tell On (in the sidebar by default) from
+  // Available (allowed but not in the sidebar unless the person shows it)
+  // without a second request.
+  const organisationPositions = ref<Record<string, FlagPositionValue | null>>({});
+  // FAR-3451: each flag's human description from the same plan payload, used by
+  // the personal Features page as its "one line of what you get".
+  const featureDescriptions = ref<Record<string, string>>({});
   // FAR-2665: the commercial grant set, read from the SAME plan payload as the
   // tier and flags. Deliberately NOT persisted to the flag cache (that cache is
   // a first-paint boolean map); an entitlement-gated item stays hidden until the
@@ -357,6 +378,27 @@ export const usePlanStore = defineStore("plan", () => {
     return resolveFeatureFlag(name).enabled;
   }
 
+  /**
+   * FAR-3450: one flag's enablement state, computed with the SAME shared rule
+   * the admin Features page uses (`computeFeatureState`) from the plan
+   * payload's effective fields. Read by the sidebar's personal-visibility
+   * layer to tell allowed (On/Available) from not allowed and On from
+   * Available. A flag the payload did not resolve has no position and no
+   * effective value, so it resolves to `off` (hidden) — fail closed for the
+   * sidebar, exactly like `featureEnabled` before it.
+   */
+  function featureState(name: string): FeatureState {
+    return computeFeatureState(
+      {
+        name,
+        currently_active: features.value[name] === true,
+        source: flagSourceByName.value[name] ?? null,
+      },
+      entitlements.value,
+      organisationPositions.value[name] ?? null,
+    );
+  }
+
   const grantedEntitlementKeys = computed(
     () => new Set(entitlements.value.filter((e) => e.granted).map((e) => e.key)),
   );
@@ -438,14 +480,20 @@ export const usePlanStore = defineStore("plan", () => {
       // reported, so a source from a previous payload can never linger against
       // a flag the new payload did not resolve.
       const sources: Record<string, FeatureFlagSource> = {};
+      const positions: Record<string, FlagPositionValue | null> = {};
+      const descriptions: Record<string, string> = {};
       for (const flag of res.data.flags) {
         map[flag.name] = flag.currently_active;
+        descriptions[flag.name] = flag.description;
         if (isFlagSource(flag.source)) {
           sources[flag.name] = flag.source;
         }
+        positions[flag.name] = validFlagPosition(flag.organisation_position);
       }
       features.value = map;
       flagSourceByName.value = sources;
+      organisationPositions.value = positions;
+      featureDescriptions.value = descriptions;
       entitlements.value = res.data.entitlements ?? [];
       flagsSource.value = "server";
       loaded.value = true;
@@ -735,7 +783,10 @@ export const usePlanStore = defineStore("plan", () => {
     fetchPlan,
     fetchPermissions,
     featureEnabled,
+    featureState,
     resolveFeatureFlag,
+    organisationPositions,
+    featureDescriptions,
     getTierLabel,
     isAtMinimumTier,
     entitlements,

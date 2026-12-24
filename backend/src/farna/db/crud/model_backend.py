@@ -5,6 +5,7 @@ All functions require RLS org context to be set by the caller.
 
 import logging
 import uuid
+from collections.abc import Mapping
 from typing import Any, TypedDict, Unpack
 
 from fastapi import HTTPException, status
@@ -85,6 +86,19 @@ async def create_model_backend(
 
 async def get_model_backend(session: AsyncSession, model_backend_id: uuid.UUID) -> ModelBackend | None:
     result = await session.execute(select(ModelBackend).where(ModelBackend.id == model_backend_id))
+    return result.scalar_one_or_none()
+
+
+async def get_model_backend_by_name_for_update(session: AsyncSession, *, org_id: uuid.UUID, name: str) -> ModelBackend | None:
+    """Lock and return the organisation's model backend with *name*, if present."""
+    result = await session.execute(
+        select(ModelBackend)
+        .where(
+            ModelBackend.organisation_id == org_id,
+            ModelBackend.name == name,
+        )
+        .with_for_update()
+    )
     return result.scalar_one_or_none()
 
 
@@ -178,7 +192,7 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         if binding_count:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=(f"Cannot delete model backend: it is in use by {binding_count} agent runner binding(s). Re-bind or delete the agents' bindings first."),
+                detail=(f"Cannot delete model backend: it is in use by {binding_count} Agent definition runner binding(s). Re-bind or delete the Agent definitions' bindings first."),
             )
         await session.delete(mb)
         await session.flush()
@@ -193,7 +207,7 @@ async def delete_model_backend(session: AsyncSession, model_backend_id: uuid.UUI
         )
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail=("Cannot delete model backend: it is still in use by one or more agents or runner bindings. Re-bind them first."),
+            detail=("Cannot delete model backend: it is still in use by one or more Agent definitions or runner bindings. Re-bind them first."),
         ) from exc
     return True
 
@@ -227,14 +241,16 @@ async def list_backends_referencing_fallback(
     return referencing
 
 
-def _parse_agent_ids(nodes: list[dict[str, Any]] | None) -> list[uuid.UUID]:
+def _parse_agent_ids(nodes: list[Any] | None) -> list[uuid.UUID]:
     """Extract well-formed agent UUIDs from a pipeline's graph nodes.
 
-    Malformed ``agent_id`` values (non-UUID strings, wrong types) are
-    skipped so legacy graph data cannot break the reference scan.
+    Malformed ``agent_id`` values (non-UUID strings, wrong types, non-mapping
+    nodes) are skipped so legacy graph data cannot break the reference scan.
     """
     agent_ids: list[uuid.UUID] = []
     for node in nodes or []:
+        if not isinstance(node, Mapping):
+            continue
         agent_id_raw = node.get("agent_id")
         if not agent_id_raw:
             continue

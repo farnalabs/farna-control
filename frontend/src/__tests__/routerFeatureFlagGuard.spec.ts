@@ -42,6 +42,7 @@ vi.mock('../stores/planStore', () => ({
 
 import router from '../router'
 import { clearAccessToken, setAccessToken } from '../lib/api/auth'
+import { useFeatureVisibilityStore } from '../stores/featureVisibility'
 
 // FAR-1152: the js-yaml v4 pin restores YAML merge-key expansion, so the
 // manifest's `<<: *team` on admin-notification-delivery now correctly yields
@@ -96,6 +97,17 @@ describe('FAR-2200: Lifecycle Map internal route guard', () => {
 describe('FAR-656: manifest route feature_flag guard', () => {
   it('allows the route through when the community-tier flag is enabled by default', async () => {
     setAccessToken(adminToken())
+    await router.push({ name: 'dashboard' })
+    await router.push({ name: 'admin-notification-delivery' })
+    expect(router.currentRoute.value.name).toBe('admin-notification-delivery')
+  }, 20_000)
+
+  it('still resolves a flagged route when the person hid the feature from their sidebar (FAR-3450)', async () => {
+    // The personal sidebar preference is client-only and must never change
+    // whether a feature is allowed: the route stays reachable by URL (and the
+    // command palette) while only the sidebar row disappears.
+    setAccessToken(adminToken())
+    useFeatureVisibilityStore().preferences = { webhook_notification_log: 'hide' }
     await router.push({ name: 'dashboard' })
     await router.push({ name: 'admin-notification-delivery' })
     expect(router.currentRoute.value.name).toBe('admin-notification-delivery')

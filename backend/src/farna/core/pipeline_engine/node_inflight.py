@@ -4,7 +4,9 @@ Holds the concurrency / in-flight seam moved out of :mod:`node_runner`: the
 claim-token helpers and the fenced ``runs``-row writers that acquire the
 dispatch slot (the D8 capacity gate), rewrite the dispatch marker with the real
 sandbox id, stamp the script-mode fencing lease, and clear the marker at
-teardown. The two exception types raised from this seam travel with it.
+teardown. ``SupersededNodeError`` is defined here; ``SandboxCapacityExceededError``
+is defined in :mod:`sandbox_errors` beside the sandbox error family and
+re-exported here so both seam exception types remain importable from this module.
 
 Moved verbatim - no behaviour change. This is concurrency-critical: the fences
 (``claim_token`` + ``status`` predicates on every write), the transaction-scoped
@@ -13,8 +15,8 @@ are byte-for-byte the code that lived in :mod:`node_runner`, and must stay that
 way.
 
 Dependency direction: this module imports only ``farna.core`` boundaries (the
-shared logger from :mod:`node_runner_common`, the sandbox error base from
-:mod:`sandbox_errors`) and never from :mod:`node_runner` - that would recreate
+shared logger from :mod:`node_runner_common`, ``SandboxCapacityExceededError``
+from :mod:`sandbox_errors`) and never from :mod:`node_runner` - that would recreate
 the cycle this extraction removes. ``node_runner`` re-imports and re-exports
 every name here, so its intra-module references and every monkeypatch string
 targeting ``...node_runner.<name>`` keep resolving.
@@ -28,7 +30,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from farna.core.pipeline_engine.node_runner_common import _log
-from farna.core.pipeline_engine.sandbox_errors import SandboxNodeFailedError
+from farna.core.pipeline_engine.sandbox_errors import SandboxCapacityExceededError as SandboxCapacityExceededError  # noqa: PLC0414 - explicit re-export
 
 
 class SupersededNodeError(Exception):
@@ -39,16 +41,6 @@ class SupersededNodeError(Exception):
     a sandbox MUST NOT be created. The executor maps this to a terminal
     ``superseded`` failure (a token-guarded no-op if a successor already owns
     the run) — never a completed run with zero work.
-    """
-
-
-class SandboxCapacityExceededError(SandboxNodeFailedError):
-    """Org sandbox concurrency cap reached — dispatch-time capacity gate, FAR-296 Phase 4b.
-
-    Raised BEFORE sandbox provisioning when the org's active sandbox lease
-    count equals or exceeds the configured cap. The sandbox was NEVER created
-    and the script PROCESS was NEVER started, so this is a PRE-CLAIM failure —
-    retryable. Maps to ``capacity.org`` via the executor's LEGACY_ALIASES.
     """
 
 

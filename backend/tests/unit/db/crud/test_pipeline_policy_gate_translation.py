@@ -37,7 +37,7 @@ from farna.db.crud.pipeline import (
     _declared_policy_gates,
     _ensure_declared_gate,
     _iter_declared_policy_gates,
-    _load_gate_eval_for_node,
+    _load_gate_check_for_node,
     _reject_duplicate_policy_gates,
     _soft_delete_declared_gate,
     reconcile_graph_policy_gates,
@@ -45,20 +45,20 @@ from farna.db.crud.pipeline import (
 )
 from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.soft_delete import include_soft_deleted
 
 # Scoped create_all: unrelated models use Postgres-only column types that SQLite
 # cannot render (same rationale as tests/unit/db/test_seed_demo.py).
-_TABLE_NAMES = {"accounts", "pipelines", "evals", "policy_gates"}
+_TABLE_NAMES = {"accounts", "pipelines", "checks", "policy_gates"}
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-00000000000a")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
-_EVAL_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440001")
-_OTHER_EVAL_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440002")
+_CHECK_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440001")
+_OTHER_CHECK_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440002")
 
 _NODE_ID = "11111111-1111-1111-1111-1111a1109101"
 _OTHER_NODE_ID = "22222222-2222-2222-2222-2222a1109102"
@@ -102,34 +102,34 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 def _gate_node(
     node_id: str = _NODE_ID,
-    eval_id: str = str(_EVAL_ID),
+    check_id: str = str(_CHECK_ID),
     action: str = "block",
 ) -> dict[str, Any]:
-    return {"id": node_id, "policy_gate": {"eval_id": eval_id, "action": action}}
+    return {"id": node_id, "policy_gate": {"check_id": check_id, "action": action}}
 
 
-async def _seed_eval(
+async def _seed_check(
     session: AsyncSession,
     *,
-    eval_id: uuid.UUID = _EVAL_ID,
+    check_id: uuid.UUID = _CHECK_ID,
     node_id: str | None = _NODE_ID,
     pipeline_id: uuid.UUID = _PIPELINE_ID,
-) -> Eval:
+) -> Check:
     session.add(Account(id=_ACCOUNT_ID, email="far1109-gate@example.com", display_name="FAR-1109 Gate"))
     session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, name="gate-pipeline"))
-    eval_row = Eval(
-        id=eval_id,
+    check_row = Check(
+        id=check_id,
         organisation_id=_ORG_ID,
         pipeline_id=pipeline_id,
         node_id=uuid.UUID(node_id) if node_id is not None else None,
         account_id=_ACCOUNT_ID,
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={},
         version=1,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
-    return eval_row
+    return check_row
 
 
 async def _live_gates(session: AsyncSession) -> list[PolicyGate]:
@@ -141,7 +141,7 @@ async def _live_gates(session: AsyncSession) -> list[PolicyGate]:
     # returned rows against the server's view (a gate mutated in-session is
     # stale otherwise); it is scoped to this select's PolicyGate rows, unlike
     # the blanket ``expire_all`` the FAR-1666 sibling helper uses, because
-    # these tests hold Eval fixture objects across calls and must not expire
+    # these tests hold Check fixture objects across calls and must not expire
     # them.
     stmt = select(PolicyGate).where(PolicyGate.deleted_at.is_(None))
     return list((await session.execute(stmt.execution_options(populate_existing=True))).scalars())
@@ -153,24 +153,24 @@ class TestIterDeclaredPolicyGates:
             "not-a-dict",
             {"id": "n1"},
             {"id": "n2", "policy_gate": "block"},
-            {"policy_gate": {"eval_id": str(_EVAL_ID), "action": "block"}},
+            {"policy_gate": {"check_id": str(_CHECK_ID), "action": "block"}},
             {"id": "n4", "policy_gate": {"action": "block"}},
             _gate_node("n5"),
         ]
-        assert _iter_declared_policy_gates(nodes) == [(str(_EVAL_ID), "n5", "block")]
+        assert _iter_declared_policy_gates(nodes) == [(str(_CHECK_ID), "n5", "block")]
 
-    def test_declared_map_keys_by_eval_id(self) -> None:
-        assert _declared_policy_gates([_gate_node("n5", action="warn")]) == {str(_EVAL_ID): {"node_id": "n5", "action": "warn"}}
+    def test_declared_map_keys_by_check_id(self) -> None:
+        assert _declared_policy_gates([_gate_node("n5", action="warn")]) == {str(_CHECK_ID): {"node_id": "n5", "action": "warn"}}
 
 
 class TestRejectDuplicatePolicyGates:
-    def test_duplicate_eval_on_two_nodes_is_rejected(self) -> None:
+    def test_duplicate_check_on_two_nodes_is_rejected(self) -> None:
         with pytest.raises(HTTPException) as exc:
             _reject_duplicate_policy_gates([_gate_node("n1"), _gate_node("n2")])
         assert exc.value.status_code == 422
 
-    def test_distinct_evals_are_allowed(self) -> None:
-        nodes = [_gate_node("n1"), _gate_node("n2", eval_id=str(_OTHER_EVAL_ID))]
+    def test_distinct_checks_are_allowed(self) -> None:
+        nodes = [_gate_node("n1"), _gate_node("n2", check_id=str(_OTHER_CHECK_ID))]
         assert _reject_duplicate_policy_gates(nodes) is None
 
 
@@ -182,39 +182,39 @@ class TestRejectDeclaredPolicyGates:
             reject_declared_policy_gates([_gate_node("n1")], surface="Pipeline import")
         assert exc.value.status_code == 422
         assert "Pipeline import" in exc.value.detail
-        assert str(_EVAL_ID) in exc.value.detail
+        assert str(_CHECK_ID) in exc.value.detail
 
     def test_gate_free_graph_is_a_noop(self) -> None:
         assert reject_declared_policy_gates([{"id": "n1", "node_type": "agent"}], surface="Pipeline import") is None
 
 
-class TestLoadGateEvalForNode:
-    async def test_returns_the_bound_eval(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
-        row = await _load_gate_eval_for_node(session, eval_id=_EVAL_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
-        assert row.id == _EVAL_ID
+class TestLoadGateCheckForNode:
+    async def test_returns_the_bound_check(self, session: AsyncSession) -> None:
+        await _seed_check(session)
+        row = await _load_gate_check_for_node(session, check_id=_CHECK_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
+        assert row.id == _CHECK_ID
 
-    async def test_missing_eval_is_rejected(self, session: AsyncSession) -> None:
+    async def test_missing_check_is_rejected(self, session: AsyncSession) -> None:
         with pytest.raises(HTTPException) as exc:
-            await _load_gate_eval_for_node(session, eval_id=_OTHER_EVAL_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
+            await _load_gate_check_for_node(session, check_id=_OTHER_CHECK_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
         assert exc.value.status_code == 422
 
-    async def test_cross_pipeline_eval_is_rejected(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+    async def test_cross_pipeline_check_is_rejected(self, session: AsyncSession) -> None:
+        await _seed_check(session)
         with pytest.raises(HTTPException) as exc:
-            await _load_gate_eval_for_node(session, eval_id=_EVAL_ID, org_id=_ORG_ID, pipeline_id=uuid.uuid4(), node_id=_NODE_ID)
+            await _load_gate_check_for_node(session, check_id=_CHECK_ID, org_id=_ORG_ID, pipeline_id=uuid.uuid4(), node_id=_NODE_ID)
         assert exc.value.status_code == 422
 
-    async def test_unbound_node_eval_is_rejected(self, session: AsyncSession) -> None:
-        await _seed_eval(session, node_id=None)
+    async def test_unbound_node_check_is_rejected(self, session: AsyncSession) -> None:
+        await _seed_check(session, node_id=None)
         with pytest.raises(HTTPException) as exc:
-            await _load_gate_eval_for_node(session, eval_id=_EVAL_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
+            await _load_gate_check_for_node(session, check_id=_CHECK_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_NODE_ID)
         assert exc.value.status_code == 422
 
-    async def test_mismatched_node_eval_is_rejected(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+    async def test_mismatched_node_check_is_rejected(self, session: AsyncSession) -> None:
+        await _seed_check(session)
         with pytest.raises(HTTPException) as exc:
-            await _load_gate_eval_for_node(session, eval_id=_EVAL_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_OTHER_NODE_ID)
+            await _load_gate_check_for_node(session, check_id=_CHECK_ID, org_id=_ORG_ID, pipeline_id=_PIPELINE_ID, node_id=_OTHER_NODE_ID)
         assert exc.value.status_code == 422
 
 
@@ -222,7 +222,7 @@ class TestAuditGateTranslation:
     async def test_success_emits_the_event(self, session: AsyncSession) -> None:
         gate = PolicyGate(
             organisation_id=_ORG_ID,
-            eval_id=_EVAL_ID,
+            check_id=_CHECK_ID,
             node_id=uuid.UUID(_NODE_ID),
             action="block",
             version=1,
@@ -237,14 +237,14 @@ class TestAuditGateTranslation:
                 account_id=_ACCOUNT_ID,
                 event_type="policy_gate.created",
                 gate=gate,
-                payload_json={"eval_id": str(_EVAL_ID)},
+                payload_json={"check_id": str(_CHECK_ID)},
             )
         audit.assert_awaited_once()
 
     async def test_audit_failure_is_swallowed(self, session: AsyncSession) -> None:
         gate = PolicyGate(
             organisation_id=_ORG_ID,
-            eval_id=_EVAL_ID,
+            check_id=_CHECK_ID,
             node_id=uuid.UUID(_NODE_ID),
             action="block",
             version=1,
@@ -259,23 +259,23 @@ class TestAuditGateTranslation:
                 account_id=_ACCOUNT_ID,
                 event_type="policy_gate.created",
                 gate=gate,
-                payload_json={"eval_id": str(_EVAL_ID)},
+                payload_json={"check_id": str(_CHECK_ID)},
             )
         audit.assert_awaited_once()
 
 
 class TestEnsureDeclaredGate:
     async def test_invalid_action_is_rejected(self, session: AsyncSession) -> None:
-        eval_row = await _seed_eval(session)
+        check_row = await _seed_check(session)
         with pytest.raises(HTTPException) as exc:
-            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_row=eval_row, action="explode")
+            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="explode")
         assert exc.value.status_code == 422
 
     async def test_creates_then_updates_the_gate_in_place(self, session: AsyncSession) -> None:
-        eval_row = await _seed_eval(session)
+        check_row = await _seed_check(session)
         audit = AsyncMock()
         with patch.object(pipeline_crud, "append_audit_event", new=audit):
-            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_row=eval_row, action="block")
+            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="block")
             await session.flush()
             gates = await _live_gates(session)
             assert len(gates) == 1
@@ -285,14 +285,14 @@ class TestEnsureDeclaredGate:
             assert gates[0].enabled_at is not None
 
             # A repeated declaration with the same action is a no-op (no churn).
-            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_row=eval_row, action="block")
+            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="block")
             await session.flush()
             gates = await _live_gates(session)
             assert len(gates) == 1
             assert gates[0].version == 1
 
             # A changed action updates the SAME row in place, bumping the version.
-            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_row=eval_row, action="warn")
+            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="warn")
             await session.flush()
             gates = await _live_gates(session)
             assert len(gates) == 1
@@ -310,15 +310,15 @@ class TestSoftDeleteDeclaredGate:
     async def test_noop_when_no_live_gate(self, session: AsyncSession) -> None:
         audit = AsyncMock()
         with patch.object(pipeline_crud, "append_audit_event", new=audit):
-            await _soft_delete_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_id=_EVAL_ID)
+            await _soft_delete_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_id=_CHECK_ID)
         audit.assert_not_awaited()
 
     async def test_soft_deletes_the_live_gate(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+        await _seed_check(session)
         session.add(
             PolicyGate(
                 organisation_id=_ORG_ID,
-                eval_id=_EVAL_ID,
+                check_id=_CHECK_ID,
                 node_id=uuid.UUID(_NODE_ID),
                 action="block",
                 version=1,
@@ -330,7 +330,7 @@ class TestSoftDeleteDeclaredGate:
 
         audit = AsyncMock()
         with patch.object(pipeline_crud, "append_audit_event", new=audit):
-            await _soft_delete_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, eval_id=_EVAL_ID)
+            await _soft_delete_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_id=_CHECK_ID)
             await session.flush()
 
         rows = list((await session.execute(include_soft_deleted(select(PolicyGate)))).scalars())
@@ -357,7 +357,7 @@ class TestReconcileGraphPolicyGates:
             )
         audit.assert_not_awaited()
 
-    async def test_invalid_eval_uuid_is_rejected(self, session: AsyncSession) -> None:
+    async def test_invalid_check_uuid_is_rejected(self, session: AsyncSession) -> None:
         with pytest.raises(HTTPException) as exc:
             await reconcile_graph_policy_gates(
                 session,
@@ -365,11 +365,11 @@ class TestReconcileGraphPolicyGates:
                 account_id=_ACCOUNT_ID,
                 pipeline_id=_PIPELINE_ID,
                 previous_nodes=[],
-                new_nodes=[_gate_node(eval_id="not-a-uuid")],
+                new_nodes=[_gate_node(check_id="not-a-uuid")],
             )
         assert exc.value.status_code == 422
 
-    async def test_missing_eval_blocks_the_write(self, session: AsyncSession) -> None:
+    async def test_missing_check_blocks_the_write(self, session: AsyncSession) -> None:
         with pytest.raises(HTTPException) as exc:
             await reconcile_graph_policy_gates(
                 session,
@@ -382,7 +382,7 @@ class TestReconcileGraphPolicyGates:
         assert exc.value.status_code == 422
 
     async def test_create_then_remove_lifecycle(self, session: AsyncSession) -> None:
-        await _seed_eval(session)
+        await _seed_check(session)
         audit = AsyncMock()
         with patch.object(pipeline_crud, "append_audit_event", new=audit):
             await reconcile_graph_policy_gates(

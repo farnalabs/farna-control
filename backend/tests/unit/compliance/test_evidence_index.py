@@ -28,7 +28,7 @@ from farna.compliance.artifacts import (
     ARTIFACT_AUDIT_CHAIN,
     ARTIFACT_AUTONOMY_CHANGE,
     ARTIFACT_BUILD_IDENTITY,
-    ARTIFACT_EVAL_RESULT,
+    ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
     ARTIFACT_RELEASE_SBOM,
     ARTIFACT_RUN_SNAPSHOT,
@@ -49,13 +49,13 @@ from farna.compliance.evidence_index import (
     build_evidence_index,
 )
 from farna.compliance.pack import load_mapping_pack
-from farna.core.eval_engine import EvalType
+from farna.core.check_engine import CheckType
 from farna.db.crud.hitl_review_config import human_only_effective
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -68,8 +68,8 @@ _NEEDED_TABLES = {
     "pipelines",
     "pipeline_snapshots",
     "runs",
-    "evals",
-    "eval_results",
+    "checks",
+    "check_results",
     "hitl_claims",
     "audit_events",
     "audit_chain_heads",
@@ -209,31 +209,31 @@ async def _make_hitl(
     return claim_id
 
 
-async def _make_eval(
+async def _make_check(
     session: AsyncSession,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     account_id: uuid.UUID,
 ) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     session.add(
-        Eval(
-            id=eval_id,
+        Check(
+            id=check_id,
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             account_id=account_id,
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config_json={},
         )
     )
     await session.flush()
-    return eval_id
+    return check_id
 
 
-async def _make_eval_result(
+async def _make_check_result(
     session: AsyncSession,
     org_id: uuid.UUID,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     run_id: uuid.UUID,
     *,
     passed: bool,
@@ -241,10 +241,10 @@ async def _make_eval_result(
 ) -> uuid.UUID:
     result_id = uuid.uuid4()
     session.add(
-        EvalResult(
+        CheckResult(
             id=result_id,
             organisation_id=org_id,
-            eval_id=eval_id,
+            check_id=check_id,
             run_id=run_id,
             passed=passed,
             outcome="pass" if passed else "fail",
@@ -327,10 +327,10 @@ async def _seed_full_org(session: AsyncSession, slug: str = "acme") -> dict[str,
         decided_at=_BASE_TIME + timedelta(hours=4),
     )
 
-    eval_id = await _make_eval(session, org_id, pipeline_id, account_id)
-    await _make_eval_result(session, org_id, eval_id, run_id, passed=True, evaluated_at=_BASE_TIME + timedelta(hours=5))
-    await _make_eval_result(session, org_id, eval_id, run_id, passed=True, evaluated_at=_BASE_TIME + timedelta(hours=6))
-    await _make_eval_result(session, org_id, eval_id, run_id, passed=False, evaluated_at=_BASE_TIME + timedelta(hours=7))
+    check_id = await _make_check(session, org_id, pipeline_id, account_id)
+    await _make_check_result(session, org_id, check_id, run_id, passed=True, evaluated_at=_BASE_TIME + timedelta(hours=5))
+    await _make_check_result(session, org_id, check_id, run_id, passed=True, evaluated_at=_BASE_TIME + timedelta(hours=6))
+    await _make_check_result(session, org_id, check_id, run_id, passed=False, evaluated_at=_BASE_TIME + timedelta(hours=7))
 
     first_event = await _make_audit_event(session, org_id, event_type="pipeline_created", created_at=_BASE_TIME)
     await _make_audit_event(
@@ -497,12 +497,12 @@ class TestSeededOrganisation:
         assert after.record_count == before.record_count
         assert after.detail["decisions_by_outcome"] == before.detail["decisions_by_outcome"]
 
-    async def test_eval_entry_reports_pass_and_fail_counts(self, session: AsyncSession) -> None:
+    async def test_check_entry_reports_pass_and_fail_counts(self, session: AsyncSession) -> None:
         seeded = await _seed_full_org(session)
         await session.commit()
 
         index = await build_evidence_index(session, seeded["org_id"])
-        entry = _by_type(index)[ARTIFACT_EVAL_RESULT]
+        entry = _by_type(index)[ARTIFACT_CHECK_RESULT]
 
         assert entry.record_count == 3
         assert entry.detail["passed"] == 2
@@ -590,7 +590,7 @@ class TestMissingArtefactsAreLoud:
         assert ARTIFACT_AUDIT_CHAIN in index.missing_artifact_types
         assert ARTIFACT_RUN_SNAPSHOT in index.missing_artifact_types
         assert ARTIFACT_HITL_DECISION in index.missing_artifact_types
-        assert ARTIFACT_EVAL_RESULT in index.missing_artifact_types
+        assert ARTIFACT_CHECK_RESULT in index.missing_artifact_types
         assert ARTIFACT_AUTONOMY_CHANGE in index.missing_artifact_types
         assert ARTIFACT_BUILD_IDENTITY in index.missing_artifact_types
         # The SBOM is never "missing" - it is the operator's to supply.
@@ -633,7 +633,7 @@ class TestTenantIsolation:
 
         assert entries[ARTIFACT_AUDIT_CHAIN].record_count == 3
         assert entries[ARTIFACT_HITL_DECISION].record_count == 4
-        assert entries[ARTIFACT_EVAL_RESULT].record_count == 3
+        assert entries[ARTIFACT_CHECK_RESULT].record_count == 3
         assert entries[ARTIFACT_RUN_SNAPSHOT].record_count == 1
 
         # Both orgs were fully seeded, so the "other" org's run snapshot is in
@@ -1037,11 +1037,11 @@ class TestAuditPeriodScoping:
     """
 
     #: Everything seeded strictly before +7h: the audit event at +0, the run at
-    #: +0, all four HITL decisions (+1..+4) and the first two eval results
+    #: +0, all four HITL decisions (+1..+4) and the first two check results
     #: (+5, +6). The autonomy events (+8, +9) are outside it.
     EARLY_FROM = _BASE_TIME
     EARLY_TO = _BASE_TIME + timedelta(hours=7)
-    #: The tail of the seed: audit events at +8/+9, one eval result at +7, and
+    #: The tail of the seed: audit events at +8/+9, one check result at +7, and
     #: both autonomy changes. Nothing else.
     LATE_FROM = _BASE_TIME + timedelta(hours=7)
     LATE_TO = _BASE_TIME + timedelta(hours=10)
@@ -1057,7 +1057,7 @@ class TestAuditPeriodScoping:
         entries = _by_type(index)
         assert entries[ARTIFACT_AUDIT_CHAIN].record_count == 3
         assert entries[ARTIFACT_HITL_DECISION].record_count == 4
-        assert entries[ARTIFACT_EVAL_RESULT].record_count == 3
+        assert entries[ARTIFACT_CHECK_RESULT].record_count == 3
         assert entries[ARTIFACT_AUTONOMY_CHANGE].record_count == 2
 
     async def test_a_scoped_index_records_the_period_it_covers(self, session: AsyncSession) -> None:
@@ -1089,7 +1089,7 @@ class TestAuditPeriodScoping:
         assert entries[ARTIFACT_AUDIT_CHAIN].record_count == 1
         assert entries[ARTIFACT_RUN_SNAPSHOT].record_count == 1
         assert entries[ARTIFACT_HITL_DECISION].record_count == 4
-        assert entries[ARTIFACT_EVAL_RESULT].record_count == 2
+        assert entries[ARTIFACT_CHECK_RESULT].record_count == 2
         assert entries[ARTIFACT_AUTONOMY_CHANGE].status == STATUS_ABSENT
 
     async def test_the_late_window_counts_the_tail_and_nothing_else(self, session: AsyncSession) -> None:
@@ -1107,7 +1107,7 @@ class TestAuditPeriodScoping:
         assert entries[ARTIFACT_AUDIT_CHAIN].record_count == 2
         assert entries[ARTIFACT_RUN_SNAPSHOT].status == STATUS_ABSENT
         assert entries[ARTIFACT_HITL_DECISION].status == STATUS_ABSENT
-        assert entries[ARTIFACT_EVAL_RESULT].record_count == 1
+        assert entries[ARTIFACT_CHECK_RESULT].record_count == 1
         assert entries[ARTIFACT_AUTONOMY_CHANGE].record_count == 2
 
     async def test_a_scoped_absence_reason_names_the_period(self, session: AsyncSession) -> None:
@@ -1186,7 +1186,7 @@ class TestAuditPeriodScoping:
     async def test_the_half_open_end_bound_is_exclusive(self, session: AsyncSession) -> None:
         seeded = await _seed_full_org(session)
         await session.commit()
-        # The eval result at exactly +5h is the only row at this instant.
+        # The check result at exactly +5h is the only row at this instant.
         boundary = _BASE_TIME + timedelta(hours=5)
 
         index = await build_evidence_index(
@@ -1197,7 +1197,7 @@ class TestAuditPeriodScoping:
         )
 
         # Empty window: the +5h row is NOT included (to is exclusive).
-        assert _by_type(index)[ARTIFACT_EVAL_RESULT].status == STATUS_ABSENT
+        assert _by_type(index)[ARTIFACT_CHECK_RESULT].status == STATUS_ABSENT
 
     async def test_a_start_after_the_end_is_rejected(self, session: AsyncSession) -> None:
         seeded = await _seed_full_org(session)

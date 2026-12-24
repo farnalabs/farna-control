@@ -3,7 +3,13 @@
 The SQL assertion here executes the migration's own predicate against a real
 database engine, so it proves the migration widened the CHECK, not merely that
 the ORM model declares the new value. (The ORM is pinned separately; a model
-change with no migration would keep the constraint rejecting ``eval``.)
+change with no migration would keep the constraint rejecting the value.)
+
+Note: migration 0375 is a SHIPPED, immutable revision. It admits the historical
+``eval`` primitive type. The Eval->Check rename (ADR 075, migration 0386) moves
+the *current* value to ``check`` via a data update plus a CHECK swap on top of
+this one; 0375 itself is never edited. The final test therefore pins the
+CURRENT model vocabulary (``check``) rather than 0375's historical predicate.
 """
 
 from __future__ import annotations
@@ -69,15 +75,17 @@ def test_previous_check_rejected_eval_so_the_migration_is_what_widened_it() -> N
     _assert_predicate(migration.PREVIOUS_TYPE_CHECK, accepted="schema", rejected="eval")
 
 
-def test_orm_check_agrees_with_the_shipped_migration_vocabulary() -> None:
-    """The model CHECK must not drift from the shipped migration."""
+def test_current_model_uses_check_and_not_eval() -> None:
+    """The logical ORM vocabulary is ``check`` (ADR 075); R1 stores ``eval``."""
+    from farna.core.library_service.primitive_types import PRIMITIVE_TYPES
     from farna.db.models.library_primitive import LibraryPrimitive
 
+    assert "check" in PRIMITIVE_TYPES
+    assert "eval" not in PRIMITIVE_TYPES
     constraints = [c for c in LibraryPrimitive.__table__.constraints if getattr(c, "name", None) == "ck_library_primitives_type"]
     assert len(constraints) == 1
     model_sql = str(constraints[0].sqltext)
-    migration = _load_migration()
 
     for primitive_type in ("schema", "agent", "workflow", "pipeline_template", "library_collection", "eval"):
         assert f"'{primitive_type}'" in model_sql
-        assert f"'{primitive_type}'" in migration.WIDENED_TYPE_CHECK
+    assert "'check'" not in model_sql

@@ -32,7 +32,7 @@ from fastapi.testclient import TestClient
 from farna.api import run_scope
 from farna.api.dependencies import _get_engine, _get_session_factory, deny_break_glass_mint, get_db_session, get_plan_context
 from farna.api.main import app
-from farna.api.routes import evals as evals_module
+from farna.api.routes import checks as checks_module
 from farna.api.routes import feedback as feedback_module
 from farna.api.routes import runs as runs_module
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
@@ -204,7 +204,7 @@ def _feedback_record(run: MagicMock) -> MagicMock:
     record.rejection_reason = "wrong"
     record.feedback_status = "pending"
     record.feedback_handler_type = "human_review"
-    record.eval_gap = None
+    record.check_gap = None
     record.correction_run_id = None
     return record
 
@@ -520,73 +520,73 @@ def _clear_overrides() -> Generator[None, None, None]:
 
 
 # ---------------------------------------------------------------------------
-# POST /api/v1/evals/from-run — a per-run write, authored FROM another team's run
+# POST /api/v1/checks/from-run — a per-run write, authored FROM another team's run
 # ---------------------------------------------------------------------------
 
 
-def _eval_from_run_body() -> dict[str, Any]:
+def _check_from_run_body() -> dict[str, Any]:
     return {
         "run_id": str(_RUN_ID),
         "node_id": str(uuid.uuid4()),
-        "eval_type": "regex",
-        "name": "from-run-eval",
+        "check_type": "regex",
+        "name": "from-run-check",
     }
 
 
-def _post_eval_from_run(principal: TenantPrincipal, run: MagicMock) -> tuple[Any, AsyncMock]:
+def _post_check_from_run(principal: TenantPrincipal, run: MagicMock) -> tuple[Any, AsyncMock]:
     """POST the from-run surface, returning the response and the DB writer.
 
-    ``create_or_update_eval`` is the persistence action: a 404 that still
+    ``create_or_update_check`` is the persistence action: a 404 that still
     authored the definition would await it.
     """
     session = _boundary_session(run)
     _install_overrides(session, principal)
     writer = AsyncMock(return_value=MagicMock())
     with (
-        patch.object(evals_module, "create_or_update_eval", writer),
-        patch.object(evals_module, "_load_node_sample_output", AsyncMock(return_value={"field": "x"})),
-        patch.object(evals_module, "_eval_def_to_dict", MagicMock(return_value={"id": "eval-1"})),
-        patch.object(evals_module, "set_rls_org", AsyncMock()),
-        patch.object(evals_module, "set_rls_user_context", AsyncMock()),
+        patch.object(checks_module, "create_or_update_check", writer),
+        patch.object(checks_module, "_load_node_sample_output", AsyncMock(return_value={"field": "x"})),
+        patch.object(checks_module, "_check_def_to_dict", MagicMock(return_value={"id": "check-1"})),
+        patch.object(checks_module, "set_rls_org", AsyncMock()),
+        patch.object(checks_module, "set_rls_user_context", AsyncMock()),
         patch("farna.db.crud.team_scope.pipeline_team_scope_team_blind", AsyncMock(return_value=_blind_scope(None))),
     ):
-        response = TestClient(app).post("/api/v1/evals/from-run", json=_eval_from_run_body())
+        response = TestClient(app).post("/api/v1/checks/from-run", json=_check_from_run_body())
 
     app.dependency_overrides.clear()
     return response, writer
 
 
-def test_eval_from_run_refuses_a_foreign_team_run_and_authors_nothing() -> None:
-    response, writer = _post_eval_from_run(_team_scoped_key(), _make_run(owner_team_id=_TEAM_B))
+def test_check_from_run_refuses_a_foreign_team_run_and_authors_nothing() -> None:
+    response, writer = _post_check_from_run(_team_scoped_key(), _make_run(owner_team_id=_TEAM_B))
 
     assert response.status_code == 404, response.text
     assert response.json()["detail"] == _MSG_RUN_NOT_FOUND
     assert not writer.await_count
 
 
-def test_eval_from_run_authors_from_its_own_teams_run() -> None:
-    response, writer = _post_eval_from_run(_team_scoped_key(), _make_run(owner_team_id=_TEAM_A))
+def test_check_from_run_authors_from_its_own_teams_run() -> None:
+    response, writer = _post_check_from_run(_team_scoped_key(), _make_run(owner_team_id=_TEAM_A))
 
     assert response.status_code == 201, response.text
     assert writer.await_count == 1
 
 
-def test_eval_from_run_authors_from_an_org_level_run() -> None:
-    response, writer = _post_eval_from_run(_team_scoped_key(), _make_run(owner_team_id=None))
+def test_check_from_run_authors_from_an_org_level_run() -> None:
+    response, writer = _post_check_from_run(_team_scoped_key(), _make_run(owner_team_id=None))
 
     assert response.status_code == 201, response.text
     assert writer.await_count == 1
 
 
-def test_eval_from_run_admin_is_exempt() -> None:
-    response, writer = _post_eval_from_run(_admin(), _make_run(owner_team_id=_TEAM_B))
+def test_check_from_run_admin_is_exempt() -> None:
+    response, writer = _post_check_from_run(_admin(), _make_run(owner_team_id=_TEAM_B))
 
     assert response.status_code == 201, response.text
     assert writer.await_count == 1
 
 
-def test_eval_from_run_viewer_is_refused_before_the_run_read() -> None:
-    response, writer = _post_eval_from_run(_viewer(), _make_run(owner_team_id=_TEAM_B))
+def test_check_from_run_viewer_is_refused_before_the_run_read() -> None:
+    response, writer = _post_check_from_run(_viewer(), _make_run(owner_team_id=_TEAM_B))
 
     assert response.status_code == 403, response.text
     assert not writer.await_count

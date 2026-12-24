@@ -15,9 +15,13 @@ Creates (idempotently, NO Alembic migrations):
   hierarchy viewer < runner < operator < admin is the enforcement boundary for
   every route via ``require_permission``; the seed also forces the role BACK to
   viewer if it drifted, and forces ``is_system_admin`` off),
-* the Bundled Runner (Docker) EnvironmentProfile, owned by the demo account and
+* the shipped runner EnvironmentProfile(s) for the providers this deployment
+  registers (provider-conditional via ``seed_bundled_runner_profile`` — e.g.
+  Bundled Runner (Docker) when a Docker endpoint passes TLS, Kubernetes Runner
+  when Kubernetes is enabled with its SDK), owned by the demo account and
   seeded through the shared guarded helper so the demo org's pipelines have a
-  runner profile (FAR-2987),
+  runner profile (FAR-2987). ``test_seed_demo`` sets a Docker endpoint so the
+  Docker profile is seeded,
 * three demo teams (Demo Engineering, Demo Platform, Demo Governance) with the
   demo user as a ``viewer`` member of each — team roles are capped by the org
   role, so a viewer org member can never hold an elevated team role,
@@ -88,9 +92,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from farna.core.demo import DEMO_ORG_ROLE, DEMO_ORG_SLUG, demo_login_config
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.hitl_claim import HitlClaim
@@ -596,27 +600,27 @@ _DEMO_RUN_SPECS: list[tuple[int, str, str, str, int, float, int, int]] = [
 
 _DEMO_FAILURE_DETAIL = "Demo sample failure — no real work was performed."
 
-# How many of each pipeline's most-recent runs receive a synthetic demo eval
+# How many of each pipeline's most-recent runs receive a synthetic demo check
 # result.  Named so the seed and the test arithmetic move together when
 # ``_DEMO_RUN_SPECS`` changes.
-_DEMO_EVAL_RESULT_RUN_LIMIT = 6
-_DEMO_EVAL_RESULT_WINDOW_DAYS = 3
+_DEMO_CHECK_RESULT_RUN_LIMIT = 6
+_DEMO_CHECK_RESULT_WINDOW_DAYS = 3
 
 
 def _demo_fixture_now() -> datetime:
-    """Return the UTC anchor shared by demo fixture timestamps and eval windows."""
+    """Return the UTC anchor shared by demo fixture timestamps and check windows."""
     return datetime.now(UTC)
 
 
-def _demo_eval_result_cutoff(now: datetime | None = None) -> datetime:
-    """Return the rolling cutoff used to select current demo eval runs.
+def _demo_check_result_cutoff(now: datetime | None = None) -> datetime:
+    """Return the rolling cutoff used to select current demo check runs.
 
     The dashboard evaluates results in ``[now - days, now)`` windows, so the
     seed must use the same rolling boundary rather than today's midnight.
     ``now`` is injectable for a deterministic boundary test; production callers
     leave it unset and read the current UTC time.
     """
-    return (now or _demo_fixture_now()) - timedelta(days=_DEMO_EVAL_RESULT_WINDOW_DAYS)
+    return (now or _demo_fixture_now()) - timedelta(days=_DEMO_CHECK_RESULT_WINDOW_DAYS)
 
 
 @dataclass(frozen=True)
@@ -1529,44 +1533,44 @@ async def _seed_demo_agents(session: AsyncSession, org: Organisation, account: A
     return agent_ids
 
 
-async def _find_demo_eval(
+async def _find_demo_check(
     session: AsyncSession,
     org: Organisation,
     pipeline: Pipeline,
     label: str,
-) -> Eval | None:
-    """The existing demo eval for ``(pipeline, name)``, or None.
+) -> Check | None:
+    """The existing demo check for ``(pipeline, name)``, or None.
 
-    ``evals`` carries no unique key on the ``(organisation_id, pipeline_id,
+    ``checks`` carries no unique key on the ``(organisation_id, pipeline_id,
     name)`` natural tuple, so a concurrent boot can leave more than one match;
     take a deterministic first row instead of raising ``MultipleResultsFound``.
     """
-    result = await session.execute(select(Eval).where(Eval.organisation_id == org.id, Eval.pipeline_id == pipeline.id, Eval.name == label).order_by(Eval.id).limit(1))
+    result = await session.execute(select(Check).where(Check.organisation_id == org.id, Check.pipeline_id == pipeline.id, Check.name == label).order_by(Check.id).limit(1))
     return result.scalars().first()
 
 
-async def _get_or_create_demo_eval(
+async def _get_or_create_demo_check(
     session: AsyncSession,
     org: Organisation,
     account: Account,
     pipeline: Pipeline,
     label: str,
-) -> Eval:
-    """Return the demo eval definition for *pipeline*, creating it once if absent.
+) -> Check:
+    """Return the demo check definition for *pipeline*, creating it once if absent.
 
     Race-safe: the insert runs in a savepoint with ``IntegrityError`` recovery,
     matching every other seed write in this file, so a concurrent boot that
     committed the matching row only rolls back this insert.
     """
-    evaluation = await _find_demo_eval(session, org, pipeline, label)
+    evaluation = await _find_demo_check(session, org, pipeline, label)
     if evaluation is not None:
         return evaluation
-    evaluation = Eval(
+    evaluation = Check(
         organisation_id=org.id,
         pipeline_id=pipeline.id,
         account_id=account.id,
         name=label,
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={"description": "Demo evaluation result; no live provider was called."},
         pass_threshold=Decimal("0.75"),
     )
@@ -1575,79 +1579,79 @@ async def _get_or_create_demo_eval(
             session.add(evaluation)
             await session.flush()
     except IntegrityError:
-        adopted = await _find_demo_eval(session, org, pipeline, label)
+        adopted = await _find_demo_check(session, org, pipeline, label)
         if adopted is None:
             raise
-        _log.info("demo_seed.eval_recovered_after_conflict", extra={"eval_name": label})
+        _log.info("demo_seed.check_recovered_after_conflict", extra={"check_name": label})
         return adopted
-    _log.info("demo_seed.eval_created", extra={"eval_name": label})
+    _log.info("demo_seed.check_created", extra={"check_name": label})
     return evaluation
 
 
-def _demo_eval_passed(run: Run) -> bool:
+def _demo_check_passed(run: Run) -> bool:
     """Deterministic synthetic verdict for one demo run."""
     return run.status == "complete" and run.run_number % 3 != 0  # nosemgrep: raw-status-complete
 
 
-async def _find_demo_eval_result(
+async def _find_demo_check_result(
     session: AsyncSession,
     org: Organisation,
-    evaluation: Eval,
+    evaluation: Check,
     run: Run,
-) -> EvalResult | None:
-    """The existing demo eval result for ``(eval, run)``, or None.
+) -> CheckResult | None:
+    """The existing demo check result for ``(check, run)``, or None.
 
-    ``eval_results`` carries no unique key on the ``(organisation_id,
-    eval_id, run_id)`` tuple, so a concurrent boot can leave more than one
+    ``check_results`` carries no unique key on the ``(organisation_id,
+    check_id, run_id)`` tuple, so a concurrent boot can leave more than one
     match; take a deterministic first row instead of raising
     ``MultipleResultsFound``.
     """
     result = await session.execute(
-        select(EvalResult)
+        select(CheckResult)
         .where(
-            EvalResult.organisation_id == org.id,
-            EvalResult.eval_id == evaluation.id,
-            EvalResult.run_id == run.id,
+            CheckResult.organisation_id == org.id,
+            CheckResult.check_id == evaluation.id,
+            CheckResult.run_id == run.id,
         )
-        .order_by(EvalResult.id)
+        .order_by(CheckResult.id)
         .limit(1)
     )
     return result.scalars().first()
 
 
-async def _ensure_demo_eval_result(
+async def _ensure_demo_check_result(
     session: AsyncSession,
     org: Organisation,
-    evaluation: Eval,
+    evaluation: Check,
     run: Run,
     index: int,
 ) -> None:
-    """Create the demo eval result for *run* unless it already exists.
+    """Create the demo check result for *run* unless it already exists.
 
     Race-safe: savepoint + ``IntegrityError`` recovery, matching every other
     seed write in this file.
     """
-    existing = await _find_demo_eval_result(session, org, evaluation, run)
+    existing = await _find_demo_check_result(session, org, evaluation, run)
     if existing is not None:
         desired_evaluated_at = run.completed_at or run.started_at or datetime.now(UTC)
         if existing.judge_result_json and existing.judge_result_json.get("source") == "demo_seed" and not _values_match(existing.evaluated_at, desired_evaluated_at):
             existing.evaluated_at = desired_evaluated_at
             _log.info(
-                "demo_seed.eval_result_converged",
-                extra={"eval_name": evaluation.name, "run_number": run.run_number},
+                "demo_seed.check_result_converged",
+                extra={"check_name": evaluation.name, "run_number": run.run_number},
             )
         return
-    passed = _demo_eval_passed(run)
-    eval_result = EvalResult(
+    passed = _demo_check_passed(run)
+    check_result = CheckResult(
         organisation_id=org.id,
-        eval_id=evaluation.id,
+        check_id=evaluation.id,
         run_id=run.id,
         node_id=None,
-        eval_definition_version=evaluation.version,
+        check_definition_version=evaluation.version,
         passed=passed,
         outcome="pass" if passed else "fail",
         score=0.91 if passed else 0.62,
-        judge_result_json={"source": "demo_seed", "sample": True, "eval_index": index},
+        judge_result_json={"source": "demo_seed", "sample": True, "check_index": index},
         detail="Synthetic read-only demo evaluation result.",
         observed=True,
         evaluated_at=run.completed_at or run.started_at or datetime.now(UTC),
@@ -1655,80 +1659,80 @@ async def _ensure_demo_eval_result(
     )
     try:
         async with session.begin_nested():
-            session.add(eval_result)
+            session.add(check_result)
             await session.flush()
     except IntegrityError:
-        if await _find_demo_eval_result(session, org, evaluation, run) is None:
+        if await _find_demo_check_result(session, org, evaluation, run) is None:
             raise
         _log.info(
-            "demo_seed.eval_result_recovered_after_conflict",
-            extra={"eval_name": evaluation.name, "run_number": run.run_number},
+            "demo_seed.check_result_recovered_after_conflict",
+            extra={"check_name": evaluation.name, "run_number": run.run_number},
         )
 
 
-async def _retire_misattached_demo_eval_results(
+async def _retire_misattached_demo_check_results(
     session: AsyncSession,
     org: Organisation,
-    evaluation: Eval,
+    evaluation: Check,
 ) -> None:
-    """Delete synthetic results whose run no longer belongs to the eval's pipeline.
+    """Delete synthetic results whose run no longer belongs to the check's pipeline.
 
     A seeded run can move between pipelines across releases (FAR-2856), which
-    would leave the old pipeline's eval scoring another pipeline's run. Only
+    would leave the old pipeline's check scoring another pipeline's run. Only
     rows this seed wrote, for demo-org seeded runs, are removed.
     """
     seeded_run_numbers = [run_spec[0] for run_spec in _DEMO_RUN_SPECS]
     result = await session.execute(
-        select(EvalResult)
-        .join(Run, Run.id == EvalResult.run_id)
+        select(CheckResult)
+        .join(Run, Run.id == CheckResult.run_id)
         .where(
-            EvalResult.organisation_id == org.id,
-            EvalResult.eval_id == evaluation.id,
+            CheckResult.organisation_id == org.id,
+            CheckResult.check_id == evaluation.id,
             Run.organisation_id == org.id,
             Run.run_number.in_(seeded_run_numbers),
             Run.pipeline_id != evaluation.pipeline_id,
         )
     )
-    for eval_result in result.scalars().all():
-        if (eval_result.judge_result_json or {}).get("source") != "demo_seed":
+    for check_result in result.scalars().all():
+        if (check_result.judge_result_json or {}).get("source") != "demo_seed":
             continue
-        await session.delete(eval_result)
+        await session.delete(check_result)
         _log.info(
-            "demo_seed.eval_result_retired",
-            extra={"eval_name": evaluation.name, "run_id": str(eval_result.run_id)},
+            "demo_seed.check_result_retired",
+            extra={"check_name": evaluation.name, "run_id": str(check_result.run_id)},
         )
 
 
-async def _select_current_demo_eval_runs(
+async def _select_current_demo_check_runs(
     session: AsyncSession,
     org: Organisation,
     pipeline: Pipeline,
 ) -> list[Run]:
-    """Select the runs that belong in the dashboard's current eval window."""
+    """Select the runs that belong in the dashboard's current check window."""
     result = await session.execute(
         select(Run)
         .where(
             Run.organisation_id == org.id,
             Run.pipeline_id == pipeline.id,
-            # Match dashboard._eval_rate_window: evaluated_at is included from
+            # Match dashboard._check_rate_window: evaluated_at is included from
             # the rolling ``now - days`` boundary, not today's UTC midnight.
-            Run.started_at >= _demo_eval_result_cutoff(),
+            Run.started_at >= _demo_check_result_cutoff(),
         )
         .order_by(Run.started_at.desc(), Run.run_number.desc())
-        .limit(_DEMO_EVAL_RESULT_RUN_LIMIT)
+        .limit(_DEMO_CHECK_RESULT_RUN_LIMIT)
     )
     return list(result.scalars())
 
 
-async def _seed_demo_evals(
+async def _seed_demo_checks(
     session: AsyncSession,
     org: Organisation,
     account: Account,
     pipeline_lookup: Mapping[str, tuple[Pipeline, PipelineSnapshot]],
 ) -> None:
-    """Seed durable eval definitions and recent results for dashboard consumers.
+    """Seed durable check definitions and recent results for dashboard consumers.
 
-    The most-recent ``_DEMO_EVAL_RESULT_RUN_LIMIT`` runs by their relative
+    The most-recent ``_DEMO_CHECK_RESULT_RUN_LIMIT`` runs by their relative
     fixture timestamp get a synthetic result. Run numbers are historical
     identifiers and do not necessarily increase with recency, so ordering by
     ``started_at`` keeps the result set inside the current rolling window after
@@ -1739,11 +1743,11 @@ async def _seed_demo_evals(
         start=1,
     ):
         pipeline, _ = pipeline_lookup[pipeline_name]
-        evaluation = await _get_or_create_demo_eval(session, org, account, pipeline, label)
-        await _retire_misattached_demo_eval_results(session, org, evaluation)
-        runs = await _select_current_demo_eval_runs(session, org, pipeline)
+        evaluation = await _get_or_create_demo_check(session, org, account, pipeline, label)
+        await _retire_misattached_demo_check_results(session, org, evaluation)
+        runs = await _select_current_demo_check_runs(session, org, pipeline)
         for run in runs:
-            await _ensure_demo_eval_result(session, org, evaluation, run, index)
+            await _ensure_demo_check_result(session, org, evaluation, run, index)
     await session.flush()
 
 
@@ -2258,7 +2262,7 @@ async def _seed_demo_readonly_surfaces(
         "producing_node_id": uuid.UUID(demo_node_id(DEMO_PIPELINE_NAME, "review")),
         "feedback_status": "pending",
         "feedback_handler_type": "human",
-        "eval_gap": True,
+        "check_gap": True,
         "needs_human_review": True,
     }
     feedback_recover_stmt = select(FeedbackRecord).where(
@@ -3376,12 +3380,6 @@ async def seed_demo(session: AsyncSession) -> str | None:
     await set_rls_org(session, org.id)
     await set_rls_execution_context(session)
     await _seed_demo_onboarding_dismissed(session, org, account)
-    # Every other org-creation path seeds the Bundled Runner profile owned by
-    # the org's first account (FAR-590 D4). The demo org is built here directly,
-    # so seed it through the same guarded helper: without it a demo pipeline has
-    # no runner profile to display or dispatch to (FAR-2987). Idempotent — the
-    # helper's existence read makes a re-seed a no-op, and a failure is isolated
-    # in a savepoint and never aborts the demo seed.
     await seed_bundled_runner_profile_guarded(
         session,
         org.id,
@@ -3394,7 +3392,7 @@ async def seed_demo(session: AsyncSession) -> str | None:
     # Pipelines (graph + edges + snapshot) + runs (with node-level traces) +
     # daily facts; returns the lookup used by the trigger seed.
     pipeline_lookup = await _seed_demo_pipeline_and_runs(session, org, account, agent_ids, teams=teams)
-    await _seed_demo_evals(session, org, account, pipeline_lookup)
+    await _seed_demo_checks(session, org, account, pipeline_lookup)
     await _seed_demo_triggers(session, org, account, pipeline_lookup)
     await _seed_demo_governance_surfaces(session, org, account, pipeline_lookup)
     await _seed_demo_system_map(session, org, account, pipeline_lookup)

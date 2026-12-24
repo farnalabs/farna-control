@@ -26,13 +26,16 @@ from farna.db.crud.observation_capture import capture_record, configuration_snap
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 
@@ -50,11 +53,14 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -77,9 +83,12 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org"))
     session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
+    await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT, profile_id=_ENV_PROFILE)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -279,27 +288,29 @@ def test_configuration_snapshot_payload_covers_optional_fields_and_graph_shapes(
     assert "node_count" not in without_graph
 
 
-async def test_create_run_without_snapshot_row_still_captures_allowlisted_identity(session: AsyncSession) -> None:
+async def test_create_run_without_snapshot_row_fails_closed_at_mint(session: AsyncSession) -> None:
+    from farna.db.models.run import Run
+    from farna.ports import UnboundSlotError
+
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org-empty"))
     session.add(Account(id=_ACCOUNT, email="capture-empty@example.com", display_name="capture"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
-    run = await create_run(
-        session,
-        org_id=_ORG,
-        pipeline_id=_PIPELINE,
-        snapshot_id=_SNAPSHOT,
-        trigger_type="manual",
-        input_payload={},
-    )
-    await session.flush()
-    rows = await _captures(session, run.id)
-    assert len(rows) == 1
-    payload = rows[0].payload
-    assert payload["snapshot_id"] == str(_SNAPSHOT)
-    assert payload["pipeline_id"] == str(_PIPELINE)
-    assert "content_hash" not in payload
-    assert "node_count" not in payload
+    with pytest.raises(UnboundSlotError) as excinfo:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    assert excinfo.value.slot == "execution_environment"
+    assert "workspace.create" in excinfo.value.requirement
+    runs = (await session.execute(select(Run))).scalars().all()
+    assert not runs
+    captures = (await session.execute(select(ObservationCapture))).scalars().all()
+    assert not captures
 
 
 _SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)

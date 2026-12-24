@@ -34,7 +34,7 @@ const CATCH_ALL: RedactionRule = {
 
 const SCOPED: RedactionRule = {
   id: 'rule-scoped',
-  key_pattern: 'eval.*',
+  key_pattern: 'check.*',
   role: 'operator',
   redacted_fields: ['internal_metadata'],
   created_at: '2026-01-03T00:00:00Z',
@@ -109,7 +109,7 @@ describe('AdminEvidenceRedactionView', () => {
     expect(catchAllCells[3].text()).toContain('2026')
 
     const scopedCells = rows[1].findAll('td')
-    expect(scopedCells[0].text()).toContain('eval.*')
+    expect(scopedCells[0].text()).toContain('check.*')
     expect(scopedCells[1].text()).toBe('Operator')
     expect(scopedCells[2].text()).toContain('internal_metadata')
   })
@@ -221,7 +221,7 @@ describe('AdminEvidenceRedactionView', () => {
 
     const keyInput = wrapper.find('[data-testid="admin-evidence-redaction-key-pattern"]')
     const roleSelect = wrapper.findComponent(AppSelect)
-    expect((keyInput.element as HTMLInputElement).value).toBe('eval.*')
+    expect((keyInput.element as HTMLInputElement).value).toBe('check.*')
     expect((keyInput.element as HTMLInputElement).disabled).toBe(true)
     expect(roleSelect).toBeDefined()
     expect(roleSelect!.props('modelValue')).toBe('operator')
@@ -242,7 +242,7 @@ describe('AdminEvidenceRedactionView', () => {
       ...body,
       redacted_fields: [...body.redacted_fields].sort(),
     }).toEqual({
-      key_pattern: 'eval.*',
+      key_pattern: 'check.*',
       role: 'operator',
       redacted_fields: ['internal_metadata', 'sensitive_output'],
     })

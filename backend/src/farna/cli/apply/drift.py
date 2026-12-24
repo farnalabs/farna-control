@@ -215,7 +215,7 @@ def policy_gate_changes(
                     "change": "added",
                     "node": node_id,
                     "action": desired_gate.get("action"),
-                    "eval_id": desired_gate.get("eval_id"),
+                    "check_id": desired_gate.get("check_id"),
                 }
             )
         elif desired_gate is None:
@@ -224,7 +224,7 @@ def policy_gate_changes(
                     "change": "removed",
                     "node": node_id,
                     "action": current_gate.get("action"),
-                    "eval_id": current_gate.get("eval_id"),
+                    "check_id": current_gate.get("check_id"),
                 }
             )
         else:
@@ -234,8 +234,8 @@ def policy_gate_changes(
                     "node": node_id,
                     "action": desired_gate.get("action"),
                     "previous_action": current_gate.get("action"),
-                    "eval_id": desired_gate.get("eval_id"),
-                    "previous_eval_id": current_gate.get("eval_id"),
+                    "check_id": desired_gate.get("check_id"),
+                    "previous_check_id": current_gate.get("check_id"),
                 }
             )
     return changes

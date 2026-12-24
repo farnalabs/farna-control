@@ -528,7 +528,7 @@ class TestExecutorParallelNodeOutput:
             guard=guard,
         )
         assert final_status == "failed"
-        assert error_code == "runaway"
+        assert error_code == "node.runaway"
 
 
 # ---------------------------------------------------------------------------
@@ -618,16 +618,24 @@ class TestParallelValidatorPublicPath:
         assert result.is_valid
         assert not any(i.code == "PARALLEL_RUN_CONTEXT_WRITE" for i in result.issues)
 
-    async def test_validate_definition_no_warning_for_disjoint_declared_keys(self) -> None:
-        """Parallel context-setters that declare DISJOINT run_context_writes are
-        safe — no warning through the public path."""
+    async def test_validate_definition_rejects_non_canonical_run_context_writes_field(self) -> None:
+        """``run_context_writes`` is NOT a canonical node field — it is not
+        persisted on node defs, and the runtime compiler's
+        ``_reject_unknown_graph_fields`` already rejected it. Through the
+        public path the validator now agrees with the runtime and rejects the
+        graph with GRAPH_UNKNOWN_NODE_FIELD. The disjoint-declared-keys safety
+        property of the parallel write check stays covered at the private seam
+        by ``test_disjoint_declared_keys_no_warning``."""
         graph = self._fanout_graph({"branch-a": "context_setter", "branch-b": "context_setter"})
         graph["nodes"][1]["run_context_writes"] = ["model_tier"]
         graph["nodes"][2]["run_context_writes"] = ["estimated_tokens"]
         validator = GraphValidator()
         result = await validator.validate_definition(graph, AsyncMock())
-        assert not any(i.code == "PARALLEL_RUN_CONTEXT_WRITE" for i in result.issues)
-        assert result.is_valid
+        unknown_issues = [i for i in result.issues if i.code == "GRAPH_UNKNOWN_NODE_FIELD"]
+        assert len(unknown_issues) == 2
+        assert {i.node_id for i in unknown_issues} == {"branch-a", "branch-b"}
+        assert all("run_context_writes" in i.message for i in unknown_issues)
+        assert not result.is_valid
 
 
 # ---------------------------------------------------------------------------

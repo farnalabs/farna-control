@@ -1,0 +1,1053 @@
+"""SNAP-01/SNAP-04 persistence proofs: mint, immutability, frozen reuse."""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncGenerator
+from typing import Any, cast
+
+import pytest
+from sqlalchemy import Table, delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+
+import farna.binding_snapshot.mint as binding_mint
+from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
+from farna.binding_snapshot import (
+    BindingSnapshotIncompleteError,
+    BindingSnapshotMintRefusedError,
+    ensure_run_binding_snapshot,
+    ensure_run_binding_snapshot_in_session,
+    load_run_binding_snapshot_in_session,
+    load_run_binding_snapshots_in_session,
+    mint_run_binding_snapshot_in_session,
+    validate_complete_slot_set,
+)
+from farna.binding_snapshot.schema import SlotBindingSnapshot
+from farna.core.capability_manifest import load_capability_manifest
+from farna.core.runtime_provider.hub import RuntimeProviderHub
+from farna.db.crud.run import create_run
+from farna.db.models.account import Account
+from farna.db.models.agent import Agent
+from farna.db.models.agent_runner_binding import AgentRunnerBinding
+from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.environment_profile import EnvironmentProfile
+from farna.db.models.journey import Journey
+from farna.db.models.model_backend import ModelBackend
+from farna.db.models.observation_capture import ObservationCapture
+from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
+from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot, RunBindingSnapshotImmutableError
+from farna.db.models.system_config import SystemConfig
+from farna.db.models.team import Team
+from farna.port_contracts import Port
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, BindingRefusedError, CapabilityProbeResult, UnboundSlotError
+from farna.ports.source_host import CAPABILITY_REPO_WRITE, SOURCE_HOST_REQUIRED_CAPABILITIES
+from farna.ports.tracker import CAPABILITY_TICKET_READ, CAPABILITY_WORK_ITEM_LIST, TRACKER_REQUIRED_CAPABILITIES
+from farna.reference_bindings import reference_binding_payload, reference_degraded_modes
+from tests.unit.pipeline_engine.conftest import FakeDispatchProvider
+
+_ORG = uuid.UUID("00000000-0000-0000-0000-000000000011")
+_PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
+_SNAPSHOT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+_ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
+_ENV_PROFILE = uuid.UUID("00000000-0000-0000-0000-0000000000e2")
+_BACKEND = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _registered_e2b_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    hub = RuntimeProviderHub()
+    hub.register("e2b", FakeDispatchProvider())
+    monkeypatch.setattr("farna.core.runtime_provider.build_hub", lambda: hub)
+
+
+_TABLES: list[Table] = cast(
+    list[Table],
+    [
+        Organisation.__table__,
+        Account.__table__,
+        Team.__table__,
+        Agent.__table__,
+        AgentRunnerBinding.__table__,
+        Pipeline.__table__,
+        PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
+        ConnectorInstance.__table__,
+        ModelBackend.__table__,
+        Run.__table__,
+        PolicyDecisionRecord.__table__,
+        Journey.__table__,
+        Check.__table__,
+        SystemConfig.__table__,
+        ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
+    ],
+)
+
+
+@pytest.fixture
+async def engine() -> AsyncGenerator[AsyncEngine, None]:
+    eng = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with eng.begin() as conn:
+        await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=_TABLES))
+        await conn.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        yield s
+
+
+async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | None = _ENV_PROFILE) -> None:
+    session.add(Organisation(id=_ORG, name="snapshot org", slug="snapshot-org"))
+    session.add(Account(id=_ACCOUNT, email="snapshot@example.com", display_name="snapshot"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="snapshot-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(
+        EnvironmentProfile(
+            id=_ENV_PROFILE,
+            organisation_id=_ORG,
+            name="snapshot-profile",
+            provider_type="e2b",
+            image_ref="python:3.12-slim",
+            account_id=_ACCOUNT,
+            visibility="org",
+        )
+    )
+    session.add(
+        ModelBackend(
+            id=_BACKEND,
+            organisation_id=_ORG,
+            name="snapshot-backend",
+            display_name="Snapshot Backend",
+            provider="custom",
+            model_id="planner-model",
+            credentials_ciphertext=b"cipher",
+            default_params={"fixture_map": {"hi": "hello"}},
+            account_id=_ACCOUNT,
+        )
+    )
+    graph_json = {
+        "nodes": [
+            {
+                "id": "node-1",
+                "node_type": "agent",
+                "model_class": "builder",
+                "model_backend_id": str(_BACKEND),
+                "_model_origin": "node_model_class",
+                "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
+            }
+        ],
+        "edges": [],
+    }
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json=graph_json,
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[{"agent_id": str(uuid.uuid4()), "model_backend_id": str(_BACKEND), "model_id": "planner-model"}],
+            run_context_defaults={},
+            environment_profile_id=environment_profile_id,
+        )
+    )
+    await session.flush()
+
+
+async def _snapshot_rows(session: AsyncSession, run_id: uuid.UUID) -> list[RunBindingSnapshot]:
+    result = await session.execute(select(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run_id))
+    return list(result.scalars().all())
+
+
+def _static_binding(payload: dict[str, object]) -> object:
+    manifest = load_capability_manifest(payload)
+
+    class _StaticBinding:
+        def manifest(self) -> object:
+            return manifest
+
+        def probe(self) -> CapabilityProbeResult:
+            return CapabilityProbeResult(
+                port=manifest.port.value,
+                contract_version=manifest.contract_version,
+                observed_capabilities=manifest.supported_capabilities,
+                succeeded=True,
+            )
+
+    return _StaticBinding()
+
+
+async def _seed_connector(
+    session: AsyncSession,
+    *,
+    connector_type_id: str,
+    status: str = "active",
+    allowed_operations: list[str] | None = None,
+) -> uuid.UUID:
+    connector_id = uuid.uuid4()
+    session.add(
+        ConnectorInstance(
+            id=connector_id,
+            organisation_id=_ORG,
+            name=f"{connector_type_id}-connector",
+            connector_type_id=connector_type_id,
+            account_id=_ACCOUNT,
+            credentials_ciphertext=b"configured-connector-fixture",
+            config_json={},
+            allowed_operations=allowed_operations if allowed_operations is not None else [],
+            visibility="org",
+            status=status,
+            tier="native",
+        )
+    )
+    await session.flush()
+    return connector_id
+
+
+async def _bind_connector_nodes(session: AsyncSession, *, connector_ids: dict[str, uuid.UUID]) -> None:
+    snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+    assert snapshot is not None
+    graph = dict(snapshot.graph_json)
+    nodes = list(graph.get("nodes") or [])
+    for index, (slot, connector_id) in enumerate(connector_ids.items()):
+        nodes.append(
+            {
+                "id": f"connector-node-{index}-{slot}",
+                "node_type": "connector",
+                "connector_binding": {"instance_id": str(connector_id)},
+            }
+        )
+    graph["nodes"] = nodes
+    snapshot.graph_json = graph
+    await session.flush()
+
+
+async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    assert len(rows) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert tuple(sorted(row.slot for row in rows)) == tuple(sorted(BINDING_SNAPSHOT_SLOT_VALUES))
+    slots = tuple(SlotBindingSnapshot.from_record(row) for row in rows)
+    validate_complete_slot_set(slots)
+    for row in rows:
+        assert row.contract_version == "1.0"
+        assert row.adapter_identifier
+        assert row.adapter_digest.startswith("sha256:")
+        assert row.manifest_digest.startswith("sha256:")
+        if row.slot in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
+            assert row.resolved_capabilities
+        else:
+            assert not row.resolved_capabilities
+            assert row.adapter_identifier == f"unbound:{row.slot}"
+            assert row.capability_deltas
+            assert all(delta["reason"] == "unbound" for delta in row.capability_deltas)
+        assert isinstance(row.capability_deltas, list)
+        assert set(row.model_identity_provenance) == {
+            "model_requested_classes",
+            "model_requested_identities",
+            "model_served_identities",
+            "model_identity_origins",
+        }
+        assert row.binding_config is not None
+    model_row = next(row for row in rows if row.slot == "model_endpoint")
+    assert model_row.model_requested_classes == ["builder"]
+    assert model_row.model_requested_identities == ["planner-model"]
+    assert model_row.model_served_identities == ["planner-model"]
+    assert model_row.model_identity_origins == [
+        "gateway_served_class",
+        "graph_resolved_model",
+        "model_backend_pin",
+        "node_model_class",
+    ]
+    assert model_row.model_identity_provenance["model_requested_classes"]["provenance_class"] == "derived"
+    assert model_row.model_identity_provenance["model_served_identities"]["provenance_class"] == "derived"
+    assert model_row.model_identity_provenance["model_served_identities"]["method"] == "run_snapshot.node_model_served_identity_resolution"
+    assert model_row.resolved_capabilities == ["completion.invoke", "completion.stream", "health.probe"]
+    assert {delta["capability"] for delta in model_row.capability_deltas} == {
+        "completion.structured",
+        "embeddings.create",
+        "model.list",
+        "usage.report",
+    }
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    assert execution_row.adapter_identifier == "e2b"
+    assert execution_row.binding_config["environment_profile"]["provider_type"] == "e2b"
+    assert execution_row.resolved_capabilities == [
+        "isolation.enforce",
+        "log.tail",
+        "workspace.create",
+        "workspace.exec",
+        "workspace.file.read",
+        "workspace.file.write",
+        "workspace.teardown",
+    ]
+    assert {delta["capability"] for delta in execution_row.capability_deltas} == {"egress.mediate"}
+
+
+async def test_mint_refuses_missing_required_tracker_capability_without_adding_rows(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    run_id = uuid.uuid4()
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await binding_mint.mint_run_binding_snapshot_in_session(
+            session,
+            run_id=run_id,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            graph_json={"nodes": [], "edges": []},
+            model_backend_pins_json=[],
+            environment_profile_id=_ENV_PROFILE,
+            tracker_binding=_static_binding(payload),
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.decision.missing_required == (CAPABILITY_TICKET_READ,)
+    assert not await _snapshot_rows(session, run_id)
+
+
+async def test_mint_persists_optional_source_host_capability_delta(session: AsyncSession) -> None:
+    await _seed(session)
+    payload = reference_binding_payload(Port.SOURCE_HOST)
+    payload["optional_capabilities"] = [capability for capability in payload["optional_capabilities"] if capability != CAPABILITY_REPO_WRITE]
+    run_id = uuid.uuid4()
+    snapshots = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=run_id,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": [], "edges": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        source_host_binding=_static_binding(payload),
+    )
+    source_snapshot = next(snapshot for snapshot in snapshots if snapshot.slot == Port.SOURCE_HOST.value)
+    delta = next(entry for entry in source_snapshot.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert delta.display_row()["requirement"] == "optional"
+    rows = await _snapshot_rows(session, run_id)
+    source_row = next(row for row in rows if row.slot == Port.SOURCE_HOST.value)
+    assert any(entry["capability"] == CAPABILITY_REPO_WRITE for entry in source_row.capability_deltas)
+    restored = SlotBindingSnapshot.from_record(source_row)
+    restored_delta = next(entry for entry in restored.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert restored_delta.display_row()["effect"]
+    assert restored_delta.display_row()["reference"] == delta.reference
+
+
+async def test_mint_binds_tracker_and_source_host_from_configured_connectors(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    github_id = await _seed_connector(session, connector_type_id="github")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id, "source_host": github_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    tracker_row = next(row for row in rows if row.slot == "tracker")
+    source_host_row = next(row for row in rows if row.slot == "source_host")
+    assert tracker_row.adapter_identifier == "linear"
+    assert set(tracker_row.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert tracker_row.binding_config["binding"] == "linear"
+    tracker_delta = next(delta for delta in tracker_row.capability_deltas if delta["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_delta["reason"] == declared_mode["reason"]
+    assert tracker_delta["effect"] == declared_mode["effect"]
+    assert tracker_delta["required"] is False
+    assert source_host_row.adapter_identifier == "github"
+    assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert not source_host_row.capability_deltas
+
+
+async def test_mint_records_unbound_when_graph_connector_is_disabled(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear", status="disabled")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    tracker_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "tracker")
+    assert tracker_row.adapter_identifier == "unbound:tracker"
+    assert not tracker_row.resolved_capabilities
+    assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
+
+
+async def test_mint_records_unbound_when_bound_connector_acl_lacks_required_capability(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear", allowed_operations=["read"])
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    tracker_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "tracker")
+    assert tracker_row.adapter_identifier == "unbound:tracker"
+    assert not tracker_row.resolved_capabilities
+    assert all(delta["reason"] == "unbound" for delta in tracker_row.capability_deltas)
+
+
+async def test_mint_fails_closed_when_bound_tracker_adapter_lacks_required_capability(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    payload = reference_binding_payload(Port.TRACKER)
+    payload["required_capabilities"] = [capability for capability in payload["required_capabilities"] if capability != CAPABILITY_TICKET_READ]
+    import farna.composition_root.tracker as tracker_composition
+    from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+
+    monkeypatch.setattr(tracker_composition, "build_tracker_adapter_for_connector_type", lambda _type_id, _surface=None: _static_binding(payload))
+    with pytest.raises(BindingRefusedError) as exc_info:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+            connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
+        )
+    assert exc_info.value.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert exc_info.value.adapter_identity == "linear"
+    rows = list((await session.execute(select(RunBindingSnapshot))).scalars().all())
+    assert not rows
+
+
+async def test_mint_resolver_only_fills_missing_explicit_bindings(session: AsyncSession) -> None:
+    await _seed(session)
+    explicit_tracker = _static_binding(reference_binding_payload(Port.TRACKER))
+    explicit_source_host = _static_binding(reference_binding_payload(Port.SOURCE_HOST))
+    resolver_source_host = _static_binding(reference_binding_payload(Port.SOURCE_HOST))
+    resolver_tracker = _static_binding(reference_binding_payload(Port.TRACKER))
+    snapshots = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        tracker_binding=explicit_tracker,
+        connector_binding_resolver=lambda _surfaces: (None, resolver_source_host),
+    )
+    assert next(snapshot for snapshot in snapshots if snapshot.slot == "tracker").adapter_identifier == "linear"
+    assert next(snapshot for snapshot in snapshots if snapshot.slot == "source_host").adapter_identifier == "github"
+    snapshots_second = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        source_host_binding=explicit_source_host,
+        connector_binding_resolver=lambda _surfaces: (resolver_tracker, None),
+    )
+    assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "tracker").adapter_identifier == "linear"
+    assert next(snapshot for snapshot in snapshots_second if snapshot.slot == "source_host").adapter_identifier == "github"
+
+    def _must_not_run(_surfaces: tuple[dict[str, Any], ...]) -> tuple[Any | None, Any | None]:
+        raise AssertionError("resolver must not run when both explicit bindings are supplied")
+
+    snapshots_third = await binding_mint.mint_run_binding_snapshot_in_session(
+        session,
+        run_id=uuid.uuid4(),
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        graph_json={"nodes": []},
+        model_backend_pins_json=[],
+        environment_profile_id=_ENV_PROFILE,
+        tracker_binding=explicit_tracker,
+        source_host_binding=explicit_source_host,
+        connector_binding_resolver=_must_not_run,
+    )
+    assert next(snapshot for snapshot in snapshots_third if snapshot.slot == "tracker").adapter_identifier == "linear"
+
+
+async def test_snapshot_row_cannot_be_updated_after_mint(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    await session.commit()
+    run_id = run.id
+    row = (await _snapshot_rows(session, run_id))[0]
+    row_id = row.id
+    original = row.adapter_identifier
+    row.adapter_identifier = "tampered"
+    with pytest.raises(RunBindingSnapshotImmutableError):
+        await session.flush()
+    await session.rollback()
+    reloaded = await _snapshot_rows(session, run_id)
+    assert reloaded
+    assert next(entry for entry in reloaded if entry.id == row_id).adapter_identifier == original
+
+
+async def test_ensure_mints_a_legacy_run_once_and_never_re_resolves_live_configuration(session: AsyncSession) -> None:
+    await _seed(session)
+    run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=1,
+        input_hash="a" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(run)
+    await session.flush()
+    assert not await _snapshot_rows(session, run.id)
+    first = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id)
+    assert first is not None
+    assert len(first) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    rows = await _snapshot_rows(session, run.id)
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    assert execution_row.binding_config["environment_profile"]["provider_type"] == "e2b"
+    live_profile = (await session.execute(select(EnvironmentProfile).where(EnvironmentProfile.id == _ENV_PROFILE))).scalar_one()
+    live_profile.provider_type = "runner_docker"
+    await session.flush()
+    second = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id)
+    assert second is not None
+    execution_again = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "execution_environment")
+    assert execution_again.id == execution_row.id
+    assert execution_again.binding_config["environment_profile"]["provider_type"] == "e2b"
+
+
+async def test_ensure_mints_a_legacy_run_with_configured_connector_binding(session: AsyncSession) -> None:
+    await _seed(session)
+    linear_id = await _seed_connector(session, connector_type_id="linear")
+    await _bind_connector_nodes(session, connector_ids={"tracker": linear_id})
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=1,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+    snapshots = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+    assert snapshots is not None
+    tracker = next(snapshot for snapshot in snapshots if snapshot.slot == "tracker")
+    assert tracker.adapter_identifier == "linear"
+    assert set(tracker.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+
+
+async def test_mint_refuses_a_missing_bound_environment_profile(session: AsyncSession) -> None:
+    await _seed(session, environment_profile_id=uuid.uuid4())
+    with pytest.raises((BindingSnapshotMintRefusedError, UnboundSlotError)):
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+
+
+async def _seed_extra_backend(session: AsyncSession, *, model_id: str, provider: str) -> uuid.UUID:
+    backend_id = uuid.uuid4()
+    session.add(
+        ModelBackend(
+            id=backend_id,
+            organisation_id=_ORG,
+            name=f"backend-{model_id}",
+            display_name=f"Backend {model_id}",
+            provider=provider,
+            model_id=model_id,
+            credentials_ciphertext=b"cipher",
+            default_params={},
+            account_id=_ACCOUNT,
+        )
+    )
+    await session.flush()
+    return backend_id
+
+
+async def test_mint_freezes_fallback_backend_chain(session: AsyncSession) -> None:
+    await _seed(session)
+    fallback_id = await _seed_extra_backend(session, model_id="fallback-model", provider="openai")
+    primary = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    primary.fallback_backend_ids = [str(fallback_id)]
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(fallback_id)}
+    assert frozen[str(fallback_id)]["provider"] == "openai"
+    assert frozen[str(fallback_id)]["model_id"] == "fallback-model"
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_freezes_run_variant_model_backend_override(session: AsyncSession) -> None:
+    await _seed(session)
+    override_id = await _seed_extra_backend(session, model_id="override-model", provider="openai")
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+        variant_config_snapshot={"_run_overrides": {"model_backend_id": str(override_id)}},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(override_id)}
+    assert frozen[str(override_id)]["provider"] == "openai"
+    assert set(model_row.model_requested_identities) == {"planner-model", "override-model"}
+
+
+async def test_mint_freezes_model_judge_check_backend(session: AsyncSession) -> None:
+    await _seed(session)
+    judge_id = await _seed_extra_backend(session, model_id="judge-model", provider="openai")
+    session.add(
+        Check(
+            id=uuid.uuid4(),
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            account_id=_ACCOUNT,
+            check_type="model_judge",
+            name="judge",
+            config_json={"backing": {"kind": "model_backend", "model_backend_id": str(judge_id)}},
+        )
+    )
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND), str(judge_id)}
+    assert frozen[str(judge_id)]["provider"] == "openai"
+    assert set(model_row.model_requested_identities) == {"planner-model", "judge-model"}
+
+
+async def test_mint_excludes_disabled_model_backend(session: AsyncSession) -> None:
+    await _seed(session)
+    backend = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    backend.status = "disabled"
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    assert not model_row.binding_config["model_backends"]
+    assert model_row.adapter_identifier == "unbound:model_endpoint"
+    assert not model_row.resolved_capabilities
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_freezes_runner_binding_definitions_and_backend_facts(session: AsyncSession) -> None:
+    await _seed(session)
+    agent_id = uuid.uuid4()
+    session.add(
+        Agent(
+            id=agent_id,
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            name="binding-agent",
+            prompt_template="do work",
+        )
+    )
+    session.add(
+        AgentRunnerBinding(
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            agent_id=agent_id,
+            model_backend_id=_BACKEND,
+            target_env_var="OPENCODE_API_KEY",
+            source_field="api_key",
+        )
+    )
+    snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+    assert snapshot is not None
+    snapshot.graph_json = {
+        "nodes": [
+            {
+                "id": "node-1",
+                "node_type": "agent",
+                "agent_id": str(agent_id),
+                "model_class": "builder",
+                "model_backend_id": str(_BACKEND),
+                "_model_origin": "node_model_class",
+                "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
+            }
+        ],
+        "edges": [],
+    }
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    model_row = next(row for row in rows if row.slot == "model_endpoint")
+    frozen_model = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert frozen_model[str(_BACKEND)]["name"] == "snapshot-backend"
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    agents = {entry["agent_id"]: entry for entry in execution_row.binding_config["conformance_agents"]}
+    assert agents[str(agent_id)]["name"] == "binding-agent"
+    assert agents[str(agent_id)]["runner_bindings"] == [
+        {
+            "target_env_var": "OPENCODE_API_KEY",
+            "source_field": "api_key",
+            "model_backend_id": str(_BACKEND),
+        }
+    ]
+    backend_facts = {entry["model_backend_id"]: entry for entry in execution_row.binding_config["runner_binding_backends"]}
+    assert backend_facts[str(_BACKEND)]["name"] == "snapshot-backend"
+    assert backend_facts[str(_BACKEND)]["provider"] == "custom"
+    assert backend_facts[str(_BACKEND)]["model_id"] == "planner-model"
+
+
+async def test_mint_skips_malformed_and_cyclic_model_backend_fallback_ids(session: AsyncSession) -> None:
+    await _seed(session)
+    backend = (await session.execute(select(ModelBackend).where(ModelBackend.id == _BACKEND))).scalar_one()
+    backend.fallback_backend_ids = ["not-a-uuid", str(_BACKEND)]
+    await session.flush()
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    model_row = next(row for row in await _snapshot_rows(session, run.id) if row.slot == "model_endpoint")
+    frozen = {entry["model_backend_id"]: entry for entry in model_row.binding_config["model_backends"]}
+    assert set(frozen) == {str(_BACKEND)}
+    assert frozen[str(_BACKEND)]["fallback_backend_ids"] == ["not-a-uuid", str(_BACKEND)]
+    assert model_row.model_requested_identities == ["planner-model"]
+
+
+async def test_mint_run_binding_snapshot_in_session_refuses_missing_profile(session: AsyncSession) -> None:
+    missing_profile_id = uuid.uuid4()
+    with pytest.raises(BindingSnapshotMintRefusedError) as excinfo:
+        await mint_run_binding_snapshot_in_session(
+            session,
+            run_id=uuid.uuid4(),
+            org_id=_ORG,
+            graph_json={"nodes": []},
+            model_backend_pins_json=[],
+            environment_profile_id=missing_profile_id,
+        )
+    assert "environment profile" in str(excinfo.value)
+
+
+async def test_ensure_returns_none_when_slot_row_reader_reports_non_list(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _no_rows(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+
+    monkeypatch.setattr(binding_mint, "_select_run_slot_rows", _no_rows)
+    result = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=uuid.uuid4())
+    assert result is None
+
+
+async def test_ensure_refuses_missing_run_and_missing_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    with pytest.raises(BindingSnapshotMintRefusedError) as run_error:
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=uuid.uuid4())
+    assert "was not found" in str(run_error.value)
+    missing_snapshot_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=uuid.uuid4(),
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="b" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(missing_snapshot_run)
+    await session.flush()
+    with pytest.raises(BindingSnapshotMintRefusedError) as snapshot_error:
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=missing_snapshot_run.id)
+    assert "run snapshot" in str(snapshot_error.value)
+
+
+async def test_ensure_reraises_integrity_error_when_no_snapshot_rows_land(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="c" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    async def _raise_integrity(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(binding_mint, "mint_run_binding_snapshot_in_session", _raise_integrity)
+    with pytest.raises(IntegrityError):
+        await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+
+
+async def test_ensure_returns_concurrently_written_rows_after_integrity_error(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    minted_run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    concurrent_rows = await _snapshot_rows(session, minted_run.id)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="d" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+    calls = 0
+
+    async def _select_with_race(*args: object, **kwargs: object) -> list[RunBindingSnapshot]:
+        del args, kwargs
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return []
+        return concurrent_rows
+
+    async def _raise_integrity(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise IntegrityError("insert", {}, Exception("duplicate key"))
+
+    monkeypatch.setattr(binding_mint, "_select_run_slot_rows", _select_with_race)
+    monkeypatch.setattr(binding_mint, "mint_run_binding_snapshot_in_session", _raise_integrity)
+    result = await ensure_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=legacy_run.id)
+    assert result is not None
+    assert len(result) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert calls == 2
+
+
+async def test_ensure_run_binding_snapshot_uses_background_transaction(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    await _seed(session)
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="e" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    snapshots = await ensure_run_binding_snapshot(maker, org_id=_ORG, run_id=legacy_run.id)
+    assert snapshots is not None
+    assert len(snapshots) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+    async with maker() as verify_session:
+        rows = await _snapshot_rows(verify_session, legacy_run.id)
+    assert len(rows) == len(BINDING_SNAPSHOT_SLOT_VALUES)
+
+
+async def test_historical_loader_reads_only_the_minted_snapshot_rows(session: AsyncSession) -> None:
+    """SNAP-02: the historical loader returns the minted rows, never a live lookup or a mint."""
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+
+    snapshots = await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id)
+
+    assert snapshots is not None
+    assert {snapshot.slot for snapshot in snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert await load_run_binding_snapshot_in_session(session, org_id=uuid.uuid4(), run_id=run.id) is None
+
+    await session.execute(delete(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run.id))
+    await session.flush()
+
+    assert await load_run_binding_snapshot_in_session(session, org_id=_ORG, run_id=run.id) is None
+
+
+async def test_historical_batch_loader_groups_runs_and_skips_legacy(session: AsyncSession) -> None:
+    await _seed(session)
+    minted_run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    legacy_run = Run(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        status="pending",
+        run_number=2,
+        input_hash="f" * 64,
+        langgraph_thread_id=str(uuid.uuid4()),
+    )
+    session.add(legacy_run)
+    await session.flush()
+
+    assert not await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[])
+
+    snapshots_by_run = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=_ORG,
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+
+    assert set(snapshots_by_run) == {minted_run.id, legacy_run.id}
+    minted_snapshots = snapshots_by_run[minted_run.id]
+    assert minted_snapshots is not None
+    assert {snapshot.slot for snapshot in minted_snapshots} == set(BINDING_SNAPSHOT_SLOT_VALUES)
+    assert snapshots_by_run[legacy_run.id] is None
+
+    foreign_org = await load_run_binding_snapshots_in_session(
+        session,
+        org_id=uuid.uuid4(),
+        run_ids=[minted_run.id, legacy_run.id],
+    )
+    assert foreign_org == {minted_run.id: None, legacy_run.id: None}
+
+
+async def test_historical_batch_loader_fails_closed_on_an_incomplete_snapshot(session: AsyncSession) -> None:
+    await _seed(session)
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    await session.execute(
+        delete(RunBindingSnapshot).where(
+            RunBindingSnapshot.run_id == run.id,
+            RunBindingSnapshot.slot == "agent_runtime",
+        )
+    )
+    await session.flush()
+
+    with pytest.raises(BindingSnapshotIncompleteError):
+        await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[run.id])

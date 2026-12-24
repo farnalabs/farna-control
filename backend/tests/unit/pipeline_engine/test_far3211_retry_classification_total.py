@@ -75,11 +75,9 @@ ATTEMPTS: tuple[int, ...] = (1, 2, 3, 5, 10)
 #: decision under test — only the error-code classification should.
 BIG_BUDGET = 99
 
-#: The provider refusal codes that are permanently non-retryable. Union of the
-#: shared constant the node-level selector and both run-level paths read with
-#: the run-level narrowing set (which keeps the pre-existing ``model_disabled``
-#: exclusion).
-REFUSAL_CODES: frozenset[str] = frozenset(mbe.NON_RETRYABLE_PROVIDER_CODES | rp._NEVER_RETRYABLE_PROVIDER_CODES)
+#: The provider refusal codes that are permanently non-retryable: the single
+#: shared set the node-level selector and both run-level paths read.
+REFUSAL_CODES: frozenset[str] = frozenset(mbe.RETRY_REFUSED_PROVIDER_CODES)
 
 #: The exact retained-stdout / stderr text that classifies to each refusal code.
 #: These are the strings the executor actually hands the classifier.
@@ -256,7 +254,7 @@ EXPECTED_DECISION_PAIRS: frozenset[tuple[str, bool]] = frozenset(
         ("connector", False),
         ("connector", True),
         ("contract", False),
-        ("eval", False),
+        ("check", False),
         ("harness", False),
         ("harness", True),
         ("hitl", False),

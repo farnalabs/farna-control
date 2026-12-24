@@ -24,7 +24,7 @@ const period = {
       failed: { current: 5, previous: 3, delta_pct: 66.7 },
       idle: { current: 0, previous: 0, delta_pct: null },
     },
-    eval_pass_rate: { current: 82.5, previous: 80.0, delta_pct: 3.1 },
+    check_pass_rate: { current: 82.5, previous: 80.0, delta_pct: 3.1 },
     spend: { current: 100.25, previous: 90.0, delta_pct: 11.4 },
     tokens: { current: 15000, previous: 12000, delta_pct: 25.0 },
     success_rate: { current: 85.0, previous: 80.0, delta_pct: 6.2 },
@@ -37,10 +37,10 @@ const baseSummary: DashboardSummary = {
   active_pipelines: 8,
   run_counts_by_status: { running: 3, awaiting_human: 2, failed: 5, idle: 12 },
   teams: [],
-  eval_pass_rate: {
+  check_pass_rate: {
     overall_pass_rate: 82.5,
-    total_evals: 70,
-    passed_evals: 56,
+    total_checks: 70,
+    passed_checks: 56,
     per_pipeline: {},
     per_team_pipeline: {},
   },
@@ -70,7 +70,7 @@ describe('useDashboardStore', () => {
   })
 
   it('fetchSummary loads all-time data and computes trend spend', async () => {
-    mockGet.mockResolvedValue({ data: { ...baseSummary, trend: [{ date: '2026-09-01', run_count: 1, eval_pass_rate: null, token_spend_usd: 12.5, avg_time_to_approve_ms: null, rejection_rate: null }] }, error: undefined })
+    mockGet.mockResolvedValue({ data: { ...baseSummary, trend: [{ date: '2026-09-01', run_count: 1, check_pass_rate: null, token_spend_usd: 12.5, avg_time_to_approve_ms: null, rejection_rate: null }] }, error: undefined })
     const { Host, getStore } = createStoreHost()
     mount(Host)
     const store = getStore()
@@ -287,7 +287,7 @@ describe('useDashboardStore', () => {
   })
 
   it('uses period spend instead of summing the trend when available', async () => {
-    mockGet.mockResolvedValue({ data: { ...baseSummary, trend: [{ date: '2026-09-01', run_count: 1, eval_pass_rate: null, token_spend_usd: 12.5, avg_time_to_approve_ms: null, rejection_rate: null }], period }, error: undefined })
+    mockGet.mockResolvedValue({ data: { ...baseSummary, trend: [{ date: '2026-09-01', run_count: 1, check_pass_rate: null, token_spend_usd: 12.5, avg_time_to_approve_ms: null, rejection_rate: null }], period }, error: undefined })
     const { Host, getStore } = createStoreHost()
     mount(Host)
     const store = getStore()
@@ -300,7 +300,7 @@ describe('useDashboardStore', () => {
     const trendsResponse = {
       days: 7,
       run_counts: [{ date: '2026-09-01', run_count: 10 }],
-      eval_pass_rates: [{ date: '2026-09-01', total_evals: 5, passed_evals: 4, pass_rate: 80 }],
+      check_pass_rates: [{ date: '2026-09-01', total_checks: 5, passed_checks: 4, pass_rate: 80 }],
       token_spend: [{ date: '2026-09-01', total_spend_usd: 1.5 }],
       hitl_volume: [{ date: '2026-09-01', total_decisions: 3, approved_count: 2, rejected_count: 1, rejection_rate: 33.3, avg_time_to_approve_ms: 45000 }],
       rejection_trend: [{ date: '2026-09-01', rolling_rejection_rate: 25, raw_rejection_rate: 33.3 }],
@@ -336,7 +336,7 @@ describe('useDashboardStore', () => {
       data: {
         days: 30,
         run_counts: [{ date: '2026-09-30', run_count: 30 }],
-        eval_pass_rates: [],
+        check_pass_rates: [],
         token_spend: [],
         hitl_volume: [],
         rejection_trend: [],
@@ -350,7 +350,7 @@ describe('useDashboardStore', () => {
       data: {
         days: 7,
         run_counts: [{ date: '2026-09-07', run_count: 7 }],
-        eval_pass_rates: [],
+        check_pass_rates: [],
         token_spend: [],
         hitl_volume: [],
         rejection_trend: [],
@@ -370,7 +370,7 @@ describe('useDashboardStore', () => {
     const incompleteResponse = {
       days: 7,
       run_counts: [{ date: '2026-09-01', run_count: 10 }],
-      eval_pass_rates: [],
+      check_pass_rates: [],
       token_spend: [],
       // hitl_volume and rejection_trend missing
       correlation: [],
@@ -433,7 +433,7 @@ describe('useDashboardStore', () => {
     const validTrends = {
       days: 7,
       run_counts: [{ date: '2026-09-01', run_count: 10 }],
-      eval_pass_rates: [],
+      check_pass_rates: [],
       token_spend: [],
       hitl_volume: [],
       rejection_trend: [],

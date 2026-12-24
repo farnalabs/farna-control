@@ -54,7 +54,7 @@ describe('PipelineGovernanceVisibility', () => {
       mode: 'node',
       node: {
         hitl_config: { human_only: true, required_team_name: 'Platform', claim_expiry_minutes: 240 },
-        policy_gate: { action: 'block', eval_id: 'eval-1' },
+        policy_gate: { action: 'block', check_id: 'check-1' },
       },
     })
 

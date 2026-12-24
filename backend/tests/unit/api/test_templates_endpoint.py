@@ -467,7 +467,7 @@ def test_create_from_template_with_declared_policy_gate_strips_and_warns(client:
     """FAR-1666: a template declaring a policy_gate block installs with the block stripped.
 
     The from-template path persists ``graph_nodes_json`` directly and cannot
-    translate a declared gate into a PolicyGate row (evals and gates are not
+    translate a declared gate into a PolicyGate row (checks and gates are not
     cloned), so the block is stripped through the shared helper and a warning is
     recorded rather than persisting an INERT declaration.
     """
@@ -491,7 +491,7 @@ def test_create_from_template_with_declared_policy_gate_strips_and_warns(client:
                     "agent_index": 0,
                     "label": "A",
                     "position": {"x": 0, "y": 0},
-                    "policy_gate": {"eval_id": str(uuid.uuid4()), "action": "block"},
+                    "policy_gate": {"check_id": str(uuid.uuid4()), "action": "block"},
                 }
             ],
             "edges": [],

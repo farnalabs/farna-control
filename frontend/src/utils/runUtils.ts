@@ -35,7 +35,7 @@ export function runStatusBadgeClass(status: string): string {
     hitl_parked: 'bg-warning/10 text-warning-text',
     cancelled: 'bg-muted text-muted-foreground',
     rejected: 'bg-muted text-muted-foreground',
-    eval_failed: 'bg-destructive/10 text-destructive-text',
+    check_failed: 'bg-destructive/10 text-destructive-text',
     claimed: 'bg-warning/10 text-warning-text',
     unknown: 'bg-muted text-muted-foreground',
   }
@@ -56,7 +56,7 @@ const RUN_STATUS_LABELS: Record<string, string> = {
   hitl_parked: 'parked',
   budget_exceeded: 'budget exceeded',
   cost_ceiling_exceeded: 'cost ceiling exceeded',
-  eval_failed: 'eval failed',
+  check_failed: 'check failed',
 }
 
 export function runStatusLabel(status: string | null | undefined, errorCode?: string | null): string {

@@ -117,13 +117,13 @@ const runLogs = {
   ],
 }
 
-const runEvals = {
+const runChecks = {
   items: [
     {
-      id: 'eval-result-1',
+      id: 'check-result-1',
       run_id: 'run-1',
       node_id: null,
-      eval_id: 'eval-def-1',
+      check_id: 'check-def-1',
       outcome: 'pass',
       passed: true,
       score: 0.9,
@@ -190,8 +190,8 @@ function mockApis(over: {
     if (url === '/api/v1/runs/{run_id}/logs') {
       return { data: runLogs, error: undefined }
     }
-    if (url === '/api/v1/runs/{run_id}/evals') {
-      return { data: runEvals, error: undefined }
+    if (url === '/api/v1/runs/{run_id}/checks') {
+      return { data: runChecks, error: undefined }
     }
     return { data: null, error: undefined }
   })
@@ -350,7 +350,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
     expect(el('[data-testid="first-run-wizard-note-runner"]').textContent).toContain('in-process')
     expect(el('[data-testid="first-run-wizard-receipt-run-id"]').textContent).toContain('run-1')
     expect(el('[data-testid="first-run-wizard-audit"]').textContent).toContain('run_started')
-    expect(el('[data-testid="first-run-wizard-eval"]').textContent).toContain('Passed')
+    expect(el('[data-testid="first-run-wizard-check"]').textContent).toContain('Passed')
     expect(el('[data-testid="first-run-wizard-status-announcer"]').textContent).toContain('complete')
     expect(el('[data-testid="first-run-wizard-next-steps"]')).toBeTruthy()
 
@@ -482,12 +482,12 @@ describe('FirstRunWizardModal - lifecycle', () => {
     wrapper.unmount()
   })
 
-  it('retries the audit and eval reads from the governance receipt', async () => {
+  it('retries the audit and check reads from the governance receipt', async () => {
     mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
     const baseGet = getMock.getMockImplementation()
     let failReads = true
     getMock.mockImplementation(async (url: string, options?: unknown) => {
-      if (failReads && (url === '/api/v1/runs/{run_id}/logs' || url === '/api/v1/runs/{run_id}/evals')) {
+      if (failReads && (url === '/api/v1/runs/{run_id}/logs' || url === '/api/v1/runs/{run_id}/checks')) {
         return { data: undefined, error: { detail: 'read failed' } }
       }
       return baseGet ? baseGet(url, options) : { data: null, error: undefined }
@@ -498,15 +498,15 @@ describe('FirstRunWizardModal - lifecycle', () => {
     await settle(7)
 
     expect(el('[data-testid="first-run-wizard-audit"]').textContent).toContain('could not be loaded')
-    expect(el('[data-testid="first-run-wizard-eval"]').textContent).toContain('could not be loaded')
+    expect(el('[data-testid="first-run-wizard-check"]').textContent).toContain('could not be loaded')
 
     failReads = false
     await click('first-run-wizard-audit-retry')
-    await click('first-run-wizard-eval-retry')
+    await click('first-run-wizard-check-retry')
     await settle(5)
 
     expect(el('[data-testid="first-run-wizard-audit"]').textContent).toContain('run_started')
-    expect(el('[data-testid="first-run-wizard-eval"]').textContent).toContain('Passed')
+    expect(el('[data-testid="first-run-wizard-check"]').textContent).toContain('Passed')
     wrapper.unmount()
   })
 

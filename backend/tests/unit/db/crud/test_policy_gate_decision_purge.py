@@ -37,22 +37,22 @@ class TestIsPolicyGateDecisionFkError:
         exc = _decision_fk_error("fk_policy_gate_decisions_gate_org")
         assert is_policy_gate_decision_fk_error(exc) is True
 
-    def test_exact_eval_org_constraint(self) -> None:
+    def test_exact_check_org_constraint(self) -> None:
         from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 
-        exc = _decision_fk_error("fk_policy_gate_decisions_eval_org")
+        exc = _decision_fk_error("fk_policy_gate_decisions_check_org")
         assert is_policy_gate_decision_fk_error(exc) is True
 
     def test_unknown_constraint_name_substring_match(self) -> None:
         from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 
-        exc = _decision_fk_error("RS_POLICY_GATE_DECISIONS_EVAL_ORG")
+        exc = _decision_fk_error("RS_POLICY_GATE_DECISIONS_CHECK_ORG")
         assert is_policy_gate_decision_fk_error(exc) is True
 
     def test_unrelated_constraint(self) -> None:
         from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 
-        exc = _decision_fk_error("fk_eval_results_run_org")
+        exc = _decision_fk_error("fk_check_results_run_org")
         assert is_policy_gate_decision_fk_error(exc) is False
 
     def test_missing_constraint_name_is_not_classified(self) -> None:
@@ -66,7 +66,7 @@ class TestIsPolicyGateDecisionFkError:
         from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error
 
         orig = Exception("violates foreign key constraint")
-        orig.constraint_name = "fk_policy_gate_decisions_eval_org"
+        orig.constraint_name = "fk_policy_gate_decisions_check_org"
         exc = IntegrityError("stmt", {}, orig)
 
         assert is_policy_gate_decision_fk_error(exc) is True

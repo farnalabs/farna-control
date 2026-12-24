@@ -87,6 +87,7 @@
     "tests/unit/connectors/test_gitea.py",
     "tests/unit/connectors/test_github.py",
     "tests/unit/connectors/test_github_circuit_breaker.py",
+    "tests/unit/connectors/test_github_create_branch.py",
     "tests/unit/connectors/test_github_errors.py",
     "tests/unit/connectors/test_github_issues.py",
     "tests/unit/connectors/test_github_pull.py",
@@ -4278,32 +4279,6 @@
       }
     ],
     "tests/unit/cli/test_apply_policy_gate.py::TestApplyReport::test_double_apply_is_idempotent": [
-      {
-        "fingerprint": "1d7a4547dbf247cb",
-        "kind": "unused_route"
-      },
-      {
-        "fingerprint": "2f0b472311d8bd39",
-        "kind": "unused_route"
-      },
-      {
-        "fingerprint": "446945e830ec1998",
-        "kind": "unused_route"
-      },
-      {
-        "fingerprint": "6c43ddb7ca39b050",
-        "kind": "unused_route"
-      },
-      {
-        "fingerprint": "9e1349805631320d",
-        "kind": "unused_route"
-      },
-      {
-        "fingerprint": "b5af17ebad440914",
-        "kind": "unused_route"
-      }
-    ],
-    "tests/unit/cli/test_apply_policy_gate.py::TestApplyReport::test_missing_eval_blocks_pipeline_without_writing": [
       {
         "fingerprint": "1d7a4547dbf247cb",
         "kind": "unused_route"

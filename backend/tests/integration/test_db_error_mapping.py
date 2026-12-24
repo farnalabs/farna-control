@@ -7,11 +7,11 @@ suite drives a DB failure through the real ASGI transport and asserts the
 mapped status — it FAILS on the old decorator order and PASSES on the fixed
 order (``@router.*`` outermost, ``@handle_db_errors`` innermost).
 
-The onboarding ``GET /api/v1/onboarding/status`` handler is the fixture: its
+The onboarding ``GET /api/v1/onboarding/first-run`` handler is the fixture: its
 body has no internal try/except, so ``@handle_db_errors`` is the *only* mapping
-layer, and its first DB call (``_get_or_create_progress``) is the monkeypatch
-target. Patching it to raise each error class exercises the decorator's exact
-exception → status mapping through the HTTP path.
+layer, and the readiness builder (``build_first_run_readiness``) is the
+monkeypatch target. Patching it to raise each error class exercises the
+decorator's exact exception → status mapping through the HTTP path.
 """
 
 import uuid
@@ -21,7 +21,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token
 
@@ -84,7 +84,7 @@ async def user_a(db_engine: AsyncEngine, org_a: uuid.UUID) -> uuid.UUID:
 class TestDbErrorMapping:
     """A DB failure raised inside a decorated handler maps, not generic-500s.
 
-    The onboarding ``/status`` route body has no try/except of its own, so a
+    The onboarding ``/first-run`` route body has no try/except of its own, so a
     DB exception escapes to ``@handle_db_errors``. With the decorator stacked
     under ``@router.get`` (the fixed order) the wrapper catches it on the HTTP
     path; with the old order (decorator above the router) the raw handler was
@@ -97,10 +97,11 @@ class TestDbErrorMapping:
         from farna.api.routes import onboarding
 
         def _apply(exc: Exception) -> None:
-            async def _raise_progress(session: AsyncSession, org_id: uuid.UUID) -> None:
+            async def _raise_readiness(*args: object, **kwargs: object) -> None:
+                _ = args, kwargs
                 raise exc
 
-            monkeypatch.setattr(onboarding, "_get_or_create_progress", _raise_progress)
+            monkeypatch.setattr(onboarding, "build_first_run_readiness", _raise_readiness)
 
         return _apply
 
@@ -113,7 +114,7 @@ class TestDbErrorMapping:
     ) -> None:
         patch_progress(ProgrammingError("stmt", {}, Exception("mock: table does not exist")))
         resp = await integration_client.get(
-            "/api/v1/onboarding/status",
+            "/api/v1/onboarding/first-run",
             headers={"Authorization": f"Bearer {_token(org_a, user_a)}"},
         )
         assert resp.status_code == 501, f"Expected 501, got {resp.status_code}: {resp.text}"
@@ -128,7 +129,7 @@ class TestDbErrorMapping:
     ) -> None:
         patch_progress(SQLAlchemyError("mock: connection lost"))
         resp = await integration_client.get(
-            "/api/v1/onboarding/status",
+            "/api/v1/onboarding/first-run",
             headers={"Authorization": f"Bearer {_token(org_a, user_a)}"},
         )
         assert resp.status_code == 503, f"Expected 503, got {resp.status_code}: {resp.text}"
@@ -143,7 +144,7 @@ class TestDbErrorMapping:
     ) -> None:
         patch_progress(IntegrityError("stmt", {}, Exception("mock: duplicate key")))
         resp = await integration_client.get(
-            "/api/v1/onboarding/status",
+            "/api/v1/onboarding/first-run",
             headers={"Authorization": f"Bearer {_token(org_a, user_a)}"},
         )
         assert resp.status_code == 409, f"Expected 409, got {resp.status_code}: {resp.text}"
@@ -158,7 +159,7 @@ class TestDbErrorMapping:
     ) -> None:
         patch_progress(RuntimeError("mock: unexpected"))
         resp = await integration_client.get(
-            "/api/v1/onboarding/status",
+            "/api/v1/onboarding/first-run",
             headers={"Authorization": f"Bearer {_token(org_a, user_a)}"},
         )
         assert resp.status_code == 500, f"Expected 500, got {resp.status_code}: {resp.text}"
@@ -170,8 +171,8 @@ class TestDbErrorMapping:
         user_a: uuid.UUID,
     ) -> None:
         resp = await integration_client.get(
-            "/api/v1/onboarding/status",
+            "/api/v1/onboarding/first-run",
             headers={"Authorization": f"Bearer {_token(org_a, user_a)}"},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-        assert "is_first_run" in resp.json()
+        assert "should_show" in resp.json()

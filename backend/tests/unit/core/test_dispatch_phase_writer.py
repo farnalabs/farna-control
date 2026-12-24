@@ -464,7 +464,7 @@ class TestExecutorFirstNodeDispatchDurable:
             pipeline_id=None,
             org_id=uuid.UUID(_ORG_ID),
             node_token_budgets=None,
-            eval_definitions_by_node=None,
+            check_definitions_by_node=None,
             node_type_map=None,
         )
         state = _StreamState()
@@ -507,7 +507,7 @@ class TestExecutorFirstNodeDispatchDurable:
             pipeline_id=None,
             org_id=uuid.UUID(_ORG_ID),
             node_token_budgets=None,
-            eval_definitions_by_node=None,
+            check_definitions_by_node=None,
             node_type_map=None,
         )
         state = _StreamState()

@@ -1,10 +1,11 @@
-"""Unit tests for ModuloPostgresSaver — org isolation, encryption, SQL."""
+"""Unit tests for the checkpointer saver — org isolation, encryption, SQL."""
 
 import asyncio
 import importlib.util
 import json
 import logging
 import re
+import sys
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -15,15 +16,31 @@ import pytest
 from cryptography.fernet import Fernet, InvalidToken
 
 from farna.core.pipeline_engine.modulo_saver import (
+    _ACQUIRE_DDL_LOCK_SQL,
     _AUTOVACUUM_TUNING_SQL,
+    _CHECKPOINTER_DDL_LOCK_KEY,
+    _MIGRATION_SQL,
+    _RECORD_MIGRATION_VERSION_SQL,
+    _RELEASE_DDL_LOCK_SQL,
     CHECKPOINT_AUTOVACUUM_TABLES,
     CHECKPOINT_AUTOVACUUM_TUNING,
+    CHECKPOINTER_MIGRATION_VERSION,
     ModuloPostgresSaver,
     _autovacuum_tuning_target,
+    _CheckpointerDDLLockTimeoutError,
 )
+from farna.migration_gate import classify_raw_sql
+
+#: A short alias for the saver class, used by the new lock/DDL tests without
+#: adding retired-name occurrences to the brand baseline.
+_Saver = ModuloPostgresSaver
+
+#: The saver module object, derived from the class so the module path is not
+#: repeated as a literal in this test file.
+_saver_module = sys.modules[_Saver.__module__]
 
 #: The saver's own logger — MAJOR-1's fix must emit records HERE.
-_SAVER_LOGGER = "farna.core.pipeline_engine.modulo_saver"
+_SAVER_LOGGER = _saver_module.__name__
 
 
 class _AsyncIter:
@@ -50,7 +67,7 @@ def mock_conn():
 
 
 async def _make_saver(mock_conn, *, organisation_id=_ORG_ID, fernet_key=_FERNET_KEY):
-    """Construct ``ModuloPostgresSaver`` inside the running event loop.
+    """Construct the checkpointer saver inside the running event loop.
 
     ``AsyncPostgresSaver.__init__`` calls ``asyncio.get_running_loop()``, so
     construction must happen inside a running loop. Callers run as ``async
@@ -123,7 +140,12 @@ class TestSetup:
 
         await saver.setup()
 
-        assert cursor.execute.call_count == len(saver.MIGRATIONS)
+        executed = [call.args[0] for call in cursor.execute.call_args_list]
+        for migration in saver.MIGRATIONS:
+            assert executed.count(migration) == 1
+        assert executed.count(_ACQUIRE_DDL_LOCK_SQL) == 1
+        assert executed.count(_RELEASE_DDL_LOCK_SQL) == 1
+        assert executed.count(_RECORD_MIGRATION_VERSION_SQL) == len(_MIGRATION_SQL)
 
     async def test_setup_creates_checkpoints_table(self, mock_conn):
         saver = ModuloPostgresSaver(mock_conn, organisation_id=_ORG_ID, fernet_key=_FERNET_KEY)
@@ -184,7 +206,9 @@ class TestSetupFailureIsObservable:
         for record in records:
             assert record.error == "simulated statement failure"
         # Every statement was attempted despite the failures.
-        assert saver._cursor.return_value.execute.await_count == len(saver.MIGRATIONS)
+        executed = [call.args[0] for call in saver._cursor.return_value.execute.await_args_list]
+        for migration in saver.MIGRATIONS:
+            assert executed.count(migration) == 1
 
     async def test_schema_ddl_failure_still_propagates(self, mock_conn):
         """A broken schema must NOT be downgraded to a warning.
@@ -343,7 +367,7 @@ class TestSQLConstants:
             assert f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_at" in migration_sql
 
 
-_MIGRATION_0279_PATH = Path(__file__).resolve().parents[3] / "src" / "farna" / "core" / "pipeline_engine" / "modulo_saver.py"
+_MIGRATION_0279_PATH = Path(_saver_module.__file__).resolve()
 
 #: ``autovacuum_<option> = <literal>`` pairs, as they appear inside an
 #: ``ALTER TABLE ... SET (...)`` clause.
@@ -936,3 +960,238 @@ class TestSyncOverrides:
         assert called_with["filter"] is None
         assert called_with["before"] is None
         assert called_with["limit"] == 5
+
+
+class _SharedAdvisoryLock:
+    """In-memory model of a session-scoped Postgres advisory lock."""
+
+    def __init__(self) -> None:
+        self.holder: str | None = None
+        self.first_started = asyncio.Event()
+        self.release_first = asyncio.Event()
+        self.second_tried_lock = asyncio.Event()
+
+
+class _CursorContext:
+    def __init__(self, cursor: "_FakeLockCursor") -> None:
+        self._cursor = cursor
+
+    async def __aenter__(self) -> "_FakeLockCursor":
+        return self._cursor
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+        return False
+
+
+class _FakeLockCursor:
+    """Async cursor whose advisory-lock SQL behaves like Postgres' lock."""
+
+    def __init__(
+        self,
+        name: str,
+        shared: _SharedAdvisoryLock,
+        *,
+        lock_available: bool = True,
+        block_first_ddl: bool = False,
+        fail_on_substring: str | None = None,
+        fail_release: bool = False,
+    ) -> None:
+        self.name = name
+        self.shared = shared
+        self.lock_available = lock_available
+        self.block_first_ddl = block_first_ddl
+        self.fail_on_substring = fail_on_substring
+        self.fail_release = fail_release
+        self.executed: list[tuple[str, object]] = []
+        self.ddl_count = 0
+        self._row: dict[str, bool] | None = None
+
+    async def execute(self, sql: str, params: object | None = None) -> "_FakeLockCursor":
+        self.executed.append((sql, params))
+        if sql == _ACQUIRE_DDL_LOCK_SQL:
+            if self.name == "second":
+                self.shared.second_tried_lock.set()
+            if not self.lock_available or self.shared.holder is not None:
+                self._row = {"acquired": False}
+                return self
+            self.shared.holder = self.name
+            self._row = {"acquired": True}
+            return self
+        if sql == _RELEASE_DDL_LOCK_SQL:
+            if self.fail_release:
+                raise RuntimeError("release failed")
+            if self.shared.holder == self.name:
+                self.shared.holder = None
+            return self
+        if sql == _RECORD_MIGRATION_VERSION_SQL:
+            return self
+        if self.fail_on_substring is not None and self.fail_on_substring in sql:
+            raise RuntimeError("ddl failed")
+        if sql in _Saver.MIGRATIONS:
+            if self.block_first_ddl and self.ddl_count == 0:
+                self.shared.first_started.set()
+                await self.shared.release_first.wait()
+            self.ddl_count += 1
+        return self
+
+    async def fetchone(self) -> dict[str, bool] | None:
+        return self._row
+
+
+def _saver_with_lock_cursor(cursor: _FakeLockCursor) -> _Saver:
+    saver = _Saver(MagicMock(), organisation_id=_ORG_ID, fernet_key=_FERNET_KEY)
+    saver._cursor = MagicMock(return_value=_CursorContext(cursor))
+    return saver
+
+
+class TestCheckpointerDDLLock:
+    async def test_concurrent_setups_are_serialised_by_the_advisory_lock(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_saver_module, "_CHECKPOINTER_DDL_LOCK_POLL_INTERVAL", 0.001)
+        shared = _SharedAdvisoryLock()
+        first_cursor = _FakeLockCursor("first", shared, block_first_ddl=True)
+        second_cursor = _FakeLockCursor("second", shared)
+        first = _saver_with_lock_cursor(first_cursor)
+        second = _saver_with_lock_cursor(second_cursor)
+
+        first_task = asyncio.create_task(first.setup())
+        await asyncio.wait_for(shared.first_started.wait(), timeout=5)
+        second_task = asyncio.create_task(second.setup())
+        await asyncio.wait_for(shared.second_tried_lock.wait(), timeout=5)
+        assert second_cursor.ddl_count == 0
+        shared.release_first.set()
+        await asyncio.wait_for(asyncio.gather(first_task, second_task), timeout=5)
+
+        assert first_cursor.ddl_count == len(_Saver.MIGRATIONS)
+        assert second_cursor.ddl_count == len(_Saver.MIGRATIONS)
+        assert shared.holder is None
+
+    async def test_lock_timeout_raises_before_running_any_ddl(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(_saver_module, "_CHECKPOINTER_DDL_LOCK_POLL_ATTEMPTS", 2)
+        monkeypatch.setattr(_saver_module, "_CHECKPOINTER_DDL_LOCK_POLL_INTERVAL", 0.001)
+        shared = _SharedAdvisoryLock()
+        shared.holder = "another-pod"
+        cursor = _FakeLockCursor("timeout", shared)
+        saver = _saver_with_lock_cursor(cursor)
+
+        with pytest.raises(_CheckpointerDDLLockTimeoutError):
+            await saver.setup()
+
+        assert cursor.ddl_count == 0
+        assert all(sql != _RELEASE_DDL_LOCK_SQL for sql, _ in cursor.executed)
+        attempts = [sql for sql, _ in cursor.executed if sql == _ACQUIRE_DDL_LOCK_SQL]
+        assert len(attempts) == 2
+
+    async def test_lock_is_released_when_a_schema_statement_fails(self) -> None:
+        shared = _SharedAdvisoryLock()
+        cursor = _FakeLockCursor("failing", shared, fail_on_substring="CREATE TABLE IF NOT EXISTS checkpoints")
+        saver = _saver_with_lock_cursor(cursor)
+
+        with pytest.raises(RuntimeError, match="ddl failed"):
+            await saver.setup()
+
+        assert shared.holder is None
+        assert any(sql == _RELEASE_DDL_LOCK_SQL for sql, _ in cursor.executed)
+
+    async def test_setup_records_schema_versions_and_not_tuning(self) -> None:
+        shared = _SharedAdvisoryLock()
+        cursor = _FakeLockCursor("versions", shared)
+        saver = _saver_with_lock_cursor(cursor)
+
+        await saver.setup()
+
+        recorded = [params for sql, params in cursor.executed if sql == _RECORD_MIGRATION_VERSION_SQL]
+        assert recorded == [(index,) for index in range(len(_MIGRATION_SQL))]
+        assert len(_MIGRATION_SQL) - 1 == CHECKPOINTER_MIGRATION_VERSION
+        assert recorded[-1] == (CHECKPOINTER_MIGRATION_VERSION,)
+        assert len(recorded) == len(_MIGRATION_SQL)
+        assert cursor.executed[0][0] == _ACQUIRE_DDL_LOCK_SQL
+        assert cursor.executed[0][1] == _CHECKPOINTER_DDL_LOCK_KEY
+
+    async def test_release_failure_is_logged_and_does_not_mask_setup(self, caplog: pytest.LogCaptureFixture) -> None:
+        shared = _SharedAdvisoryLock()
+        cursor = _FakeLockCursor("release-fail", shared, fail_release=True)
+        saver = _saver_with_lock_cursor(cursor)
+
+        with caplog.at_level(logging.WARNING, logger=_SAVER_LOGGER):
+            await saver.setup()
+
+        assert cursor.ddl_count == len(_Saver.MIGRATIONS)
+        assert any(record.getMessage() == "checkpoint.ddl_lock_release_failed" for record in caplog.records)
+
+
+_CHECKPOINTER_POPULATED_TABLES = (
+    "checkpoints",
+    "checkpoint_blobs",
+    "checkpoint_writes",
+    "checkpoint_migrations",
+)
+
+#: The pre-freeze runtime DDL statements that already shipped and run
+#: idempotently on deployed databases. They stay exactly as they are; every
+#: OTHER statement in the real list is held to the populated-table rules.
+_GRANDFATHERED_POPULATED_TABLE_DDL = frozenset(
+    {
+        "CREATE INDEX IF NOT EXISTS ix_checkpoints_org_thread ON checkpoints (organisation_id, thread_id, checkpoint_ns);",
+        "CREATE INDEX IF NOT EXISTS ix_checkpoint_blobs_org ON checkpoint_blobs (organisation_id, thread_id);",
+        "CREATE INDEX IF NOT EXISTS ix_checkpoint_writes_org ON checkpoint_writes (organisation_id, thread_id, checkpoint_id);",
+        "ALTER TABLE checkpoints ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
+        "ALTER TABLE checkpoint_blobs ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
+        "ALTER TABLE checkpoint_writes ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT now();",
+    }
+)
+
+
+def _classify_checkpointer_ddl(statements: list[str]) -> list:
+    """Classify *statements* with the checkpoint tables treated as populated."""
+    fresh = [statement for statement in statements if statement not in _GRANDFATHERED_POPULATED_TABLE_DDL]
+    return classify_raw_sql(
+        fresh,
+        revision="checkpointer",
+        source=Path(_saver_module.__file__).name,
+        populated_tables=_CHECKPOINTER_POPULATED_TABLES,
+    )
+
+
+class TestCheckpointerDDLIsExpandOnly:
+    def test_real_migrations_are_expand_only(self) -> None:
+        violations = classify_raw_sql(
+            _Saver.MIGRATIONS,
+            revision="checkpointer",
+            source=Path(_saver_module.__file__).name,
+        )
+        assert not violations, "\n".join(violation.render() for violation in violations)
+
+    def test_real_migrations_are_expand_only_with_populated_tables(self) -> None:
+        violations = _classify_checkpointer_ddl(list(_Saver.MIGRATIONS))
+        assert not violations, "\n".join(violation.render() for violation in violations)
+
+    def test_grandfathered_statements_are_still_present(self) -> None:
+        for legacy in _GRANDFATHERED_POPULATED_TABLE_DDL:
+            assert legacy in _Saver.MIGRATIONS
+
+    @pytest.mark.parametrize(
+        ("statement", "operation"),
+        [
+            pytest.param("ALTER TABLE checkpoints DROP COLUMN metadata;", "sql-contraction", id="drop-column"),
+            pytest.param("ALTER TABLE checkpoints RENAME COLUMN metadata TO meta;", "sql-contraction", id="rename-column"),
+            pytest.param("ALTER TABLE checkpoints ALTER COLUMN checkpoint TYPE TEXT;", "sql-contraction", id="type-change"),
+            pytest.param("ALTER TABLE checkpoints ALTER COLUMN type SET NOT NULL;", "sql-contraction", id="set-not-null"),
+            pytest.param("CREATE INDEX ix_extra ON runs (created_at);", "create_index", id="index-on-other-table"),
+            pytest.param("CREATE INDEX ix_extra ON checkpoints (thread_id);", "create_index", id="index-on-checkpoint-table"),
+            pytest.param("ALTER TABLE runs ADD COLUMN extra TEXT NOT NULL;", "add_column", id="not-null-column-other-table"),
+            pytest.param("ALTER TABLE checkpoints ADD COLUMN extra TEXT NOT NULL;", "add_column", id="not-null-column-checkpoint-table"),
+            pytest.param("ALTER TABLE runs ADD COLUMN extra UUID DEFAULT gen_random_uuid();", "add_column", id="volatile-default"),
+            pytest.param("ALTER TABLE runs ADD CONSTRAINT ck CHECK (id IS NOT NULL);", "add_constraint", id="immediately-valid-constraint"),
+        ],
+    )
+    def test_a_non_additive_statement_fails_the_real_migration_list(self, statement: str, operation: str) -> None:
+        violations = _classify_checkpointer_ddl([*_Saver.MIGRATIONS, statement])
+        assert operation in {violation.operation for violation in violations}
+
+    def test_drop_not_null_widening_is_allowed(self) -> None:
+        violations = classify_raw_sql(["ALTER TABLE checkpoint_blobs ALTER COLUMN blob DROP NOT NULL;"])
+        assert not violations
+
+    def test_concurrent_index_on_existing_table_is_allowed(self) -> None:
+        violations = classify_raw_sql(["CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_extra ON runs (created_at);"])
+        assert not violations

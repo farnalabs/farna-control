@@ -41,6 +41,7 @@ _TRIGGER_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 _CI_ID = uuid.UUID("00000000-0000-0000-0000-000000000004")
 _SNAPSHOT_ID = uuid.UUID("00000000-0000-0000-0000-000000000005")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000006")
+_PROFILE_ID = uuid.UUID("00000000-0000-0000-0000-000000000007")
 _VALID_32 = "a" * 32
 
 
@@ -75,16 +76,24 @@ async def seeded_db(db_session: AsyncSession) -> AsyncSession:
             "oid": str(_ORG_ID),
         },
     )
+    # Insert runnable local environment profile
+    await db_session.execute(
+        text(
+            "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, config_json, capabilities_json, secret_refs_json, account_id) VALUES (:id, :oid, :name, 'local', '{}'::json, '[]'::json, '[]'::json, :uid) ON CONFLICT (id) DO NOTHING",
+        ),
+        {"id": str(_PROFILE_ID), "oid": str(_ORG_ID), "name": "Polling Local Profile", "uid": str(_USER_ID)},
+    )
     # Insert pipeline
     await db_session.execute(
         text(
-            "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, run_context_defaults) VALUES (:id, :oid, :name, :uid, 'org', '{}'::json) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, run_context_defaults, environment_profile_id) VALUES (:id, :oid, :name, :uid, 'org', '{}'::json, :profile) ON CONFLICT (id) DO NOTHING",
         ),
         {
             "id": str(_PIPELINE_ID),
             "oid": str(_ORG_ID),
             "name": "Polling Pipeline",
             "uid": str(_USER_ID),
+            "profile": str(_PROFILE_ID),
         },
     )
     # Insert snapshot
@@ -93,15 +102,16 @@ async def seeded_db(db_session: AsyncSession) -> AsyncSession:
             "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
             "snapshot_version, graph_json, connector_bindings_json, "
             "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-            "run_context_defaults) "
+            "run_context_defaults, environment_profile_id) "
             "VALUES (:id, :pid, :oid, 1, '{}'::json, '[]'::json, "
-            "'[]'::json, '[]'::json, '[]'::json, '{}'::json) "
+            "'[]'::json, '[]'::json, '[]'::json, '{}'::json, :profile) "
             "ON CONFLICT (id) DO NOTHING",
         ),
         {
             "id": str(_SNAPSHOT_ID),
             "pid": str(_PIPELINE_ID),
             "oid": str(_ORG_ID),
+            "profile": str(_PROFILE_ID),
         },
     )
     # Insert connector instance
@@ -468,7 +478,7 @@ async def test_polling_trigger_inactive(
 
 
 @pytest.mark.integration
-async def test_polling_trigger_condition_eval_failure(
+async def test_polling_trigger_condition_check_failure(
     db_url: str,
     polling_trigger: dict[str, Any],
     settings_mock: MagicMock,
@@ -498,4 +508,4 @@ async def test_polling_trigger_condition_eval_failure(
         )
 
     assert result["status"] == "error"
-    assert result["reason"] == "condition_eval_failed"
+    assert result["reason"] == "condition_check_failed"

@@ -14,8 +14,8 @@ from sqlalchemy import Select, case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import RunDailyFact
@@ -43,7 +43,7 @@ _UPDATABLE_NODE_FIELDS = frozenset(
         "pipeline_id",
         "connector_instance_id",
         "owner_team_id",
-        "eval_id",
+        "check_id",
         "position_x",
         "position_y",
     }
@@ -555,7 +555,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
         pipeline_id: uuid.UUID | None = None,
         connector_instance_id: uuid.UUID | None = None,
         owner_team_id: uuid.UUID | None = None,
-        eval_id: uuid.UUID | None = None,
+        check_id: uuid.UUID | None = None,
         position_x: Decimal = Decimal(0),
         position_y: Decimal = Decimal(0),
     ) -> SystemMapNode:
@@ -570,7 +570,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
             pipeline_id=pipeline_id,
             connector_instance_id=connector_instance_id,
             owner_team_id=owner_team_id,
-            eval_id=eval_id,
+            check_id=check_id,
             position_x=position_x,
             position_y=position_y,
         )
@@ -1321,37 +1321,37 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                     errors.append(f"Connector {connector.id} is not available to this caller")
         return errors
 
-    async def _validate_eval_bindings(
+    async def _validate_check_bindings(
         self,
         session: AsyncSession,
         *,
         organisation_id: uuid.UUID,
         account_id: uuid.UUID | None,
         org_role: str | None,
-        eval_ids: set[uuid.UUID | None],
+        check_ids: set[uuid.UUID | None],
     ) -> list[str]:
-        """Validate evals, their referenced pipelines, and team visibility."""
+        """Validate checks, their referenced pipelines, and team visibility."""
         errors: list[str] = []
-        eval_result = await session.execute(
-            select(Eval.id, Eval.pipeline_id).where(
-                Eval.id.in_(eval_ids),
-                Eval.organisation_id == organisation_id,
-                Eval.deleted_at.is_(None),
+        check_result = await session.execute(
+            select(Check.id, Check.pipeline_id).where(
+                Check.id.in_(check_ids),
+                Check.organisation_id == organisation_id,
+                Check.deleted_at.is_(None),
             )
         )
-        evals = {item.id: item.pipeline_id for item in eval_result}
-        errors.extend(f"eval_id {item} does not exist in this organisation" for item in eval_ids - evals.keys())
-        eval_pipeline_ids = set(evals.values())
+        checks = {item.id: item.pipeline_id for item in check_result}
+        errors.extend(f"check_id {item} does not exist in this organisation" for item in check_ids - checks.keys())
+        check_pipeline_ids = set(checks.values())
         pipeline_result = await session.execute(
             select(Pipeline).where(
-                Pipeline.id.in_(eval_pipeline_ids),
+                Pipeline.id.in_(check_pipeline_ids),
                 Pipeline.organisation_id == organisation_id,
                 Pipeline.deleted_at.is_(None),
             )
         )
-        eval_pipelines = {item.id: item for item in pipeline_result.scalars().all()}
-        errors.extend(f"Eval {evaluation_id} references a pipeline outside this organisation" for evaluation_id, pipeline_id in evals.items() if pipeline_id not in eval_pipelines)
-        for pipeline in eval_pipelines.values():
+        check_pipelines = {item.id: item for item in pipeline_result.scalars().all()}
+        errors.extend(f"Check {evaluation_id} references a pipeline outside this organisation" for evaluation_id, pipeline_id in checks.items() if pipeline_id not in check_pipelines)
+        for pipeline in check_pipelines.values():
             if pipeline.visibility == "team" and pipeline.owner_team_id:
                 error = await self._validate_team_binding(
                     session,
@@ -1361,7 +1361,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                     team_id=pipeline.owner_team_id,
                 )
                 if error:
-                    errors.append(f"Eval pipeline {pipeline.id} is not available to this caller")
+                    errors.append(f"Check pipeline {pipeline.id} is not available to this caller")
         return errors
 
     async def _validate_owner_team_bindings(
@@ -1424,15 +1424,15 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                     connector_ids=connector_ids,
                 )
             )
-        eval_ids = {binding["eval_id"] for binding in node_bindings if binding.get("eval_id")}
-        if eval_ids:
+        check_ids = {binding["check_id"] for binding in node_bindings if binding.get("check_id")}
+        if check_ids:
             errors.extend(
-                await self._validate_eval_bindings(
+                await self._validate_check_bindings(
                     session,
                     organisation_id=organisation_id,
                     account_id=account_id,
                     org_role=org_role,
-                    eval_ids=eval_ids,
+                    check_ids=check_ids,
                 )
             )
         errors.extend(
@@ -1500,7 +1500,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                     "pipeline_id": node.pipeline_id,
                     "connector_instance_id": node.connector_instance_id,
                     "owner_team_id": node.owner_team_id,
-                    "eval_id": node.eval_id,
+                    "check_id": node.check_id,
                 }
                 for node in nodes
             ],
@@ -1676,11 +1676,11 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                 "last_run_status": None,
                 "last_run_completed_at": row.last_completed_at,
             }
-        for row in queue_rows:
-            item = metrics.setdefault(row.pipeline_id, {})
-            depth = int(row.queue_depth or 0)
+        for queue_row in queue_rows:
+            item = metrics.setdefault(queue_row.pipeline_id, {})
+            depth = int(queue_row.queue_depth or 0)
             item["queue_depth"] = depth
-            limit = capacity.get(row.pipeline_id)
+            limit = capacity.get(queue_row.pipeline_id)
             item["capacity_pressure"] = (depth / limit) if limit else None
         return metrics
 
@@ -1874,7 +1874,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
             or base_nodes[key].pipeline_id != target_nodes[key].pipeline_id
             or base_nodes[key].connector_instance_id != target_nodes[key].connector_instance_id
             or base_nodes[key].owner_team_id != target_nodes[key].owner_team_id
-            or base_nodes[key].eval_id != target_nodes[key].eval_id
+            or base_nodes[key].check_id != target_nodes[key].check_id
             or base_nodes[key].position_x != target_nodes[key].position_x
             or base_nodes[key].position_y != target_nodes[key].position_y
         )
@@ -1988,7 +1988,7 @@ class SystemMapRepository(BaseRepository):  # vulture: ignore
                 pipeline_id=node.pipeline_id,
                 connector_instance_id=node.connector_instance_id,
                 owner_team_id=node.owner_team_id,
-                eval_id=node.eval_id,
+                check_id=node.check_id,
                 position_x=node.position_x,
                 position_y=node.position_y,
             )

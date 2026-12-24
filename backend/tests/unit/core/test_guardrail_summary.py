@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from farna.core import guardrails as guardrails_module
-from farna.core.eval_engine import EvalDefinition, EvalResult, EvalType
+from farna.core.check_engine import CheckDefinition, CheckResult, CheckType
 from farna.core.guardrails import (
     GuardrailSkip,
     GuardrailSummary,
@@ -31,7 +31,7 @@ _PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _RUN = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 
 
-def _def(name: str, action: str, *, config: dict[str, Any] | None = None) -> EvalDefinition:
+def _def(name: str, action: str, *, config: dict[str, Any] | None = None) -> CheckDefinition:
     cfg: dict[str, Any] = {
         "action": action,
         "interception_point": "input",
@@ -41,23 +41,23 @@ def _def(name: str, action: str, *, config: dict[str, Any] | None = None) -> Eva
     }
     if config:
         cfg.update(config)
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=None,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=cfg,
         failure_behaviour="block",
     )
 
 
-def _result(eval_def: EvalDefinition, *, passed: bool, detail: str = "") -> EvalResult:
-    return EvalResult(
+def _result(check_def: CheckDefinition, *, passed: bool, detail: str = "") -> CheckResult:
+    return CheckResult(
         run_id=_RUN,
         node_id="",
-        eval_id=eval_def.id,
+        check_id=check_def.id,
         passed=passed,
         score=1.0 if passed else 0.0,
         detail=detail,
@@ -97,7 +97,7 @@ def test_build_summary_counts_buckets_and_holds_invariant() -> None:
         results=results,
         redactions=redactions,
         skipped=skipped,
-        observed_by_eval={schema_def.id: True},
+        observed_by_check={schema_def.id: True},
     )
 
     assert summary.bound == 4

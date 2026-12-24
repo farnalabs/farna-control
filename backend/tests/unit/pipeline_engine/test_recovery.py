@@ -434,13 +434,13 @@ async def test_recover_node_terminal_status():
 
 @pytest.mark.asyncio
 async def test_recover_node_refuses_guardrail_blocked_run():
-    """A guardrail-blocked run (eval_failed / eval_blocked) must NOT be
+    """A guardrail-blocked run (check_failed / check_blocked) must NOT be
     resurrected through the generic recovery path (MAJOR-1) — the generic path
     does not re-run the guardrail pass on the supplied input and would resume
     execution on the blocked payload. Only the guardrail-override endpoint may
     remediate it."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
@@ -461,12 +461,11 @@ async def test_recover_node_refuses_guardrail_blocked_run():
 
 
 @pytest.mark.asyncio
-async def test_recover_node_eval_failed_non_blocked_still_rejected():
-    """An eval_failed run with a NON-guardrail error_code is not recoverable
-    via the generic path either (eval_failed is no longer a generic recoverable
-    status) — it gets the plain RecoveryNotAllowedError."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval.blocked"  # output-side eval block, not guardrail-blocked
+async def test_recover_node_refuses_legacy_eval_blocked_run_read_both():
+    """R1 read-both: a historical run row (status eval_blocked error_code read
+    as eval_blocked) is still recognised as guardrail-blocked."""
+    run = _make_run(status="check_failed")
+    run.error_code = "eval_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
@@ -474,7 +473,7 @@ async def test_recover_node_eval_failed_non_blocked_still_rejected():
         pipeline_result.scalar_one.return_value = MagicMock()
         session.execute = AsyncMock(side_effect=[pipeline_result])
 
-        with pytest.raises(RecoveryNotAllowedError) as exc_info:
+        with pytest.raises(GuardrailOverrideRequiredError):
             await recover_node(
                 session,
                 org_id=_ORG_ID,
@@ -483,7 +482,30 @@ async def test_recover_node_eval_failed_non_blocked_still_rejected():
                 input_data={"foo": "bar"},
             )
 
-    assert "eval_failed" in str(exc_info.value)
+
+@pytest.mark.asyncio
+async def test_recover_node_check_failed_canonical_blocked_spelling_requires_override():
+    """The canonical dotted ``check.blocked`` is the same guardrail/check block
+    as the legacy ``check_blocked`` spelling — both require the override path."""
+    run = _make_run(status="check_failed")
+    run.error_code = "check.blocked"
+    session = _mock_session()
+
+    with patch("farna.core.pipeline_engine.recovery.get_run", return_value=run):
+        pipeline_result = MagicMock()
+        pipeline_result.scalar_one.return_value = MagicMock()
+        session.execute = AsyncMock(side_effect=[pipeline_result])
+
+        with pytest.raises(GuardrailOverrideRequiredError) as exc_info:
+            await recover_node(
+                session,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                node_id=_NODE_ID,
+                input_data={"foo": "bar"},
+            )
+
+    assert "blocked by a guardrail" in str(exc_info.value)
 
 
 @pytest.mark.asyncio
@@ -755,8 +777,8 @@ async def test_guardrail_override_run_not_found():
 @pytest.mark.asyncio
 async def test_guardrail_override_disappears_after_lock():
     """If the run vanishes after the pipeline lock, raise GuardrailOverrideError."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with patch("farna.core.pipeline_engine.recovery.get_run", side_effect=[run, None]):
@@ -779,8 +801,8 @@ async def test_guardrail_override_disappears_after_lock():
 @pytest.mark.asyncio
 async def test_guardrail_override_audit_failure_is_logged_not_fatal():
     """An append_audit_event failure must not abort the override."""
-    run = _make_run(status="eval_failed")
-    run.error_code = "eval_blocked"
+    run = _make_run(status="check_failed")
+    run.error_code = "check_blocked"
     session = _mock_session()
 
     with (

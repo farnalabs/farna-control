@@ -15,8 +15,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.soft_delete import include_soft_deleted
 from farna.util.uuid import coerce_uuid
 
@@ -41,7 +41,7 @@ class CreateAgentOptions(TypedDict, total=False):
     model_backend_id: uuid.UUID | None
     description: str | None
     connector_type_refs: list[dict[str, Any]] | None
-    evals: list[dict[str, Any]] | None
+    checks: list[dict[str, Any]] | None
     retry_policy: dict[str, Any] | None
     token_budget: int | None
     max_input_length: int | None
@@ -52,6 +52,7 @@ class CreateAgentOptions(TypedDict, total=False):
     required_environment_capabilities: list[str] | None
     schema_profile: str | None
     parameter_schema_id: uuid.UUID | None
+    catalogue_source: dict[str, Any] | None
 
 
 async def create_agent(
@@ -72,7 +73,7 @@ async def create_agent(
     model_backend_id = options.get("model_backend_id")
     description = options.get("description")
     connector_type_refs = options.get("connector_type_refs")
-    evals = options.get("evals")
+    checks = options.get("checks")
     retry_policy = options.get("retry_policy")
     token_budget = options.get("token_budget")
     max_input_length = options.get("max_input_length")
@@ -83,6 +84,7 @@ async def create_agent(
     required_environment_capabilities = options.get("required_environment_capabilities")
     schema_profile = options.get("schema_profile")
     parameter_schema_id = options.get("parameter_schema_id")
+    catalogue_source = options.get("catalogue_source")
     unknown_options = set(options) - set(CreateAgentOptions.__annotations__)
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
@@ -100,7 +102,7 @@ async def create_agent(
         model_backend_id=model_backend_id,
         description=description,
         connector_type_refs=connector_type_refs or [],
-        evals=evals,
+        checks=checks,
         retry_policy=retry_policy or {},
         token_budget=token_budget,
         max_input_length=max_input_length,
@@ -111,6 +113,7 @@ async def create_agent(
         required_environment_capabilities=required_environment_capabilities or [],
         schema_profile=schema_profile,
         parameter_schema_id=parameter_schema_id,
+        catalogue_source=catalogue_source,
     )
     session.add(agent)
     await session.flush()
@@ -129,6 +132,7 @@ async def list_agents(
     page: int = 1,
     page_size: int = 20,
     cursor: str | None = None,
+    catalogue_only: bool = False,
 ) -> PageResult[Agent]:
     # FAR-2686: carry an explicit organisation predicate so the agent list is
     # never scoped by row-level security alone. ``organisation_id`` is NOT NULL
@@ -136,7 +140,10 @@ async def list_agents(
     # shared/sentinel-org agent), so the clamp hides nothing it should show and
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
-    base = select(Agent).where(Agent.organisation_id == org_id)
+    predicates = [Agent.organisation_id == org_id]
+    if catalogue_only:
+        predicates.append(Agent.catalogue_source.is_not(None))
+    base = select(Agent).where(*predicates)
     if cursor is not None:
         paginator = CursorPaginator()
         cp = await paginator.paginate(
@@ -157,10 +164,10 @@ async def list_agents(
         )
     offset = (page - 1) * page_size
     try:
-        total = (await session.execute(select(func.count()).select_from(Agent).where(Agent.organisation_id == org_id))).scalar_one()
+        total = (await session.execute(select(func.count()).select_from(Agent).where(*predicates))).scalar_one()
     except ProgrammingError:
         return PageResult(items=[], total=0, page=page, page_size=page_size)
-    items = list((await session.execute(select(Agent).where(Agent.organisation_id == org_id).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
+    items = list((await session.execute(select(Agent).where(*predicates).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 
@@ -219,7 +226,7 @@ async def add_prompt_version(
     notes: str | None = None,
     version_label: str | None = None,
     optimized_from: str | None = None,
-    eval_result_ids: list[uuid.UUID] | None = None,
+    check_result_ids: list[uuid.UUID] | None = None,
 ) -> Agent | None:
     """Append a new entry to the agent's prompt_version_history and update prompt_template.
 
@@ -246,7 +253,7 @@ async def add_prompt_version(
             "created_at": datetime.now(UTC).isoformat(),
             "notes": notes or "",
             "optimized_from": optimized_from,
-            "eval_result_ids": [str(eid) for eid in (eval_result_ids or [])],
+            "check_result_ids": [str(eid) for eid in (check_result_ids or [])],
         }
     )
 
@@ -277,7 +284,7 @@ async def get_prompt_version(
             "created_at": agent.updated_at.isoformat() if agent.updated_at else None,
             "notes": "Current active prompt",
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
 
     history = list(agent.prompt_version_history or [])
@@ -344,7 +351,7 @@ async def rollback_prompt_version(
             "created_at": datetime.now(UTC).isoformat(),
             "notes": notes,
             "optimized_from": None,
-            "eval_result_ids": [],
+            "check_result_ids": [],
         }
     )
 
@@ -354,72 +361,72 @@ async def rollback_prompt_version(
     return agent
 
 
-async def get_eval_results_with_defs(
+async def get_check_results_with_defs(
     session: AsyncSession,
-    eval_result_ids: list[uuid.UUID],
+    check_result_ids: list[uuid.UUID],
     org_id: uuid.UUID,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Fetch eval results by ID (scoped to org) plus their definition maps.
+    """Fetch check results by ID (scoped to org) plus their definition maps.
 
-    Returns (eval_results_list, eval_definitions_map) where definitions map
-    is keyed by eval_id (as string).
+    Returns (check_results_list, check_definitions_map) where definitions map
+    is keyed by check_id (as string).
 
-    FAR-1725: definitions are read from ``evals`` (the current storage) rather
-    than the frozen ``eval_definitions`` snapshot. A post-cutover ``eval_id``
+    FAR-1725: definitions are read from ``checks`` (the current storage) rather
+    than the frozen ``check_definitions`` snapshot. A post-cutover ``check_id``
     resolves to NO legacy row, so the guardrail filter below would see an empty
     map entry and let inverted-semantics guardrail rows into the optimizer feed.
     ``include_soft_deleted`` keeps soft-deleted definitions resolvable for the
     same reason the exclusion clause needs them: soft-deleting a guardrail must
     not un-exclude its stored results. The map carries no ``failure_behaviour``
-    key — ``evals`` has no such column (it lives on ``policy_gates``) and the
-    sole consumer, ``PromptOptimizer``, reads only name/eval_type/config_json.
+    key — ``checks`` has no such column (it lives on ``policy_gates``) and the
+    sole consumer, ``PromptOptimizer``, reads only name/check_type/config_json.
     """
     try:
         er_result = await session.execute(
-            select(EvalResult).where(
-                EvalResult.id.in_(eval_result_ids),
-                EvalResult.organisation_id == org_id,
+            select(CheckResult).where(
+                CheckResult.id.in_(check_result_ids),
+                CheckResult.organisation_id == org_id,
             )
         )
     except ProgrammingError:
-        _log.warning("EvalResult table not found — returning empty results", exc_info=True)
+        _log.warning("CheckResult table not found — returning empty results", exc_info=True)
         return [], {}
 
-    eval_results: list[EvalResult] = list(er_result.scalars().all())
+    check_results: list[CheckResult] = list(er_result.scalars().all())
 
-    eval_def_ids = list({er.eval_id for er in eval_results})
+    check_def_ids = list({er.check_id for er in check_results})
     try:
-        ed_result = await session.execute(include_soft_deleted(select(Eval).where(Eval.id.in_(eval_def_ids))))
+        ed_result = await session.execute(include_soft_deleted(select(Check).where(Check.id.in_(check_def_ids))))
     except ProgrammingError:
-        _log.warning("Eval table not found — returning empty definitions", exc_info=True)
+        _log.warning("Check table not found — returning empty definitions", exc_info=True)
         return [], {}
     definitions: dict[str, Any] = {}
     for ed in ed_result.scalars().all():
         definitions[str(ed.id)] = {
             "id": str(ed.id),
             "name": ed.name,
-            "eval_type": ed.eval_type,
+            "check_type": ed.check_type,
             "config_json": ed.config_json,
         }
 
-    # FAR-223 item 11 §4d — the eval_results consumer contract: even though the
-    # fetch is by explicit ID, guardrail rows (eval_type='guardrail') are
+    # FAR-223 item 11 §4d — the check_results consumer contract: even though the
+    # fetch is by explicit ID, guardrail rows (check_type='guardrail') are
     # filtered OUT of the prompt-optimizer feed. Their passed semantics are
     # inverted (regex passed=True = pattern MATCHED = a violation), so a
     # guardrail row would corrupt the optimizer's failure context.
-    non_guardrail: list[EvalResult] = [er for er in eval_results if definitions.get(str(er.eval_id), {}).get("eval_type") != "guardrail"]
-    eval_results = non_guardrail
+    non_guardrail: list[CheckResult] = [er for er in check_results if definitions.get(str(er.check_id), {}).get("check_type") != "guardrail"]
+    check_results = non_guardrail
 
     results_list = [
         {
             "id": str(er.id),
-            "eval_id": str(er.eval_id),
+            "check_id": str(er.check_id),
             "run_id": str(er.run_id),
             "passed": er.passed,
             "score": er.score,
             "detail": er.detail,
         }
-        for er in eval_results
+        for er in check_results
     ]
 
     return results_list, definitions

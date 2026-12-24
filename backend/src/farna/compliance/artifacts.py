@@ -80,7 +80,7 @@ class ArtifactTypeSpec:
 ARTIFACT_AUDIT_CHAIN: Final[str] = "audit_chain"
 ARTIFACT_RUN_SNAPSHOT: Final[str] = "run_snapshot"
 ARTIFACT_HITL_DECISION: Final[str] = "hitl_decision"
-ARTIFACT_EVAL_RESULT: Final[str] = "eval_result"
+ARTIFACT_CHECK_RESULT: Final[str] = "check_result"
 ARTIFACT_AUTONOMY_CHANGE: Final[str] = "autonomy_change"
 ARTIFACT_RELEASE_SBOM: Final[str] = "release_sbom"
 ARTIFACT_BUILD_IDENTITY: Final[str] = "build_identity"
@@ -131,9 +131,9 @@ ARTIFACT_TYPES: Final[dict[str, ArtifactTypeSpec]] = {
         instance_observable=True,
         provenance=PROVENANCE_OBSERVED,
     ),
-    ARTIFACT_EVAL_RESULT: ArtifactTypeSpec(
-        artifact_type=ARTIFACT_EVAL_RESULT,
-        description=("Persisted evaluation results, each pinned to the eval-definition version that scored it."),
+    ARTIFACT_CHECK_RESULT: ArtifactTypeSpec(
+        artifact_type=ARTIFACT_CHECK_RESULT,
+        description=("Persisted evaluation results, each pinned to the check-definition version that scored it."),
         indexed=True,
         instance_observable=True,
         provenance=PROVENANCE_OBSERVED,

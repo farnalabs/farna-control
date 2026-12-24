@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.guardrails import GuardrailAction, GuardrailConfigError
 from farna.core.guardrails.config import (
     GuardrailConfigSet,
@@ -29,7 +29,7 @@ from farna.core.guardrails.config import (
     load_config_set,
     mask_config_set,
     mask_engine_config,
-    to_eval_config,
+    to_check_config,
     validate_config_set,
 )
 
@@ -68,23 +68,23 @@ guardrails:
 """
 
 
-def _definitions(config_sets: list[GuardrailConfigSet]) -> list[EvalDefinition]:
+def _definitions(config_sets: list[GuardrailConfigSet]) -> list[CheckDefinition]:
     """Build engine DTOs from config sets (one row per guardrail, all bound).
 
     Mirrors the apply path: the org-level knobs are mirrored onto every row's
-    ``config_json`` (``to_eval_config``) so a set rebuilt from rows hashes
+    ``config_json`` (``to_check_config``) so a set rebuilt from rows hashes
     identically and drift stays clean.
     """
-    definitions: list[EvalDefinition] = []
+    definitions: list[CheckDefinition] = []
     for config_set in config_sets:
         for item in config_set.guardrails:
             definitions.append(
-                EvalDefinition(
+                CheckDefinition(
                     id=uuid.uuid4(),
                     org_id=_ORG_ID,
                     name=item.id,
-                    eval_type=EvalType.GUARDRAIL,
-                    config=to_eval_config(
+                    check_type=CheckType.GUARDRAIL,
+                    config=to_check_config(
                         item,
                         max_guardrails_per_node=config_set.max_guardrails_per_node,
                         guardrail_timeout_seconds=config_set.guardrail_timeout_seconds,
@@ -410,10 +410,10 @@ def test_validate_config_set_accepts_valid_set():
     assert validate_config_set(config_set) is None  # must not raise
 
 
-def test_config_round_trip_to_eval_config():
+def test_config_round_trip_to_check_config():
     config_set = load_config_set(_REGEX_YAML)
     item = config_set.guardrails[0]
-    engine_config = to_eval_config(item)
+    engine_config = to_check_config(item)
     assert engine_config["interception_point"] == "input"
     assert engine_config["action"] == "block"
     assert engine_config["type"] == "regex"
@@ -428,12 +428,12 @@ def test_config_round_trip_to_eval_config():
 # ---------------------------------------------------------------------------
 
 
-def _envelope_definition(name: str, config: dict[str, Any]) -> EvalDefinition:
-    return EvalDefinition(
+def _envelope_definition(name: str, config: dict[str, Any]) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -503,7 +503,7 @@ def test_config_item_rebuilt_from_flattened_row_is_unchanged():
     """The flattened form config-as-code writes must still round-trip
     identically through the engine resolver (backwards compatibility)."""
     applied_item = load_config_set(_REGEX_YAML).guardrails[0]
-    flattened_def = _envelope_definition("no-aws-keys", to_eval_config(applied_item))
+    flattened_def = _envelope_definition("no-aws-keys", to_check_config(applied_item))
     rebuilt = config_item_from_engine_definition(flattened_def)
     assert hash_guardrail_item(rebuilt) == hash_guardrail_item(applied_item)
 
@@ -627,10 +627,10 @@ def test_config_set_knobs_rejected_when_invalid():
         load_config_set("version: 1\nguardrail_timeout_seconds: 0\nguardrails: []")
 
 
-def test_to_eval_config_mirrors_org_knobs_onto_rows():
+def test_to_check_config_mirrors_org_knobs_onto_rows():
     config_set = load_config_set("version: 1\nmax_guardrails_per_node: 4\nguardrail_timeout_seconds: 1.5\n" + "guardrails:\n  - id: no-aws-keys\n    name: Block\n    action: block\n" + "    detection:\n      type: regex\n      pattern: 'AKIA[0-9A-Z]{16}'\n      field: body\n")
     item = config_set.guardrails[0]
-    engine_config = to_eval_config(
+    engine_config = to_check_config(
         item,
         max_guardrails_per_node=config_set.max_guardrails_per_node,
         guardrail_timeout_seconds=config_set.guardrail_timeout_seconds,

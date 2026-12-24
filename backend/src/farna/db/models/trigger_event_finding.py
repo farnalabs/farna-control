@@ -36,14 +36,14 @@ class TriggerEventFinding(OrgScoped):
         UniqueConstraint(
             "organisation_id",
             "trigger_event_id",
-            "eval_id",
-            name="uq_trigger_event_findings_org_event_eval",
+            "check_id",
+            name="uq_trigger_event_findings_org_event_check",
         ),
         ForeignKeyConstraint(
-            ["eval_id", "organisation_id"],
-            ["evals.id", "evals.organisation_id"],
+            ["check_id", "organisation_id"],
+            ["checks.id", "checks.organisation_id"],
             ondelete="CASCADE",
-            name="fk_trigger_event_findings_eval_org",
+            name="fk_trigger_event_findings_check_org",
         ),
         CheckConstraint(
             "resolution IN ('accepted', 'dismissed', 'superseded', 'pending')",
@@ -53,7 +53,7 @@ class TriggerEventFinding(OrgScoped):
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(), primary_key=True, default=uuid.uuid4, server_default=text("gen_random_uuid()"))
     trigger_event_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False, index=True)
-    eval_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False, index=True)
+    check_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False, index=True)
     passed: Mapped[bool] = mapped_column(nullable=False)
     outcome: Mapped[str] = mapped_column(Text(), nullable=False)
     score: Mapped[float | None] = mapped_column(nullable=True)

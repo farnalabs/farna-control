@@ -211,7 +211,7 @@ farna-control/
 │   │       │   ├── backup.py     #   farna-control backup / restore
 │   │       │   └── migrate.py    #   farna-control migrate export / import / verify
 │   │       ├── connectors/       # External tool integrations
-│   │       ├── core/             # Pipeline engine, eval, HITL, triggers
+│   │       ├── core/             # Pipeline engine, checks, HITL, triggers
 │   │       ├── db/               # SQLAlchemy models, CRUD, migrations, RLS
 │   │       │   └── migrations/    #   Alembic migration scripts
 │   │       ├── model_backends/   # LLM provider wrappers
@@ -306,7 +306,7 @@ step modules have relaxed rules.
 - `farna.api` must not import `langgraph` directly
 - `farna.connectors` must not import `farna.api` or `farna.auth`
 - `farna.core`, `.api`, `.connectors` must not import the hosted cloud package (kept zero-coupled so the self-hosted product stands alone)
-- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `eval_engine`
+- `farna.otel_bridge` must not import `core.pipeline_engine`, `hitl_manager`, `check_engine`
 
 ### TypeScript / Vue (frontend)
 
@@ -336,12 +336,46 @@ pre-commit install
 pre-commit install --hook-type pre-push
 ```
 
-The pre-push gate mirrors key commands PR CI runs so a branch that fails CI is
-caught locally before the push. Tests are not included: the merge train's
-validation (`merge-validate.yml`) runs the full suite on the composed branch
-properly, and a best-guess pre-push subset duplicates it while risking failures
-on files unrelated to the change. (PR CI does run the tests your change affects
-— `Test (Backend) affected` — but that is a selection, not a substitute.)
+The pre-push gate mirrors key static commands PR CI runs (mypy, vue-tsc,
+schema freshness, merge-conflict-with-main) so a branch that fails CI is caught
+locally before the push; the hooks themselves do not auto-run tests. The
+composed-branch validation (`merge-validate.yml`) runs the full suite properly,
+and a best-guess pre-push subset duplicates it while risking failures on files
+unrelated to the change. (PR CI does run the tests your change affects — `Test
+(Backend) affected` — but that is a selection, not a substitute.) When the
+`prepush-checklist` hook is active (opt-in marker locally, always in an E2B
+sandbox) it requires you to confirm you ran only the affected tests
+(`scripts/run_affected_tests.py --base origin/main --prepush`), the fast
+changed-lines coverage check (or, for a docs-only diff or a diff with no
+executable lines, that you ran `python3 scripts/run_coverage_gate.py --compare-branch
+origin/main` directly and saw its exemption), and the local pre-PR review; never
+run the full backend `pytest tests/unit` suite at pre-push.
+
+Local development clones can opt into the `prepush-checklist` hook, which runs
+first and requires explicit confirmation of affected tests, changed-lines
+coverage and the local pre-PR review. In local clones it enforces only when the
+marker `.git/info/prepush-checklist-enabled` exists in the clone's common git
+dir, and prints one skip note (exit 0) when absent. E2B sandbox clones
+(`HOME=/home/user`) always enforce the checklist without a marker.
+`bash scripts/setup-dev.sh` creates the marker; for an existing clone, create it
+from the clone root:
+
+```bash
+mkdir -p .git/info && printf 'prepush-checklist enabled\n' > .git/info/prepush-checklist-enabled
+```
+
+After completing all three items, push through the wrapper, which carries
+the confirmation flags `git push` cannot accept:
+
+```powershell
+python3 scripts/confirmed_push.py --confirm-tests --confirm-coverage --confirm-reviewed <your normal git push arguments>
+```
+
+Only pass a confirmation flag for an item you actually completed. The only
+accepted exemptions are `merge-conflict` and `deadline-safeguard`, accepted
+only in an E2B sandbox through `python3 scripts/confirmed_push.py --exempt
+<reason>`; never set an exemption yourself outside those documented pipeline
+paths.
 
 ### Commit guidelines
 
@@ -479,12 +513,11 @@ in `.github/workflows/`:
 
 | Workflow | Trigger | What it does |
 |---|---|---|
-| `ci.yml` | Every PR, manual | The **fast tier**. Deliberately small so a PR gets a verdict in minutes: `Lint (Backend)` (ruff, ruff-format, mypy, bandit, vulture, semgrep and its rule tests, pip-audit, import-linter, Trivy, plus the product-map and behaviour-bindings gates), `UV lockfile freshness`, `Test (Backend) affected` (only the test files the change touches, selected by `scripts/run_affected_tests.py` with its `--prepush` bounded profile, which also defers the integration/docker/bdd/e2e suites to the train rather than running them without their DB/testcontainer/browser setup), `Frontend lint and type-check` (ESLint + vue-tsc), `Schema freshness`, `Secret scan` (gitleaks), `Copy consistency`, `Check migration heads` (one head, plus numeric-prefix collisions against the base), and `E2E route methods`. No push trigger: main changes only through the merge train, which validates the composed tree with the full suite before merging, and the merge train dispatches this workflow on main after a merge. Cost controls: a newer push to a PR cancels that PR's in-flight run (dispatch runs are never cancelled), and `Detect changed paths` skips the frontend and affected-test steps when nothing relevant changed (step-level, so the checks still report success) |
-| `merge-validate.yml` | Called by `merge-queue.yml` (merge train), manual | The **full suite**, run once per train on the branch composed from main plus the admitted PRs: unsharded backend unit tests with the coverage floors and changed-lines gate, architecture/connector/BDD-module suites, integration shards, Tier 1b testcontainers, frontend (lint, type-check, WCAG contrast, vitest with coverage, production build, the mobile-nav and visual/token Playwright slices, canvas `@visual` snapshots and the E2E route-coverage gate), a frontend unit-parity job that reruns the same 4-worker `pnpm run test:unit` (FAR-1947), the Bundled Runner docker harness (boots the runner-ci compose rig - socket-proxy + dind - and runs every docker-marked module in `backend/tests/docker/`, path-filtered against main, FAR-773), the backend pytest-bdd BDD suite (pytest-bdd + Playwright against a served frontend and live backend — not the frontend Playwright E2E specs), the SonarCloud scan and its PR-scoped new-issues gate (the train passes no PR number, so that gate reports a notice; the scan's new-code quality gate still applies), and a summary job that names the failing job |
-| `bdd.yml` | Push to main, every PR, manual | Backend BDD/E2E suite: Postgres + Redis, Alembic migrations, frontend build, backend + preview, then the pytest-bdd Playwright scenarios (not the frontend Playwright E2E specs under `frontend/tests/e2e/`). Cost controls (FAR-1527): on `pull_request`, a checkout-free, fail-open, step-level changed-path detector (same pattern as `ci.yml`'s `Detect changed paths`, FAR-1427) skips the expensive steps — Playwright browser install and the E2E suite — unless the change touches backend/heavy paths (anything outside `frontend/` and `docs/`); any unreliable read fails open and runs the full suite. Every event other than `pull_request` (push to main, manual) runs everything. Coverage consequence: frontend-only PRs skip the pre-merge E2E run — it still runs on push to main and in the merge train |
+| `ci.yml` | Every PR, manual | The **fast tier**. Deliberately small so a PR gets a verdict in minutes: `Lint (Backend)` (ruff, ruff-format, mypy, bandit, vulture, semgrep and its rule tests, pip-audit, import-linter, Trivy, plus the product-map and behaviour-bindings gates), `UV lockfile freshness`, `Test (Backend) affected` (only the test files the change touches, selected by `scripts/run_affected_tests.py` with its `--prepush` bounded profile, which also defers the integration/docker/bdd/e2e suites to the composed-branch validation rather than running them without their DB/testcontainer/browser setup), `Frontend lint and type-check` (ESLint + vue-tsc), `Schema freshness`, `Secret scan` (gitleaks), `Copy consistency`, `Check migration heads` (one head, plus numeric-prefix collisions against the base), and `E2E route methods`. No push trigger: main changes only through the merge pipeline, which validates the composed tree with the full suite before merging and dispatches this workflow on main after a merge. Cost controls: a newer push to a PR cancels that PR's in-flight run (dispatch runs are never cancelled), and `Detect changed paths` skips the frontend and affected-test steps when nothing relevant changed (step-level, so the checks still report success) |
+| `merge-validate.yml` | Called by the external Batch Merge Pipeline, manual | The **full suite**, run once per candidate on the branch composed from main plus the admitted PRs: unsharded backend unit tests with the coverage floors and changed-lines gate, architecture/connector/BDD-module suites, integration shards, Tier 1b testcontainers, frontend (lint, type-check, WCAG contrast, vitest with coverage, production build, the mobile-nav and visual/token Playwright slices, canvas `@visual` snapshots and the E2E route-coverage gate), a frontend unit-parity job that reruns the same 4-worker `pnpm run test:unit` (FAR-1947), the Bundled Runner docker harness (boots the runner-ci compose rig - socket-proxy + dind - and runs every docker-marked module in `backend/tests/docker/`, path-filtered against main, FAR-773), the backend pytest-bdd BDD suite (pytest-bdd + Playwright against a served frontend and live backend — not the frontend Playwright E2E specs), the SonarCloud scan and its PR-scoped new-issues gate (the composed-branch validation passes no PR number, so that gate reports a notice; the scan's new-code quality gate still applies), and a summary job that names the failing job |
+| `bdd.yml` | Push to main, every PR, manual | Backend BDD/E2E suite: Postgres + Redis, Alembic migrations, frontend build, backend + preview, then the pytest-bdd Playwright scenarios (not the frontend Playwright E2E specs under `frontend/tests/e2e/`). Cost controls (FAR-1527): on `pull_request`, a checkout-free, fail-open, step-level changed-path detector (same pattern as `ci.yml`'s `Detect changed paths`, FAR-1427) skips the expensive steps — Playwright browser install and the E2E suite — unless the change touches backend/heavy paths (anything outside `frontend/` and `docs/`); any unreliable read fails open and runs the full suite. Every event other than `pull_request` (push to main, manual) runs everything. Coverage consequence: frontend-only PRs skip the pre-merge E2E run — it still runs on push to main and in the composed-branch validation |
 | `changelog-classify.yml` | Every PR | Changelog-label gate: PRs touching user-facing paths (`backend/src/**`, `frontend/src/**`) must carry a `changelog:*` label or the check fails. Also hosts the fast-lane classifier merged in from its former standalone workflow (FAR-1527: identical PR triggers, so one runner per event instead of two), which publishes the synthetic `fast-lane-eligible` check run. Applies path-derived labels (`db: migrations`, `risk: high`, `area: backend` / `frontend` / `ci` / `docs`) for human triage only — no automation reads these labels |
 | `deploy.yml` | Push to main, manual | Deploy pipeline: throttle check → pre-deploy full CI → staging deploy + staging E2E → production deploy + prod smoke tests |
-| `merge-queue.yml` | Cron hourly (`7 * * * *`), manual | Merge train, the only merge path: admits approved PRs, builds one combined branch and validates it with the full suite (`merge-validate.yml`), then squash-merges to main after re-verifying approval and the PR head SHA; closes Linear tickets; dispatches CI/deploy on main |
 | `pr-review.yml` | Manual dispatch | Automated PR review |
 | `branch-fixer.yml` | Manual/webhook dispatch | Fixes failing or review-blocked PRs in sandboxes |
 | `alpha-handover-report.yml` | Manual dispatch | Verifies alpha handover criteria with evidence |
@@ -496,10 +529,10 @@ concurrency groups keyed on `${{ github.ref }}`.
 ### PR-based delivery
 
 Farna Control uses PR-based delivery. Push your branch, open a pull request,
-and CI (`ci.yml`) validates it automatically; merging is handled by the
-`merge-queue.yml` workflow once checks pass and review approves. For
-farnalabs-internal delivery, additional automation helpers
-exist in the internal tooling repo (not part of the public contribution flow).
+and CI (`ci.yml`) validates it automatically; merging is handled by the Batch
+Merge Pipeline once checks pass and review approves. For farnalabs-internal
+delivery, additional automation helpers exist in the internal tooling repo (not
+part of the public contribution flow).
 
 ---
 
@@ -529,9 +562,9 @@ exist in the internal tooling repo (not part of the public contribution flow).
 ### Merge policy
 
 **Squash merge** is used for feature branches. Merging is performed by the
-`merge-queue.yml` workflow, which squash-merges approved PRs after CI passes
-and re-verifies review approval — no direct commits to `main`. All CI checks
-must pass before merge.
+Batch Merge Pipeline, which squash-merges approved PRs after CI passes and
+re-verifies review approval — no direct commits to `main`. All CI checks must
+pass before merge.
 
 Most PRs follow this standard review process. However, a PR whose changed
 files are **entirely** test code in the dedicated test directories

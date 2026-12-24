@@ -1115,7 +1115,7 @@ def test_fold_ancestor_emission_refs_reads_new_format_sandbox_artifact() -> None
     assert folded["sandbox-1"] == [{"kind": "github_pr", "ref": "12", "source": "agent"}]
 
 
-def test_resolve_gate_eval_target_resolves_new_format_sandbox_artifact() -> None:
+def test_resolve_gate_check_target_resolves_new_format_sandbox_artifact() -> None:
     """REGRESSION (FAR-130): a HITL gate after a sandbox node resolves the
     sandbox agent's CONTRACT output (``output.output_json``) from the
     new-format artifact instead of falling back to the whole state."""
@@ -1125,6 +1125,6 @@ def test_resolve_gate_eval_target_resolves_new_format_sandbox_artifact() -> None
     returned = _new_format_sandbox_return(node_id="sandbox-1", output_json=contract_output)
     state = _pipeline_state_reducer({"artifacts": []}, returned)
 
-    target = nr._resolve_gate_eval_target(state, "sandbox-1", {"sandbox-1": "sandbox_agent"})
+    target = nr._resolve_gate_check_target(state, "sandbox-1", {"sandbox-1": "sandbox_agent"})
 
     assert target == contract_output

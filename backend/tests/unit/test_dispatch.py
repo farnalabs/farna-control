@@ -244,11 +244,11 @@ class TestDispatchRunRouting:
 
     @pytest.mark.asyncio
     async def test_terminal_run_never_dispatched(self) -> None:
-        """A terminal (eval_failed) run is refused at dispatch — no enqueue."""
+        """A terminal (check_failed) run is refused at dispatch — no enqueue."""
         session = _MockSession()
         # A real ``Run`` row always carries ``error_code`` (nullable); the fake
         # mirrors that so the FAR-2950 pair check can read it.
-        session._run = SimpleNamespace(status="eval_failed", error_code=None, admission_deferred_at=None)
+        session._run = SimpleNamespace(status="check_failed", error_code=None, admission_deferred_at=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -268,16 +268,16 @@ class TestDispatchRunRouting:
         cap.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_terminal_eval_blocked_run_publishes_the_ingestion_verdict(self) -> None:
+    async def test_terminal_check_blocked_run_publishes_the_ingestion_verdict(self) -> None:
         """FAR-2950: a guardrail-blocked run publishes its terminal verdict.
 
-        The run is created ``eval_failed`` / ``eval_blocked`` at ingestion and is
+        The run is created ``check_failed`` / ``check_blocked`` at ingestion and is
         never dispatched, so the executor's terminal tail never runs. The
         dispatch seam publishes the configured verdict exactly once and still
         refuses to enqueue.
         """
         session = _MockSession()
-        run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
+        run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         session._run = run
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
@@ -297,8 +297,8 @@ class TestDispatchRunRouting:
         assert org_arg == uuid.UUID(ORG_ID)
 
     @pytest.mark.asyncio
-    async def test_terminal_non_eval_blocked_run_does_not_publish(self) -> None:
-        """FAR-2950: only the ``eval_failed`` / ``eval_blocked`` pair publishes.
+    async def test_terminal_non_check_blocked_run_does_not_publish(self) -> None:
+        """FAR-2950: only the ``check_failed`` / ``check_blocked`` pair publishes.
 
         Any other terminal run (e.g. a failed execution) already reached the
         executor's terminal tail, so the dispatch seam must not publish again.
@@ -326,7 +326,7 @@ class TestDispatchRunRouting:
         still refused as terminal with its own status untouched.
         """
         session = _MockSession()
-        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
+        session._run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
             _rls_patch(),
@@ -343,7 +343,7 @@ class TestDispatchRunRouting:
 
         assert outcome == "terminal_skipped"
         assert job_id is None
-        assert session._run.status == "eval_failed"
+        assert session._run.status == "check_failed"
         publish.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -356,7 +356,7 @@ class TestDispatchRunRouting:
         terminal, so its status is untouched either way.
         """
         session = _MockSession()
-        session._run = SimpleNamespace(status="eval_failed", error_code="eval_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
+        session._run = SimpleNamespace(status="check_failed", error_code="check_blocked", id=uuid.UUID(RUN_ID), admission_deferred_at=None)
         with (
             pytest.raises(asyncio.CancelledError),
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
@@ -373,7 +373,7 @@ class TestDispatchRunRouting:
             await dispatch.dispatch_run(RUN_ID, ORG_ID)
 
         publish.assert_awaited_once()
-        assert session._run.status == "eval_failed"
+        assert session._run.status == "check_failed"
 
     @pytest.mark.asyncio
     async def test_execute_enqueues_and_sets_dispatcher(self) -> None:
@@ -1587,7 +1587,7 @@ class _F6aMockSession:
             if "node_attempt_count" in s:
                 # FAR-1329 age-bound wedge gate (error code is a bound param).
                 ids = self.terminalizer_rows.get("no_progress", [])
-            elif "claim_cap_exhausted" in s:
+            elif "capacity.claim" in s:
                 ids = self.terminalizer_rows.get("claim_cap_exhausted", [])
             r = MagicMock()
             r.all.return_value = [(uid,) for uid in ids]

@@ -34,7 +34,7 @@ _GATE = {
     "human_only": True,
     "required_team_id": None,
     "condition": None,
-    "eval_condition": None,
+    "check_condition": None,
     "claim_expiry_minutes": 60,
 }
 
@@ -111,7 +111,7 @@ def _build_session(*results: MagicMock) -> AsyncMock:
 
 
 def _is_guardrail_rows_query(stmt: object) -> bool:
-    return "FROM eval_definitions" in str(stmt)
+    return "FROM check_definitions" in str(stmt)
 
 
 def _pipeline_result(pipeline: _PipelineRow) -> MagicMock:

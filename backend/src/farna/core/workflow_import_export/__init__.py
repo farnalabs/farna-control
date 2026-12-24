@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.agent_command_sync import is_clean_agent_commands, sync_agent_row_commands
 from farna.core.audit_logger import append_audit_event
 from farna.core.connector_refs import connector_ref_type_id
+from farna.core.environment_profile_pinning import validate_node_environment_profile_bindings
 from farna.core.graph_validator import (
     GraphValidator,
     check_sandbox_only_field_placement,
@@ -706,7 +707,7 @@ def _agent_export_dict(a: Agent) -> dict[str, Any]:
         "prompt_template": a.prompt_template,
         "model_backend_id": str(a.model_backend_id) if a.model_backend_id else None,
         "connector_type_refs": list(a.connector_type_refs or []),
-        "evals": list(a.evals or []),
+        "checks": list(a.checks or []),
         "retry_policy": dict(a.retry_policy or {}),
         "token_budget": a.token_budget,
     }
@@ -918,7 +919,7 @@ async def _build_v2_agents_list(
             "template_id": a.template_id,
             "agent_commands": a.agent_commands,
             "connector_type_refs": list(a.connector_type_refs or []),
-            "evals": list(a.evals or []),
+            "checks": list(a.checks or []),
             "retry_policy": dict(a.retry_policy or {}),
             "token_budget": a.token_budget,
         }
@@ -1459,6 +1460,11 @@ async def materialize_import(
     # ``strip_declared_policy_gates`` only pops ``policy_gate``.
     graph_nodes = _normalize_graph_nodes(sections.pipeline_info, ctx.warnings)
     _reject_sandbox_only_fields_off_sandbox(graph_nodes)
+    # FAR-3512: importer must apply the same per-node/composite environment
+    # profile validation as every other graph writer — flag, node type,
+    # same-org existence and team visibility against the import's owner team —
+    # BEFORE any schema/agent/pipeline row is written.
+    await validate_node_environment_profile_bindings(session, graph_nodes, org_id, owner_team_id)
 
     existing_agent_names = await get_existing_agent_names(session, org_id)
     existing_pipeline_names = await get_existing_pipeline_names(session, org_id)
@@ -1590,13 +1596,13 @@ async def _materialize_pipeline_and_edges(
     )
 
     # FAR-1666: an imported pipeline cannot carry gate rows — the bundle
-    # exports no ``policy_gates`` section and evals are not imported, so a
+    # exports no ``policy_gates`` section and checks are not imported, so a
     # declared block would persist INERT (governing nothing) or reference a
-    # foreign eval. Strip the blocks through the shared helper, consistent with
+    # foreign check. Strip the blocks through the shared helper, consistent with
     # the module's credential-stripping, and disclose it in the import warnings.
     graph_nodes, dropped_policy_gates = strip_declared_policy_gates(graph_nodes)
     if dropped_policy_gates:
-        warning = f"{len(dropped_policy_gates)} policy_gate declaration(s) were removed on import (evals and gates are not part of a bundle): {'; '.join(dropped_policy_gates)}."
+        warning = f"{len(dropped_policy_gates)} policy_gate declaration(s) were removed on import (checks and gates are not part of a bundle): {'; '.join(dropped_policy_gates)}."
         ctx.warnings.append(warning)
         logger.warning("Import stripped declared policy gates: %s", "; ".join(dropped_policy_gates))
 
@@ -1822,7 +1828,10 @@ def _strip_unknown_node_fields(nodes: list[Any], warnings: list[str]) -> list[di
         if not isinstance(node, dict):
             cleaned.append(node)
             continue
-        unknown = {key for key in node if not key.startswith("_") and key not in _GRAPH_NODE_FIELDS}
+        if "_resolved_environment_profile_id" in node:
+            raise ValueError("_resolved_environment_profile_id is server-reserved and cannot be supplied by clients")
+        allowed_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+        unknown = {key for key in node if not key.startswith("_") and key not in allowed_fields}
         if not unknown:
             cleaned.append(node)
             continue
@@ -1990,7 +1999,7 @@ async def _materialize_schemas(
 
         definition = sd.get("definition_json")
         if not definition:
-            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agents referencing this schema may fail.")
+            ctx.warnings.append(f"Schema '{sd.get('name', 'unknown')}' has no definition JSON and will be skipped. Agent definitions referencing this schema may fail.")
             continue
 
         sname: str = sd.get("name", "Imported Schema")
@@ -2208,7 +2217,7 @@ def _base_agent_args(
         "prompt_template": ad.get("prompt_template", ""),
         "description": ad.get("description"),
         "connector_type_refs": ad.get("connector_type_refs"),
-        "evals": ad.get("evals"),
+        "checks": ad.get("checks"),
         "retry_policy": ad.get("retry_policy"),
         "token_budget": ad.get("token_budget"),
         "agent_commands": resolved_commands,

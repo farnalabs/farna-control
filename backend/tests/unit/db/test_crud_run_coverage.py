@@ -356,8 +356,8 @@ class TestStatusHelpers:
     def test_is_failure_bucket_status_complete(self):
         assert _is_failure_bucket_status("complete") is False
 
-    def test_is_failure_reason_status_eval_failed(self):
-        assert _is_failure_reason_status("eval_failed") is True
+    def test_is_failure_reason_status_check_failed(self):
+        assert _is_failure_reason_status("check_failed") is True
 
     def test_is_failure_reason_status_complete(self):
         assert _is_failure_reason_status("complete") is False
@@ -703,7 +703,7 @@ class TestInjectEnginePayloadKeys:
 
 
 class TestStampGuardrailBlockedRun:
-    def test_sets_eval_failed_status(self):
+    def test_sets_check_failed_status(self):
         run = SimpleNamespace(
             status="pending",
             error_code=None,
@@ -711,8 +711,8 @@ class TestStampGuardrailBlockedRun:
             completed_at=None,
         )
         _stamp_guardrail_blocked_run(run, "blocked by guardrail X")
-        assert run.status == "eval_failed"
-        assert run.error_code == "eval_blocked"
+        assert run.status == "check_failed"
+        assert run.error_code == "check.blocked"
         assert run.error_detail == "blocked by guardrail X"
         assert run.completed_at is not None
 
@@ -784,7 +784,7 @@ class TestRunStatusWhitelist:
             "complete",
             "failed",
             "cancelled",
-            "eval_failed",
+            "check_failed",
             "stalled",
             "budget_exceeded",
             "router_no_match",

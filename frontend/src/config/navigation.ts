@@ -39,6 +39,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-compliance-evidence-index': { icon: 'FileText', labelKey: 'components.SidebarNav.item_compliance_evidence_index' },
   notifications: { icon: 'Bell', labelKey: 'components.SidebarNav.item_notifications' },
   library: { icon: 'BookOpen', labelKey: 'components.SidebarNav.item_library' },
+  'agent-catalogue': { icon: 'Bot', labelKey: 'components.SidebarNav.item_agents' },
   'system-maps': { icon: 'Map', labelKey: 'components.SidebarNav.item_system_maps' },
   determination: { icon: 'FlaskConical', labelKey: 'components.SidebarNav.item_determination' },
   'pipeline-list': { icon: 'GitFork', labelKey: 'components.SidebarNav.item_my_pipelines' },
@@ -46,9 +47,9 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'pipeline-copy': { icon: 'Copy', labelKey: 'components.SidebarNav.item_copy_pipeline' },
   'runs-list': { icon: 'CirclePlay', labelKey: 'components.SidebarNav.item_runs_list' },
   'runs-diff': { icon: 'GitCommit', labelKey: 'components.SidebarNav.item_output_diff' },
-  'evals-list': { icon: 'CheckSquare', labelKey: 'components.SidebarNav.item_evals' },
-  'eval-editor': { icon: 'FileText', labelKey: 'components.SidebarNav.item_eval_editor' },
-  'eval-proposals-queue': { icon: 'Clipboard', labelKey: 'components.SidebarNav.item_eval_proposals' },
+  'checks-list': { icon: 'CheckSquare', labelKey: 'components.SidebarNav.item_checks' },
+  'check-editor': { icon: 'FileText', labelKey: 'components.SidebarNav.item_check_editor' },
+  'check-proposals-queue': { icon: 'Clipboard', labelKey: 'components.SidebarNav.item_check_proposals' },
   'variant-compare': { icon: 'GitFork', labelKey: 'components.SidebarNav.item_variants' },
   schemas: { icon: 'Database', labelKey: 'components.SidebarNav.item_schemas' },
   'schema-editor': { icon: 'FileText', labelKey: 'components.SidebarNav.item_editor' },
@@ -510,6 +511,51 @@ export interface NavVisibilityContext {
   // FAR-656: resolves manifest-declared route flags (planStore.featureEnabled)
   // so flag-gated sidebar items stay consistent with the router guard.
   isFeatureEnabled: (flag: string) => boolean
+  // FAR-3450: personal sidebar visibility. A flag-gated item is in the sidebar
+  // only when the feature is allowed AND either the person chose `show` or
+  // they have no preference and the organisation position is On. Optional so
+  // contexts built for the other gates (and fixtures that predate personal
+  // visibility) keep the allowed-only rule; absent means no personal filter.
+  // This filters the SIDEBAR only — the router guard and command palette never
+  // consult the preference, so a hidden route stays reachable.
+  isFeatureVisibleInSidebar?: (flag: string) => boolean
+}
+
+/**
+ * FAR-3450: the manifest feature flag that governs the route a person is on,
+ * including nested/detail routes that inherit it from their manifest ancestry.
+ *
+ * Walks the route's manifest entry and then its `parent` chain, so a detail
+ * page (e.g. `/runs/:id`) reports its owning list page's flag even though the
+ * detail route carries none of its own. Falls back to the hydrated
+ * `route.meta.featureFlag` when the route cannot be placed in the manifest.
+ */
+export function resolveRouteFeatureFlag(
+  route: NavActiveRoute & { meta?: { featureFlag?: string | null } },
+): string | null {
+  const manifestPath = resolveManifestPath(route)
+  if (manifestPath !== undefined) {
+    let current: string | undefined = manifestPath
+    while (current !== undefined) {
+      const entry: ManifestRoute | null | undefined = manifestRouteTable[current]
+      if (!isManifestEntry(entry)) break
+      if (typeof entry.feature_flag === 'string' && entry.feature_flag.length > 0) {
+        return entry.feature_flag
+      }
+      current = entry.parent ?? undefined
+    }
+  }
+  const metaFlag = route.meta?.featureFlag
+  return typeof metaFlag === 'string' && metaFlag.length > 0 ? metaFlag : null
+}
+
+function isItemFlagAllowed(item: NavItem, ctx: NavVisibilityContext): boolean {
+  const flag = item.requiredFeatureFlag
+  if (!flag) return true
+  if (!ctx.tierInfoLoaded) return false
+  if (!ctx.isFeatureEnabled(flag)) return false
+  const isVisibleInSidebar = ctx.isFeatureVisibleInSidebar
+  return isVisibleInSidebar === undefined || isVisibleInSidebar(flag)
 }
 
 export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): boolean {
@@ -534,8 +580,7 @@ export function isNavItemVisible(item: NavItem, ctx: NavVisibilityContext): bool
   // FAR-656: flag-gated items stay hidden until the plan fetch resolves, and
   // are filtered out entirely while their flag is disabled — the router guard
   // enforces the same flag on the route itself.
-  if (item.requiredFeatureFlag && !ctx.tierInfoLoaded) return false
-  if (item.requiredFeatureFlag && !ctx.isFeatureEnabled(item.requiredFeatureFlag)) return false
+  if (!isItemFlagAllowed(item, ctx)) return false
   if (item.requiredEntitlement && !ctx.planLoaded) return false
   return canSeeItem(
     item,

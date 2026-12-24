@@ -2,7 +2,7 @@
 
 Covers: list_teams / list_users, list_feature_flags, get_audit_log,
 list_notification_deliveries, list_lifecycle_maps / get_lifecycle_map,
-list_plugins, list_sso_providers, list_eval_suites / get_eval_suite,
+list_plugins, list_sso_providers, list_check_suites / get_check_suite,
 get_schema_versions, get_pipeline_diff.
 
 Authz: every tool maps to the same permission key as the corresponding REST
@@ -34,11 +34,11 @@ from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import (
     get_audit_log,
-    get_eval_suite,
+    get_check_suite,
     get_lifecycle_map,
     get_pipeline_diff,
     get_schema_versions,
-    list_eval_suites,
+    list_check_suites,
     list_feature_flags,
     list_lifecycle_maps,
     list_notification_deliveries,
@@ -84,13 +84,21 @@ _TEST_PRIV = _TEST_KP["private_key"]
 _TEST_PUB = _TEST_KP["public_key"]
 
 
-def _valid_license_key(tier: str = "team", expires_at: str | None = None) -> str:
+def _valid_license_key(
+    tier: str = "team",
+    expires_at: str | None = None,
+    *,
+    org_id: str = "test-org",
+    starts_at: str | None = None,
+) -> str:
     payload: dict[str, Any] = {
         "tier": tier,
         "features": ["sso", "team_rbac", "audit_viewer"],
         "expires_at": expires_at or (datetime.now(UTC) + timedelta(days=365)).isoformat(),
-        "org_id": "test-org",
+        "org_id": org_id,
     }
+    if starts_at is not None:
+        payload["starts_at"] = starts_at
     sig_hex = sign_primitive(payload, _TEST_PRIV)
     payload_b64 = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode()).decode().rstrip("=")
     sig_b64 = base64.urlsafe_b64encode(bytes.fromhex(sig_hex)).decode().rstrip("=")
@@ -117,8 +125,8 @@ _EXPECTED_FAR696_TOOLS = (
     "get_lifecycle_map",
     "list_plugins",
     "list_sso_providers",
-    "list_eval_suites",
-    "get_eval_suite",
+    "list_check_suites",
+    "get_check_suite",
     "get_schema_versions",
     "get_pipeline_diff",
 )
@@ -1187,10 +1195,10 @@ class TestListSsoProviders(AuthContext):
         mock_list.assert_awaited_once()
 
 
-class TestEvalSuites(AuthContext):
+class TestCheckSuites(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_list_returns_auth_error_on_revoked_token(self, mock_validate: AsyncMock) -> None:
-        result = await list_eval_suites()
+        result = await list_check_suites()
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -1207,7 +1215,7 @@ class TestEvalSuites(AuthContext):
         suite.version = 2
         suite.owner_team_id = None
         suite.visibility = "org"
-        suite.eval_definition_ids = [uuid.uuid4()]
+        suite.check_definition_ids = [uuid.uuid4()]
         suite.created_at = NOW
         suite.updated_at = NOW
 
@@ -1220,12 +1228,12 @@ class TestEvalSuites(AuthContext):
         session.execute = AsyncMock(side_effect=[count_result, rows_result])
         mock_session.return_value = make_session_context(session)
 
-        result = await list_eval_suites(page=1, page_size=20)
+        result = await list_check_suites(page=1, page_size=20)
 
         assert result["total"] == 1
         (item,) = result["data"]
         assert item["name"] == "regression"
-        assert item["eval_definition_ids"] == [str(suite.eval_definition_ids[0])]
+        assert item["check_definition_ids"] == [str(suite.check_definition_ids[0])]
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
@@ -1242,7 +1250,7 @@ class TestEvalSuites(AuthContext):
         suite.version = 1
         suite.owner_team_id = None
         suite.visibility = "org"
-        suite.eval_definition_ids = []
+        suite.check_definition_ids = []
         suite.created_at = NOW
         suite.updated_at = NOW
 
@@ -1252,7 +1260,7 @@ class TestEvalSuites(AuthContext):
         session.execute = AsyncMock(return_value=row)
         mock_session.return_value = make_session_context(session)
 
-        result = await get_eval_suite(str(suite.id))
+        result = await get_check_suite(str(suite.id))
 
         assert result["id"] == str(suite.id)
         assert result["name"] == "regression"
@@ -1270,7 +1278,7 @@ class TestEvalSuites(AuthContext):
         session.execute = AsyncMock(return_value=row)
         mock_session.return_value = make_session_context(session)
 
-        result = await get_eval_suite(str(uuid.uuid4()))
+        result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "not_found"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -1281,7 +1289,7 @@ class TestEvalSuites(AuthContext):
         mock_validate: AsyncMock,
     ) -> None:
         mock_session.return_value = make_session_context(make_session_scope())
-        result = await get_eval_suite("nope")
+        result = await get_check_suite("nope")
         assert result["error"] == "invalid_id"
         assert result["field"] == "suite_id"
 
@@ -1319,14 +1327,14 @@ class TestEvalSuites(AuthContext):
             session.execute = fake_execute
             mock_session.return_value = make_session_context(session)
 
-            result = await list_eval_suites(page=1, page_size=20)
+            result = await list_check_suites(page=1, page_size=20)
 
             assert result["total"] == 0
-            assert len(captured) == 2, "list_eval_suites must issue a count and a page query"
+            assert len(captured) == 2, "list_check_suites must issue a count and a page query"
             for stmt in captured:
                 sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
-                assert "eval_suites.owner_team_id IS NULL" in sql, "org-level suites must stay visible"
-                assert f"eval_suites.owner_team_id = '{_TEAM_A}'" in sql, "the key's own team must be visible"
+                assert "check_suites.owner_team_id IS NULL" in sql, "org-level suites must stay visible"
+                assert f"check_suites.owner_team_id = '{_TEAM_A}'" in sql, "the key's own team must be visible"
         finally:
             _ctx_team_id.set(None)
 
@@ -1358,14 +1366,14 @@ class TestEvalSuites(AuthContext):
             session.execute = fake_execute
             mock_session.return_value = make_session_context(session)
 
-            result = await list_eval_suites(page=1, page_size=20)
+            result = await list_check_suites(page=1, page_size=20)
 
             assert result["total"] == 0
             assert len(captured) == 2
             for stmt in captured:
                 sql = str(stmt.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
-                assert "eval_suites.owner_team_id IS NULL" not in sql, "an org-wide key must not carry the team clamp"
-                assert f"eval_suites.owner_team_id = '{_TEAM_A}'" not in sql
+                assert "check_suites.owner_team_id IS NULL" not in sql, "an org-wide key must not carry the team clamp"
+                assert f"check_suites.owner_team_id = '{_TEAM_A}'" not in sql
         finally:
             _ctx_team_id.set(None)
 
@@ -2115,6 +2123,101 @@ class TestListFeatureFlagsErrorArms(AuthContext):
         assert mock_from_db.call_args.kwargs["has_license_key"] is False
 
 
+class TestListFeatureFlagsLicenceGuards(AuthContext):
+    """FAR-3538: the readout's licence validity applies the shared org-claim and
+    parked/future-starts_at guards, so a foreign-org or not-yet-active key
+    cannot appear valid here while the plan gate rejects it.
+
+    Field semantics preserved: ``is_valid`` is the outcome of the shared ladder
+    (``resolve_effective_license``); ``has_license_key`` answers "is a valid,
+    applicable, active key configured" (the configured key sources, verified
+    and guarded, NOT the ladder outcome — see
+    ``test_is_valid_comes_from_shared_ladder``).
+    """
+
+    async def _call(self, *, org: MagicMock, settings: MagicMock) -> tuple[dict[str, Any], AsyncMock]:
+        from farna.api.mcp_server import _ctx_is_system_admin, _ctx_role
+
+        plan_ctx = MagicMock()
+        plan_ctx.tier.return_value = "community"
+        registry = MagicMock()
+        registry.current_tier = "community"
+        registry.has_license_key = False
+        registry.list_flags.return_value = []
+        registry.tier_gap_flags.return_value = []
+        _ctx_role.set("admin")
+        _ctx_is_system_admin.set(True)
+        try:
+            with (
+                patch("farna.api.mcp_server.validate_current_auth", new=AsyncMock(return_value=True)),
+                patch("farna.api.mcp_server._session", new=MagicMock(return_value=make_session_context(make_session_scope()))),
+                patch("farna.core.license.get_license", return_value=None),
+                patch("farna.core.feature_flags.FeatureFlagRegistry.from_db", new_callable=AsyncMock) as mock_from_db,
+                patch("farna.api.mcp_server.resolve_plan_context", new=AsyncMock(return_value=plan_ctx)),
+                patch("farna.db.crud.organisation.get_organisation", new=AsyncMock(return_value=org)),
+                patch("farna.api.mcp_server.get_settings", return_value=settings),
+            ):
+                mock_from_db.return_value = registry
+                result = await list_feature_flags()
+        finally:
+            _ctx_is_system_admin.set(False)
+        return result, mock_from_db
+
+    @staticmethod
+    def _org(settings_json: dict[str, Any]) -> MagicMock:
+        org = MagicMock()
+        org.id = str(ORG_ID)
+        org.settings_json = settings_json
+        return org
+
+    @staticmethod
+    def _settings(license_key: str = "") -> MagicMock:
+        settings = MagicMock()
+        settings.license_key = license_key
+        settings.dev_mode = False
+        return settings
+
+    async def test_foreign_org_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(org_id="some-other-org")
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_future_dated_org_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(
+            org_id=str(ORG_ID),
+            starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat(),
+        )
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_future_dated_env_key_is_not_valid_in_readout(self) -> None:
+        key = _valid_license_key(
+            org_id=str(ORG_ID),
+            starts_at=(datetime.now(UTC) + timedelta(days=30)).isoformat(),
+        )
+        org = self._org({})
+        result, mock_from_db = await self._call(org=org, settings=self._settings(license_key=key))
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+    async def test_valid_current_team_org_key_is_valid(self) -> None:
+        key = _valid_license_key(org_id=str(ORG_ID))
+        org = self._org({"license_key": key})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is True
+        assert mock_from_db.await_args.kwargs["has_license_key"] is True
+
+    async def test_no_key_reports_invalid(self) -> None:
+        org = self._org({})
+        result, mock_from_db = await self._call(org=org, settings=self._settings())
+        assert result["license"]["is_valid"] is False
+        assert mock_from_db.await_args.kwargs["has_license_key"] is False
+
+
 class TestGetAuditLogErrorArms(AuthContext):
     def setup_method(self) -> None:
         super().setup_method()
@@ -2528,7 +2631,7 @@ class TestListSsoProvidersErrorArms(AuthContext):
         assert result["error"] == "server_error"
 
 
-class TestListEvalSuitesErrorArms(AuthContext):
+class TestListCheckSuitesErrorArms(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
     async def test_scope_denied_maps_to_insufficient_scope(self, mock_session: AsyncMock, mock_validate: AsyncMock) -> None:
@@ -2539,7 +2642,7 @@ class TestListEvalSuitesErrorArms(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await list_eval_suites()
+            result = await list_check_suites()
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -2548,7 +2651,7 @@ class TestListEvalSuitesErrorArms(AuthContext):
         session = AsyncMock()
         session.execute = AsyncMock(side_effect=_programming_error())
         mock_session.return_value = make_session_context(session)
-        result = await list_eval_suites()
+        result = await list_check_suites()
         assert result["error"] == "migration_required"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -2557,21 +2660,21 @@ class TestListEvalSuitesErrorArms(AuthContext):
         session = AsyncMock()
         session.execute = AsyncMock(side_effect=RuntimeError("boom"))
         mock_session.return_value = make_session_context(session)
-        result = await list_eval_suites()
+        result = await list_check_suites()
         assert result["error"] == "server_error"
 
 
-class TestGetEvalSuiteErrorArms(AuthContext):
+class TestGetCheckSuiteErrorArms(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate: AsyncMock) -> None:
-        result = await get_eval_suite(str(uuid.uuid4()))
+        result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
     async def test_invalid_id_rejected(self, mock_session: AsyncMock, mock_validate: AsyncMock) -> None:
         mock_session.return_value = make_session_context(make_session_scope())
-        result = await get_eval_suite("nope")
+        result = await get_check_suite("nope")
         assert result["error"] == "invalid_id"
         assert result["field"] == "suite_id"
 
@@ -2580,7 +2683,7 @@ class TestGetEvalSuiteErrorArms(AuthContext):
     async def test_none_parse_returns_invalid_id(self, mock_session: AsyncMock, mock_validate: AsyncMock) -> None:
         mock_session.return_value = make_session_context(make_session_scope())
         with patch("farna.api.mcp_server._parse_uuid_param", new=_none_uuid_for("suite_id")):
-            result = await get_eval_suite(str(uuid.uuid4()))
+            result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "invalid_id"
         assert result["field"] == "suite_id"
 
@@ -2600,7 +2703,7 @@ class TestGetEvalSuiteErrorArms(AuthContext):
         mock_session.return_value = make_session_context(session)
         _ctx_team_id.set(uuid.uuid4())
         try:
-            result = await get_eval_suite(str(suite.id))
+            result = await get_check_suite(str(suite.id))
         finally:
             _ctx_team_id.set(None)
         assert result["error"] == "team_boundary_violation"
@@ -2615,7 +2718,7 @@ class TestGetEvalSuiteErrorArms(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await get_eval_suite(str(uuid.uuid4()))
+            result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -2624,7 +2727,7 @@ class TestGetEvalSuiteErrorArms(AuthContext):
         session = AsyncMock()
         session.execute = AsyncMock(side_effect=_programming_error())
         mock_session.return_value = make_session_context(session)
-        result = await get_eval_suite(str(uuid.uuid4()))
+        result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "migration_required"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -2633,7 +2736,7 @@ class TestGetEvalSuiteErrorArms(AuthContext):
         session = AsyncMock()
         session.execute = AsyncMock(side_effect=RuntimeError("boom"))
         mock_session.return_value = make_session_context(session)
-        result = await get_eval_suite(str(uuid.uuid4()))
+        result = await get_check_suite(str(uuid.uuid4()))
         assert result["error"] == "server_error"
 
 

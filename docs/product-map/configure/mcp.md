@@ -420,13 +420,14 @@ applications. Built on the auth + model-backend core.
   in-flight browser consent sessions.
 - **SSE is the only transport exposed** – the streamable-HTTP transport is not
   published as a distinct surface here.
-- **`create_model_backend` does not enforce the REST unique-name guard** – the
-  REST create route takes a `SELECT ... FOR UPDATE` on `(organisation_id, name)`
-  and returns 409 on a duplicate, but the MCP tool writes through
-  `db_create_model_backend` without that pre-check and no unique constraint backs
-  it, so MCP can create duplicate names where REST would refuse.
 
 ## QA History
+- 2026-12-19: **Improve Architecture product-map walk** - closed the recorded
+  unique-name gap on `create_model_backend`: the tool now runs the REST create
+  route's bounded `SELECT ... FOR UPDATE` duplicate check through the shared
+  `get_model_backend_by_name_for_update` helper before writing or minting a
+  setup handoff, returning `{"error": "conflict", "field": "name"}` on a
+  duplicate; covered in `test_mcp_schema_tools.py`.
 - 2026-11-18: **Improve Architecture product-map walk** - closed the untracked
   FAR-2329 model-backend management surface. `create_model_backend`,
   `list_model_backends`, `get_model_backend` and `update_model_backend` (with

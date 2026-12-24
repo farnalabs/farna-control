@@ -247,6 +247,9 @@ class TestAppendOnlyGuardWithMockSession:
         mock_session.add = MagicMock()
         mock_session.execute = AsyncMock()
         mock_session.begin = MagicMock()
+        bind = MagicMock()
+        bind.dialect.name = "sqlite"
+        mock_session.get_bind = MagicMock(return_value=bind)
         return mock_session
 
     async def test_append_event_succeeds_with_guard_registered(self):

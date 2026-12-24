@@ -213,7 +213,7 @@ _TABLE_ROW_COUNT_QUERIES: dict[str, str] = {
 _FAILED_RUN_STATUSES: tuple[str, ...] = (
     "failed",
     "cancelled",
-    "eval_failed",
+    "check_failed",
     "stalled",
     "budget_exceeded",
     "router_no_match",
@@ -552,7 +552,14 @@ def build_licence_text(settings: object | None) -> str:
 
 
 def resolve_licence(settings: object | None) -> dict[str, Any]:
-    """Resolve the effective licence claims WITHOUT ever returning the key."""
+    """Resolve the effective licence claims WITHOUT ever returning the key.
+
+    Reads through the shared licence ladder
+    (``core.feature_flags.resolve_effective_license``) so this readout agrees
+    with the plan gate: a valid key whose signed ``starts_at`` is in the future
+    is not yet active and resolves as unlicensed here too. There is no org
+    context in the support bundle, so the org-scoped rung is skipped.
+    """
     payload: dict[str, Any] = {
         "tier": "community",
         "state": "none",
@@ -563,13 +570,9 @@ def resolve_licence(settings: object | None) -> dict[str, Any]:
     }
     data: Any = None
     try:
-        from farna.core.license import get_license, verify_license_key
+        from farna.core.feature_flags import resolve_effective_license
 
-        data = get_license()
-        if data is None and settings is not None:
-            raw_key = getattr(settings, "license_key", "") or ""
-            if raw_key:
-                data = verify_license_key(raw_key)
+        data = resolve_effective_license(settings, None)
     except Exception:
         return payload
     if data is None:
@@ -793,6 +796,8 @@ def _sanitize_message(message: Any) -> str:
 async def _build_runs_json(session: Any, org_id: Any) -> str:
     from sqlalchemy import bindparam, text
 
+    from farna.vocab_compat import from_storage_status, to_storage_statuses
+
     statement = text(
         "SELECT r.id, r.run_number, r.pipeline_id, p.name AS pipeline_name, r.status, "
         "r.error_code, r.started_at, r.completed_at, r.created_at, r.total_cost_usd "
@@ -805,7 +810,7 @@ async def _build_runs_json(session: Any, org_id: Any) -> str:
             statement,
             {
                 "oid": str(org_id),
-                "statuses": list(_FAILED_RUN_STATUSES),
+                "statuses": list(to_storage_statuses(_FAILED_RUN_STATUSES)),
                 "limit": MAX_FAILED_RUNS,
             },
         )
@@ -815,7 +820,7 @@ async def _build_runs_json(session: Any, org_id: Any) -> str:
                 "run_number": row.run_number,
                 "pipeline_id": row.pipeline_id,
                 "pipeline_name": row.pipeline_name,
-                "status": row.status,
+                "status": from_storage_status(row.status),
                 "error_code": row.error_code,
                 "started_at": row.started_at,
                 "completed_at": row.completed_at,

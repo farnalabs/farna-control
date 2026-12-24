@@ -866,7 +866,7 @@ def _build_sandbox_node_envelope(
         This is NOT the split channel — it is the LangGraph state channel the
         ``_pipeline_state_reducer`` CONCATENATES into ``state["artifacts"]`` so
         the state readers that resolve a node by id keep working: HITL
-        gate-eval resolution (``_resolve_gate_eval_target`` / FAR-311),
+        gate-check resolution (``_resolve_gate_check_target`` / FAR-311),
         DAG-ancestor work-item-ref folding (``_fold_ancestor_emission_refs`` /
         FAR-795) and the evidence probes. Dropping it from the return silently
         emptied those for every graph downstream of a sandbox node FAR-130.
@@ -985,7 +985,7 @@ def _build_sandbox_node_envelope(
 
     # New split format: {output: pure_return, telemetry: telemetry}. The
     # ``artifacts`` accumulator rides alongside so LangGraph's state reducer
-    # still concatenates this node into ``state["artifacts"]`` (gate-eval
+    # still concatenates this node into ``state["artifacts"]`` (gate-check
     # resolution, ancestor ref folding, evidence probes) — see the docstring.
     return {
         "output": pure_return,

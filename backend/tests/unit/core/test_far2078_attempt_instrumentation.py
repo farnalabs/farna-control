@@ -76,7 +76,7 @@ RUN = uuid.uuid4()
         ("failed", "harness.dispatch_failed", ATTEMPT_TERMINAL_REASON_WORKER_LOST),
         ("failed", "runaway", ATTEMPT_TERMINAL_REASON_GUARD_CAP),
         ("failed", "cost_ceiling_exceeded", ATTEMPT_TERMINAL_REASON_GUARD_CAP),
-        ("eval_failed", "eval_blocked", ATTEMPT_TERMINAL_REASON_GUARD_CAP),
+        ("check_failed", "check_blocked", ATTEMPT_TERMINAL_REASON_GUARD_CAP),
         ("budget_exceeded", None, ATTEMPT_TERMINAL_REASON_GUARD_CAP),
         ("failed", "provider.billing", ATTEMPT_TERMINAL_REASON_PROVIDER_ERROR),
         ("failed", "executor_failed", ATTEMPT_TERMINAL_REASON_PROVIDER_ERROR),
@@ -412,7 +412,7 @@ async def test_a_confirmed_transient_reset_closes_the_attempt_with_its_cause() -
     assert decision["decision"] == "requeue"
     executor._record_attempt_reset.assert_awaited_once()
     assert executor._record_attempt_reset.await_args is not None
-    assert executor._record_attempt_reset.await_args.kwargs["error_code"] == "NodeCancelledError"
+    assert executor._record_attempt_reset.await_args.kwargs["error_code"] == "harness.sdk_task_cancelled"
 
 
 @pytest.mark.parametrize("rowcount", [0, None])

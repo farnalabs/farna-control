@@ -157,7 +157,7 @@ const shellStubs = {
   CommandPalette: true,
   SpotlightOverlay: true,
   AssistantPanel: true,
-  OnboardingBanner: true,
+  FirstRunWizardModal: true,
   DbCapacityBanner: true,
   DemoBanner: true,
   ProductAnalyticsConsentPrompt: true,

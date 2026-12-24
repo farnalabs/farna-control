@@ -24,7 +24,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers as ch
+from farna.ports import UnboundSlotError
 from tests.unit.cron_helpers._helpers import _Begin, _mock_result, _settings
 
 ORG = uuid.uuid4()
@@ -217,7 +219,7 @@ class TestCountOngoingRuns:
         assert "pending" in sql
         assert "running" in sql
         assert "claimed" in sql
-        for excluded in ("awaiting_human", "stalled", "eval_failed", "cancelled"):
+        for excluded in ("awaiting_human", "stalled", "check_failed", "cancelled"):
             assert excluded not in sql, f"{excluded} must not be counted"
         assert "cancellation_requested" not in sql, "count is status-only — no cancellation filter"
 
@@ -864,3 +866,116 @@ class TestSaqWorkerWiring:
 
         names = [f[0] for f in sw._runs_functions()]
         assert "farna.core.saq_worker.fire_ongoing_trigger" in names
+
+
+@pytest.mark.asyncio
+async def test_fire_ongoing_trigger_create_run_unbound_slot_rejects_naming_slot_and_requirement() -> None:
+    session = _RoutedSession(trigger=_make_trigger(max_concurrent_runs=1))
+    factory = MagicMock(return_value=session)
+    redis_client = AsyncMock()
+    error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+    with (
+        patch.object(ch, "get_settings", return_value=_settings()),
+        patch.object(ch, "_open_factory", return_value=factory),
+        patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+        patch.object(ch, "_count_ongoing_runs", new_callable=AsyncMock, return_value=0),
+        patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+        patch.object(ch, "_log_ongoing_event", new_callable=AsyncMock) as log_event,
+        patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+        patch.object(ch, "AsyncRedis") as redis_cls,
+        patch.object(ch, "_dispatch_ongoing_runs", new_callable=AsyncMock),
+    ):
+        redis_cls.from_url.return_value = redis_client
+        with pytest.raises(UnboundSlotError) as exc_info:
+            await ch.fire_ongoing_trigger(
+                trigger_id=TRIGGER_ID,
+                org_id=ORG,
+                pipeline_id=PIPELINE_ID,
+                latest_snapshot_id=str(uuid.uuid4()),
+            )
+
+    assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+    assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+    log_event.assert_not_awaited()
+
+
+class TestOngoingEnvironmentProfileBindingRefusal:
+    @pytest.mark.asyncio
+    async def test_auto_create_binding_error_records_typed_skip_without_run(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        now = datetime.now(UTC)
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        outcome: dict[str, Any] = {}
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ):
+            created, create_run, log_event = await _run_topup(session, now=now, in_flight=0, outcome=outcome)
+        assert created == []
+        create_run.assert_not_called()
+        assert outcome == {
+            "status": "skipped",
+            "reason": "environment_profile_binding_invalid",
+            "error_code": "node_environment_profile_invalid",
+        }
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        assert "node_environment_profile_invalid" in log_event.await_args.kwargs["error_detail"]
+
+
+class TestOngoingEnvironmentProfileBindingRefusalWithoutOutcome:
+    @pytest.mark.asyncio
+    async def test_auto_create_binding_error_without_outcome_still_skips(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        now = datetime.now(UTC)
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with patch(
+            "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+            new_callable=AsyncMock,
+            side_effect=error,
+        ):
+            created, create_run, log_event = await _run_topup(session, now=now, in_flight=0)
+        assert created == []
+        create_run.assert_not_called()
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+
+
+class TestFireOngoingTriggerEnvironmentProfileSummary:
+    @pytest.mark.asyncio
+    async def test_summary_includes_typed_error_code(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        session = _RoutedSession(trigger=_make_trigger(config_json={}))
+        factory = MagicMock(return_value=session)
+        redis_client = AsyncMock()
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        with (
+            patch.object(ch, "get_settings", return_value=_settings()),
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_ongoing_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+            patch.object(ch, "_log_ongoing_event", new_callable=AsyncMock),
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new_callable=AsyncMock,
+                side_effect=error,
+            ),
+            patch.object(ch, "AsyncRedis") as redis_cls,
+            patch.object(ch, "_dispatch_ongoing_runs", new_callable=AsyncMock, return_value=[]),
+        ):
+            redis_cls.from_url.return_value = redis_client
+            summary = await ch.fire_ongoing_trigger(
+                trigger_id=TRIGGER_ID,
+                org_id=ORG,
+                pipeline_id=PIPELINE_ID,
+                latest_snapshot_id="",
+            )
+        assert summary["status"] == "skipped"
+        assert summary["reason"] == "environment_profile_binding_invalid"
+        assert summary["error_code"] == "node_environment_profile_invalid"

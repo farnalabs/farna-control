@@ -1,0 +1,1563 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import shutil
+import subprocess
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+import verify_helm_runner_replicas as proof
+import yaml
+from helm_runner_replicas_driver import (
+    CRASH_EVIDENCE_PREFIX,
+    CREATED_AT_LABEL,
+    FOREIGN_MACHINE_ID,
+    MACHINE_LABEL,
+    ORPHAN_AGE_SECONDS,
+    ORPHAN_GRACE_SECONDS,
+    PROXY_DENIED_EXPECTED_STATUS,
+    PROXY_DENIED_PROBE_PATH,
+    RECONCILER_STATS_KEY,
+    RUN_LABEL,
+    EvidenceError,
+    cleanup_injected_containers,
+    inject_orphan_containers,
+    observe_and_cleanup_orphans,
+    probe_denied_proxy_path,
+    validate_crash_evidence,
+    validate_evidence,
+    validate_orphan_evidence,
+    validate_tls_evidence,
+    wait_for_workspace_cleanup,
+)
+from verify_helm_runner_replicas import (
+    APP_NAMESPACE,
+    DIND_NAMESPACE,
+    DOCKER_HOST_ENDPOINT,
+    DOCKER_TLS_ENDPOINT,
+    DOCKER_TLS_MOUNT_PATH,
+    DOCKER_TLS_SECRET,
+    DOCKER_TLS_SERVICE,
+    WORKSPACE_NETWORK,
+    HarnessError,
+    RunnerReplicaHarness,
+    parse_args,
+    preflight_cluster_name,
+    render_chart_values,
+    render_dependencies_manifest,
+    render_dind_manifest,
+    render_dind_tls_manifest,
+    render_kind_config,
+    render_tls_extensions,
+    resolve_cluster_name,
+    tls_cert_commands,
+    validate_tls_pod_spec,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[4]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "helm-runner-replicas.yml"
+RUNNER_COMPOSE = REPO_ROOT / "deploy" / "compose" / "runner.yml"
+RUN_IDS = (
+    "11111111-1111-1111-1111-111111111111",
+    "22222222-2222-2222-2222-222222222222",
+    "33333333-3333-3333-3333-333333333333",
+    "44444444-4444-4444-4444-444444444444",
+)
+EXPECTED_MACHINE_ID = "helm-replica-proof"
+
+
+def _valid_evidence() -> dict[str, Any]:
+    return {
+        "cap": 2,
+        "run_ids": list(RUN_IDS),
+        "statuses": dict.fromkeys(RUN_IDS, "complete"),
+        "peak_live_markers": 2,
+        "peak_live_marker_run_ids": list(RUN_IDS[:2]),
+        "marker_samples": 20,
+        "creates_per_run": dict.fromkeys(RUN_IDS, 1),
+        "peak_concurrent_workspace_containers": 2,
+        "peak_concurrent_run_ids": list(RUN_IDS[:2]),
+        "container_samples": 20,
+        "reset_capacity_attempts": 2,
+        "reset_error_codes": ["capacity.org"],
+        "runs_with_completed_attempt": 4,
+        "completed_attempt_rows": 4,
+        "runs_claimed_more_than_once": 2,
+        "claim_counts": {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 2, RUN_IDS[3]: 2},
+        "attempt_rows": [],
+        "terminal_markers_initial": 0,
+        "terminal_markers_final": 0,
+        "remaining_workspace_containers": 0,
+        "workspace_network": WORKSPACE_NETWORK,
+        "workspace_networks_by_run": {run_id: [WORKSPACE_NETWORK] for run_id in RUN_IDS},
+        "expected_machine_id": EXPECTED_MACHINE_ID,
+        "workspace_machine_ids_by_run": {run_id: [EXPECTED_MACHINE_ID] for run_id in RUN_IDS},
+        "workspace_machine_ids": [EXPECTED_MACHINE_ID],
+        "workspace_sampling_list_errors": [],
+        "workspace_inspection_errors": [],
+        "workspace_images": ["bash:5.2"],
+        "initial_worker_ids": ["worker-a", "worker-b"],
+        "initial_worker_stats_members": ["runs:a:worker-a", "runs:b:worker-b"],
+        "registered_worker_ids": ["worker-a", "worker-b"],
+        "registered_worker_stats_members": ["runs:a:worker-a", "runs:b:worker-b"],
+        "job_worker_ids": ["worker-a", "worker-b"],
+        "job_attributed_runs": list(RUN_IDS),
+        "attribution_samples": 20,
+        "socket_proxy_denied_path": PROXY_DENIED_PROBE_PATH,
+        "socket_proxy_denied_status": PROXY_DENIED_EXPECTED_STATUS,
+    }
+
+
+def _mutate(evidence: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    copied = {k: (dict(v) if isinstance(v, dict) else list(v) if isinstance(v, list) else v) for k, v in evidence.items()}
+    copied[key] = value
+    return copied
+
+
+def test_valid_two_runner_evidence_passes() -> None:
+    assert validate_evidence(_valid_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("statuses", {RUN_IDS[0]: "failed", RUN_IDS[1]: "complete", RUN_IDS[2]: "complete", RUN_IDS[3]: "complete"}),
+        ("run_ids", list(RUN_IDS[:3])),
+        ("peak_live_markers", 3),
+        ("peak_live_markers", 1),
+        ("creates_per_run", {RUN_IDS[0]: 2, RUN_IDS[1]: 1, RUN_IDS[2]: 1, RUN_IDS[3]: 1}),
+        ("creates_per_run", {RUN_IDS[0]: 1, RUN_IDS[1]: 1, RUN_IDS[2]: 1}),
+        ("peak_concurrent_workspace_containers", 3),
+        ("peak_concurrent_workspace_containers", 1),
+        ("reset_capacity_attempts", 0),
+        ("reset_error_codes", ["capacity.host"]),
+        ("runs_with_completed_attempt", 3),
+        ("completed_attempt_rows", 5),
+        ("runs_claimed_more_than_once", 0),
+        ("terminal_markers_final", 1),
+        ("initial_worker_ids", ["worker-a"]),
+        ("job_worker_ids", ["worker-a"]),
+        ("job_attributed_runs", list(RUN_IDS[:3])),
+        ("registered_worker_ids", ["worker-a", "worker-c"]),
+        ("workspace_network", "other-network"),
+        ("workspace_networks_by_run", {run_id: ["bridge"] for run_id in RUN_IDS}),
+        ("workspace_networks_by_run", {RUN_IDS[0]: [WORKSPACE_NETWORK]}),
+        ("expected_machine_id", ""),
+        ("workspace_machine_ids", [EXPECTED_MACHINE_ID, "other-pod"]),
+        ("workspace_sampling_list_errors", ["container list failed"]),
+        ("workspace_inspection_errors", ["container inspect failed"]),
+        ("remaining_workspace_containers", 1),
+        ("socket_proxy_denied_status", 200),
+        ("socket_proxy_denied_status", "403"),
+        ("socket_proxy_denied_path", "/volumes"),
+    ],
+    ids=(
+        "statuses-not-complete",
+        "run-ids-wrong-length",
+        "peak-markers-above-cap",
+        "peak-markers-never-reached-cap",
+        "workspace-created-twice",
+        "workspace-creates-missing-run",
+        "workspace-concurrency-above-cap",
+        "workspace-concurrency-never-reached-cap",
+        "no-capacity-reset",
+        "unexpected-reset-error-code",
+        "completed-attempt-runs-missing",
+        "completed-attempt-rows-extra",
+        "no-reclaimed-parked-run",
+        "terminal-markers-remain",
+        "initial-worker-count-wrong",
+        "single-job-worker-identity",
+        "job-attribution-missing-run",
+        "registered-worker-set-mismatch",
+        "workspace-network-field-mismatch",
+        "workspace-default-network",
+        "workspace-network-unobserved-for-run",
+        "empty-expected-machine-id",
+        "workspace-machine-ids-multiple",
+        "workspace-container-list-errors",
+        "workspace-container-inspect-errors",
+        "workspace-containers-remain",
+        "proxy-denied-status-not-403",
+        "proxy-denied-status-wrong-type",
+        "proxy-denied-path-mismatch",
+    ),
+)
+def test_broken_contract_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_evidence(broken)
+
+
+def test_evidence_cap_must_match_the_proof_cap() -> None:
+    evidence = _valid_evidence()
+    evidence["cap"] = 3
+    evidence["peak_live_markers"] = 3
+    evidence["peak_concurrent_workspace_containers"] = 3
+    with pytest.raises(EvidenceError, match="proof cap"):
+        validate_evidence(evidence)
+
+
+def test_missing_workspace_machine_id_label_is_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = [None]
+    with pytest.raises(EvidenceError, match="workspace label"):
+        validate_evidence(evidence)
+
+
+def test_wrong_workspace_machine_id_label_is_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = ["other-pod"]
+    with pytest.raises(EvidenceError, match="workspace label"):
+        validate_evidence(evidence)
+
+
+def test_mixed_workspace_machine_id_labels_are_rejected() -> None:
+    evidence = _valid_evidence()
+    evidence["workspace_machine_ids_by_run"][RUN_IDS[0]] = [EXPECTED_MACHINE_ID, "other-pod"]
+    with pytest.raises(EvidenceError, match="machine-id labels"):
+        validate_evidence(evidence)
+
+
+def test_missing_workspace_machine_id_label_run_entry_is_rejected() -> None:
+    evidence = _valid_evidence()
+    del evidence["workspace_machine_ids_by_run"][RUN_IDS[0]]
+    with pytest.raises(EvidenceError, match="machine-id labels"):
+        validate_evidence(evidence)
+
+
+class _FailingContainers:
+    async def list(self, filters: str) -> list[Any]:
+        raise RuntimeError("docker API unavailable")
+
+
+class _FailingDocker:
+    def __init__(self) -> None:
+        self.containers = _FailingContainers()
+
+
+def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> None:
+    with pytest.raises(EvidenceError, match="Docker container list failed"):
+        asyncio.run(wait_for_workspace_cleanup(_FailingDocker(), (RUN_IDS[0],), deadline_seconds=0.0))
+
+
+def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="farna-helm-runner-proof/backend",
+        backend_tag="proof",
+        frontend_repository="farna-helm-runner-proof/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+    )
+    values = yaml.safe_load(rendered)
+    assert values["saqRunner"]["replicaCount"] == 2
+    assert values["backend"]["replicaCount"] == 1
+    assert values["frontend"]["replicaCount"] == 1
+    assert values["saqSystem"]["replicaCount"] == 1
+    anti_affinity = values["saqRunner"]["affinity"]["podAntiAffinity"]["requiredDuringSchedulingIgnoredDuringExecution"]
+    assert anti_affinity[0]["topologyKey"] == "kubernetes.io/hostname"
+    assert anti_affinity[0]["labelSelector"]["matchExpressions"][0]["key"] == "app.kubernetes.io/component"
+    assert anti_affinity[0]["labelSelector"]["matchExpressions"][0]["values"] == ["saq-runner"]
+    for section in ("backend", "saqRunner", "saqSystem"):
+        env = values[section]["env"]
+        assert env["FARNA_CONTROL_DOCKER_HOST"] == DOCKER_HOST_ENDPOINT
+        assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
+        assert env["FARNA_CONTROL_RUNNER_MACHINE_ID"] == EXPECTED_MACHINE_ID
+        assert env["RUNNER_CAPACITY_GATE_ENABLED"] == "true"
+        assert env["RUNNER_RECONCILER_DESTROY_ENABLED"] == "true"
+    assert values["saqRunner"]["env"]["SAQ_WORKER_CONCURRENCY"] == "3"
+    assert "SAQ_WORKER_CONCURRENCY" not in values["backend"]["env"]
+    assert values["saqRunner"]["image"]["pullPolicy"] == "Never"
+    assert values["migration"]["image"]["repository"] == "farna-helm-runner-proof/backend"
+
+
+def test_chart_values_keep_tls_disabled_by_default() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="example/backend",
+        backend_tag="proof",
+        frontend_repository="example/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+    )
+    values = yaml.safe_load(rendered)
+    assert values.get("docker", {}).get("tls", {}).get("enabled", False) is False
+
+
+def _render_helm_chart(*settings: str) -> tuple[int, list[dict[str, Any]]]:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm is not installed, so the chart cannot be rendered here")
+    chart = REPO_ROOT / "deploy" / "helm" / "farna-control"
+    command = [
+        helm,
+        "template",
+        "farna-control",
+        str(chart),
+        "--set",
+        "postgres.host=db",
+        "--set",
+        "postgres.password=p",
+        "--set",
+        "backend.env.SECRET_KEY=" + "s" * 40,
+        "--set",
+        "backend.env.FERNET_KEY=" + "f" * 40,
+        "--set",
+        "backend.admin.users=admin@example.com:password",
+        "--set",
+        "backend.env.SAQ_AUTH_USERNAME=user",
+        "--set",
+        "backend.env.SAQ_AUTH_PASSWORD=pass",
+        *settings,
+    ]
+    result = subprocess.run(command, capture_output=True, check=False, text=True, timeout=60)  # noqa: S603 - fixed Helm argv against the checked-in chart
+    documents = [document for document in yaml.safe_load_all(result.stdout) if isinstance(document, dict)]
+    return result.returncode, documents
+
+
+def _deployment_documents(documents: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    return {(document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component"): document for document in documents if document.get("kind") == "Deployment" and (document.get("metadata") or {}).get("labels", {}).get("app.kubernetes.io/component")}
+
+
+def _pod_container(deployment: dict[str, Any]) -> dict[str, Any]:
+    containers = deployment["spec"]["template"]["spec"]["containers"]
+    assert len(containers) == 1
+    return containers[0]
+
+
+def test_chart_tls_values_render_complete_security_contract_for_docker_workloads() -> None:
+    returncode, documents = _render_helm_chart(
+        "--set",
+        "docker.tls.enabled=true",
+        "--set",
+        "docker.tls.existingSecret=custom-docker-secret",
+        "--set",
+        "docker.tls.mountPath=/custom/docker/certs",
+        "--set",
+        "docker.tls.caKey=custom-ca",
+        "--set",
+        "docker.tls.certKey=custom-cert",
+        "--set",
+        "docker.tls.keyKey=custom-key",
+    )
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    assert set(deployments) == {"backend", "frontend", "saq-runner", "saq-system"}
+
+    expected_workloads = ("backend", "saq-runner", "saq-system")
+    for component in expected_workloads:
+        pod_spec = deployments[component]["spec"]["template"]["spec"]
+        container = _pod_container(deployments[component])
+        environment = {entry["name"]: entry.get("value") for entry in container["env"]}
+        assert environment["DOCKER_TLS_VERIFY"] == "1"
+        assert environment["DOCKER_CERT_PATH"] == "/custom/docker/certs"
+        mounts = {mount["name"]: mount for mount in container["volumeMounts"]}
+        assert mounts["docker-tls"] == {
+            "name": "docker-tls",
+            "mountPath": "/custom/docker/certs",
+            "readOnly": True,
+        }
+        volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+        assert volumes["docker-tls"] == {
+            "name": "docker-tls",
+            "secret": {
+                "secretName": "custom-docker-secret",
+                "defaultMode": 0o440,
+                "items": [
+                    {"key": "custom-ca", "path": "ca.pem"},
+                    {"key": "custom-cert", "path": "cert.pem"},
+                    {"key": "custom-key", "path": "key.pem"},
+                ],
+            },
+        }
+
+    frontend = _pod_container(deployments["frontend"])
+    frontend_environment = {entry["name"] for entry in frontend.get("env", [])}
+    frontend_mounts = {mount["name"] for mount in frontend.get("volumeMounts", [])}
+    frontend_volumes = {volume["name"] for volume in deployments["frontend"]["spec"]["template"]["spec"].get("volumes", [])}
+    assert not {"DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH"} & frontend_environment
+    assert "docker-tls" not in frontend_mounts
+    assert "docker-tls" not in frontend_volumes
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in {entry["name"] for component in expected_workloads for entry in _pod_container(deployments[component])["env"]}
+
+
+def test_chart_tls_values_stay_absent_when_disabled() -> None:
+    returncode, documents = _render_helm_chart()
+    assert returncode == 0
+    deployments = _deployment_documents(documents)
+    for deployment in deployments.values():
+        container = _pod_container(deployment)
+        environment = {entry["name"] for entry in container.get("env", [])}
+        mounts = {mount["name"] for mount in container.get("volumeMounts", [])}
+        volumes = {volume["name"] for volume in deployment["spec"]["template"]["spec"].get("volumes", [])}
+        assert "DOCKER_TLS_VERIFY" not in environment
+        assert "DOCKER_CERT_PATH" not in environment
+        assert "docker-tls" not in mounts
+        assert "docker-tls" not in volumes
+
+
+def test_chart_tls_values_require_existing_secret_when_enabled() -> None:
+    returncode, documents = _render_helm_chart("--set", "docker.tls.enabled=true")
+    assert returncode != 0
+    assert not documents
+
+
+def test_chart_values_support_non_default_ports() -> None:
+    rendered = render_chart_values(
+        namespace="alpha",
+        backend_repository="example/backend",
+        backend_tag="t1",
+        frontend_repository="example/frontend",
+        frontend_tag="t1",
+        db_password="p",
+        secret_key="s",
+        fernet_key="f",
+        saq_password="q",
+        admin_users="a@example.com:p",
+        postgres_port=5544,
+        redis_port=6380,
+    )
+    values = yaml.safe_load(rendered)
+    assert values["postgres"]["host"] == "postgres.alpha.svc.cluster.local"
+    assert values["postgres"]["port"] == 5544
+    assert values["redis"]["host"] == "redis.alpha.svc.cluster.local"
+    assert values["redis"]["port"] == 6380
+
+
+def test_dind_manifest_runs_a_privileged_engine_behind_a_filtered_socket_proxy() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
+    services = [doc for doc in docs if doc.get("kind") == "Service"]
+    assert len(deployments) == 1
+    assert len(services) == 2
+    pod_spec = deployments[0]["spec"]["template"]["spec"]
+    assert pod_spec["automountServiceAccountToken"] is False
+    containers = {container["name"]: container for container in pod_spec["containers"]}
+    assert set(containers) == {"dind", "socket-proxy"}
+    dind = containers["dind"]
+    assert dind["securityContext"]["privileged"] is True
+    assert dind["command"] == ["dockerd"]
+    dind_env = {entry["name"]: entry["value"] for entry in dind["env"]}
+    assert dind_env["DOCKER_HOST"] == "unix:///shared/docker.sock"
+    assert dind["args"] == ["--host=unix:///shared/docker.sock"]
+    assert "ports" not in dind
+    proxy = containers["socket-proxy"]
+    proxy_env = {entry["name"]: entry["value"] for entry in proxy["env"]}
+    assert proxy_env["SOCKET_PATH"] == "/shared/docker.sock"
+    for key in ("CONTAINERS", "EXEC", "IMAGES", "PING", "VERSION", "INFO", "POST", "EVENTS"):
+        assert proxy_env[key] == "1"
+    for key in ("ALLOW_ARCHIVE", "ALLOW_CHANGES", "ALLOW_EXPORT", "ALLOW_LOGS", "ALLOW_TOP"):
+        assert proxy_env[key] == "0"
+    assert "DISABLE_IPV6" not in proxy_env
+    assert proxy["ports"][0]["containerPort"] == 2375
+    proxy_mounts = {mount["name"]: mount for mount in proxy["volumeMounts"]}
+    assert proxy_mounts["docker-socket"]["readOnly"] is True
+    assert proxy_mounts["docker-socket"]["mountPath"] == "/shared"
+    dind_mounts = {mount["name"]: mount for mount in dind["volumeMounts"]}
+    assert dind_mounts["docker-socket"]["mountPath"] == "/shared"
+    volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+    assert set(volumes) == {"docker-socket"}
+    real_service = next(service for service in services if service["metadata"]["namespace"] == DIND_NAMESPACE)
+    alias_service = next(service for service in services if service["metadata"]["namespace"] == APP_NAMESPACE)
+    assert real_service["metadata"]["name"] == "docker-socket-proxy"
+    assert real_service["spec"]["ports"][0]["port"] == 2375
+    assert alias_service["spec"]["type"] == "ExternalName"
+    assert alias_service["spec"]["externalName"] == f"docker-socket-proxy.{DIND_NAMESPACE}.svc.cluster.local"
+    assert "hostNetwork" not in pod_spec
+    assert "hostPort" not in proxy["ports"][0]
+
+
+def _compose_proxy_env() -> dict[str, str]:
+    compose = yaml.safe_load(RUNNER_COMPOSE.read_text(encoding="utf-8"))
+    env = compose["services"]["docker-socket-proxy"]["environment"]
+    return {str(key): str(value) for key, value in env.items()}
+
+
+def _proof_proxy_env() -> dict[str, str]:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    deployment = next(doc for doc in docs if doc.get("kind") == "Deployment")
+    containers = {container["name"]: container for container in deployment["spec"]["template"]["spec"]["containers"]}
+    return {entry["name"]: entry["value"] for entry in containers["socket-proxy"]["env"]}
+
+
+def test_proof_socket_proxy_env_matches_compose_allowlist_plus_events_observer() -> None:
+    compose_env = _compose_proxy_env()
+    proof_env = _proof_proxy_env()
+    expected_compose_keys = {
+        "CONTAINERS",
+        "EXEC",
+        "IMAGES",
+        "PING",
+        "VERSION",
+        "INFO",
+        "POST",
+        "ALLOW_ARCHIVE",
+        "ALLOW_EXPORT",
+        "ALLOW_LOGS",
+        "ALLOW_TOP",
+        "ALLOW_CHANGES",
+        "LOG_LEVEL",
+    }
+    assert set(compose_env) == expected_compose_keys
+    assert "EVENTS" not in compose_env
+    assert "SOCKET_PATH" not in compose_env
+    assert set(proof_env) == expected_compose_keys | {"EVENTS", "SOCKET_PATH"}
+    assert {key: proof_env[key] for key in compose_env} == compose_env
+    assert proof_env["EVENTS"] == "1"
+    assert proof_env["SOCKET_PATH"] == "/shared/docker.sock"
+    assert "ALLOW_CHANGE" not in proof_env
+    assert "DISABLE_IPV6" not in proof_env
+
+
+async def _start_status_server(status_line: str, seen: list[str]) -> tuple[asyncio.Server, int]:
+    async def handler(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        request_line = await reader.readline()
+        seen.append(request_line.decode("utf-8", errors="replace").split(" ")[1])
+        while True:
+            line = await reader.readline()
+            if line in (b"\r\n", b"\n", b""):
+                break
+        writer.write(f"HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".encode())
+        await writer.drain()
+        writer.close()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(handler, "127.0.0.1", 0)
+    assert server.sockets is not None
+    port = int(server.sockets[0].getsockname()[1])
+    return server, port
+
+
+def test_probe_denied_proxy_path_reports_the_observed_status() -> None:
+    async def run() -> tuple[int, int, list[str]]:
+        seen: list[str] = []
+        denied_server, denied_port = await _start_status_server("403 Forbidden", seen)
+        try:
+            denied_status = await probe_denied_proxy_path(f"tcp://127.0.0.1:{denied_port}", PROXY_DENIED_PROBE_PATH)
+        finally:
+            denied_server.close()
+            await denied_server.wait_closed()
+        ok_server, ok_port = await _start_status_server("200 OK", [])
+        try:
+            ok_status = await probe_denied_proxy_path(f"tcp://127.0.0.1:{ok_port}", PROXY_DENIED_PROBE_PATH)
+        finally:
+            ok_server.close()
+            await ok_server.wait_closed()
+        return denied_status, ok_status, seen
+
+    denied_status, ok_status, seen = asyncio.run(run())
+    assert denied_status == PROXY_DENIED_EXPECTED_STATUS
+    assert ok_status == 200
+    assert seen == [PROXY_DENIED_PROBE_PATH]
+
+
+def test_probe_denied_proxy_path_rejects_non_tcp_endpoint() -> None:
+    with pytest.raises(EvidenceError, match="tcp://"):
+        asyncio.run(probe_denied_proxy_path("unix:///var/run/docker.sock"))
+
+
+def test_dependency_manifest_runs_postgres_and_redis_without_host_ports() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dependencies_manifest(APP_NAMESPACE, db_password="secret")) if isinstance(doc, dict)]
+    deployments = {doc["metadata"]["name"]: doc for doc in docs if doc.get("kind") == "Deployment"}
+    services = {doc["metadata"]["name"]: doc for doc in docs if doc.get("kind") == "Service"}
+    assert set(deployments) == {"postgres", "redis"}
+    assert set(services) == {"postgres", "redis"}
+    assert deployments["postgres"]["spec"]["template"]["spec"]["containers"][0]["image"] == "postgres:16-alpine"
+    assert deployments["redis"]["spec"]["template"]["spec"]["containers"][0]["image"] == "redis:8-alpine"
+    for service in services.values():
+        port = service["spec"]["ports"][0]
+        assert "nodePort" not in port
+
+
+def test_cluster_name_defaults_are_valid_and_explicit_invalid_names_are_refused() -> None:
+    generated = resolve_cluster_name("")
+    assert generated.startswith("farna-helm-runners-")
+    assert resolve_cluster_name("custom-name") == "custom-name"
+    with pytest.raises(HarnessError, match="valid kind cluster name"):
+        resolve_cluster_name("Invalid_Name")
+
+
+def test_preflight_refuses_existing_cluster_and_allows_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"existing-cluster"})
+    with pytest.raises(HarnessError, match="already exists"):
+        preflight_cluster_name("existing-cluster")
+    assert preflight_cluster_name("new-cluster") is None
+
+
+def _docker_command_fake(
+    calls: list[tuple[str, list[str]]],
+    *,
+    container_ids: list[str] | None = None,
+    created: list[str] | None = None,
+    ps_error: bool = False,
+    inspect_error: bool = False,
+) -> Callable[..., subprocess.CompletedProcess[bytes]]:
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        if name == "kind-create-cluster":
+            raise HarnessError("kind create timed out")
+        if argv[:2] == ["docker", "ps"]:
+            if ps_error:
+                raise HarnessError("docker ps failed")
+            output = "".join(f"{line}\n" for line in container_ids or [])
+            return subprocess.CompletedProcess(argv, 0, output.encode("utf-8"), b"")
+        if argv[:2] == ["docker", "inspect"]:
+            if inspect_error:
+                raise HarnessError("docker inspect failed")
+            output = "".join(f"{line}\n" for line in created or [])
+            return subprocess.CompletedProcess(argv, 0, output.encode("utf-8"), b"")
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    return fake_command
+
+
+def test_kind_config_declares_a_control_plane_and_two_workers() -> None:
+    config = yaml.safe_load(render_kind_config())
+    nodes = config["nodes"]
+    assert len(nodes) == 3
+    assert nodes[0]["role"] == "control-plane"
+    assert [node["role"] for node in nodes[1:]] == ["worker", "worker"]
+    with pytest.raises(HarnessError, match="at least one worker"):
+        render_kind_config(0)
+
+
+def test_successful_create_owns_cluster_creates_namespaces_waits_nodes_and_uses_the_kind_config(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    harness = RunnerReplicaHarness(cluster="new-cluster", context="kind-new-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    config_contents: list[str] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        if name == "kind-create-cluster":
+            config_path = Path(argv[argv.index("--config") + 1])
+            config_contents.append(config_path.read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(harness, "command", fake_command)
+    harness.create_cluster()
+    assert harness.cluster_owned is True
+    assert [name for name, _ in calls] == [
+        "kind-create-cluster",
+        f"create-namespace-{APP_NAMESPACE}",
+        f"create-namespace-{DIND_NAMESPACE}",
+        "wait-nodes",
+        "wait-coredns",
+    ]
+    assert config_contents == [render_kind_config()]
+    create_argv = calls[0][1]
+    assert create_argv[:5] == ["kind", "create", "cluster", "--name", "new-cluster"]
+    assert "--config" in create_argv
+    assert "--wait" in create_argv
+
+
+def test_runner_pods_require_running_ready_pods_on_distinct_nodes(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="placement-cluster", context="kind-placement-cluster")
+
+    def pod(name: str, node: str) -> dict[str, Any]:
+        return {
+            "metadata": {"name": name},
+            "spec": {"nodeName": node},
+            "status": {"phase": "Running", "conditions": [{"type": "Ready", "status": "True"}]},
+        }
+
+    monkeypatch.setattr(harness, "kube_text", lambda *args, **kwargs: json.dumps({"items": [pod("runner-a", "worker"), pod("runner-b", "worker")]}))
+    with pytest.raises(HarnessError, match="distinct nodes"):
+        harness.runner_pods()
+    monkeypatch.setattr(harness, "kube_text", lambda *args, **kwargs: json.dumps({"items": [pod("runner-a", "worker"), pod("runner-b", "worker2")]}))
+    assert harness.runner_pods() == [
+        {"name": "runner-a", "node": "worker"},
+        {"name": "runner-b", "node": "worker2"},
+    ]
+
+
+def test_failed_create_without_node_containers_does_not_own_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="absent-cluster", context="kind-absent-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(harness, "command", _docker_command_fake(calls))
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_failed_create_with_new_node_containers_owns_cluster_and_teardown_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="owned-cluster", context="kind-owned-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["new-node"], created=["2999-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    assert harness.cluster_owned is True
+    assert harness.teardown() == "deleted"
+    assert calls[-1][0] == "kind-delete-cluster"
+    assert "owned-cluster" in calls[-1][1]
+
+
+def test_failed_create_with_equal_node_timestamp_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="equal-cluster", context="kind-equal-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    equal_timestamp = "2000-01-01T00:00:00Z"
+    fake = _docker_command_fake(calls, container_ids=["equal-node"], created=[equal_timestamp])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    fixed = datetime.fromisoformat(equal_timestamp).astimezone(UTC)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, _tz: Any = None) -> datetime:
+            return fixed
+
+        @classmethod
+        def fromisoformat(cls, value: str) -> datetime:
+            return datetime.fromisoformat(value)
+
+    monkeypatch.setattr(proof, "datetime", _FixedDatetime)
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "equal-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_failed_create_with_foreign_node_containers_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="foreign-cluster", context="kind-foreign-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["old-node"], created=["2000-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "foreign-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+    list_call = next(argv for name, argv in calls if name == "docker-list-kind-cluster-containers")
+    assert "label=io.x-k8s.kind.cluster=foreign-cluster" in list_call
+    inspect_call = next(argv for name, argv in calls if name == "docker-inspect-kind-cluster-containers")
+    assert inspect_call[:4] == ["docker", "inspect", "--format", "{{.Created}}"]
+    assert inspect_call[4:] == ["old-node"]
+
+
+@pytest.mark.parametrize("failure", ["ps", "inspect"])
+def test_failed_create_with_docker_inspection_error_refuses_delete(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    harness = RunnerReplicaHarness(cluster="unverified-cluster", context="kind-unverified-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(
+        calls,
+        container_ids=["node"],
+        created=["2999-01-01T00:00:00Z"],
+        ps_error=failure == "ps",
+        inspect_error=failure == "inspect",
+    )
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: set())
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "unverified-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert harness.teardown() == "not-created"
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_failed_create_with_invalid_container_timestamp_refuses_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="bad-time-cluster", context="kind-bad-time-cluster")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["node"], created=["not-a-timestamp"])
+    monkeypatch.setattr(harness, "command", fake)
+    with pytest.raises(HarnessError, match="refusing to delete") as exc_info:
+        harness.create_cluster()
+    assert "bad-time-cluster" in str(exc_info.value)
+    assert harness.cluster_owned is False
+    assert not any(name == "kind-delete-cluster" for name, _ in calls)
+
+
+def test_timed_out_create_with_new_node_containers_attempts_delete_and_raises_on_survivor(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="owned-survivor", context="kind-owned-survivor")
+    calls: list[tuple[str, list[str]]] = []
+    fake = _docker_command_fake(calls, container_ids=["new-node"], created=["2999-01-01T00:00:00Z"])
+    monkeypatch.setattr(harness, "command", fake)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"owned-survivor"})
+    with pytest.raises(HarnessError, match="kind create timed out"):
+        harness.create_cluster()
+    assert harness.cluster_owned is True
+    with pytest.raises(HarnessError, match="still exists"):
+        harness.teardown()
+    assert calls[-1][0] == "kind-delete-cluster"
+
+
+def test_teardown_raises_loudly_when_cluster_survives(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="survivor", context="kind-survivor")
+    harness.cluster_owned = True
+    calls: list[tuple[str, list[str]]] = []
+
+    def fake_command(name: str, argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        calls.append((name, argv))
+        return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    monkeypatch.setattr(harness, "command", fake_command)
+    monkeypatch.setattr(proof, "_list_kind_clusters", lambda: {"survivor"})
+    with pytest.raises(HarnessError, match="still exists"):
+        harness.teardown()
+    assert calls[0][0] == "kind-delete-cluster"
+
+
+def test_teardown_does_not_delete_unowned_cluster(monkeypatch: pytest.MonkeyPatch) -> None:
+    harness = RunnerReplicaHarness(cluster="foreign", context="kind-foreign")
+    calls: list[str] = []
+    monkeypatch.setattr(harness, "command", lambda name, argv, **_: calls.append(name))
+    assert harness.teardown() == "not-created"
+    assert not calls
+
+
+def test_run_preserves_create_error_when_teardown_fails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    def fail_create(self: RunnerReplicaHarness) -> None:
+        self.cluster_owned = True
+        raise HarnessError("create failed")
+
+    def fail_teardown(self: RunnerReplicaHarness) -> str:
+        raise HarnessError("cluster survivor")
+
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "create_cluster", fail_create)
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "teardown", fail_teardown)
+    monkeypatch.setattr(proof.RunnerReplicaHarness, "collect_diagnostics", lambda self: "diagnostics")
+    monkeypatch.setattr(proof, "preflight_cluster_name", lambda cluster: None)
+    args = argparse.Namespace(cluster_name="owned", evidence_dir=tmp_path, timeout=5, keep=False)
+    assert proof._run(args) == 1
+    matrix = json.loads((tmp_path / "matrix.json").read_text(encoding="utf-8"))
+    assert "create failed" in matrix["error"]
+    assert "cluster survivor" in matrix["error"]
+    assert matrix["teardown"] == "failed"
+
+
+def test_write_evidence_redacts_error_secrets(tmp_path: Path) -> None:
+    harness = RunnerReplicaHarness(cluster="redact-cluster", context="kind-redact-cluster")
+    harness._redactions.add("top-secret")
+    matrix = {"passed": False, "error": "failed with top-secret", "teardown": "failed", "elapsed_seconds": 1.0}
+    proof._write_evidence(tmp_path, matrix, harness)
+    written = json.loads((tmp_path / "matrix.json").read_text(encoding="utf-8"))
+    assert "top-secret" not in written["error"]
+    assert "***" in written["error"]
+    report = (tmp_path / "report.txt").read_text(encoding="utf-8")
+    assert "top-secret" not in report
+
+
+def test_workflow_declares_pinned_tools_schedule_dispatch_paths_and_artifacts() -> None:
+    raw = WORKFLOW.read_text(encoding="utf-8")
+    workflow = yaml.safe_load(raw)
+    triggers = workflow.get("on", workflow.get(True))
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    for event in ("pull_request", "push"):
+        paths = triggers[event]["paths"]
+        assert "deploy/helm/**" in paths
+        assert "scripts/**" in paths
+        assert "deploy/kind/**" in paths
+        assert "backend/Dockerfile" in paths
+        assert "backend/pyproject.toml" in paths
+        assert "backend/uv.lock" in paths
+        assert "backend/src/farna/core/saq_worker.py" in paths
+        assert "backend/src/farna/core/bundled_runner/**" in paths
+        assert "backend/src/farna/core/workspace_labels.py" in paths
+        assert "backend/src/farna/core/runtime_provider/**" in paths
+        assert "frontend/Dockerfile.prod" in paths
+        assert ".github/workflows/helm-runner-replicas.yml" in paths
+    assert workflow["env"]["KIND_VERSION"] == "v0.33.0"
+    assert workflow["env"]["KUBECTL_VERSION"] == "v1.36.0"
+    assert workflow["env"]["HELM_VERSION"] == "v3.21.4"
+    job = workflow["jobs"]["runner-replicas"]
+    assert job["timeout-minutes"] == 75
+    steps = job["steps"]
+    names = [step.get("name", "") for step in steps]
+    assert "Run the Helm runner replica proof" in names
+    render = next(step for step in steps if step.get("name") == "Verify two-replica chart render")
+    assert "saqRunner.replicaCount=2" in render["run"]
+    assert "docker-socket-proxy:2375" in render["run"]
+    assert "grep -q '^  replicas: 2$'" in render["run"]
+    proof_step = next(step for step in steps if step.get("name") == "Run the Helm runner replica proof")
+    assert "deploy/kind/verify_helm_runner_replicas.py --evidence-dir evidence --cluster-name helm-runner-replicas-proof" in proof_step["run"]
+    assert proof_step["timeout-minutes"] == 65
+    cleanup = next(step for step in steps if step.get("name") == "Delete the kind cluster")
+    assert cleanup.get("if") == "always()"
+    assert "kind delete cluster --name helm-runner-replicas-proof" in cleanup["run"]
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert upload.get("if") == "always()"
+    assert "continue-on-error" not in raw
+    tls_job = workflow["jobs"]["runner-tls"]
+    assert tls_job["timeout-minutes"] == 75
+    tls_steps = tls_job["steps"]
+    tls_names = [step.get("name", "") for step in tls_steps]
+    assert "Run the TLS Helm runner proof" in tls_names
+    tls_render = next(step for step in tls_steps if step.get("name") == "Verify TLS chart render")
+    assert "docker.tls.enabled=true" in tls_render["run"]
+    assert "docker.tls.existingSecret=docker-tls-client" in tls_render["run"]
+    assert "secretName: docker-tls-client" in tls_render["run"]
+    assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" in tls_render["run"]
+    tls_proof = next(step for step in tls_steps if step.get("name") == "Run the TLS Helm runner proof")
+    assert "--mode tls --evidence-dir evidence-tls --cluster-name helm-runner-tls-proof" in tls_proof["run"]
+    assert tls_proof["timeout-minutes"] == 65
+    tls_cleanup = next(step for step in tls_steps if step.get("name") == "Delete the TLS kind cluster")
+    assert tls_cleanup.get("if") == "always()"
+    assert "kind delete cluster --name helm-runner-tls-proof" in tls_cleanup["run"]
+    tls_upload = next(step for step in tls_steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert tls_upload.get("if") == "always()"
+    assert tls_upload["with"]["name"] == "helm-runner-tls-evidence"
+    for job_definition in workflow["jobs"].values():
+        for step in job_definition["steps"]:
+            uses = step.get("uses")
+            if uses is not None:
+                _, _, ref = uses.partition("@")
+                assert len(ref) == 40
+                int(ref, 16)
+
+
+def test_shell_entrypoint_dispatches_the_python_entrypoint() -> None:
+    wrapper = (REPO_ROOT / "scripts" / "helm-runner-replicas-test.sh").read_text(encoding="utf-8")
+    assert "deploy/kind/verify_helm_runner_replicas.py" in wrapper
+    assert (REPO_ROOT / "deploy" / "kind" / "verify_helm_runner_replicas.py").is_file()
+
+
+def _valid_orphan_evidence() -> dict[str, Any]:
+    return {
+        "orphan_container_id": "cid-orphan",
+        "foreign_container_id": "cid-foreign",
+        "orphan_run_id": "orphan-run",
+        "foreign_run_id": "foreign-run",
+        "orphan_initial_exists": True,
+        "foreign_initial_exists": True,
+        "expected_machine_id": EXPECTED_MACHINE_ID,
+        "orphan_machine_id": EXPECTED_MACHINE_ID,
+        "foreign_machine_id": FOREIGN_MACHINE_ID,
+        "orphan_destroyed": True,
+        "orphan_destroy_elapsed_seconds": 12.0,
+        "foreign_survived": True,
+        "reconciler_stats": {
+            "last_run_at": "2026-12-22T00:00:00+00:00",
+            "scanned": 1,
+            "orphans_destroyed": 1,
+        },
+        "reconciler_stats_after_injection": True,
+        "injected_remaining_after_cleanup": 0,
+        "cleanup_errors": [],
+    }
+
+
+def test_valid_orphan_evidence_passes() -> None:
+    assert validate_orphan_evidence(_valid_orphan_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("orphan_container_id", ""),
+        ("foreign_container_id", ""),
+        ("orphan_run_id", ""),
+        ("foreign_run_id", ""),
+        ("orphan_initial_exists", False),
+        ("foreign_initial_exists", False),
+        ("expected_machine_id", ""),
+        ("orphan_machine_id", "other-machine"),
+        ("foreign_machine_id", ""),
+        ("foreign_machine_id", EXPECTED_MACHINE_ID),
+        ("orphan_destroyed", False),
+        ("foreign_survived", False),
+        ("reconciler_stats", None),
+        ("reconciler_stats", {"last_run_at": "2026-12-22T00:00:00+00:00", "scanned": 1, "orphans_destroyed": 0}),
+        ("reconciler_stats", {"last_run_at": "2026-12-22T00:00:00+00:00", "scanned": 0, "orphans_destroyed": 1}),
+        ("reconciler_stats_after_injection", False),
+        ("cleanup_errors", ["delete failed"]),
+        ("injected_remaining_after_cleanup", 1),
+        ("injected_remaining_after_cleanup", True),
+    ],
+    ids=(
+        "missing-orphan-container-id",
+        "missing-foreign-container-id",
+        "missing-orphan-run-id",
+        "missing-foreign-run-id",
+        "orphan-not-initial",
+        "foreign-not-initial",
+        "missing-expected-machine-id",
+        "orphan-machine-id-mismatch",
+        "missing-foreign-machine-id",
+        "foreign-machine-id-equals-deployment",
+        "orphan-not-destroyed",
+        "foreign-destroyed",
+        "missing-reconciler-stats",
+        "no-destroyed-orphan-in-stats",
+        "no-scanned-workspace-in-stats",
+        "stats-not-after-injection",
+        "cleanup-errors",
+        "injected-container-remains",
+        "remaining-not-an-int",
+    ),
+)
+def test_broken_orphan_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_orphan_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_orphan_evidence(broken)
+
+
+def test_driver_orphan_label_vocabulary_matches_the_product_reconciler() -> None:
+    from farna.core import workspace_labels as labels
+    from farna.core.saq_worker import RUNNER_WORKSPACE_RECONCILE_STATS_KEY
+
+    assert RUN_LABEL == labels.RUN_ID
+    assert MACHINE_LABEL == labels.MACHINE_ID
+    assert CREATED_AT_LABEL == labels.CREATED_AT
+    assert RECONCILER_STATS_KEY == RUNNER_WORKSPACE_RECONCILE_STATS_KEY
+    assert 300 < ORPHAN_AGE_SECONDS < 86400
+
+
+class _FakeDockerError(Exception):
+    def __init__(self, status: int) -> None:
+        super().__init__(f"docker error {status}")
+        self.status = status
+
+
+class _FakeContainer:
+    def __init__(self, containers: _FakeContainers, container_id: str, config: dict[str, Any], name: str) -> None:
+        self._containers = containers
+        self.id = container_id
+        self.config = config
+        self.name = name
+
+    async def start(self) -> None:
+        self._containers.running.add(self.id)
+
+    async def delete(self, force: bool = False) -> None:
+        self._containers.deleted.append(self.id)
+        self._containers.by_id.pop(self.id, None)
+        self._containers.running.discard(self.id)
+
+
+class _FakeContainers:
+    def __init__(self) -> None:
+        self.by_id: dict[str, _FakeContainer] = {}
+        self.running: set[str] = set()
+        self.created: list[tuple[str, dict[str, Any], str | None]] = []
+        self.deleted: list[str] = []
+        self.fail_on_create_number: int | None = None
+        self.list_error: Exception | None = None
+        self._counter = 0
+
+    async def create(self, config: dict[str, Any], *, name: str | None = None) -> _FakeContainer:
+        self._counter += 1
+        if self.fail_on_create_number == self._counter:
+            raise RuntimeError("create failed")
+        container_id = f"cid-{self._counter}"
+        container = _FakeContainer(self, container_id, config, name or container_id)
+        self.by_id[container_id] = container
+        self.created.append((container_id, config, name))
+        return container
+
+    async def get(self, container_id: str) -> _FakeContainer:
+        container = self.by_id.get(container_id)
+        if container is None:
+            raise _FakeDockerError(404)
+        return container
+
+    async def list(self, filters: str | None = None) -> list[_FakeContainer]:
+        if self.list_error is not None:
+            raise self.list_error
+        parsed = json.loads(filters or "{}")
+        label_filters = parsed.get("label") or []
+        matches: list[_FakeContainer] = []
+        for container_id in self.running:
+            container = self.by_id[container_id]
+            container_labels = container.config.get("Labels") or {}
+            if all(str(container_labels.get(key, "")) == value for key, _, value in (item.partition("=") for item in label_filters)):
+                matches.append(container)
+        return matches
+
+
+class _FakeDocker:
+    def __init__(self) -> None:
+        self.containers = _FakeContainers()
+
+
+class _FakeRedis:
+    def __init__(self, values: dict[str, str]) -> None:
+        self.values = values
+
+    async def get(self, key: str) -> bytes | None:
+        value = self.values.get(key)
+        if value is None:
+            return None
+        return value.encode("utf-8")
+
+
+def test_inject_orphan_containers_creates_machine_scoped_and_foreign_containers() -> None:
+    docker = _FakeDocker()
+    evidence = asyncio.run(
+        inject_orphan_containers(
+            docker,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            machine_id=EXPECTED_MACHINE_ID,
+            foreign_machine_id=FOREIGN_MACHINE_ID,
+            created_at_epoch=123456,
+            image="bash:5.2",
+        )
+    )
+    assert evidence["orphan_initial_exists"] is True
+    assert evidence["foreign_initial_exists"] is True
+    assert evidence["orphan_machine_id"] == EXPECTED_MACHINE_ID
+    assert evidence["foreign_machine_id"] == FOREIGN_MACHINE_ID
+    assert len(docker.containers.created) == 2
+    orphan_config = docker.containers.created[0][1]
+    foreign_config = docker.containers.created[1][1]
+    assert orphan_config["Image"] == "bash:5.2"
+    assert orphan_config["Labels"] == {
+        RUN_LABEL: "orphan-run",
+        MACHINE_LABEL: EXPECTED_MACHINE_ID,
+        CREATED_AT_LABEL: "123456",
+    }
+    assert foreign_config["Labels"] == {
+        RUN_LABEL: "foreign-run",
+        MACHINE_LABEL: FOREIGN_MACHINE_ID,
+        CREATED_AT_LABEL: "123456",
+    }
+    assert set(docker.containers.running) == {
+        evidence["orphan_container_id"],
+        evidence["foreign_container_id"],
+    }
+
+
+def test_inject_orphan_containers_cleans_up_when_foreign_create_fails() -> None:
+    docker = _FakeDocker()
+    docker.containers.fail_on_create_number = 2
+    with pytest.raises(RuntimeError, match="create failed"):
+        asyncio.run(
+            inject_orphan_containers(
+                docker,
+                orphan_run_id="orphan-run",
+                foreign_run_id="foreign-run",
+                machine_id=EXPECTED_MACHINE_ID,
+                foreign_machine_id=FOREIGN_MACHINE_ID,
+                created_at_epoch=123456,
+                image="bash:5.2",
+            )
+        )
+    assert docker.containers.deleted == ["cid-1"]
+    assert not docker.containers.by_id
+
+
+def _injected_fake() -> tuple[_FakeDocker, dict[str, Any]]:
+    docker = _FakeDocker()
+    injected = asyncio.run(
+        inject_orphan_containers(
+            docker,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            machine_id=EXPECTED_MACHINE_ID,
+            foreign_machine_id=FOREIGN_MACHINE_ID,
+            created_at_epoch=123456,
+            image="bash:5.2",
+        )
+    )
+    return docker, injected
+
+
+def test_orphan_observation_records_destruction_foreign_survival_and_cleanup() -> None:
+    docker, injected = _injected_fake()
+    orphan_id = str(injected["orphan_container_id"])
+    foreign_id = str(injected["foreign_container_id"])
+    docker.containers.by_id.pop(orphan_id)
+    docker.containers.running.discard(orphan_id)
+    stats = {
+        "last_run_at": "2999-01-01T00:00:00+00:00",
+        "scanned": 1,
+        "orphans_destroyed": 1,
+    }
+    redis = _FakeRedis({RECONCILER_STATS_KEY: json.dumps(stats)})
+    observed = asyncio.run(
+        observe_and_cleanup_orphans(
+            docker,
+            redis,
+            orphan_id=orphan_id,
+            foreign_id=foreign_id,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            not_before_epoch=0.0,
+            deadline_seconds=0.0,
+        )
+    )
+    assert observed["orphan_destroyed"] is True
+    assert observed["foreign_survived"] is True
+    assert observed["reconciler_stats_after_injection"] is True
+    assert observed["reconciler_stats"] == stats
+    assert observed["injected_remaining_after_cleanup"] == 0
+    assert not observed["cleanup_errors"]
+    assert docker.containers.deleted == [foreign_id]
+    merged = {**injected, **observed, "expected_machine_id": EXPECTED_MACHINE_ID}
+    assert validate_orphan_evidence(merged) is None
+
+
+def test_orphan_observation_reports_undestroyed_orphan_and_still_cleans_up() -> None:
+    docker, injected = _injected_fake()
+    orphan_id = str(injected["orphan_container_id"])
+    foreign_id = str(injected["foreign_container_id"])
+    redis = _FakeRedis({})
+    observed = asyncio.run(
+        observe_and_cleanup_orphans(
+            docker,
+            redis,
+            orphan_id=orphan_id,
+            foreign_id=foreign_id,
+            orphan_run_id="orphan-run",
+            foreign_run_id="foreign-run",
+            not_before_epoch=0.0,
+            deadline_seconds=0.0,
+        )
+    )
+    assert observed["orphan_destroyed"] is False
+    assert observed["foreign_survived"] is True
+    assert observed["injected_remaining_after_cleanup"] == 0
+    assert set(docker.containers.deleted) == {orphan_id, foreign_id}
+    merged = {**injected, **observed, "expected_machine_id": EXPECTED_MACHINE_ID}
+    with pytest.raises(EvidenceError, match="did not destroy"):
+        validate_orphan_evidence(merged)
+
+
+def test_cleanup_injected_containers_reports_remaining_containers_when_list_fails() -> None:
+    docker, injected = _injected_fake()
+    docker.containers.list_error = RuntimeError("list failed")
+    cleanup = asyncio.run(
+        cleanup_injected_containers(
+            docker,
+            container_ids=[],
+            run_ids=[str(injected["orphan_run_id"]), str(injected["foreign_run_id"])],
+        )
+    )
+    assert cleanup["injected_remaining_after_cleanup"] == -1
+    assert cleanup["cleanup_errors"] == ["list remaining: RuntimeError: list failed"]
+
+
+def _valid_tls_evidence() -> dict[str, Any]:
+    evidence = _valid_evidence()
+    evidence["endpoint_mode"] = "tls"
+    evidence["socket_proxy_denied_path"] = PROXY_DENIED_PROBE_PATH
+    evidence["socket_proxy_denied_status"] = PROXY_DENIED_EXPECTED_STATUS
+    evidence["tls"] = {
+        "endpoint_mode": "mtls",
+        "docker_host": DOCKER_TLS_ENDPOINT,
+        "server_host": DOCKER_TLS_SERVICE,
+        "server_port": 2376,
+        "tls_verify_env": "1",
+        "cert_path": DOCKER_TLS_MOUNT_PATH,
+        "cert_files": {"ca.pem": True, "cert.pem": True, "key.pem": True},
+        "verified_status": 200,
+        "verified_version": "29.9.0",
+        "no_client_cert_rejected": True,
+        "no_client_cert_reason": "ClientOSError: [SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required",
+        "untrusted_ca_rejected": True,
+        "untrusted_ca_reason": "ClientConnectorCertificateError: [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed",
+        "cleartext_rejected": True,
+        "cleartext_reason": "status 400",
+        "insecure_endpoint_escape_hatch_set": False,
+    }
+    return evidence
+
+
+def test_valid_tls_evidence_passes() -> None:
+    assert validate_tls_evidence(_valid_tls_evidence()) is None
+
+
+def test_tls_evidence_requires_tls_endpoint_mode() -> None:
+    broken = _mutate(_valid_tls_evidence(), "endpoint_mode", "socket_proxy")
+    with pytest.raises(EvidenceError, match="endpoint_mode"):
+        validate_tls_evidence(broken)
+
+
+def test_tls_evidence_rejects_unverified_endpoint_or_cleartext() -> None:
+    unverified = _valid_tls_evidence()
+    unverified["tls"] = {**unverified["tls"], "verified_status": 500}
+    with pytest.raises(EvidenceError, match="verified TLS"):
+        validate_tls_evidence(unverified)
+    cleartext = _valid_tls_evidence()
+    cleartext["tls"] = {**cleartext["tls"], "cleartext_rejected": False}
+    with pytest.raises(EvidenceError, match="cleartext"):
+        validate_tls_evidence(cleartext)
+
+
+def test_tls_evidence_rejects_missing_client_cert_or_insecure_escape_hatch() -> None:
+    no_client = _valid_tls_evidence()
+    no_client["tls"] = {**no_client["tls"], "no_client_cert_rejected": False}
+    with pytest.raises(EvidenceError, match="without the chart-mounted client certificate"):
+        validate_tls_evidence(no_client)
+    insecure = _valid_tls_evidence()
+    insecure["tls"] = {**insecure["tls"], "insecure_endpoint_escape_hatch_set": True}
+    with pytest.raises(EvidenceError, match="ALLOW_INSECURE_ENDPOINT"):
+        validate_tls_evidence(insecure)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "match"),
+    [
+        ("no_client_cert_reason", None, "not a string"),
+        ("no_client_cert_reason", "client certificate required", "TLSV13_ALERT_CERTIFICATE_REQUIRED"),
+        ("untrusted_ca_reason", None, "not a string"),
+        ("untrusted_ca_reason", "certificate verify failed", "CERTIFICATE_VERIFY_FAILED"),
+        ("cleartext_reason", None, "not a string"),
+        ("cleartext_reason", "status 200", "status 400"),
+        ("cleartext_reason", "status 401", "status 400"),
+    ],
+)
+def test_tls_evidence_rejects_wrong_failure_reasons(field: str, value: Any, match: str) -> None:
+    broken = _valid_tls_evidence()
+    broken["tls"] = {**broken["tls"], field: value}
+    with pytest.raises(EvidenceError, match=match):
+        validate_tls_evidence(broken)
+
+
+def test_render_dind_tls_manifest_is_tls_only_and_mounts_the_server_secret() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_tls_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
+    services = [doc for doc in docs if doc.get("kind") == "Service"]
+    assert len(deployments) == 1
+    assert len(services) == 2
+    pod_spec = deployments[0]["spec"]["template"]["spec"]
+    containers = {container["name"]: container for container in pod_spec["containers"]}
+    assert set(containers) == {"dind"}
+    dind = containers["dind"]
+    assert "--tlsverify" in dind["args"]
+    assert "--host=tcp://0.0.0.0:2376" in dind["args"]
+    assert "--host=unix:///shared/docker.sock" in dind["args"]
+    assert not any("2375" in str(arg) for arg in dind["args"])
+    ports = dind["ports"]
+    assert [port["containerPort"] for port in ports] == [2376]
+    mounts = {mount["name"]: mount for mount in dind["volumeMounts"]}
+    assert mounts["docker-tls-server"]["mountPath"] == "/certs"
+    assert mounts["docker-tls-server"]["readOnly"] is True
+    volumes = {volume["name"]: volume for volume in pod_spec["volumes"]}
+    assert volumes["docker-tls-server"]["secret"]["secretName"] == "docker-tls-server"
+    dind_service = next(service for service in services if service["metadata"]["namespace"] == DIND_NAMESPACE)
+    alias_service = next(service for service in services if service["metadata"]["namespace"] == APP_NAMESPACE)
+    assert dind_service["spec"]["ports"][0]["port"] == 2376
+    assert alias_service["spec"]["externalName"] == f"{DOCKER_TLS_SERVICE}.{DIND_NAMESPACE}.svc.cluster.local"
+
+
+def test_tls_extensions_and_commands_use_server_sans_and_client_auth(tmp_path: Path) -> None:
+    server_ext = render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="server")
+    client_ext = render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="client")
+    assert "extendedKeyUsage = serverAuth" in server_ext
+    assert f"DNS:{DOCKER_TLS_SERVICE}.{DIND_NAMESPACE}.svc.cluster.local" in server_ext
+    assert "IP:127.0.0.1" in server_ext
+    assert "extendedKeyUsage = clientAuth" in client_ext
+    assert "serverAuth" not in client_ext
+    commands = tls_cert_commands(tmp_path)
+    assert len(commands) == 5
+    assert all(command[0] == "openssl" for command in commands)
+    assert sum(1 for command in commands if "-x509" in command) == 1
+    assert sum(1 for command in commands if "x509" in command and "-req" in command) == 2
+    ca_command = next(command for command in commands if "-x509" in command)
+    assert "basicConstraints=critical,CA:TRUE" in ca_command
+    assert "keyUsage=critical,keyCertSign,cRLSign" in ca_command
+    with pytest.raises(HarnessError, match="unsupported TLS certificate usage"):
+        render_tls_extensions(DOCKER_TLS_SERVICE, DIND_NAMESPACE, usage="bogus")
+
+
+def _tls_pod(component: str, *, env_override: dict[str, str] | None = None, secret_name: str = DOCKER_TLS_SECRET) -> dict[str, Any]:
+    env = {
+        "DOCKER_TLS_VERIFY": "1",
+        "DOCKER_CERT_PATH": DOCKER_TLS_MOUNT_PATH,
+    }
+    if env_override:
+        env.update(env_override)
+    return {
+        "metadata": {"name": f"farna-control-{component}-pod"},
+        "spec": {
+            "nodeName": "worker-1",
+            "containers": [
+                {
+                    "name": component,
+                    "env": [{"name": name, "value": value} for name, value in env.items()],
+                    "volumeMounts": [{"name": "docker-tls", "mountPath": DOCKER_TLS_MOUNT_PATH, "readOnly": True}],
+                }
+            ],
+            "volumes": [
+                {
+                    "name": "docker-tls",
+                    "secret": {
+                        "secretName": secret_name,
+                        "items": [
+                            {"key": "ca.pem", "path": "ca.pem"},
+                            {"key": "cert.pem", "path": "cert.pem"},
+                            {"key": "key.pem", "path": "key.pem"},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+
+
+def test_validate_tls_pod_spec_accepts_chart_tls_contract() -> None:
+    evidence = validate_tls_pod_spec("saq-runner", _tls_pod("saq-runner"))
+    assert evidence["component"] == "saq-runner"
+    assert evidence["docker_tls_verify"] == "1"
+    assert evidence["docker_cert_path"] == DOCKER_TLS_MOUNT_PATH
+    assert evidence["secret_name"] == DOCKER_TLS_SECRET
+    assert evidence["read_only"] is True
+    assert evidence["secret_items"] == {"ca.pem": "ca.pem", "cert.pem": "cert.pem", "key.pem": "key.pem"}
+
+
+@pytest.mark.parametrize(
+    ("pod", "match"),
+    [
+        (_tls_pod("backend", env_override={"DOCKER_TLS_VERIFY": "0"}), "DOCKER_TLS_VERIFY"),
+        (_tls_pod("backend", env_override={"DOCKER_CERT_PATH": "/wrong"}), "DOCKER_CERT_PATH"),
+        (_tls_pod("backend", env_override={"FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT": "true"}), "ALLOW_INSECURE_ENDPOINT"),
+        (_tls_pod("backend", secret_name="wrong-secret"), "docker-tls secret"),
+    ],
+)
+def test_validate_tls_pod_spec_rejects_broken_chart_delivery(pod: dict[str, Any], match: str) -> None:
+    with pytest.raises(HarnessError, match=match):
+        validate_tls_pod_spec("backend", pod)
+
+
+def test_render_chart_values_tls_mode_uses_tls_endpoint_without_insecure_escape_hatch() -> None:
+    rendered = render_chart_values(
+        namespace=APP_NAMESPACE,
+        backend_repository="example/backend",
+        backend_tag="proof",
+        frontend_repository="example/frontend",
+        frontend_tag="proof",
+        db_password="db-password",
+        secret_key="s" * 40,
+        fernet_key="f" * 44,
+        saq_password="saq-password",
+        admin_users="admin@proof.test:proof-password",
+        docker_tls=True,
+    )
+    values = yaml.safe_load(rendered)
+    assert values["docker"]["tls"]["enabled"] is True
+    assert values["docker"]["tls"]["existingSecret"] == DOCKER_TLS_SECRET
+    assert values["docker"]["tls"]["mountPath"] == DOCKER_TLS_MOUNT_PATH
+    for section in ("backend", "saqRunner", "saqSystem"):
+        env = values[section]["env"]
+        assert env["FARNA_CONTROL_DOCKER_HOST"] == DOCKER_TLS_ENDPOINT
+        assert "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT" not in env
+
+
+def _valid_crash_evidence() -> dict[str, Any]:
+    return {
+        "crash_run_id": "crash-run",
+        "crash_org_id": "crash-org",
+        "crash_workspace_container_id": "cid-crash",
+        "crash_machine_id": EXPECTED_MACHINE_ID,
+        "crash_expected_machine_id": EXPECTED_MACHINE_ID,
+        "crash_foreign_container_id": "cid-foreign",
+        "crash_foreign_run_id": "foreign-run",
+        "crash_foreign_machine_id": FOREIGN_MACHINE_ID,
+        "crash_worker_id": "worker-a",
+        "crash_worker_hostname": "farna-control-saq-runner-a",
+        "crash_killed_pod": "farna-control-saq-runner-a",
+        "crash_pod_deleted": True,
+        "crash_orphan_initial_exists": True,
+        "crash_abandoned_after_kill": True,
+        "crash_foreign_initial_exists": True,
+        "crash_orphan_destroyed": True,
+        "crash_foreign_survived": True,
+        "crash_reconciler_stats_after_terminalize": True,
+        "crash_run_api_keys_revoked_by_harness": 1,
+        "crash_reconciler_stats": {
+            "last_run_at": "2026-12-23T00:00:00+00:00",
+            "scanned": 2,
+            "orphans_destroyed": 1,
+        },
+        "crash_orphan_age_at_reclamation_seconds": float(ORPHAN_GRACE_SECONDS + 5),
+        "crash_cleanup_errors": [],
+        "crash_injected_remaining_after_cleanup": 0,
+    }
+
+
+def test_valid_crash_evidence_passes() -> None:
+    assert validate_crash_evidence(_valid_crash_evidence()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("crash_run_id", ""),
+        ("crash_org_id", ""),
+        ("crash_workspace_container_id", ""),
+        ("crash_machine_id", "other-machine"),
+        ("crash_foreign_machine_id", EXPECTED_MACHINE_ID),
+        ("crash_worker_hostname", "other-pod"),
+        ("crash_pod_deleted", False),
+        ("crash_orphan_initial_exists", False),
+        ("crash_abandoned_after_kill", False),
+        ("crash_foreign_initial_exists", False),
+        ("crash_orphan_destroyed", False),
+        ("crash_foreign_survived", False),
+        ("crash_reconciler_stats_after_terminalize", False),
+        ("crash_reconciler_stats", None),
+        ("crash_reconciler_stats", {"last_run_at": "2026-12-23T00:00:00+00:00", "scanned": 1, "orphans_destroyed": 0}),
+        ("crash_orphan_age_at_reclamation_seconds", float(ORPHAN_GRACE_SECONDS - 1)),
+        ("crash_orphan_age_at_reclamation_seconds", "305"),
+        ("crash_run_api_keys_revoked_by_harness", -1),
+        ("crash_run_api_keys_revoked_by_harness", True),
+        ("crash_cleanup_errors", ["delete failed"]),
+        ("crash_injected_remaining_after_cleanup", 1),
+    ],
+    ids=(
+        "missing-run-id",
+        "missing-org-id",
+        "missing-container-id",
+        "machine-id-mismatch",
+        "foreign-machine-id-is-deployment-id",
+        "hostname-differs-from-killed-pod",
+        "pod-not-deleted",
+        "workspace-not-observed",
+        "workspace-not-abandoned",
+        "foreign-not-observed",
+        "orphan-not-destroyed",
+        "foreign-destroyed",
+        "stats-not-after-terminalize",
+        "missing-stats",
+        "no-destroyed-orphan-in-stats",
+        "reclaimed-before-grace-age",
+        "non-numeric-reclamation-age",
+        "negative-revoked-api-key-count",
+        "boolean-revoked-api-key-count",
+        "cleanup-errors",
+        "crash-containers-remain",
+    ),
+)
+def test_broken_crash_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_crash_evidence(), key, value)
+    with pytest.raises(EvidenceError):
+        validate_crash_evidence(broken)
+
+
+def test_crash_evidence_rejects_zero_revoked_api_keys() -> None:
+    broken = _mutate(_valid_crash_evidence(), "crash_run_api_keys_revoked_by_harness", 0)
+    with pytest.raises(EvidenceError, match="at least 1"):
+        validate_crash_evidence(broken)
+
+
+def test_parse_args_supports_socket_proxy_default_and_tls_mode() -> None:
+    default = parse_args([])
+    assert default.mode == "socket-proxy"
+    tls = parse_args(["--mode", "tls"])
+    assert tls.mode == "tls"
+    assert CRASH_EVIDENCE_PREFIX.startswith("HELM_RUNNER_CRASH_")

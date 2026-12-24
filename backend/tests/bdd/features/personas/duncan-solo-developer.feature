@@ -55,11 +55,11 @@ Feature: Duncan — Solo Developer
     When I import the bundle on another Modulo instance
     Then a new pipeline is created with the same node topology
 
-  @goal-solo-eval-gate @delivered
-  Scenario: Duncan's deploy gate requires passing evals
-    Given pipeline "release-pipeline" has an eval suite with pass_threshold 0.9
+  @goal-solo-check-gate @delivered
+  Scenario: Duncan's deploy gate requires passing checks
+    Given pipeline "release-pipeline" has an check suite with pass_threshold 0.9
     And a completed run scored 0.85
-    When the eval engine finishes
+    When the check engine finishes
     Then the run status is "failed"
     And the deploy does not proceed
 

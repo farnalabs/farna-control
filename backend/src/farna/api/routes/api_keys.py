@@ -24,6 +24,7 @@ from farna.auth.api_key import (
     KNOWN_API_KEY_ROLES,
     USER_KEY_MAX_TTL_DAYS,
     ApiKeyGrantsUnavailableError,
+    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     ApiKeyTtlError,
     api_key_grants_enabled,
@@ -741,6 +742,8 @@ async def _apply_key_update_tx(
             session,
             key_id,
             principal.organisation_id,
+            actor_account_id=principal.account_id,
+            actor_role=principal.org_role,
             name=name,
             role=role,
             team_id=team_id,
@@ -760,6 +763,8 @@ async def _apply_key_update(
     """Apply the key update, mapping DB errors to the route's HTTP error contract."""
     try:
         return await _apply_key_update_tx(session, key_id, principal, role, name, team_id, expires_at)
+    except ApiKeyOwnerAuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except (ApiKeyTtlError, ApiKeyScopeError) as exc:
         # FAR-1478: a >365d expiry on a service-owned key is a client error on
         # the payload — same 422 contract as the create path, never a silent
@@ -820,7 +825,7 @@ async def update_api_key_endpoint(
     key_id: uuid.UUID,
     req: ApiKeyUpdate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission("api_key.revoke"),
+    principal: TenantPrincipal = require_permission("api_key.update"),
     settings: Settings = Depends(get_settings),
 ) -> ApiKeyUpdatedResponse:
     _validate_update_payload(req)
@@ -853,7 +858,15 @@ async def revoke_api_key_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            revoked_key = await revoke_api_key(session, key_id, principal.organisation_id)
+            revoked_key = await revoke_api_key(
+                session,
+                key_id,
+                principal.organisation_id,
+                actor_account_id=principal.account_id,
+                actor_role=principal.org_role,
+            )
+    except ApiKeyOwnerAuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from None
     except IntegrityError:
         logger.exception(_CODE_API_KEYS_REVOKE_API)
         raise HTTPException(

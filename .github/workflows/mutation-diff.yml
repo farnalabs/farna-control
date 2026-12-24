@@ -76,14 +76,13 @@ jobs:
     # spends outside that subprocess (checkout, uv sync) is separate. This outer
     # timeout is set far above that sum so it never becomes the real limit.
     #
-    # 15 is the script's MAX_BUDGET_MINUTES (the documented ceiling). The gate
-    # mutates every function in a changed module, and farna.core.graph_validator
-    # now runs ~4,600 mutants; recent graph_validator PRs needed ~10-11.5 min and
-    # this one crossed the old 12-minute wall with ~490 mutants (including the
-    # changed _check_sandbox_agent_config) left undecided - a budget exhaustion
-    # reports inconclusive and fails the gate. The ceiling gives the headroom to
-    # finish without lowering the bar: the gate still requires zero new
-    # survivors and every gated function decided.
+    # 15 is the script's MAX_BUDGET_MINUTES (the documented ceiling). The wrapper
+    # passes mutmut a filter for ONLY the gated (changed) functions' mutant
+    # prefixes, so the per-mutant test loop no longer scales with the whole
+    # module (graph_validator alone has ~4,600 mutants, which pushed the run past
+    # its wall on a large PR). Mutant generation still walks the configured
+    # surface; the ceiling is headroom for that fixed cost. The gate still
+    # requires zero new survivors and every gated function decided.
     timeout-minutes: 30
     continue-on-error: ${{ vars.MUTATION_DIFF_BLOCKING != 'true' }}
     defaults:
@@ -138,8 +137,8 @@ jobs:
           # [tool.mutmut] only_mutate, so no mutant was measured. That is not a
           # pass and must not be read as one, but it is also not a failure: a
           # docs-only or out-of-surface PR must never go red. The job must still
-          # conclude `success`, because the merge queue's checks_pass treats ONLY
-          # `success` as passing (dogfood/pipeline-scripts/merge-queue.py), so a
+          # conclude `success`, because the merge pipeline's checks_pass treats ONLY
+          # `success` as passing, so a
           # skipped/neutral conclusion would block every out-of-surface PR -
           # worse than the ambiguity being fixed. The script has already emitted
           # a ::warning:: annotation and written a report whose disposition is

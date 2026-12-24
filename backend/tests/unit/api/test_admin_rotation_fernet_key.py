@@ -166,3 +166,76 @@ def test_rotate_key_rejects_an_unconstructable_key_synchronously(client: TestCli
 
     assert resp.status_code == 422, resp.text
     background.assert_not_called()
+
+
+_ROTATION_STATUS_URL = "/api/v1/admin/rotation/status"
+
+
+def _org_admin_principal(*, key_grants: frozenset[str] | None = None) -> AuthenticatedPrincipal:
+    return AuthenticatedPrincipal(
+        username="org-admin",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+        is_system_admin=False,
+        key_grants=key_grants,
+    )
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("POST", _ROTATE_KEY_URL, {"new_fernet_key": _VALID_KEY}),
+        ("GET", _ROTATION_STATUS_URL, None),
+    ],
+    ids=["rotate-key", "rotation-status"],
+)
+def test_non_system_admin_cannot_access_rotation_endpoints(
+    client: TestClient,
+    method: str,
+    url: str,
+    body: dict[str, str] | None,
+) -> None:
+    """Route-level proof: an org admin (not is_system_admin) is denied both routes."""
+    app.dependency_overrides[get_current_user] = lambda: _org_admin_principal()
+    resp = client.request(method, url, json=body)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == "Permission 'admin.rotation.manage' requires system admin role"
+
+
+@pytest.mark.parametrize(
+    ("method", "url", "body"),
+    [
+        ("POST", _ROTATE_KEY_URL, {"new_fernet_key": _VALID_KEY}),
+        ("GET", _ROTATION_STATUS_URL, None),
+    ],
+    ids=["rotate-key", "rotation-status"],
+)
+def test_old_broad_permission_does_not_grant_rotation_access(
+    client: TestClient,
+    method: str,
+    url: str,
+    body: dict[str, str] | None,
+) -> None:
+    """The broad old key does not authorize rotation; the response names the new key."""
+    app.dependency_overrides[get_current_user] = lambda: _org_admin_principal(
+        key_grants=frozenset({"system.config.manage"}),
+    )
+    resp = client.request(method, url, json=body)
+    assert resp.status_code == 403, resp.text
+    assert resp.json()["detail"] == "Permission 'admin.rotation.manage' requires system admin role"
+
+
+def test_rotation_routes_declare_dedicated_system_permission() -> None:
+    """Both rotation routes advertise admin.rotation.manage, not system.config.manage."""
+    from tests.unit.api.route_introspection import get_all_apiroutes, get_permission_tag
+
+    expected = {"POST": _ROTATE_KEY_URL, "GET": _ROTATION_STATUS_URL}
+    routes = get_all_apiroutes(app)
+    for method, path in expected.items():
+        route = next(r for r in routes if r.path == path and method in (r.methods or set()))
+        tag = get_permission_tag(route)
+        assert tag is not None
+        assert tag["permission"] == "admin.rotation.manage"
+        assert tag["permission_kind"] == "system"
+        assert tag["permission"] != "system.config.manage"

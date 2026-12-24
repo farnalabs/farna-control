@@ -17,6 +17,8 @@ from farna.core.audit_logger import (
     LIST_MAX_LIMIT,
     LIST_MIN_LIMIT,
     _compute_event_hash,
+    _dialect_insert,
+    _ensure_chain_head,
     _get_chain_head_locked,
     append_audit_event,
     append_audit_event_isolated,
@@ -95,6 +97,13 @@ def _head_result(head):
     return r
 
 
+def _sqlite_bind(session):
+    bind = MagicMock()
+    bind.dialect.name = "sqlite"
+    session.get_bind = MagicMock(return_value=bind)
+    return session
+
+
 class TestEventHash:
     @pytest.mark.parametrize(
         ("event_type", "previous_hash", "org_id_str", "event_id_str", "expected_different"),
@@ -123,7 +132,7 @@ class TestAppendAuditEvent:
         s.flush = AsyncMock()
         s.add = MagicMock()
         s.begin = MagicMock()
-        return s
+        return _sqlite_bind(s)
 
     async def test_first_event_creates_chain_head(self, session):
         async def _execute(*a, **kw):
@@ -153,7 +162,7 @@ class TestAppendAuditEvent:
             nonlocal call_count
             call_count += 1
             r = MagicMock()
-            r.scalar_one_or_none = MagicMock(return_value=head if call_count == 1 else None)
+            r.scalar_one_or_none = MagicMock(return_value=head if call_count == 2 else None)
             return r
 
         session.execute = _execute
@@ -1082,7 +1091,7 @@ class TestAppendAuditEventEdgeCases:
         s.flush = AsyncMock()
         s.add = MagicMock()
         s.begin_nested = MagicMock()
-        return s
+        return _sqlite_bind(s)
 
     @pytest.mark.parametrize(
         ("kwargs", "expected_checks"),
@@ -1121,7 +1130,7 @@ class TestAppendAuditEventErrors:
         s.flush = AsyncMock()
         s.add = MagicMock()
         s.begin_nested = MagicMock()
-        return s
+        return _sqlite_bind(s)
 
     async def test_integrity_error_retries_then_succeeds(self, session):
         """A transient IntegrityError on the first attempt is retried."""
@@ -1140,7 +1149,7 @@ class TestAppendAuditEventErrors:
 
         event = await append_audit_event(session, org_id=org_id, event_type="test.event")
         assert event.previous_hash is None
-        assert call_count == 2
+        assert call_count == 3
 
     async def test_integrity_error_exhausts_retries(self, session):
         """Persistent IntegrityError propagates after exhausting retries."""
@@ -1338,6 +1347,78 @@ class TestChainHeadLocking:
 
         result = await _get_chain_head_locked(session, org_id)
         assert result is head
+
+    @pytest.mark.parametrize(
+        ("dialect_name", "dialect_module"),
+        [
+            ("postgresql", "postgresql"),
+            ("sqlite", "sqlite"),
+        ],
+    )
+    async def test_ensure_chain_head_inserts_with_on_conflict_do_nothing(self, dialect_name, dialect_module):
+        from sqlalchemy.dialects import postgresql as pg_dialect
+        from sqlalchemy.dialects import sqlite as sqlite_dialect
+
+        dialect = pg_dialect if dialect_module == "postgresql" else sqlite_dialect
+        session = MagicMock()
+        bind = MagicMock()
+        bind.dialect.name = dialect_name
+        session.get_bind = MagicMock(return_value=bind)
+        captured = []
+
+        async def _execute(stmt, *a, **kw):
+            captured.append(stmt)
+            return MagicMock()
+
+        session.execute = _execute
+        org_id = uuid.uuid4()
+
+        await _ensure_chain_head(session, org_id)
+
+        assert len(captured) == 1
+        stmt = captured[0]
+        compiled = stmt.compile(dialect=dialect.dialect())
+        assert "ON CONFLICT (organisation_id) DO NOTHING" in str(compiled)
+        assert compiled.params["organisation_id"] == org_id
+        assert compiled.params["event_count"] == 0
+        assert not compiled.params["last_event_hash"]
+
+    async def test_dialect_insert_rejects_unsupported_backend(self):
+        session = MagicMock()
+        bind = MagicMock()
+        bind.dialect.name = "mysql"
+        session.get_bind = MagicMock(return_value=bind)
+
+        with pytest.raises(NotImplementedError, match="mysql"):
+            await _dialect_insert(session)
+
+    async def test_dialect_insert_awaits_async_bind(self):
+        async def _get_bind():
+            bind = MagicMock()
+            bind.dialect.name = "sqlite"
+            return bind
+
+        session = MagicMock()
+        session.get_bind = _get_bind
+        assert await _dialect_insert(session) is not None
+
+    async def test_placeholder_head_yields_none_previous_hash(self):
+        session = MagicMock()
+        session.flush = AsyncMock()
+        session.add = MagicMock()
+        session.begin_nested = MagicMock()
+        _sqlite_bind(session)
+        org_id = uuid.uuid4()
+        head = AuditChainHead(organisation_id=org_id, last_event_hash="", last_event_id=None, event_count=0)
+        results = [MagicMock(), _head_result(head)]
+
+        async def _execute(*a, **kw):
+            return results.pop(0)
+
+        session.execute = _execute
+
+        event = await append_audit_event(session, org_id=org_id, event_type="first.event")
+        assert event.previous_hash is None
 
 
 class TestExportEdgeCases:

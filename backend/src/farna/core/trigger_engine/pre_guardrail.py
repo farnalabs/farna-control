@@ -30,7 +30,7 @@ rows describe the raw delivery, not dedup.
 seam's ``is_replay=True`` handling): no block decision, no redaction act.
 
 The pass REUSES the T1 engine (``run_interception_pass``,
-``to_engine_definition``, ``EvalEngine``) and the run-creation seam's
+``to_engine_definition``, ``CheckEngine``) and the run-creation seam's
 row-loading semantics — detection and validation are never reimplemented.
 """
 
@@ -87,7 +87,7 @@ class PreTriggerGuardrailOutcome:
     payload: dict[str, Any]
     blocked: bool = False
     block_message: str = ""
-    blocking_eval_name: str = ""
+    blocking_check_name: str = ""
     results: list[Any] = field(default_factory=list)
     redactions: list[Any] = field(default_factory=list)
     evaluated_count: int = 0
@@ -115,22 +115,22 @@ async def _load_guardrail_definitions(
     """Load the guardrail rows bound to the trigger's pipeline.
 
     Same row semantics as the run-creation seam (``db.crud.run.create_run``):
-    ``eval_type='guardrail'`` for the pipeline, org-scoped. No ``node_id``
+    ``check_type='guardrail'`` for the pipeline, org-scoped. No ``node_id``
     filter — both org-level (``node_id IS NULL``) and node-bound rows are bound
     to the pipeline's runs, mirroring the seam exactly. The engine DTO mapping
-    is ``EvalDefinition`` with ``failure_behaviour='warn'`` (guardrails pin
-    warn — the ``Eval`` table has no ``failure_behaviour`` column).
+    is ``CheckDefinition`` with ``failure_behaviour='warn'`` (guardrails pin
+    warn — the ``Check`` table has no ``failure_behaviour`` column).
 
-    Reads from the ``evals`` table (chunk 3b cutover).
+    Reads from the ``checks`` table (chunk 3b cutover).
     """
-    from farna.db.models.eval import Eval
+    from farna.db.models.check import Check
 
     result = await session.execute(
-        select(Eval).where(
-            Eval.pipeline_id == pipeline_id,
-            Eval.organisation_id == org_id,
-            Eval.eval_type == "guardrail",
-            Eval.deleted_at.is_(None),
+        select(Check).where(
+            Check.pipeline_id == pipeline_id,
+            Check.organisation_id == org_id,
+            Check.check_type == "guardrail",
+            Check.deleted_at.is_(None),
         )
     )
     rows = result.scalars().all()
@@ -167,11 +167,11 @@ async def run_pre_trigger_guardrail_pass(
     if not definitions:
         return PreTriggerGuardrailOutcome(payload=dict(raw_payload))
     any_guarding = any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in definitions)
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
 
     try:
         outcome = run_interception_pass(
-            EvalEngine(),
+            CheckEngine(),
             definitions,
             raw_payload,
             detection_only=detection_only,
@@ -195,12 +195,12 @@ async def run_pre_trigger_guardrail_pass(
         )
 
     definitions_by_id = {definition.id: definition for definition in definitions}
-    meaningful_results = [result for result in outcome.results if result.outcome == "error" or ((definition := definitions_by_id.get(result.eval_id)) is not None and _interpret_violation(_resolve_detection(definition)[0], result))]
+    meaningful_results = [result for result in outcome.results if result.outcome == "error" or ((definition := definitions_by_id.get(result.check_id)) is not None and _interpret_violation(_resolve_detection(definition)[0], result))]
     return PreTriggerGuardrailOutcome(
         payload=outcome.payload,
         blocked=outcome.blocked,
         block_message=outcome.block_message,
-        blocking_eval_name=outcome.blocking_eval_name,
+        blocking_check_name=outcome.blocking_check_name,
         results=meaningful_results,
         redactions=outcome.redactions,
         evaluated_count=len(outcome.results),

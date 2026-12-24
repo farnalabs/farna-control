@@ -521,6 +521,7 @@ def _stream_ctx(
     req: assistant_routes.StreamRequest | None = None,
     db_session: AsyncMock | None = None,
     chat_session: MagicMock | None = None,
+    capabilities: frozenset[str] | None = None,
 ) -> assistant_routes._StreamContext:
     if req is None:
         req = assistant_routes.StreamRequest(content="hello", provider="openai", model="gpt-4o", api_key="sk")
@@ -533,6 +534,7 @@ def _stream_ctx(
         req,
         _make_settings(),
         chat_session or MagicMock(),
+        capabilities=capabilities,
     )
 
 
@@ -743,6 +745,16 @@ def test_get_all_tool_definitions_returns_only_mcp_tools() -> None:
 def test_removed_tool_names_cover_navigation_and_ui_driving() -> None:
     assert {"get_manifest", "navigate", "go_back", "get_url"} <= assistant_routes.REMOVED_TOOL_NAMES
     assert {"click", "fill", "select", "press", "extract", "wait"} <= assistant_routes.REMOVED_TOOL_NAMES
+
+
+def test_stream_tool_events_refuses_removed_navigation_at_full_tier() -> None:
+    ctx = _stream_ctx(capabilities=frozenset({"chat", "ui_read", "edit"}))
+    tool_calls = [{"id": "n1", "name": "get_manifest", "args": {"path": "/a"}}]
+    results: list[dict[str, Any]] = []
+    with pytest.raises(HTTPException) as exc_info:
+        _collect(assistant_routes._stream_tool_events(tool_calls, ctx, results))
+    assert "get_manifest" in str(exc_info.value.detail)
+    assert "not available" in str(exc_info.value.detail)
 
 
 def test_stream_tool_events_dispatches_mcp_tool_calls() -> None:
@@ -1381,16 +1393,23 @@ def test_build_stream_tools_param_returns_none_when_no_tools() -> None:
     assert result is None
 
 
+def test_stream_context_defaults_to_no_capabilities() -> None:
+    """A stream context built without explicit capabilities fails closed."""
+    ctx = _stream_ctx()
+    assert not ctx.capabilities
+
+
 def test_build_stream_tools_param_returns_tools_when_supported() -> None:
-    """_build_stream_tools_param returns MCP tool definitions when backend supports tools."""
+    """_build_stream_tools_param returns MCP tool definitions at the full tier."""
     backend = MagicMock()
     backend.supports_tools = True
+    ctx = _stream_ctx(capabilities=frozenset({"chat", "ui_read", "edit"}))
     mcp_tools = [{"type": "function", "function": {"name": "mcp_tool", "parameters": {}}}]
     with (
         patch("farna.api.routes.assistant.build_tool_registry", new_callable=AsyncMock),
         patch("farna.api.routes.assistant.get_mcp_tool_definitions", return_value=mcp_tools),
     ):
-        result = asyncio.run(assistant_routes._build_stream_tools_param(backend))
+        result = asyncio.run(assistant_routes._build_stream_tools_param(backend, ctx))
     assert result is not None
     names = [tool["function"]["name"] for tool in result]
     assert names == ["mcp_tool"]

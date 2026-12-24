@@ -565,7 +565,7 @@ class TestRetentionPurgeRecordHelper:
 
 
 # ---------------------------------------------------------------------------
-# audit_logger.background.record_suite_run_audit — SuiteRun lifecycle (FAR-1561)
+# audit_logger.background.record_suite_run_audit — CheckSuiteRun lifecycle (FAR-1561)
 # ---------------------------------------------------------------------------
 
 
@@ -594,7 +594,7 @@ def _suite_factory(run: SimpleNamespace | None) -> tuple[MagicMock, MagicMock]:
     return factory, session
 
 
-class TestSuiteRunAudit:
+class TestCheckSuiteRunAudit:
     async def test_appends_when_the_reselected_state_matches(self) -> None:
         factory, _ = _suite_factory(_suite_run(state="pending"))
         with patch.object(background, "append_audit_event", new=AsyncMock()) as append:
@@ -606,7 +606,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_PENDING_STATES,
                 actor_source="fire_suite_run_trigger",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun created by",
+                summary_prefix="CheckSuiteRun created by",
             )
 
         assert recorded is True
@@ -619,7 +619,7 @@ class TestSuiteRunAudit:
         payload = kwargs["payload_json"]
         assert payload["actor"] == "system"
         assert payload["actor_source"] == "fire_suite_run_trigger"
-        assert payload["summary"] == "SuiteRun created by fire_suite_run_trigger"
+        assert payload["summary"] == "CheckSuiteRun created by fire_suite_run_trigger"
         assert payload["state"] == "pending"
         assert payload["passed_cases"] == 2
 
@@ -637,7 +637,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_PENDING_STATES,
                 actor_source="fire_suite_run_trigger",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun created by",
+                summary_prefix="CheckSuiteRun created by",
                 payload_json={"trigger_id": "trigger-1", "state": "caller-wins"},
             )
 
@@ -663,7 +663,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_TERMINAL_STATES,
                 actor_source="execute_suite_run",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun terminalised by",
+                summary_prefix="CheckSuiteRun terminalised by",
             )
 
         assert recorded is False
@@ -687,7 +687,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_NON_PENDING_STATES,
                 actor_source="execute_suite_run",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun started by",
+                summary_prefix="CheckSuiteRun started by",
             )
 
         assert recorded is False
@@ -709,7 +709,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_TERMINAL_STATES,
                 actor_source="execute_suite_run",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun terminalised by",
+                summary_prefix="CheckSuiteRun terminalised by",
             )
 
         assert recorded is False
@@ -729,7 +729,7 @@ class TestSuiteRunAudit:
                 expected_states=background.SUITE_RUN_PENDING_STATES,
                 actor_source="fire_suite_run_trigger",
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun created by",
+                summary_prefix="CheckSuiteRun created by",
             )
 
     @pytest.mark.parametrize(
@@ -751,11 +751,11 @@ class TestSuiteRunAudit:
                 expected_states=expected_states,
                 actor_source=actor_source,
                 log_key="test.suite_run_audit_failed",
-                summary_prefix="SuiteRun created by",
+                summary_prefix="CheckSuiteRun created by",
             )
 
 
-class TestSuiteRunAuditCallSites:
+class TestCheckSuiteRunAuditCallSites:
     """The SAQ job wrappers actually reach the shared helper with the right
     event vocabulary (FAR-1561)."""
 
@@ -796,11 +796,11 @@ class TestSuiteRunAuditCallSites:
             assert kwargs["actor_source"] == "execute_suite_run"
 
     def test_state_constant_partitions_the_lifecycle(self) -> None:
-        """The three guards are disjoint and together cover every SuiteRun
+        """The three guards are disjoint and together cover every CheckSuiteRun
         state — a new state cannot fall through all three un-audited."""
-        from farna.db.models.eval_suite_run import SuiteRunState
+        from farna.db.models.check_suite_run import CheckSuiteRunState
 
-        all_states = {state.value for state in SuiteRunState}
+        all_states = {state.value for state in CheckSuiteRunState}
         assert all_states == (background.SUITE_RUN_PENDING_STATES | background.SUITE_RUN_NON_PENDING_STATES)
         assert not background.SUITE_RUN_PENDING_STATES & background.SUITE_RUN_NON_PENDING_STATES
         assert background.SUITE_RUN_TERMINAL_STATES <= background.SUITE_RUN_NON_PENDING_STATES

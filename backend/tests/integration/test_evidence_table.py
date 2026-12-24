@@ -31,7 +31,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from farna.core.eval_engine.evidence_layer import fetch
+from farna.core.check_engine.evidence_layer import fetch
 
 pytestmark = pytest.mark.integration
 
@@ -41,8 +41,15 @@ _SUBJECT = "node_execution"
 _EVIDENCE_INSERT = "INSERT INTO evidence (id, organisation_id, key, subject_type, subject_id, value, producer_type, created_at, observed_at) VALUES (:id, :org, :key, :stype, :sid, CAST(:value AS jsonb), :producer, :created, :observed)"
 
 
-def _unique_key(prefix: str = "eval_") -> str:
+def _unique_key(prefix: str = "check_") -> str:
     return f"{prefix}{uuid.uuid4().hex[:8]}"
+
+
+def _storage_key(key: str) -> str:
+    """Translate a logical ``check_`` key to the R1 stored legacy ``eval_`` key."""
+    if key.startswith("check_"):
+        return "eval_" + key[len("check_") :]
+    return key
 
 
 def _seed(
@@ -59,7 +66,7 @@ def _seed(
     return {
         "id": str(evidence_id),
         "org": str(org_id),
-        "key": key,
+        "key": _storage_key(key),
         "stype": _SUBJECT,
         "sid": subject_id,
         "value": json.dumps(value),
@@ -86,7 +93,7 @@ async def _clean_key(engine: AsyncEngine, org_id: uuid.UUID, key: str) -> None:
     await _run(
         engine,
         "DELETE FROM evidence WHERE organisation_id = :org AND key = :key",
-        {"org": str(org_id), "key": key},
+        {"org": str(org_id), "key": _storage_key(key)},
     )
 
 
@@ -215,7 +222,7 @@ async def test_e6_exact_duplicate_insert_rejected(db_engine: AsyncEngine, test_o
             count = (
                 await conn.execute(
                     text("SELECT count(*) FROM evidence WHERE organisation_id = :org AND key = :key"),
-                    {"org": str(test_org), "key": key},
+                    {"org": str(test_org), "key": _storage_key(key)},
                 )
             ).scalar()
         assert count == 2
@@ -418,7 +425,7 @@ async def test_e9_every_valid_producer_type_is_accepted(db_engine: AsyncEngine, 
             count = (
                 await conn.execute(
                     text("SELECT count(*) FROM evidence WHERE organisation_id = :org AND key = :key"),
-                    {"org": str(test_org), "key": key},
+                    {"org": str(test_org), "key": _storage_key(key)},
                 )
             ).scalar()
         assert count == 5
@@ -438,7 +445,7 @@ class TestPolicyGateKeyNamespace:
     exactly the ``gate_`` prefix (the human-decision grounding rows)."""
 
     def test_gate_decision_keys_are_authorised(self) -> None:
-        from farna.core.eval_engine.evidence_layer import assert_write_authorisation
+        from farna.core.check_engine.evidence_layer import assert_write_authorisation
 
         gate_id = uuid.uuid4()
         assert_write_authorisation("policy_gate", f"gate_decision_{gate_id}")
@@ -446,16 +453,16 @@ class TestPolicyGateKeyNamespace:
     def test_non_prefixed_keys_are_refused(self) -> None:
         """A policy_gate producer writing outside the ``gate_`` namespace
         fails CLOSED (EvidenceWriteAuthorisationError)."""
-        from farna.core.eval_engine.evidence_layer import (
+        from farna.core.check_engine.evidence_layer import (
             EvidenceWriteAuthorisationError,
             assert_write_authorisation,
         )
 
         with pytest.raises(EvidenceWriteAuthorisationError):
-            assert_write_authorisation("policy_gate", f"eval_guardrail_{uuid.uuid4()}")
+            assert_write_authorisation("policy_gate", f"check_guardrail_{uuid.uuid4()}")
 
     def test_owned_prefixes_are_exactly_gate(self) -> None:
-        from farna.core.eval_engine.evidence_layer import KEY_NAMESPACE_OWNERSHIP
+        from farna.core.check_engine.evidence_layer import KEY_NAMESPACE_OWNERSHIP
 
         assert KEY_NAMESPACE_OWNERSHIP["policy_gate"] == {"gate_"}
 
@@ -486,7 +493,7 @@ async def _scoped_ids(app_engine: AsyncEngine, own_org: uuid.UUID, key: str) -> 
         rows = (
             await conn.execute(
                 text("SELECT organisation_id::text FROM evidence WHERE key = :key"),
-                {"key": key},
+                {"key": _storage_key(key)},
             )
         ).all()
     return [row[0] for row in rows]

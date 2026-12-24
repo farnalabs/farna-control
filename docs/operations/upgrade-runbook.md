@@ -91,7 +91,7 @@ release breaking. Take one whenever you want a recovery point.
 |---|---|---|
 | Compose | Yes, by the container entrypoint immediately before `alembic upgrade heads`, and only when a migration is pending | `/backups/pre-upgrade-dump-<tag>-<timestamp>/` in the `snapshot_data` volume; it needs `DATABASE_ADMIN_URL` |
 | Native bundle | Yes, by `farna-control upgrade` or the installer, before the binary swap, and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<timestamp>/`, a sibling of `pgdata/` |
-| Helm | No | The chart sets no `FARNA_CONTROL_SNAPSHOT_DIR` and its pre-upgrade hook is the migration Job, which takes no snapshot (FAR-2675). Take an out-of-band dump before `helm upgrade` |
+| Helm | Yes | The pre-install/pre-upgrade migration Job runs the shared snapshot helper as the database owner before Alembic and writes to the separate `migration.snapshot.*` PVC. It skips pristine/already-at-head databases and fails before migration when the disk guard cannot fit the dump. Keep an off-cluster backup as well because the PVC is cluster-local. |
 | Fly | No | The release command migrates before any machine boots and takes no snapshot. Take an out-of-band dump before a schema-changing deploy |
 
 The automatic snapshots share one guarantee: a dump is proven complete at dump
@@ -100,7 +100,9 @@ and retention keeps the two newest verified snapshots plus the newest snapshot
 that records the database's current schema. A failed or unverified dump aborts
 the upgrade, so no migration runs without a recovery point.
 
-On Helm and Fly there is no automatic snapshot. Take one out of band with
+On Fly there is no automatic snapshot. For Helm, the chart-owned snapshot is
+on a separate in-cluster PVC; still take an off-cluster backup before a
+production upgrade because deleting the cluster loses the PVC. Take one with
 `pg_dump` against the external database, or with `farna-control backup` from a
 host that can reach it, and store it off the cluster or off Fly. Verify it
 (`pg_restore --list` for a `pg_dump` archive, or `farna-control restore
@@ -118,7 +120,19 @@ How to restore, used only when the schema is invalid or data is corrupt:
   --yes`, then run the `farna-control start --data-dir <data-dir>` command it
   prints. Restore with the release that wrote the snapshot first, then roll the
   code back if you still need to.
-- **Helm and Fly:** restore the out-of-band dump by hand (`pg_restore`, or
+- **Helm (Kubernetes):** the stack is controller-managed, so recovery has a
+  fixed order: stop every writer (scale the release's Deployments to zero),
+  restore the snapshot from the snapshot PVC into the Postgres service with a
+  one-off `farna-control restore <snapshot> --yes --verify-target-schema
+  --safety-dump-dir <mount-path>` pod, then `helm rollback` to the previous
+  revision, scale the workloads back up and verify the schema and readiness.
+  The restore writes its safety dump into the snapshot claim; delete the
+  `pre-restore-dump-*` directory after a successful restore. `helm rollback`
+  restores Kubernetes objects only and never data; it does not run the
+  migration Job. The exact pod and commands are in the chart README,
+  "Recovering from a failed migration (Kubernetes)". Keep an off-cluster backup
+  for a lost cluster.
+- **Fly:** restore the out-of-band dump by hand (`pg_restore`, or
   `farna-control restore` for a directory backup) following
   [Backup and restore](backup.md). There is no shipped shape-specific helper.
 
@@ -221,12 +235,30 @@ cleanly handed back. Per shape:
 | Fly | top-level `kill_timeout` + `WORKER_DRAIN_DEADLINE_S` (see `deploy/fly/`) | Pinned by `tests/architecture/test_deploy_worker_shutdown.py` |
 | Helm | `saqRunner.terminationGracePeriodSeconds: 180` | Above the 90s ceiling + handback |
 | Compose (split services) | `stop_grace_period: 180s` on `saq-runner` and `saq-system` | Same ceiling + handback |
-| Compose (all-in-one bundle) | `stop_grace_period: 300s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (2 × 120s workers + 35s API + 10s nginx) |
+| Compose (all-in-one bundle) | `stop_grace_period: 420s` on `farna-control`, and `stopwaitsecs=120` on each SAQ program in `deploy/supervisor/supervisord.conf` | supervisord stops its programs sequentially, so the container window must exceed the SUM (3 × 120s workers + 35s API + 10s nginx = 405s worst case since FAR-3543; 420s leaves 15s headroom) |
 
 Docker's default stop timeout is 10s, which SIGKILLs the worker mid-drain and
 orphans every in-flight run. All four compose shapes now declare a window, and
 `tests/architecture/test_compose_stop_grace.py` fails if one shrinks below the
 drain ceiling — or if the packaged release bundle loses it.
+
+**Upgrade behaviour: a second runs worker (FAR-3543).** The default is now two
+`saq-runs` workers plus the unchanged one `saq-system` worker. An existing
+native install and the root/local Compose stacks gain the second runs worker on
+upgrade unless pinned to one with `SAQ_RUNS_WORKER_COUNT=1` (native launcher
+`config.env`, or the project `.env` for root/local Compose); the packaged
+all-in-one image always starts both in-image `saq-runs` programs. The second
+worker is an extra Python process, so budget its memory/CPU and note the
+connection math: the native launcher defaults EVERY native SAQ worker's
+`SAQ_WORKER_DB_POOL_SIZE` to 20 (both runs workers plus the system worker), and
+the Compose files set every SAQ worker to 20, so in both stacks 2 runs + 1
+system (60) plus the API's 30-connection pool ceiling = 90 <= the bundled
+Postgres `max_connections=100`, leaving headroom for the system cron engine's
+~1 real connection. An operator `SAQ_WORKER_DB_POOL_SIZE` value in `config.env`
+or the environment overrides the native default.
+`FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` is a deployment-wide total split across
+the runs workers (`SAQ_RUNS_WORKER_COUNT` / `SAQ_RUNS_WORKER_INDEX`), so the
+second worker does not double the local-agent concurrency total.
 
 - Only an exact `active` value of `true` holds anything. A failure to read the
   flag fails closed: an unreadable drain state never silently admits a sandbox
@@ -281,7 +313,12 @@ and they are the exception to the rollback statement.
   `schema_alignment: degraded` with the direction and release distance in the
   detail (for example `database release 0.4.10 is ahead of image release 0.4.9
   by 1 release(s)`) and still return HTTP 200. That is expected: readable skew
-  is degraded-only and never makes readiness unavailable.
+  is degraded-only and never makes readiness unavailable. During a worker
+  rollout `saq_workers: degraded` (no live `system` queue worker) and
+  `system_crons: degraded` (stale `fire_due_triggers` heartbeat) are also
+  expected and stay HTTP 200 `degraded`; only the `runs` queue (and a
+  sustained unreadable queue store) gates traffic readiness (FAR-3507, see
+  [Readiness gates during a worker rollout](#readiness-gates-during-a-worker-rollout-far-3507)).
 - **Liveness.** `GET /healthz` returns 200.
 - **Running version.** `GET /api/v1/deployment` returns `version`, `git_sha`
   and `build_timestamp`. Confirm the version is the release you intended.
@@ -437,6 +474,14 @@ Per shape, the "previous serving" half of the state is:
 - **Fly:** the release command runs before machines roll, so a failed release
   leaves the current machines serving.
 
+Backend capacity while one replica is down is measured in
+[Capacity with one replica down](capacity.md): one backend replica sustains
+about 19 req/s of the documented runs-list/pipelines-list read mix (p95 ~125 ms
+at 10 req/s, zero errors) and two replicas about 36 req/s (p95 ~96 ms at
+10 req/s). The two-replica Helm default therefore leaves one replica serving the
+documented 10 req/s load through a roll with p95 ~125 ms; a single-replica
+deployment loses all serving capacity during a Compose restart or lost replica.
+
 ## Supported window and upgrade stops
 
 - **Supported claim:** the adjacent-release rollover, previous release serving
@@ -468,14 +513,21 @@ an existing release. Install steps and required values are in the chart README.
 
 **What is true today.** The chart ships a pre-install and pre-upgrade migration
 Job (`templates/migration-job.yaml`, enabled by default via `migration.enabled`)
-that runs `bootstrap_role` and `alembic upgrade heads` once with the product's
-advisory lock and completes before any workload rolls. Every workload sets
-`FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so the backend entrypoint never migrates
-itself; on an ahead database the Job asks the alignment reporter in report mode,
-skips the migration and exits 0 (ADR 072 Decision 3). The chart still does not
-set `FARNA_CONTROL_SNAPSHOT_DIR` and takes no database snapshot (FAR-2675), and
-`helm rollback` reverts Kubernetes objects only, never data. Take an out-of-band
-backup first.
+that runs `bootstrap_role`, a pre-upgrade database snapshot, and `alembic
+upgrade heads` once with the product's advisory lock, and completes before any
+workload rolls. Every workload sets `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`, so
+the backend entrypoint never migrates itself; on an ahead database the Job asks
+the alignment reporter in report mode, skips both the snapshot and the migration
+and exits 0 (ADR 072 Decision 3). The snapshot is written by the Job as the
+database owner to the separate `migration.snapshot.*` PVC, with the disk guard
+and bounded retention shared with the Compose and native paths. `helm rollback`
+still reverts Kubernetes objects only, never data: recovery is stop writers,
+restore the snapshot, then roll back. Keep an off-cluster backup as well.
+
+The Helm migration Job, the per-workload rollout settings, a
+PodDisruptionBudget and a worker-drain-sized grace period are in the chart
+(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
+own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
 
 1. **Run the preflight** from the target release against the live database, from
    a host or a one-off pod that can reach it:
@@ -487,9 +539,10 @@ backup first.
    Expected: the report described in [Before you start](#before-you-start-all-shapes).
    Note any declared stop, and any non-additive migration.
 
-2. **Take an out-of-band backup.** There is no automatic snapshot. Run the
-   backup from a host that can reach the database and has `pg_dump` and `psql`
-   on `PATH`:
+2. **Take an out-of-cluster backup as well.** The migration Job takes its
+   snapshot on a cluster-local PVC, which is lost with the cluster; run the
+   off-cluster backup from a host that can reach the database and has `pg_dump`
+   and `psql` on `PATH`:
 
    ```bash
    farna-control backup --db-url "$DATABASE_ADMIN_URL" \
@@ -528,13 +581,18 @@ backup first.
 
    Expected: exit 0, the chart revision increments, the pre-install/pre-upgrade
    migration Job completes, a new backend pod starts, and it becomes Ready. The
-   backend pod log shows `Running database migrations...` followed by the
+   migration Job log shows the snapshot line
+   `Pre-upgrade snapshot verified: /backups/pre-upgrade-dump-<version>-<ts>`
+   before `=== Migration Job: alembic upgrade heads ===` (or one line saying no
+   snapshot was needed when the database was pristine or already at head). The
+   default `migration.hookDeletePolicy` deletes the Job on success, so run the
+   upgrade with `--set migration.hookDeletePolicy=before-hook-creation` to read
+   that log, or list the snapshot claim with the chart README's recovery pod.
+   The backend pod log shows `Running database migrations...` followed by the
    `SKIP MIGRATION: FARNA_CONTROL_SKIP_BOOT_MIGRATION is set` line (the Job is
    the sole migrator), not `alembic upgrade heads`. With the default
    RollingUpdate for one replica the old backend pod is terminated only after the
-   new one is Ready. The chart sets no snapshot directory, so the entrypoint
-   takes no snapshot and prints no snapshot line at all; do not read that
-   absence as a backup.
+   new one is Ready.
 
 6. **Verify** with the shared checks in
    [Verify after the rollout](#verify-after-the-rollout-all-shapes). For
@@ -555,14 +613,216 @@ backup first.
 8. **If the migration fails**, follow
    [the abort state](#the-exact-abort-state-for-a-failed-migration). The
    migration Job fails and the new backend pod does not roll (or is not Ready);
-   the old pod normally keeps serving, and the database is at K. `helm rollback`
-   is not a data recovery: it reverts the Kubernetes objects only. Fix forward
-   with a corrected release, or restore the out-of-band dump.
+   the old pod normally keeps serving, and the database is at K. If the
+   migration failed after the snapshot, the default hook delete policy removes
+   the failed Job; list the snapshot PVC with the one-off pod in the chart
+   README and follow its controller-managed recovery: scale writers to zero,
+   restore from the snapshot PVC with a one-off restore pod, then `helm
+   rollback` and verify. If the snapshot itself could not be taken, there is no
+   in-cluster recovery point: use the off-cluster dump. `helm rollback` alone
+   is not data recovery: it reverts Kubernetes objects only. Fix forward with a
+   corrected release when the schema is valid, or restore when data or schema
+   is corrupt.
 
-The Helm migration Job, the per-workload rollout settings, a
-PodDisruptionBudget and a worker-drain-sized grace period are in the chart
-(FAR-3132); the Job is the single migrator and the backend entrypoint skips its
-own migration via `FARNA_CONTROL_SKIP_BOOT_MIGRATION=1`.
+### Measured failure-injection reference (Helm)
+
+The Kubernetes reference topology is rehearsed by the kind failure-injection
+harness ([failure-injection-rehearsal.md](failure-injection-rehearsal.md),
+FAR-3140). Measured on 2026-12-19 on the chart default shape (two backend
+replicas spread across two nodes, PDB `minAvailable: 1`, `maxSurge: 1` /
+`maxUnavailable: 0`, backend grace 60s, worker grace 180s, shared evidence-key
+Secret; the fixture runs single-instance Postgres 16 and Redis 8
+pods). These are observed numbers, not SLA guarantees, and the full report
+carries the exact injections, error counts and contract boundary.
+
+| Failure injected | Observed result | RTO | RPO / work | Verdict |
+|---|---|---|---|---|
+| Force-delete one of two backend pods mid-request | 2 replicas ready again in 51.1s; 223/223 requests 200; 0 5xx | first success 0.001s; 51.1s steady | 0 committed rows lost | inside contract |
+| Drain a node with the PDB in place | drain completed in 181.2s, all workloads ready 181.8s; 1 of 1377 requests timed out (readiness 200 throughout, 0 5xx) | 181.8s steady | 0 committed rows lost | **defect** (one transport timeout) |
+| Graceful worker stop (SIGTERM) mid-run | handback at 31.2s; run re-executed and complete at 138.2s; 260/260 requests 200 | handback 31.2s; complete 138.2s | 0 committed runs lost; 1 interrupted + 1 completed node execution | inside contract |
+| Hard kill worker (SIGKILL) mid-run | run terminal-failed `harness.heartbeat_stale` at 571.7s, not re-executed; 276/276 requests 200 | 571.7s to terminal state | 0 committed rows lost; 1 in-flight run not completed | outside contract (no handback) |
+| Restart the single Postgres instance (SIGQUIT; NOT failover) | DB back in 3.9s; readiness restored 10.6s; 313 requests, 1 transport failure, 0 5xx | 10.2s to next success; 10.6s readiness | 0 committed rows lost | outside contract (HA Postgres required) |
+| Restart the single volatile Redis instance (SIGTERM; NOT failover) | Redis back 3.9s, but readiness 503 until 85.3s and Service refused connections from ~29s; 16 transport failures, 0 5xx; Redis keys 48 -> 30 | 85.3s readiness | 0 committed rows lost; volatile queue keys lost | outside contract (HA/persistent Redis required) |
+| Fail Postgres during the pre-upgrade migration Job | old release served after DB restore; schema stayed at K=0378 (no partial objects); fix-forward to 0384 in 198.7s; no chart snapshot at run time (FAR-2675 now ships one) | DB restored 49.1s; steady 247.8s | 0 committed rows lost | inside contract |
+
+FAR-3492 (2026-12-22) reproduced and fixed both worker-era findings. The
+node-drain timeout was a cold first API request: the first `/api/v1/...`
+request on a fresh API process built the OpenAPI query-contract index
+synchronously on the event loop (~8-18s), so the first request to the
+replacement backend pod timed out the 5s client. Readiness now builds that
+index off the event loop before reporting Ready; the targeted re-run recorded
+1804/1804 primary and readiness 200 responses (0 transport errors, 0 5xx, 0
+readiness 503) with drain 33.3s. The worker-replacement readiness flap was the
+replacement saq-runner pod being Ready before its SAQ heartbeat registered;
+`saq-runner`/`saq-system` now gate readiness on `/healthz/worker` (only 200
+once the worker heartbeat exists) with `maxSurge 1` / `maxUnavailable 0` and
+the worker refreshes its heartbeat until it exits; the targeted re-run
+recorded 309/309 primary and readiness 200 responses. The node-drain defect
+row above is therefore historical and resolved; details and before/after
+numbers are in
+[failure-injection-rehearsal.md](failure-injection-rehearsal.md#far-3492-targeted-re-run-2026-12-22).
+
+Infrastructure the customer must operate for these numbers: a Kubernetes
+cluster with two or more nodes, two backend replicas spread across nodes plus
+the PDB and drain grace, customer-operated HA PostgreSQL with durable storage
+and promotion (for a real failover RTO/RPO - this rehearsal only restarts a
+single instance), customer-operated Redis HA/persistence (for queue durability
+- the volatile restart loses keys), and an out-of-band `pg_dump` /
+`farna-control backup` before a schema-changing Helm upgrade as protection
+against loss of the cluster-local snapshot PVC. The node-drain timeout is fixed
+(FAR-3492); the fresh-install environment-binding gap remains a finding in the
+rehearsal report.
+
+**Frontend rollout and asset window (FAR-3337).** The frontend defaults to
+**two replicas** with `maxSurge 1` / `maxUnavailable 0`, `minReadySeconds 5`, a
+five-second `preStop` and a 30-second `terminationGracePeriodSeconds`. The
+strategy keeps a ready frontend pod serving through a roll, and the
+PodDisruptionBudget above is rendered for the frontend at two or more replicas;
+at one replica the PDB is omitted and a node drain may briefly interrupt it.
+
+The frontend image retains the previous release's hashed files under
+`/assets/` for one release window. The publish and release workflows resolve
+the previous published frontend image and pass it as the
+`PREVIOUS_FRONTEND_IMAGE` build arg; the build copies only the previous build's
+listed assets and never overwrites files from the new build. A build with no
+previous image behaves as before. This keeps a tab that loaded the old `index.html` able to fetch its lazy
+chunks after a roll, at the cost of one previous release's asset storage in
+each frontend image and one registry metadata read during publication. The
+nginx `/assets/` location returns 404 for an unknown hashed file rather than the
+SPA `index.html`, so the client can detect a missing chunk and reload the page
+once while preserving path, query and hash; a second failure surfaces the
+error instead of reloading forever.
+
+### Readiness gates during a worker rollout (FAR-3507)
+
+A rolling upgrade replaces the SAQ workers while the backend pods keep serving.
+The API's traffic readiness (`GET /healthz/ready`, which drives the Kubernetes
+Service endpoints and the Fly service check) therefore gates only on checks that
+determine whether this API can serve requests:
+
+| Check | During a worker rollout | Gates traffic (can 503)? |
+|---|---|---|
+| `database`, `checkpointer`, `migrations`, `db_hygiene` | normal | yes (`migrations`/`db_hygiene` degrade only; they never 503) |
+| `redis` (PING) | normal | no - reports `degraded` (HTTP 200) when unreachable, never `unavailable` |
+| `saq_workers` - `runs` queue | the replacement saq-runner pod is Ready only after its own SAQ heartbeat registers (`/healthz/worker`) and the old worker refreshes its heartbeat until it exits (FAR-3492), so the queue stays covered through a roll | yes, per the ADR 043 determination contract |
+| `saq_workers` - `system` queue | missing while the single `saq-system` pod is replaced | no - reports `degraded` (HTTP 200), never `unavailable` |
+| `system_crons` (`fire_due_triggers` heartbeat) | stale until the new system worker's first cron tick | no - reports `degraded` (HTTP 200), never `unavailable` |
+| `dispatcher_reconcile` | degraded past 180s | only at its `unavailable` tier (5 min, FAR-199) |
+
+Why this split: ADR 043 made readiness deployment-scoped (a live worker
+anywhere in the deployment counts), and FAR-3507 keeps that scope. Applying the
+ADR 072 principle - a normal rolling-upgrade state reports `degraded` and stays
+ready, because an unavailable instance during a rollout is the outage the
+decision exists to prevent - the system worker and its cron heartbeat are
+background-plane liveness. Taking the API's Service endpoints out of rotation
+cannot restart a system worker; it only turns a routine worker replacement into
+an API outage. A missing system worker is still loud: `saq_workers`/`system_crons`
+show `degraded` in the readiness body, the `health_readiness_alert` system cron
+emails on the aggregate degradation, and the in-process worker-liveness watchdog
+(ADR 021) alerts independently when the whole worker fleet is dead.
+
+Measured on the real-image roll rehearsal for the Kubernetes chart (FAR-3339,
+FAR-3507): the `saq-system` pod's graceful shutdown held its 180s
+termination grace, so with `Recreate` the old pod was deleted at `15:46:13`, its
+SAQ stats key expired at `15:46:16`, the new pod was created at `15:49:13` and
+its worker registered at `15:49:32` - 196s with zero live system workers. All 55
+HTTP 503 responses were `/healthz/ready` responses from `saq_workers`
+(`system` queue) and `system_crons`, and 6 connection errors followed the
+kubelet marking both backend pods NotReady and removing all Service endpoints.
+No API request failed during the 18s migration Job. After the split, new-code
+backend pods return HTTP 200 `degraded` for that window and are never removed
+from the Service.
+
+The 180s termination was a product defect, not a grace-period requirement:
+`saq_worker._start_system_worker` now raises aiohttp's `GracefulExit` after
+SAQ's `Worker.start()` returns on SIGTERM (SAQ installs its own SIGTERM handler
+over aiohttp's, so the web app previously kept serving until SIGKILL). That
+shortens the system-worker replacement for releases that carry the fix; it
+cannot change a previous release's running pods.
+
+Bounded residual when rolling FROM a release whose backend pods predate this
+fix (measured rolling `v0.4.10` -> HEAD, 2026-12-21): the old backend pod keeps
+its old system-worker readiness gate until the Deployment terminates it, so
+while it is still in the Service during the system-worker gap it answers 503 on
+`/healthz/ready` only. Observed: 8 x 503 over 9.983s (all `/healthz/ready`,
+all from the old `v0.4.10` backend pod), 0 connection errors, 0 failed
+`/api/v1/pipelines` requests, and every new-code pod returning HTTP 200
+`degraded` throughout. New-code backend pods never gate traffic on the system
+queue or the system-cron heartbeat. Eliminating the old-release window requires
+a rolling (overlapping) system-worker replacement, tracked as FAR-3338 / PR
+#4514 (two replicas plus the cron-concurrency guard) - not merged here because
+it changes system-worker concurrency semantics. `dispatcher_reconcile` still
+gates at its 5-minute unavailable tier (FAR-199), so a system-worker outage
+longer than five minutes still turns readiness unavailable.
+
+### Readiness during a Redis outage and restart (FAR-3491)
+
+Redis is a single shared dependency, so an unreachable or freshly-restarted
+Redis is observed by every backend replica at the same moment. Readiness
+separates a **confirmed-bad** reading from an **undeterminable** one for every
+Redis-backed check:
+
+| Check | Redis unreachable (read fails) | Redis reachable, empty / missing | Gates traffic (can 503)? |
+|---|---|---|---|
+| `redis` (PING) | `degraded` | `ok` once reachable | no |
+| `saq_workers` - `runs` queue | `degraded` for the first 300s of a sustained outage (never advances the confirmed-empty probe counter), then `unavailable` | `degraded` inside the Redis store-restart grace, then the normal confirmed-empty probe grace (4 probes) | yes - confirmed-empty, or a sustained (300s) store outage |
+| `dispatcher_reconcile` | `ok` (fail-open) | present-but-stale past 300s gates; a missing key reports `degraded` inside the store-restart grace and `unavailable` (never-run) after it | yes - stale / never-run outside the grace |
+| `saq_workers` - `system` queue, `system_crons` | `degraded` | `degraded` | no (FAR-3507) |
+| advisory sweeps | `ok` (fail-open) | `degraded` on a missing/stale key after warm-up | no |
+
+The rule applies the ADR 072 principle (a normal transient state reports
+`degraded` and stays ready): a shared-dependency blip that makes every
+replica report the same failure must not remove every Service endpoint, because
+that turns a short dependency outage into an API outage that outlasts it. An
+unreachable Redis is **undeterminable** about the deployment — it is not
+evidence the worker pool is dead — so the `runs` queue's read failure reports
+`degraded` and never advances the confirmed-empty probe counter
+(`confirmed-empty` still fails closed after its grace tier, because the store
+answered). The ADR 043 Decision 3 bounded fail-open is kept: once the store
+outage has been sustained for 300s (`_UNDETERMINABLE_STORE_OUTAGE_SECONDS`) the
+check reports `unavailable` (503). The grace is time-based rather than the
+shared 4-probe counter because per-request pollers (the launcher, the rehearsal
+client) age 4 probes in seconds; the ADR text in `devtools` should be amended
+to describe the sustained-outage window. The fault stays loud: `redis` is
+`degraded`, the aggregate is `degraded`, and the `health_readiness_alert` cron
+alerts on sustained degradation.
+
+A volatile Redis restart also wipes the liveness keys the checks read (the SAQ
+`worker_info` heartbeat zset and the `dispatcher_reconcile` stats key). A read
+can therefore succeed and be empty/missing until the workers re-register or
+the next system-cron tick rewrites the key. The **store-restart grace**
+(`_REDIS_RESTART_GRACE_SECONDS` = 240s, keyed on the Redis server's own
+`uptime_in_seconds`) treats an empty/missing reading in that window as lost
+metadata (`degraded`, non-gating) instead of confirmed-empty / never-run. The
+240s window is longer than both repopulation cadences (SAQ `worker_info` 89s,
+`dispatcher_reconcile` 60s cron tick) and the worst healthy reconcile
+inter-stamp gap (the 95s inner budget plus one 60s tick = 155s, bounded at
+179s with the 119s maximum budget), so the keys have a full cadence to return
+before the grace closes; after it, an empty queue or missing stats key gates
+again. A present-but-stale `dispatcher_reconcile` reading is never
+graced — it is content.
+
+Measured on the targeted `redis-restart` kind rehearsal (FAR-3140 harness,
+`--cases redis-restart`, 2026-12-22, two backend replicas, volatile single-instance
+Redis):
+
+| Metric | Before FAR-3491 | After FAR-3491 |
+|---|---|---|
+| Redis restored | 3.862s | 1.72s |
+| Readiness HTTP 503 samples | 201 (request loop) | 0 |
+| Service endpoints | 2 -> 0 at 27.2s -> 2 at ~52.7s | 2 throughout |
+| Client connection errors | 13 | 0 |
+| HTTP 5xx | 0 | 0 |
+| Readiness 200 restored | 52.0s | n/a — never left 200 (first 200 after injection 0.01s) |
+
+Volatile Redis keys are still reset by the restart (45 keys before; 0-30 observed after, depending on sampling instant) and committed Postgres state was
+intact in both runs. Queue durability and availability across a Redis failure
+still require customer-operated Redis HA/persistence (Sentinel/Cluster with AOF
+or equivalent); this change stops the API traffic gate from amplifying a brief
+Redis blip into a Service-wide outage. The aggregate readiness body remains
+`degraded` while the SAQ heartbeat and reconcile stats keys repopulate (bounded
+by the 89s / 60s cadences), returning to `ok` once they are back; traffic is
+served throughout.
 
 ## Compose (single server)
 
@@ -576,11 +836,10 @@ selects the release. If you deploy from the bundle, use the new bundle's
 
 **What is true today.** Compose stops the old container before starting the new
 one, so an upgrade has brief downtime and is not a rolling update. The service
-sets no `stop_grace_period`, so Docker's 10 second default applies and can
-SIGKILL the container before the SAQ worker drain completes; a deploy can
-therefore orphan an in-flight run, which the reconciler later re-dispatches.
-A stop window sized to the worker drain is FAR-3135. The pre-upgrade snapshot
-is automatic when a migration is pending.
+declares `stop_grace_period: 420s` (sized to supervisord's 405s sequential stop
+budget across two runs workers, the system worker, the API and nginx; FAR-3135 /
+FAR-3543), so a stop lets the SAQ workers drain and hand back in-flight work.
+The pre-upgrade snapshot is automatic when a migration is pending.
 
 1. **Run the preflight from a container of the target image**, with the service
    entrypoint overridden. The image's own entrypoint runs `bootstrap_role` and

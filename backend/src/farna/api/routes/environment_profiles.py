@@ -7,7 +7,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -31,21 +31,15 @@ from farna.api.team_scope import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
-from farna.composition_root import (
-    execution_environment_refusal_message,
-    require_execution_environment_binding,
-)
+from farna.composition_root.execution_environment import execution_environment_refusal_message
+from farna.composition_root.installation import mint_installation_bindings
 from farna.core.air_gap import (
     air_gap_provider_type_filter,
     is_air_gap_mode_enabled,
     provider_type_is_air_gap_capable,
 )
 from farna.core.audit_coverage import audited
-from farna.core.runtime_provider import (
-    ProviderNotConfiguredError,
-    RuntimeProvider,
-    build_hub,
-)
+from farna.core.runtime_provider import build_hub
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.runtime_provider.process_sandbox import (
     LocalSandboxConfigError,
@@ -60,7 +54,9 @@ from farna.core.team_visibility import (
 )
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
+    collect_environment_profile_references,
     create_environment_profile,
+    find_environment_profile_references,
     get_environment_profile,
     list_environment_profiles,
     restore_environment_profile,
@@ -70,8 +66,10 @@ from farna.db.crud.environment_profile import (
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
-from farna.ports import BindingRefusedError
+from farna.db.soft_delete import include_soft_deleted
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
 
 _CODE_ENVIRONMENT_PROFILES_CREATE_PROFILE = "environment_profiles.create_profile"
@@ -104,13 +102,13 @@ def _get_hub() -> RuntimeProviderHub:
     switch from local to sandboxed execution.
     """
     from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
+    from farna.settings import effective_local_concurrency, get_settings
 
     settings = get_settings()
     # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
     # override wins over the boot-time Settings value on each fresh hub.
     concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=concurrency)
+    return build_hub(max_local_concurrency=effective_local_concurrency(concurrency))
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES
@@ -419,7 +417,7 @@ async def get_profile(
     return _to_response(profile)
 
 
-async def _assert_scope_change_keeps_bindings_eligible(
+async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one documented scope-change binding eligibility contract
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,
@@ -496,13 +494,47 @@ async def _assert_scope_change_keeps_bindings_eligible(
                 )
             )
         ).all()
-    stranded = [row.id for row in bound_rows if environment_profile_team_mismatch(new_visibility, new_owner_team_id, row.owner_team_id)]
+        references_map = await collect_environment_profile_references(session, org_id)
+        pipeline_rows = (await session.execute(include_soft_deleted(cast(Any, select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))))).all()
+        snapshot_rows = (await session.execute(select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(PipelineSnapshot.organisation_id == org_id))).all()
+    stranded: list[str] = []
+    for row in bound_rows:
+        owner_team = getattr(row, "owner_team_id", None)
+        if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
+            stranded.append(str(getattr(row, "id", "pipeline")))
+    pipeline_owner_by_id: dict[str, uuid.UUID | None] = {}
+    for row in pipeline_rows:
+        try:
+            pid, owner = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        pipeline_owner_by_id[str(pid)] = owner
+    snapshot_pipeline_by_id: dict[str, str] = {}
+    for row in snapshot_rows:
+        try:
+            sid, pid = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        snapshot_pipeline_by_id[str(sid)] = str(pid)
+    for ref in references_map.get(str(profile_id), []):
+        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
+            parts = ref.split(":")
+            if ref.startswith("pipeline_node:"):
+                owner = pipeline_owner_by_id.get(parts[1]) if len(parts) > 1 else None
+            else:
+                snapshot_id = parts[1] if len(parts) > 1 else ""
+                pipeline_id = snapshot_pipeline_by_id.get(snapshot_id)
+                owner = pipeline_owner_by_id.get(pipeline_id) if pipeline_id is not None else None
+            if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
+                stranded.append(ref)
+        elif ref.startswith("composite_template:"):
+            stranded.append(ref)
     if stranded:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
-                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is bound to "
-                f"{len(stranded)} pipeline(s) whose owner team would not match the "
+                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is referenced by "
+                f"{len(stranded)} pipeline, composite-template or snapshot binding(s) whose owner team would not match the "
                 "team-private scope; rebind or unbind them first (PATCH "
                 "/api/v1/pipelines/{pipeline_id} with environment_profile_id, null to "
                 "clear) before changing the profile's visibility or owner team"
@@ -707,6 +739,26 @@ async def delete_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # Verify existence/visibility in the caller's own RLS context first:
+            # a team-private profile the caller cannot see must 404, never reveal
+            # that it exists via a 409 reference check.
+            visible_profile = await get_environment_profile(session, profile_id)
+            if visible_profile is None or getattr(visible_profile, "organisation_id", None) != principal.organisation_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+            async with team_blind_org_scope(session, principal.organisation_id):
+                references = await find_environment_profile_references(session, principal.organisation_id, profile_id)
+            if references:
+                # Full labels stay in the server log only; the response is a
+                # generic in-use refusal (no team-private resource identifiers).
+                _log.warning(
+                    "environment_profile.delete_refused profile_id=%s references=%s",
+                    profile_id,
+                    references,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by one or more resources",
+                )
             deleted = await soft_delete_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE)
@@ -721,6 +773,8 @@ async def delete_profile(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_ERROR_OCCURRED_PLEASE,
         ) from None
+    except HTTPException:
+        raise
     except Exception as exc:
         _log.exception("Unexpected error deleting environment profile: %s", exc)
         raise HTTPException(
@@ -889,7 +943,7 @@ def _sandbox_failure_event(exc: Exception) -> str | None:
     return None
 
 
-async def _cleanup_failed_sandbox(provider: RuntimeProvider, provider_ref: str) -> None:
+async def _cleanup_failed_sandbox(provider: Any, provider_ref: str) -> None:
     """Best-effort teardown of a sandbox whose test failed mid-stream."""
     try:
         await provider.destroy_workspace(provider_ref)
@@ -987,7 +1041,7 @@ def _sandbox_probe_command(provider_type: str | None) -> list[str]:
 async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str]:
     """Stream sandbox lifecycle events as SSE."""
     provider_ref: str | None = None
-    provider: RuntimeProvider | None = None
+    binding: Any = None
     hub: RuntimeProviderHub | None = None
 
     try:
@@ -1013,24 +1067,22 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
 
         hub = _get_hub()
         try:
-            provider = hub.resolve(profile)
-        except ProviderNotConfiguredError as exc:
+            assembled = mint_installation_bindings(profile, hub=hub)
+        except UnboundSlotError as exc:
             yield _sse_event("failed", str(exc))
             return
-
-        try:
-            require_execution_environment_binding(provider)
         except BindingRefusedError as exc:
             yield _sse_event("failed", execution_environment_refusal_message(exc.decision))
             return
+        binding = assembled.execution_environment
 
         spec = _build_workspace_spec(profile)
-        provider_ref = await provider.create_workspace(spec)
-        yield _sse_event("provisioned", f"Workspace created via {type(provider).__name__}: {provider_ref}")
+        provider_ref = await binding.create_workspace(spec)
+        yield _sse_event("provisioned", f"Workspace created via {binding.adapter_identity}: {provider_ref}")
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')
-        result = await provider.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
+        result = await binding.exec_command(provider_ref, _sandbox_probe_command(profile.provider_type), cmd_timeout=30)
         yield _sse_event(
             "command_complete",
             json.dumps(
@@ -1045,7 +1097,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
         await asyncio.sleep(0.3)
 
         yield _sse_event("destroying", "Destroying sandbox...")
-        await provider.destroy_workspace(provider_ref)
+        await binding.destroy_workspace(provider_ref)
         yield _sse_event("destroyed", "Sandbox destroyed successfully")
     except HTTPException:
         raise
@@ -1056,8 +1108,8 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             return
         _log.exception("Sandbox test failed for profile %s", profile.id)
         yield _sse_event("failed", "Test failed — check server logs for details")
-        if provider_ref and provider is not None:
-            await _cleanup_failed_sandbox(provider, provider_ref)
+        if provider_ref and binding is not None:
+            await _cleanup_failed_sandbox(binding, provider_ref)
     finally:
         # Per-provision disposal (ADR 029): release provider-owned clients
         # explicitly instead of leaving them to GC.

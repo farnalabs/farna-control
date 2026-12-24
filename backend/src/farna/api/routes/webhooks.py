@@ -33,7 +33,7 @@ from farna.api.constants import (
     MSG_INTERNAL_SERVER_ERROR,
     MSG_TRIGGER_NOT_FOUND,
 )
-from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -49,6 +49,7 @@ from farna.api.routes._trigger_events import (
     write_paused_trigger_event,
 )
 from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.services.ticket_to_pr_delivery import execute_ticket_to_pr_trigger_delivery
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.api.trigger_busy import (
     BUSY_ACK_DETAIL,
@@ -63,10 +64,12 @@ from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited, audited_system, bind_audit_actor_source, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
 from farna.core.logging_config import org_id_var
+from farna.core.pipeline_engine.error_codes import is_check_blocked_code
 
 # Deprecated private aliases — kept importable so legacy patch targets and
 # callers referencing the underscore names keep working (M5 public-API fix).
@@ -104,6 +107,7 @@ from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.webhook import WebhookPayload
 from farna.db.rls import set_rls_execution_context, set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
 
@@ -117,10 +121,10 @@ _CODE_WEBHOOKS_CLEANUP_EXPIRED = "webhooks.cleanup_expired"
 # paths are separable in the logs and the event log.
 _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 
-# Shared 422 detail for a guardrail-blocked (``eval_blocked``) delivery refusal.
+# Shared 422 detail for a guardrail-blocked (``check_blocked``) delivery refusal.
 # Used by the generic receive, replay and tracker intake paths so the contract
 # text is defined once (SonarCloud python:S1192).
-_GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as eval_failed for visibility)"
+_GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as check_failed for visibility)"
 
 # Body-shape refusal shared by the generic webhook parse and the tracker parse.
 _MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
@@ -508,7 +512,7 @@ def _dispatch_or_ack(
     * FAR-1034 CI-failure coalesce → 202 handled no-op ack (see
       ``CI_FAILURE_COALESCED_ACK`` for why this is not a 4xx);
     * event type not accepted → 400 reject-and-retry;
-    * FAR-213 guardrail-blocked run (terminal ``eval_blocked``) → 422, never a
+    * FAR-213 guardrail-blocked run (terminal ``check_blocked``) → 422, never a
       false ``accepted`` — the run + TriggerEvent rows stay committed so the
       blocked delivery is visible in the run list;
     * otherwise enqueue the background dispatch and ack 202.
@@ -544,12 +548,12 @@ def _dispatch_or_ack(
     run_id = run.id
     # FAR-213 webhook ack-after-validate semantics: the delivery is validated
     # (including the ingestion guardrail pass) BEFORE a success ack. A
-    # guardrail-blocked run (terminal eval_failed / eval_blocked) is created
+    # guardrail-blocked run (terminal check_failed / check_blocked) is created
     # only so the failure is visible in the run list — it is NEVER dispatched
     # and must not get a false "accepted" ack, so ack with a non-success 422.
     # The run + TriggerEvent rows stay committed (the trigger event records the
     # delivery attempt against the blocked run id).
-    if run.error_code == "eval_blocked":
+    if is_check_blocked_code(run.error_code):
         _log.info("webhooks.receive_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -756,7 +760,7 @@ def _replay_ack(
     # FAR-213 webhook ack-after-validate semantics (see _dispatch_or_ack): a
     # guardrail-blocked replayed delivery is acked with a non-success 422, never
     # a false "accepted" — the run + TriggerEvent rows stay committed.
-    if run.error_code == "eval_blocked":
+    if is_check_blocked_code(run.error_code):
         _log.info("webhooks.replay_webhook.guardrail_blocked run=%s", run_id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -929,7 +933,13 @@ async def _receive_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            # FAR-3512: a mint-time node environment-profile refusal is a typed
+            # 422 validation failure; the transaction unwinds (no snapshot/run row).
+            _log.warning("webhooks.receive_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1046,7 +1056,11 @@ async def _replay_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("webhooks.replay_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1602,6 +1616,8 @@ async def receive_webhook(
             raw_body=raw_body,
             raw_payload=raw_payload,
         )
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,
@@ -1733,7 +1749,11 @@ async def _create_tracker_snapshot(session: AsyncSession, pipeline_id: uuid.UUID
     and the concurrency cap — so a refused, replayed or paused delivery never
     performs durable snapshot work (FAR-2960 review).
     """
-    snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    try:
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("webhooks.receive_tracker_event environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1961,6 +1981,8 @@ async def _run_tracker_intake(
             detail="Pipeline busy - delivery not accepted; retry",
             headers={"Retry-After": "5"},
         ) from exc
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _handle_tracker_unexpected_error(
             exc,
@@ -1971,13 +1993,34 @@ async def _run_tracker_intake(
         )
 
 
+async def _dispatch_ticket_to_pr_delivery(
+    run_id: str,
+    org_id: str,
+    engine: AsyncEngine,
+    raw_config: Any,
+) -> None:
+    try:
+        await execute_ticket_to_pr_trigger_delivery(
+            engine=engine,
+            organisation_id=uuid.UUID(str(org_id)),
+            run_id=uuid.UUID(str(run_id)),
+            raw_config=raw_config,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("webhooks.ticket_to_pr_delivery_failed run=%s", run_id)
+
+
 def _finish_tracker_intake(
     state: _TrackerState,
     background_tasks: BackgroundTasks,
+    *,
+    engine: AsyncEngine | None = None,
 ) -> TrackerIntakeResponse:
     """Answer a committed tracker delivery: paused, refusal, duplicate or run.
 
-    A guardrail-blocked run (terminal ``eval_failed`` / ``eval_blocked``) is
+    A guardrail-blocked run (terminal ``check_failed`` / ``check_blocked``) is
     created only for visibility: it is never dispatched and never gets a false
     "accepted" ack, mirroring the generic receive path's 422. Provenance
     promotion for authenticated deliveries stays in the route, which has the
@@ -2000,13 +2043,23 @@ def _finish_tracker_intake(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Tracker intake produced no run and no recorded outcome",
         )
-    if state.run.error_code == "eval_blocked":
+    if is_check_blocked_code(state.run.error_code):
         _log.info("webhooks.receive_tracker_event.guardrail_blocked run=%s", state.run.id)
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=_GUARDRAIL_BLOCKED_DETAIL,
         )
     background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
+    ticket_to_pr_cfg = _trigger_engine.ticket_to_pr_config(state.trigger) if state.trigger is not None else None
+    if ticket_to_pr_cfg is not None:
+        engine = engine if engine is not None else get_or_create_engine(get_settings())
+        background_tasks.add_task(
+            _dispatch_ticket_to_pr_delivery,
+            str(state.run.id),
+            str(state.org_id),
+            engine,
+            ticket_to_pr_cfg,
+        )
     return TrackerIntakeResponse(run_id=state.run.id, status="accepted")
 
 
@@ -2054,7 +2107,11 @@ async def receive_tracker_event(
 
     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
-    state), and ``tracker_mapping`` (per-field dotted-path overrides).
+    state), ``tracker_mapping`` (per-field dotted-path overrides), and
+    ``ticket_to_pr`` (repository, base branch and the Linear tracker and GitHub
+    source-host connector instance ids; after acceptance a background task
+    schedules the governed ticket-to-PR delivery, which records policy
+    decisions and writes the branch, pull request and ticket linkage).
 
     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
     non-actionable event; 401 on an authentication failure.
@@ -2086,7 +2143,7 @@ async def receive_tracker_event(
     if state.authenticated or state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
         bind_audit_actor_source(request, "signature_verified")
 
-    return _finish_tracker_intake(state, background_tasks)
+    return _finish_tracker_intake(state, background_tasks, engine=_engine)
 
 
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): same gap as
@@ -2189,6 +2246,8 @@ async def replay_webhook(
         )
     except (ConcurrentRunLimitError, PipelineRateLimitError) as exc:
         await _raise_replay_refusal(exc, trigger_id=trigger_id, state=state, event_id=event_id)
+    except (UnboundSlotError, BindingRefusedError) as exc:
+        raise mint_refusal_http(exc) from None
     except Exception as exc:
         await _raise_unexpected_delivery_error(
             exc,

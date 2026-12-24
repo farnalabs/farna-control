@@ -170,11 +170,11 @@ class TestFormulaProperties:
     )
     @settings(max_examples=50, deadline=None)
     def test_negative_final_result_raises(self, x: Decimal, y: Decimal) -> None:
-        """A negative final result raises CostFormulaError (code ``eval_error``)."""
+        """A negative final result raises CostFormulaError (code ``check_error``)."""
         assume(x < y)
         with pytest.raises(CostFormulaError) as exc_info:
             evaluate_formula("x - y", {"x": x, "y": y}, VALID_IDENTS)
-        assert exc_info.value.code == "eval_error"
+        assert exc_info.value.code == "check_error"
         assert "negative" in str(exc_info.value)
 
     @given(case=negative_intermediate_cases())

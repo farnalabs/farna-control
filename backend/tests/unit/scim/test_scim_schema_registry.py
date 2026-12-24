@@ -45,7 +45,7 @@ from farna.scim.schema import (
     ScimSchema,
     group_member_ref,
 )
-from tests.unit.scim.helpers import TEAM_ID, USER_ID, make_team, make_user
+from tests.unit.scim.helpers import TEAM_ID, USER_ID, make_settings, make_team, make_user
 
 BASE_URL = "https://control.farna.dev"
 
@@ -71,7 +71,7 @@ BASE_URL = "https://control.farna.dev"
             (TYPE_COMPLEX, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True),
             id="name",
         ),
-        pytest.param("displayName", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="displayName"),
+        pytest.param("displayName", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True), id="displayName"),
         pytest.param("nickName", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="nickName"),
         pytest.param("profileUrl", (TYPE_REFERENCE, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="profileUrl"),
         pytest.param("title", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="title"),
@@ -80,9 +80,9 @@ BASE_URL = "https://control.farna.dev"
         pytest.param("locale", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="locale"),
         pytest.param("timezone", (TYPE_STRING, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="timezone"),
         pytest.param("active", (TYPE_BOOLEAN, False, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True), id="active"),
-        pytest.param("emails", (TYPE_COMPLEX, True, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="emails"),
+        pytest.param("emails", (TYPE_COMPLEX, True, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True), id="emails"),
         pytest.param("phoneNumbers", (TYPE_COMPLEX, True, False, READ_WRITE, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="phoneNumbers"),
-        pytest.param("groups", (TYPE_COMPLEX, True, False, READ_ONLY, RETURNED_DEFAULT, UNIQUENESS_NONE, False, False), id="groups"),
+        pytest.param("groups", (TYPE_COMPLEX, True, False, READ_ONLY, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True), id="groups"),
         pytest.param("meta", (TYPE_COMPLEX, False, False, READ_ONLY, RETURNED_DEFAULT, UNIQUENESS_NONE, False, True), id="meta"),
         pytest.param(
             "id",
@@ -173,9 +173,10 @@ def _attributes_by_effective_implementation(attributes: tuple[ScimAttribute, ...
 def test_unimplemented_attributes_carry_no_required_constraint() -> None:
     """``required`` is a write-validation contract, so only written attributes claim it.
 
-    ``emails`` and ``phoneNumbers`` are unimplemented (an inbound value is validated
-    but never applied), so neither they nor their sub-attributes may be required; the
-    written Group ``members.value`` keeps its required flag.
+    An unimplemented attribute (for example ``phoneNumbers`` or the read-only
+    ``emails.display``) has no write-validation contract, so neither it nor its
+    sub-attributes may be required; the written Group ``members.value`` keeps its
+    required flag.
     """
     offenders = [f"{schema.name}.{attribute.name}" for schema in scim_schema.SCHEMAS for attribute, effective in _attributes_by_effective_implementation(schema.attributes, True) if not effective and attribute.required]
     assert not offenders, f"unimplemented attributes must not be required: {offenders}"
@@ -243,12 +244,20 @@ def test_enterprise_manager_matches_rfc_7643_mutability_and_types() -> None:
     assert reference.type == TYPE_REFERENCE
     assert reference.mutability == READ_WRITE
     assert manager.find_sub_attribute("displayName").mutability == READ_ONLY
-    assert not manager.implemented
+    assert manager.implemented is True
+    assert reference.implemented is False
 
 
-def test_every_enterprise_attribute_is_marked_unimplemented() -> None:
-    """Nothing in the extension subset is stored, so discovery must not claim it."""
-    assert [attribute.name for attribute in ENTERPRISE_USER_SCHEMA.attributes if attribute.implemented] == []
+def test_enterprise_attributes_are_marked_implemented() -> None:
+    """The extension subset is persisted and echoed, so discovery advertises it."""
+    assert [attribute.name for attribute in ENTERPRISE_USER_SCHEMA.attributes if attribute.implemented] == [
+        "department",
+        "division",
+        "organization",
+        "employeeNumber",
+        "manager",
+    ]
+    assert not ENTERPRISE_USER_SCHEMA.find("manager").find_sub_attribute("$ref").implemented
 
 
 # ── Registry container and lookups ───────────────────────────────────
@@ -321,7 +330,7 @@ def test_schema_rejects_duplicate_attribute_names() -> None:
 # ── Discovery serialisation ──────────────────────────────────────────
 
 
-def test_schema_to_dict_publishes_the_rfc_document_without_common_attributes() -> None:
+def test_schema_to_dict_publishes_external_id_but_omits_other_common_attributes() -> None:
     document = USER_SCHEMA.to_dict()
     assert document["schemas"] == [scim_schema.SCHEMA_DOCUMENT_SCHEMA_URN]
     assert document["id"] == USER_SCHEMA.urn
@@ -329,7 +338,7 @@ def test_schema_to_dict_publishes_the_rfc_document_without_common_attributes() -
     published = [attribute["name"] for attribute in document["attributes"]]  # type: ignore[union-attr]
     assert "userName" in published
     assert "id" not in published
-    assert "externalId" not in published
+    assert "externalId" in published
     assert "meta" not in published
 
 
@@ -427,12 +436,12 @@ def test_error_responses_use_the_registry_urn() -> None:
 
 
 def test_service_provider_config_uses_the_registry_urn() -> None:
-    document = asyncio.run(scim_routes.get_service_provider_config(None, None))  # type: ignore[arg-type]
+    document = asyncio.run(scim_routes.get_service_provider_config(make_settings(), None))  # type: ignore[arg-type]
     assert document["schemas"] == [SERVICE_PROVIDER_CONFIG_SCHEMA_URN]
 
 
 def test_service_provider_config_reads_the_urn_from_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """A patched registry constant changes the document: no private literal."""
     monkeypatch.setattr(scim_routes, "SERVICE_PROVIDER_CONFIG_SCHEMA_URN", "urn:test:spc")
-    document = asyncio.run(scim_routes.get_service_provider_config(None, None))  # type: ignore[arg-type]
+    document = asyncio.run(scim_routes.get_service_provider_config(make_settings(), None))  # type: ignore[arg-type]
     assert document["schemas"] == ["urn:test:spc"]

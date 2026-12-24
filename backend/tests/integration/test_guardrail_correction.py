@@ -33,7 +33,7 @@ from farna.core.feedback_manager import FeedbackManager
 from farna.core.guardrails.correction import CorrectionDefinition, CorrectionDetectorFamily, CorrectionVerdict
 from farna.db.rls import set_rls_org
 from farna.model_backends.stub.backend import StubModelBackend, normalize_input
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -138,18 +138,18 @@ async def correction_rig(
             {"nid": node_id, "oid": str(test_org), "pid": str(pipeline_id), "aid": str(test_user)},
         )
         guardrail_id = uuid.uuid4()
-        # Seed the guardrail in ``evals`` — the live store both the loader and
+        # Seed the guardrail in ``checks`` — the live store both the loader and
         # the read-back below use — through the shared fixture helper so the
-        # eval-insert shape stays single-touch.
-        await insert_eval(
+        # check-insert shape stays single-touch.
+        await insert_check(
             conn,
-            EvalFixture(
+            CheckFixture(
                 id=guardrail_id,
                 organisation_id=test_org,
                 pipeline_id=pipeline_id,
                 node_id=uuid.UUID(node_id),
                 name="gr_no_secrets",
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=test_user,
                 config=_guardrail_config(),
             ),
@@ -249,24 +249,24 @@ class TestSingleNodeCorrectionPersistsResolved:
             await set_rls_org(session, test_org)
             from sqlalchemy import select
 
-            from farna.db.models.eval import Eval
+            from farna.db.models.check import Check
 
-            guardrail_row = (await session.execute(select(Eval).where(Eval.id == correction_rig["guardrail_id"]))).scalar_one()
+            guardrail_row = (await session.execute(select(Check).where(Check.id == correction_rig["guardrail_id"]))).scalar_one()
 
-        from farna.core.eval_engine import EvalDefinition as EvalDefDTO
+        from farna.core.check_engine import CheckDefinition as CheckDefDTO
         from farna.core.guardrails.correction import CorrectionDefinition as CorrDef
 
-        guardrail_dto = EvalDefDTO(
+        guardrail_dto = CheckDefDTO(
             id=guardrail_row.id,
             org_id=guardrail_row.organisation_id,
             pipeline_id=guardrail_row.pipeline_id,
             node_id=str(guardrail_row.node_id) if guardrail_row.node_id else None,
             name=guardrail_row.name,
-            eval_type="guardrail",
+            check_type="guardrail",
             config=guardrail_row.config_json,
-            failure_behaviour="warn",  # Eval rows carry no failure_behaviour; guardrails default to warn
+            failure_behaviour="warn",  # Check rows carry no failure_behaviour; guardrails default to warn
         )
-        correction = CorrDef.from_eval_config(guardrail_row.config_json)
+        correction = CorrDef.from_check_config(guardrail_row.config_json)
         correction.validate_guardrail_binding(guardrail_dto)
         redacted_input = {"body": "\u2022\u2022\u2022"}
         backend = _StubCorrectionBackend({_fixture_key(correction, redacted_input): json.dumps({"body": "safe now"})})
@@ -308,24 +308,24 @@ class TestSingleNodeCorrectionPersistsResolved:
             await set_rls_org(session, test_org)
             from sqlalchemy import select
 
-            from farna.db.models.eval import Eval
+            from farna.db.models.check import Check
 
-            guardrail_row = (await session.execute(select(Eval).where(Eval.id == correction_rig["guardrail_id"]))).scalar_one()
+            guardrail_row = (await session.execute(select(Check).where(Check.id == correction_rig["guardrail_id"]))).scalar_one()
 
-        from farna.core.eval_engine import EvalDefinition as EvalDefDTO
+        from farna.core.check_engine import CheckDefinition as CheckDefDTO
         from farna.core.guardrails.correction import CorrectionDefinition as CorrDef
 
-        guardrail_dto = EvalDefDTO(
+        guardrail_dto = CheckDefDTO(
             id=guardrail_row.id,
             org_id=guardrail_row.organisation_id,
             pipeline_id=guardrail_row.pipeline_id,
             node_id=str(guardrail_row.node_id) if guardrail_row.node_id else None,
             name=guardrail_row.name,
-            eval_type="guardrail",
+            check_type="guardrail",
             config=guardrail_row.config_json,
-            failure_behaviour="warn",  # Eval rows carry no failure_behaviour; guardrails default to warn
+            failure_behaviour="warn",  # Check rows carry no failure_behaviour; guardrails default to warn
         )
-        correction = CorrDef.from_eval_config(guardrail_row.config_json)
+        correction = CorrDef.from_check_config(guardrail_row.config_json)
         correction.validate_guardrail_binding(guardrail_dto)
         backend = _StubCorrectionBackend({_fixture_key(correction, {"body": "\u2022\u2022\u2022"}): json.dumps({"body": "123456789012345678901"})})
 
@@ -365,7 +365,7 @@ class TestCorrectionRunRetryExclusion:
         # helper still returns a budget for a non-correction failure (the guard
         # lives at the dispatch site, covered by unit tests) — and that the
         # correction verdict paths map to terminal (no retry budget).
-        assert _retry_after_policy(policy, "eval_failed", "eval_blocked") is None
+        assert _retry_after_policy(policy, "check_failed", "check_blocked") is None
 
 
 class TestOrgWideConcurrentCap:
@@ -376,7 +376,7 @@ class TestOrgWideConcurrentCap:
         test_user: uuid.UUID,
         correction_rig: dict[str, uuid.UUID | str],
     ) -> None:
-        from farna.core.eval_engine import EvalDefinition as EvalDefDTO
+        from farna.core.check_engine import CheckDefinition as CheckDefDTO
         from farna.core.guardrails.correction import CorrectionCapExceededError
         from farna.core.guardrails.correction import CorrectionDefinition as CorrDef
 
@@ -398,13 +398,13 @@ class TestOrgWideConcurrentCap:
             max_attempts=1,
             concurrency_cap=2,
         )
-        guardrail_dto = EvalDefDTO(
+        guardrail_dto = CheckDefDTO(
             id=uuid.uuid4(),
             org_id=test_org,
             pipeline_id=uuid.UUID(str(correction_rig["pipeline_id"])),
             node_id=str(correction_rig["node_id"]),
             name="gr_no_secrets",
-            eval_type="guardrail",
+            check_type="guardrail",
             config={
                 "action": "block",
                 "interception_point": "input",
@@ -442,7 +442,7 @@ class TestOrgWideConcurrentCap:
         """
         from sqlalchemy import text
 
-        from farna.core.eval_engine import EvalDefinition as EvalDefDTO
+        from farna.core.check_engine import CheckDefinition as CheckDefDTO
         from farna.core.guardrails.correction import CorrectionDefinition as CorrDef
 
         factory = async_sessionmaker(db_engine, expire_on_commit=False)
@@ -464,13 +464,13 @@ class TestOrgWideConcurrentCap:
             max_attempts=1,
             concurrency_cap=int(baseline) + 1,
         )
-        guardrail_dto = EvalDefDTO(
+        guardrail_dto = CheckDefDTO(
             id=uuid.uuid4(),
             org_id=test_org,
             pipeline_id=uuid.UUID(str(correction_rig["pipeline_id"])),
             node_id=str(correction_rig["node_id"]),
             name="gr_no_secrets",
-            eval_type="guardrail",
+            check_type="guardrail",
             config={
                 "action": "block",
                 "interception_point": "input",

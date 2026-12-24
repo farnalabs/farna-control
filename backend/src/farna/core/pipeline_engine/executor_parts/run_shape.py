@@ -5,7 +5,7 @@ Extracted verbatim from ``executor.py`` (step 1 of the package split in
 bounds one run before/during streaming: graph topology and timeouts, the
 checkpointer scope, checkpoint-resume claim, sandbox-capacity admission,
 work-intact persistence, per-node token/OTel accounting, the interrupt payload
-readers, the autonomy ceiling clamp and the eval-mode normalisation helpers.
+readers, the autonomy ceiling clamp and the check-mode normalisation helpers.
 
 Every name stays importable from ``executor``; patch targets keep working
 through :func:`._ref` and :data:`._log` (see ``support``).
@@ -30,9 +30,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.connectors.base import node_fires_dispatch_job
 from farna.core.node_output_split import DEFAULT_NODE_TYPE, SPLITTABLE_NODE_TYPES
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import _RESERVED_RUN_CONTEXT_KEYS
 from farna.core.pipeline_engine.errors import ResumeClaimSupersededError
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
 from farna.core.pipeline_engine.port_resolver import compute_port_topology_hash
 from farna.core.pipeline_engine.runaway_protection import RunawayGuard, RunawayRunError
@@ -56,7 +56,13 @@ _WORKER_ID: str = f"{socket.gethostname()}:{os.getpid()}"
 # ``gate_config_json`` (the FAR-634 fire-time review-config column), then
 # read back by ``resume()`` to re-freeze the DTO universe. Single name for
 # the write site and the read site so the stamp cannot drift.
-_GATED_EVAL_MODES_KEY = "gated_eval_modes"
+_GATED_CHECK_MODES_KEY = "gated_check_modes"
+# check-rename (Eval->Check): read-both transition shim, 14-day window (mirrors
+# FAR-1104). A fired-gate config is stamped into run CHECKPOINT state, which the
+# database migration cannot rewrite; a run can wait days at a HITL point, so a
+# pre-rename run resumes with the old ``gated_eval_modes`` key and its entries
+# carry the old ``eval_id``. Read the new key first, fall back to the old one.
+_LEGACY_GATED_EVAL_MODES_KEY = "gated_eval_modes"
 
 # Engine-managed run_context keys that a caller-supplied
 # ``snapshot.run_context_defaults`` spread must never seed. Derived from the
@@ -534,15 +540,15 @@ async def _script_lease_probe_ok(
         return False
 
 
-def _resolve_post_node_eval_target(
+def _resolve_post_node_check_target(
     node_id: str,
     envelope: dict[str, Any],
     node_type_map: dict[str, str] | None,
 ) -> Any:
-    """Resolve the eval target for a completed node envelope.
+    """Resolve the check target for a completed node envelope.
 
     Returns the node's CONTRACT output — the same pure return users see as the
-    node return — so evals validate what the agent actually produced, not the
+    node return — so checks validate what the agent actually produced, not the
     telemetry-style outer ``output`` envelope. For a sandbox_agent that means
     ``artifacts[0].output.output_json`` (which carries ``pr_url`` /
     ``changed_files``). Unknown node types keep the legacy ``envelope["output"]``
@@ -558,7 +564,7 @@ def _resolve_post_node_eval_target(
         # that produced no output_json) — fail closed on the whole envelope
         # rather than silently validating telemetry.
         _log.debug(
-            "post_node_eval.missing_contract_output",
+            "post_node_check.missing_contract_output",
             extra={"node_id": node_id, "node_type": node_type},
         )
         return envelope
@@ -929,52 +935,58 @@ def _clamp_to_ceiling(base_level: AutonomyLevel, ceiling: str | None) -> str:
     return base_level.value
 
 
-def _index_dtos_by_eval_id(eval_defs_by_node: dict[str, list[EvalDefDTO]]) -> dict[str, EvalDefDTO]:
+def _index_dtos_by_check_id(check_defs_by_node: dict[str, list[CheckDefDTO]]) -> dict[str, CheckDefDTO]:
     """Flatten a per-node DTO universe into an id-indexed lookup.
 
-    Extracted from ``PipelineExecutor._overlay_frozen_gated_eval_modes`` for
+    Extracted from ``PipelineExecutor._overlay_frozen_gated_check_modes`` for
     the cognitive-complexity budget (S3776); behaviour unchanged. Last write
     wins on duplicate ids, exactly as the original inline double loop.
     """
-    by_eval_id: dict[str, EvalDefDTO] = {}
-    for dtos in eval_defs_by_node.values():
+    by_check_id: dict[str, CheckDefDTO] = {}
+    for dtos in check_defs_by_node.values():
         for dto in dtos:
-            by_eval_id[str(dto.id)] = dto
-    return by_eval_id
+            by_check_id[str(dto.id)] = dto
+    return by_check_id
 
 
-def _frozen_eval_mode_entries(config: dict[str, Any] | None) -> list[dict[str, Any]]:
-    """The ``gated_eval_modes`` stamp entries of one fired-gate config.
+def _frozen_check_mode_entries(config: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The ``gated_check_modes`` stamp entries of one fired-gate config.
 
-    Extracted from ``PipelineExecutor._overlay_frozen_gated_eval_modes`` for
+    Extracted from ``PipelineExecutor._overlay_frozen_gated_check_modes`` for
     the cognitive-complexity budget (S3776); behaviour unchanged — a config
     that is not a dict, or whose stamp key is not a list, contributes no
     entries, and non-dict entries are dropped.
     """
     if not isinstance(config, dict):
         return []
-    entries = config.get(_GATED_EVAL_MODES_KEY)
+    entries = config.get(_GATED_CHECK_MODES_KEY)
+    if not isinstance(entries, list):
+        # check-rename: legacy in-flight stamp key (14-day read-both window).
+        entries = config.get(_LEGACY_GATED_EVAL_MODES_KEY)
     if not isinstance(entries, list):
         return []
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
-def _apply_frozen_eval_mode_entry(entry: dict[str, Any], by_eval_id: dict[str, EvalDefDTO]) -> bool:
+def _apply_frozen_check_mode_entry(entry: dict[str, Any], by_check_id: dict[str, CheckDefDTO]) -> bool:
     """Apply ONE fire-time evaluation-mode stamp to its target DTO.
 
-    Extracted from ``PipelineExecutor._overlay_frozen_gated_eval_modes`` for
+    Extracted from ``PipelineExecutor._overlay_frozen_gated_check_modes`` for
     the cognitive-complexity budget (S3776); behaviour unchanged. Returns
     ``True`` only when a stamp was applied: the entry must carry a known
-    ``eval_id`` and a closed-vocabulary ``evaluation_mode``, the DTO must
+    ``check_id`` and a closed-vocabulary ``evaluation_mode``, the DTO must
     exist and be gate-owned, and the stamp's ``policy_gate_id`` must match
     the DTO's live governing gate (operator control / gate identity win over
     the freeze). Mutates ``target_dto`` in place on success.
     """
-    eval_id = entry.get("eval_id")
+    check_id = entry.get("check_id")
+    if check_id is None:
+        # check-rename: legacy in-flight entry key (14-day read-both window).
+        check_id = entry.get("eval_id")
     mode = entry.get("evaluation_mode")
-    if not eval_id or mode not in ("automatic", "human"):
+    if not check_id or mode not in ("automatic", "human"):
         return False
-    target_dto = by_eval_id.get(str(eval_id))
+    target_dto = by_check_id.get(str(check_id))
     if target_dto is None or target_dto.policy_gate_id is None:
         return False
     if str(target_dto.policy_gate_id) != str(entry.get("policy_gate_id")):

@@ -1,4 +1,4 @@
-"""FAR-1009: soft-deleted EvalDefinitions must be excluded from guardrail runtime loaders.
+"""FAR-1009: soft-deleted CheckDefinitions must be excluded from guardrail runtime loaders.
 
 Covers:
   - ``pre_guardrail._load_guardrail_definitions`` (pipeline-guardrail load)
@@ -100,7 +100,7 @@ async def test_load_node_guardrails_without_node_id_scopes_org_level():
     call_args = session.execute.call_args
     stmt = call_args[0][0]
     where_clause = str(stmt.whereclause)
-    assert "evals.node_id IS NULL" in where_clause, f"Expected org-level filter but got: {where_clause}"
+    assert "checks.node_id IS NULL" in where_clause, f"Expected org-level filter but got: {where_clause}"
     assert "deleted_at" in where_clause, f"Expected 'deleted_at' in WHERE clause but got: {where_clause}"
 
 

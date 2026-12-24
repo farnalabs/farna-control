@@ -6,6 +6,56 @@
       "justification": "Mutant changes `injected = False` to `injected = None` before the loop. The returned flag is consumed only by truthiness in `_inject_tenant_filter` (`if not injected:` then `if injected:` - db/rls.py lines 610 and 613), and the listener returns None, so no production caller compares it with `is`/`==`. For every real `ORMExecuteState`, `execute_state.all_mappers` is a plain list: the `if not mappers:` guard returns `stmt, False` when it is empty (before `injected` is touched), and when it is non-empty the loop `for mapper in mappers:` runs at least once and `injected = injected or applied` rebinds `injected` to `bool(applied)` on the first iteration. `False` and `None` are therefore indistinguishable to every consumer, so the mutant is behaviour-equivalent and correctly survives the test suite. (FAR-3174 removed the white-box test that fed a synthetic truthy-but-empty sequence to assert `injected is False`, an internal identity contract nothing consumes.) Owner FAR-3174.",
       "owner": "FAR-3174",
       "reviewed": "2026-12-11"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1_check_output_validation__mutmut_8": {
+      "justification": "Mutant changes the default of output_validation.get('max_validation_retries', 0) to 1. max_retries is consumed only by the immediately following range guard (rejects bool, non-int/float, < 0 and > 5); both 0 and 1 pass that guard, and max_retries is never stored, returned, passed to another function, or otherwise read. A dict without the key therefore produces the identical ValidationResult under both defaults: no input can distinguish them.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1_check_output_validation__mutmut_49": {
+      "justification": "Mutant changes the inner fallback default in output_validation.get('check_definitions', output_validation.get('eval_definitions', [])) from [] to None. The result is assigned to check_definitions and immediately guarded by 'if not isinstance(check_definitions, list): return'. The default is observable only when BOTH check_definitions and eval_definitions are absent: the original yields [] (iterates zero times, emits no issue) and the mutant yields None (returns early, emits no issue). When eval_definitions is present the inner .get returns its value regardless of default, and when check_definitions is present the outer .get returns it and the eagerly evaluated inner value is discarded. Every input yields the same ValidationResult.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1_check_output_validation__mutmut_51": {
+      "justification": "Mutant omits the default argument in the inner output_validation.get('eval_definitions', []) call, which makes it return None instead of [] when eval_definitions is absent. The result is assigned to check_definitions and immediately guarded by 'if not isinstance(check_definitions, list): return'. The only observable case is when BOTH check_definitions and eval_definitions are absent: [] loops zero times and emits no issue, while None returns early and emits no issue. When eval_definitions is present the value is returned regardless of default; when check_definitions is present the outer .get returns it and discards the inner result. Every input yields the same ValidationResult.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_retry_policy__mutmut_45": {
+      "justification": "Mutant changes policy.get('max_retries', 0)'s default to 1. max_retries is consumed only by _is_valid_retry_budget in the following guard; both 0 and 1 are valid retry budgets, and the value is never stored, returned, or otherwise read. A policy that omits max_retries therefore produces the identical ValidationResult (no issue) under both defaults; no input can distinguish them.",
+      "owner": "FAR-3306",
+      "reviewed": "2026-12-15"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_effective_environment_profiles__mutmut_222": {
+      "justification": "Initialising owner_team_resolved to None instead of False is unobservable: the flag is only tested with `if not owner_team_resolved:` (None and False are both falsy) and then rebound to True before it is read again.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_effective_environment_profiles__mutmut_239": {
+      "justification": "Initialising agents_by_id to None instead of {} is unobservable: when capability_agent_ids is empty no capability node can reach the agents_by_id.get lookup, and when it is non-empty the following query overwrites agents_by_id with a dict before any read.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_effective_environment_profiles__mutmut_345": {
+      "justification": "Dropping the `raw_max is not None` guard in `int(raw_max)` only changes the None case, where int(None) raises TypeError and the surrounding `except (TypeError, ValueError)` assigns max_node_seconds = None - identical to the original result.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_effective_environment_profiles__mutmut_397": {
+      "justification": "Changing `parsed_agent is None or parsed_agent in seen_agent_ids` to `and` only differs when parsed_agent is None and None is not yet in seen_agent_ids: the mutant adds None to the set and looks up agents_by_id.get(None) (always None, since rows with id None were filtered out), then continues with the same outcome as the original continue.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_environment_capabilities__mutmut_7": {
+      "justification": "Defaulting graph_json.get('nodes', None) instead of [] is unobservable because the next statement normalises any non-list (including None) back to [] before use.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
+    },
+    "farna.core.graph_validator.x\u01c1GraphValidator\u01c1check_environment_capabilities__mutmut_9": {
+      "justification": "Calling graph_json.get('nodes') with the default removed returns None for a graph without nodes, and the following non-list guard normalises None to [] - identical to the original default.",
+      "owner": "FAR-3512",
+      "reviewed": "2026-12-22"
     }
   },
   "kill_rate": {
@@ -22,22 +72,22 @@
       "reason": "measured 0.685 on the first full weekly run (FAR-2706); floor set just under it so any real regression alerts immediately - raise-only from here"
     },
     "farna.core.runtime_config.key_bridge": {
-      "min_rate": 0.71,
-      "ticket": "FAR-3172",
-      "reviewed": "2026-12-12",
-      "reason": "measured 0.732 on the first FAR-3172 widening slice; floor set just under it so a regression alerts immediately"
+      "min_rate": 0.73,
+      "ticket": "FAR-3183",
+      "reviewed": "2026-12-19",
+      "reason": "measured 0.75 on the FAR-3183 key_bridge test slice (57/76 killed, 0 no_tests); floor set just under it so a regression alerts immediately"
     },
     "farna.auth.jwt": {
-      "min_rate": 0.74,
-      "ticket": "FAR-3172",
-      "reviewed": "2026-12-12",
-      "reason": "measured 0.767 on the FAR-3172 jwt widening slice; floor set just under it so a regression alerts immediately"
+      "min_rate": 0.79,
+      "ticket": "FAR-3196",
+      "reviewed": "2026-12-19",
+      "reason": "measured 0.813 (304/374 killed) on the FAR-3196 jwt survivor sweep; raised from 0.74 and set just under the measured rate so a regression alerts immediately"
     },
     "farna.core.ssrf": {
-      "min_rate": 0.49,
-      "ticket": "FAR-3172",
-      "reviewed": "2026-12-12",
-      "reason": "measured 0.511 on the FAR-3172 ssrf widening slice; floor set just under it so a regression alerts immediately"
+      "min_rate": 0.56,
+      "ticket": "FAR-3252",
+      "reviewed": "2026-12-21",
+      "reason": "measured 0.588 (668/1136 killed) on the 2026-12-20 weekly mutation run (50579099860); floor set just under it so a regression alerts immediately"
     },
     "farna.core.evidence_pack.verify": {
       "min_rate": 0.77,

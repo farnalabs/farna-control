@@ -10,9 +10,9 @@ state and the API ever see.
 Semantics, mirroring the ingestion edge:
 
 * Detection is deterministic and pure (regex | json_schema) — unchanged.
-* ``block`` action raises ``GuardrailBlockedError`` (an ``EvalBlockedError``
-  subclass) — the executor's existing ``except EvalBlockedError`` handler
-  transitions the run to terminal ``eval_failed`` unchanged.
+* ``block`` action raises ``GuardrailBlockedError`` (an ``CheckBlockedError``
+  subclass) — the executor's existing ``except CheckBlockedError`` handler
+  transitions the run to terminal ``check_failed`` unchanged.
 * ``redact`` applies the field policies (transform/drop masks-only, or the
   FAR-209 ``destroy`` HMAC mode) to a deep copy.
 * Replays are detection-only — no act, no re-block (item 10).
@@ -35,7 +35,7 @@ import logging
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol, cast
 
-from farna.core.eval_engine import EvalDefinition
+from farna.core.check_engine import CheckDefinition
 from farna.core.guardrails import run_interception_pass_async
 
 _log = logging.getLogger(__name__)
@@ -48,8 +48,8 @@ class SupportsGuardrailConfig(Protocol):
     """Structural contract for anything carrying a guardrail ``config`` mapping.
 
     Satisfied by BOTH DTOs that reach the output-point predicate: the engine's
-    pydantic ``EvalDefinition`` (ingestion-edge selection) and the executor's
-    ``EvalDefDTO`` (the node-output seam). The predicate reads only ``config``,
+    pydantic ``CheckDefinition`` (ingestion-edge selection) and the executor's
+    ``CheckDefDTO`` (the node-output seam). The predicate reads only ``config``,
     so the seam's single source of truth serves either without a duck-typed
     ``type: ignore`` — or, worse, a second local copy of a security predicate.
     """
@@ -57,30 +57,30 @@ class SupportsGuardrailConfig(Protocol):
     config: dict[str, Any]
 
 
-def is_output_interception(eval_def: SupportsGuardrailConfig) -> bool:
-    """True when *eval_def* (a guardrail-typed DTO) declares an output point.
+def is_output_interception(check_def: SupportsGuardrailConfig) -> bool:
+    """True when *check_def* (a guardrail-typed DTO) declares an output point.
 
     Strictly the literal ``"output"`` — an unknown value is NOT output (it
     stays with the input pass, where strict validation fails closed).
 
     This is the ONE implementation: ``pipeline_engine.executor`` lazily
     imports it inside ``_handle_chain_end_event`` (a module-level import
-    cycles guardrails -> eval_engine -> executor). Never re-implement it.
+    cycles guardrails -> check_engine -> executor). Never re-implement it.
     """
-    point = eval_def.config.get("interception_point", INPUT_INTERCEPTION_POINT)
+    point = check_def.config.get("interception_point", INPUT_INTERCEPTION_POINT)
     return bool(point == OUTPUT_INTERCEPTION_POINT)
 
 
 def filter_output_interception_definitions(
-    definitions: Sequence[EvalDefinition],
-) -> list[EvalDefinition]:
+    definitions: Sequence[CheckDefinition],
+) -> list[CheckDefinition]:
     """Keep only the output-point guardrail defs from *definitions*."""
     return [d for d in definitions if is_output_interception(d)]
 
 
 def exclude_output_interception_definitions(
-    definitions: Sequence[EvalDefinition],
-) -> list[EvalDefinition]:
+    definitions: Sequence[CheckDefinition],
+) -> list[CheckDefinition]:
     """Keep only the NON-output guardrail defs (input-pass helper, D5).
 
     Unknown ``interception_point`` values are kept — the input pass's strict
@@ -153,7 +153,7 @@ async def run_output_interception_async(
     block semantics (raise ``GuardrailBlockedError``) and records the
     redacted envelope.
     """
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails import SEAM_NODE_OUTPUT_EDGE
 
     flag_replay, kill_switch = await read_output_interception_flags(session_factory, run_id=run_id, org_id=org_id)
@@ -164,7 +164,7 @@ async def run_output_interception_async(
             extra={"run_id": str(run_id), "org_id": str(org_id)},
         )
     return await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         list(definitions),
         envelope,
         detection_only=detection_only,

@@ -5,7 +5,7 @@ import InputText from 'primevue/inputtext'
 import Select from '../../shared/AppSelect.vue'
 import Badge from '../../ui/Badge.vue'
 
-interface EvalConfig {
+interface CheckConfig {
   id: string;
   name: string;
   type: "regex" | "json_schema" | "model_judge";
@@ -14,54 +14,54 @@ interface EvalConfig {
 }
 
 const props = defineProps<{
-  evalDefinitions: EvalConfig[];
+  checkDefinitions: CheckConfig[];
   maxValidationRetries: number;
 }>();
 
 const emit = defineEmits<{
-  (e: "update:evalDefinitions", val: EvalConfig[]): void;
+  (e: "update:checkDefinitions", val: CheckConfig[]): void;
   (e: "update:maxValidationRetries", val: number): void;
 }>();
 
 const localRetries = ref(props.maxValidationRetries);
 
-function addEval() {
-  const newEval: EvalConfig = {
+function addCheck() {
+  const newCheck: CheckConfig = {
     id: crypto.randomUUID(),
     name: "",
     type: "regex",
     config: { field: "", pattern: "" },
     failure_behaviour: "retry",
   };
-  emit("update:evalDefinitions", [...props.evalDefinitions, newEval]);
+  emit("update:checkDefinitions", [...props.checkDefinitions, newCheck]);
 }
 
-function removeEval(id: string) {
+function removeCheck(id: string) {
   emit(
-    "update:evalDefinitions",
-    props.evalDefinitions.filter((e) => e.id !== id),
+    "update:checkDefinitions",
+    props.checkDefinitions.filter((e) => e.id !== id),
   );
 }
 
-function updateEval(id: string, patch: Partial<EvalConfig>) {
+function updateCheck(id: string, patch: Partial<CheckConfig>) {
   emit(
-    "update:evalDefinitions",
-    props.evalDefinitions.map((e) => (e.id === id ? { ...e, ...patch } : e)),
+    "update:checkDefinitions",
+    props.checkDefinitions.map((e) => (e.id === id ? { ...e, ...patch } : e)),
   );
 }
 
 function updateConfig(id: string, configPatch: Record<string, unknown>) {
   emit(
-    "update:evalDefinitions",
-    props.evalDefinitions.map((e) =>
+    "update:checkDefinitions",
+    props.checkDefinitions.map((e) =>
       e.id === id ? { ...e, config: { ...e.config, ...configPatch } } : e,
     ),
   );
 }
 
-function handleSchemaChange(e: Event, evalDefId: string) {
+function handleSchemaChange(e: Event, checkDefId: string) {
   try {
-    updateConfig(evalDefId, {
+    updateConfig(checkDefId, {
       schema: JSON.parse((e.target as HTMLTextAreaElement).value),
     });
   } catch {
@@ -78,7 +78,7 @@ function updateRetries(e: Event) {
   }
 }
 
-const evalCount = computed(() => props.evalDefinitions.length);
+const checkCount = computed(() => props.checkDefinitions.length);
 </script>
 
 <template>
@@ -86,31 +86,31 @@ const evalCount = computed(() => props.evalDefinitions.length);
     <div class="flex items-center justify-between">
       <span class="text-sm font-medium">{{ $t('components.pipeline.composite.OutputValidationTab.output_validation') }}</span>
       <Badge variant="neutral" class="border border-border text-xs">
-        {{ evalCount }} eval{{ evalCount === 1 ? "" : "s" }} configured
+        {{ checkCount }} check{{ checkCount === 1 ? "" : "s" }} configured
       </Badge>
     </div>
 
     <div
-      v-if="evalCount === 0"
+      v-if="checkCount === 0"
       class="rounded-lg border border-dashed border-muted-foreground/30 p-6 text-center text-sm text-muted-foreground"
     >
-      No output validation evals configured.
+      No output validation checks configured.
     </div>
 
     <div
-      v-for="(evalDef, idx) in evalDefinitions"
-      :key="evalDef.id"
+      v-for="(checkDef, idx) in checkDefinitions"
+      :key="checkDef.id"
       class="rounded-lg border border-border bg-card p-4 space-y-3"
     >
       <div class="flex items-center justify-between">
         <span
           class="text-xs font-semibold uppercase tracking-wide text-muted-foreground"
         >
-          Eval #{{ idx + 1 }}
+          Check #{{ idx + 1 }}
         </span>
         <button type="button"
           class="text-xs text-destructive hover:underline"
-          @click="removeEval(evalDef.id)"
+          @click="removeCheck(checkDef.id)"
         >
           Remove
         </button>
@@ -120,20 +120,20 @@ const evalCount = computed(() => props.evalDefinitions.length);
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.name') }}</span>
           <InputText
-            :model-value="evalDef.name"
-            :placeholder="$t('components.pipeline.composite.OutputValidationTab.eval_name')"
+            :model-value="checkDef.name"
+            :placeholder="$t('components.pipeline.composite.OutputValidationTab.check_name')"
             @update:model-value="
               (val: string | undefined) =>
-                updateEval(evalDef.id, { name: String(val ?? '') })
+                updateCheck(checkDef.id, { name: String(val ?? '') })
             "
           />
         </div>
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.type') }}</span>
           <Select
-  aria-label="Eval type"
-  :model-value="evalDef.type"
-  @update:model-value="(val) => updateEval(evalDef.id, {type: val as EvalConfig['type']})"
+  aria-label="Check type"
+  :model-value="checkDef.type"
+  @update:model-value="(val) => updateCheck(checkDef.id, {type: val as CheckConfig['type']})"
   placeholder="Select type"
   class="h-8 w-full"
   :options="[{ value: 'regex', label: $t('components.pipeline.composite.OutputValidationTab.regex') }, { value: 'json_schema', label: $t('components.pipeline.composite.OutputValidationTab.json_schema') }, { value: 'model_judge', label: $t('components.pipeline.composite.OutputValidationTab.model_judge') }]"
@@ -151,8 +151,8 @@ const evalCount = computed(() => props.evalDefinitions.length);
         <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.failure_behaviour') }}</span>
         <Select
   aria-label="Failure behaviour"
-  :model-value="evalDef.failure_behaviour"
-  @update:model-value="(val) => updateEval(evalDef.id, {failure_behaviour: val as EvalConfig['failure_behaviour']})"
+  :model-value="checkDef.failure_behaviour"
+  @update:model-value="(val) => updateCheck(checkDef.id, {failure_behaviour: val as CheckConfig['failure_behaviour']})"
   placeholder="Select behaviour"
   class="h-8 w-full"
   :options="[{ value: 'retry', label: $t('components.pipeline.composite.OutputValidationTab.retry') }, { value: 'block', label: $t('components.pipeline.composite.OutputValidationTab.block') }, { value: 'warn', label: $t('components.pipeline.composite.OutputValidationTab.warn') }]"
@@ -165,27 +165,27 @@ const evalCount = computed(() => props.evalDefinitions.length);
 </Select>
       </div>
 
-      <template v-if="evalDef.type === 'regex'">
+      <template v-if="checkDef.type === 'regex'">
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.field') }}</span>
           <InputText
-            :model-value="String(evalDef.config.field ?? '')"
+            :model-value="String(checkDef.config.field ?? '')"
             :placeholder="$t('components.pipeline.composite.OutputValidationTab.output_field_name')"
             @update:model-value="
               (val: string | undefined) =>
-                updateConfig(evalDef.id, { field: String(val ?? '') })
+                updateConfig(checkDef.id, { field: String(val ?? '') })
             "
           />
         </div>
         <div class="space-y-1">
           <label for="outputvalidationtab-field-4" class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.pattern') }}</label>
           <textarea id="outputvalidationtab-field-4"
-            :value="String(evalDef.config.pattern ?? '')"
+            :value="String(checkDef.config.pattern ?? '')"
             class="bg-background border-input focus-visible:border-ring h-20 w-full rounded-lg border px-2.5 py-1.5 text-sm font-mono resize-none outline-none"
             :placeholder="$t('components.pipeline.composite.OutputValidationTab.regex_pattern')"
             @change="
               (e: Event) =>
-                updateConfig(evalDef.id, {
+                updateConfig(checkDef.id, {
                   pattern: (e.target as HTMLTextAreaElement).value,
                 })
             "
@@ -193,39 +193,39 @@ const evalCount = computed(() => props.evalDefinitions.length);
         </div>
       </template>
 
-      <template v-else-if="evalDef.type === 'json_schema'">
+      <template v-else-if="checkDef.type === 'json_schema'">
         <div class="space-y-1">
           <span class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.field_optional') }}</span>
           <InputText
-            :model-value="String(evalDef.config.field ?? '')"
+            :model-value="String(checkDef.config.field ?? '')"
             placeholder="output field name (leave blank for entire output)"
             @update:model-value="
               (val: string | undefined) =>
-                updateConfig(evalDef.id, { field: String(val ?? '') })
+                updateConfig(checkDef.id, { field: String(val ?? '') })
             "
           />
         </div>
         <div class="space-y-1">
           <label for="outputvalidationtab-field-3" class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.schema_json') }}</label>
           <textarea id="outputvalidationtab-field-3"
-            :value="JSON.stringify(evalDef.config.schema ?? {}, null, 2)"
+            :value="JSON.stringify(checkDef.config.schema ?? {}, null, 2)"
             class="bg-background border-input focus-visible:border-ring h-28 w-full rounded-lg border px-2.5 py-1.5 text-sm font-mono resize-none outline-none"
             placeholder='{ "type": "object", "properties": { ... } }'
-            @change="(e: Event) => handleSchemaChange(e, evalDef.id)"
+            @change="(e: Event) => handleSchemaChange(e, checkDef.id)"
           />
         </div>
       </template>
 
-      <template v-else-if="evalDef.type === 'model_judge'">
+      <template v-else-if="checkDef.type === 'model_judge'">
         <div class="space-y-1">
           <label for="outputvalidationtab-field-2" class="text-xs text-muted-foreground">{{ $t('components.pipeline.composite.OutputValidationTab.rubric') }}</label>
           <textarea id="outputvalidationtab-field-2"
-            :value="String(evalDef.config.rubric ?? '')"
+            :value="String(checkDef.config.rubric ?? '')"
             class="bg-background border-input focus-visible:border-ring h-20 w-full rounded-lg border px-2.5 py-1.5 text-sm resize-none outline-none"
             placeholder="Describe what constitutes a passing evaluation"
             @change="
               (e: Event) =>
-                updateConfig(evalDef.id, {
+                updateConfig(checkDef.id, {
                   rubric: (e.target as HTMLTextAreaElement).value,
                 })
             "
@@ -234,8 +234,8 @@ const evalCount = computed(() => props.evalDefinitions.length);
       </template>
     </div>
 
-    <Button severity="secondary" outlined size="small" class="w-full" @click="addEval">
-      + Add Eval Definition
+    <Button severity="secondary" outlined size="small" class="w-full" @click="addCheck">
+      + Add Check Definition
     </Button>
 
     <div class="pt-2 space-y-1">

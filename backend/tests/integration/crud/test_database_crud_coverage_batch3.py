@@ -9,6 +9,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.core.trigger_engine import TriggerConfigInvalidError, TriggerNotFoundError
+from farna.db.crud.check_run import get_checks_for_runs
 from farna.db.crud.connector_instance import (
     clear_degraded_markers,
     create_connector_instance,
@@ -25,7 +26,6 @@ from farna.db.crud.error_tracking import (
     update_error_group,
     upsert_error_group,
 )
-from farna.db.crud.eval_run import get_evals_for_runs
 from farna.db.crud.last_admin_guard import LastAdminLockoutError, assert_not_last_admin
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.trigger import (
@@ -189,8 +189,8 @@ async def test_error_tracking_filters_counts_and_resolves(
     assert "coalesce" in str(anchor).lower()
 
 
-async def test_eval_empty_run_ids_is_a_real_noop(rls_session: AsyncSession, test_org: uuid.UUID) -> None:
-    result = await get_evals_for_runs(rls_session, org_id=test_org, run_ids=[])
+async def test_check_empty_run_ids_is_a_real_noop(rls_session: AsyncSession, test_org: uuid.UUID) -> None:
+    result = await get_checks_for_runs(rls_session, org_id=test_org, run_ids=[])
     assert not result
 
 

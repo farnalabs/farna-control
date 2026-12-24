@@ -38,6 +38,7 @@ from farna.core.pipeline_engine.error_codes import (
     map_legacy_code,
 )
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
+from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.core.runtime_provider import RuntimeProviderError
 
@@ -453,7 +454,12 @@ async def test_air_gap_on_schema_failure_path_keeps_its_terminal_class(enable_ai
         _node_schema_profile=None,
     )
     marker = AsyncMock(return_value=None)
-    with patch.object(nr, "_persist_enforcement_record_best_effort", new=AsyncMock(return_value=None)), patch.object(nr, "_finalize_artifact_writer", new=AsyncMock(return_value=None)), patch.object(nr, "_retain_raw_output_marker", new=marker), pytest.raises(nr.SandboxNodeFailedError) as excinfo:
+    with (
+        patch.object(sandbox_interpretation, "_persist_enforcement_record_best_effort", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_interpretation, "_finalize_artifact_writer", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_interpretation, "_retain_raw_output_marker", new=marker),
+        pytest.raises(nr.SandboxNodeFailedError) as excinfo,
+    ):
         await nr._sandbox_fail_schema_validation(state, ValueError("missing 'status'"), request)
 
     assert not isinstance(excinfo.value, nr.AirGapProbeRefusedError)

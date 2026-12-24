@@ -134,6 +134,7 @@ def stage_bundle(
     version: str | None = None,
     postgres_source: Path | None = None,
     garnet_source: Path | None = None,
+    mxc_source: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     assert POWERSHELL is not None
     command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
@@ -149,6 +150,8 @@ def stage_bundle(
         invocation += f" -PostgresSource '{postgres_source}'"
     if garnet_source is not None:
         invocation += f" -GarnetSource '{garnet_source}'"
+    if mxc_source is not None:
+        invocation += f" -MxcSource '{mxc_source}'"
     command += ["-Command", invocation]
     return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
         command, capture_output=True, text=True, check=False, timeout=60
@@ -167,6 +170,7 @@ def nested_duplicate_directories(root: Path) -> list[str]:
 
 def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins: dict[str, str], workflow_source: str) -> None:
     expected = {
+        "EXTERNAL_ARCHIVE_PROVENANCE_POLICY",
         "GARNET_VERSION",
         "GARNET_PROVENANCE_POLICY",
         "GARNET_SOURCE_REPO",
@@ -189,11 +193,20 @@ def test_pins_are_strict_and_consistent(windows_pins: dict[str, str], linux_pins
         "PG_DUMP_EXE",
         "PG_ISREADY_EXE",
         "PG_PSQL_EXE",
+        "INNO_SETUP_VERSION",
+        "INNO_SETUP_URL",
+        "INNO_SETUP_SHA256",
     }
     assert set(windows_pins) == expected
     # FAR-2323: the Windows bundle ships Garnet (Microsoft, MIT, native Windows/
     # .NET) built from pinned upstream source, replacing the MSYS2-built Valkey
     # and the earlier third-party prebuilt ZIP.
+    # FAR-3126: external-release-pinned is a disclosure label only, never a
+    # provenance control; Inno Setup is pinned to an exact version and digest.
+    assert windows_pins["EXTERNAL_ARCHIVE_PROVENANCE_POLICY"] == "disclosure-only"
+    assert windows_pins["INNO_SETUP_VERSION"] == "6.7.3"
+    assert windows_pins["INNO_SETUP_URL"] == "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+    assert windows_pins["INNO_SETUP_SHA256"] == "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
     assert windows_pins["GARNET_VERSION"] == "v2.2.15"
     assert windows_pins["GARNET_PROVENANCE_POLICY"] == "source-built"
     assert windows_pins["GARNET_SOURCE_REPO"] == "https://github.com/microsoft/garnet.git"
@@ -294,6 +307,8 @@ def test_offline_archive_layout_fixture(tmp_path: Path, windows_pins: dict[str, 
     # FAR-2323: Garnet is not expanded from an archive; staging consumes the
     # self-contained publish directory the .NET build produced.
     assert "steps.garnet.outputs.garnet_dir" in stage_step
+    assert "scripts/mxc_bundle_stage.py" in stage_step
+    assert "mxc-artefact/windows-x64" in stage_step
     assert "VALKEY_ARCHIVE_ROOT" not in stage_step
     # FAR-2556 / FAR-2323: the runtime payload is handed to the staging function
     # as a whole PostgreSQL install prefix (bin + share + lib) plus the Garnet
@@ -395,9 +410,12 @@ def test_garnet_is_built_from_pinned_source(repo_root: Path, windows_pins: dict[
     assert "GarnetConf" in ping_step
     assert "PING" in ping_step.upper()
     assert "AUTH" in ping_step
-    # Fail-closed provenance: the old community/Valkey pins are gone.
+    # Fail-closed provenance: the old community/Valkey pins are gone, and Garnet
+    # stays source-built even though the downloaded external archives carry the
+    # disclosure-only external-release-pinned label (FAR-3126).
     assert "SamuelMarks" not in workflow_source
-    assert "external-release-pinned" not in workflow_source
+    assert "garnet = @{ version='${{ steps.pins.outputs.GARNET_VERSION }}'; provenance='source-built'" in workflow_source
+    assert "GARNET_PROVENANCE_POLICY -ne 'source-built'" in workflow_source
     assert "VALKEY_VERSION" not in workflow_source
 
 
@@ -418,6 +436,12 @@ def test_garnet_pin_falls_back_to_the_pinned_commit_when_the_tag_differs(windows
     # notice, not a throw.
     assert 'throw "Could not fetch Garnet commit $env:GARNET_SOURCE_COMMIT"' in build_run
     assert "if (-not $tagMatchesPin) {" in build_run
+    # FAR-3126: external-release-pinned is a disclosure label only, never a
+    # provenance control; Inno Setup is pinned to an exact version and digest.
+    assert windows_pins["EXTERNAL_ARCHIVE_PROVENANCE_POLICY"] == "disclosure-only"
+    assert windows_pins["INNO_SETUP_VERSION"] == "6.7.3"
+    assert windows_pins["INNO_SETUP_URL"] == "https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe"
+    assert windows_pins["INNO_SETUP_SHA256"] == "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732"
     assert windows_pins["GARNET_VERSION"] == "v2.2.15"
 
 
@@ -519,6 +543,62 @@ def test_windows_bundle_staging_and_contract_require_backend_alembic_ini(repo_ro
     assert "staging did not ship the backend root file" in installer_contract.lower()
 
 
+def _stage_mxc_source(fixture: Path) -> Path:
+    """A fake verified mxc-windows-x64 artefact source (FAR-3318)."""
+    repo_root = Path(__file__).parents[4]
+    pin = json.loads((repo_root / "deploy" / "mxc" / "PIN.json").read_text(encoding="utf-8"))
+    platform = next(entry for entry in pin["platforms"] if entry["id"] == "windows-x64")
+    assets = list(platform["assets"])
+    mxc_source = fixture / "mxc-windows-x64"
+    mxc_source.mkdir(parents=True)
+    for name in assets:
+        (mxc_source / name).write_text(f"mxc payload {name}", encoding="utf-8")
+    (mxc_source / "LICENSE").write_text("\n".join(pin["licence_text_must_contain"]) + "\n", encoding="utf-8")
+    provider_relative = "provider-def/00/provider_def.rs"
+    (mxc_source / provider_relative).parent.mkdir(parents=True)
+    (mxc_source / provider_relative).write_text("\n".join(pin["telemetry_posture"]["provider_def_must_contain"]) + "\n", encoding="utf-8")
+    covered = [*assets, "LICENSE", provider_relative]
+    sums_lines = [f"{sha256(mxc_source / name)}  {name}" for name in covered]
+    (mxc_source / "SHA256SUMS").write_text("\n".join(sums_lines) + "\n", encoding="utf-8")
+    licence_bytes = (mxc_source / "LICENSE").read_bytes()
+    provider_bytes = (mxc_source / provider_relative).read_bytes()
+    manifest = {
+        "schema": 1,
+        "platform": "windows-x64",
+        "executor": platform["executor"],
+        "containment": platform["containment"],
+        "runner": platform["runner"],
+        "target": platform["target"],
+        "mxc": {
+            "tag": pin["tag"],
+            "commit": pin["commit"],
+            "source_url": pin["source_url"],
+            "licence": pin["licence"],
+            "rust_channel": pin["rust_channel"],
+        },
+        "assets": [{"name": name, "size": (mxc_source / name).stat().st_size, "sha256": sha256(mxc_source / name)} for name in assets],
+        "licence": {
+            "spdx": pin["licence"],
+            "file": "LICENSE",
+            "source_path": pin["licence_file"],
+            "size": len(licence_bytes),
+            "sha256": hashlib.sha256(licence_bytes).hexdigest(),
+        },
+        "notices": [],
+        "provider_defs": [
+            {
+                "file": provider_relative,
+                "source_path": provider_relative,
+                "size": len(provider_bytes),
+                "sha256": hashlib.sha256(provider_bytes).hexdigest(),
+            }
+        ],
+        "gates": {"findings": 0},
+    }
+    (mxc_source / "build-info.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return mxc_source
+
+
 def _stage_payload_sources(fixture: Path) -> tuple[Path, Path]:
     """Build a PostgreSQL install prefix and a Garnet publish dir to stage from.
 
@@ -572,6 +652,7 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     python_root, backend_root, backend_source, site_packages, frontend_dist, launcher, stage = _make_bundle_fixture(tmp_path)
     _write_backend_root(backend_root)
     postgres_root, garnet_publish = _stage_payload_sources(tmp_path / "fixture")
+    mxc_source = _stage_mxc_source(tmp_path / "fixture")
 
     result = stage_bundle(
         script,
@@ -583,6 +664,7 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
         launcher,
         postgres_source=postgres_root,
         garnet_source=garnet_publish,
+        mxc_source=mxc_source,
     )
     assert result.returncode == 0, result.stderr
 
@@ -603,6 +685,10 @@ def test_staging_flattens_the_postgres_and_garnet_payload_into_the_resolver_layo
     assert not (stage / "redis").exists()
     assert not (stage / "garnet").exists()
     assert (stage / "bin" / LAUNCHER_EXE_NAME).is_file()
+    # FAR-3318: the verified pinned MXC tree lands at <bundle>/mxc with its
+    # licence, checksum manifest and provenance record.
+    for relative in ("mxc/wxc-exec.exe", "mxc/wxc-host-prep.exe", "mxc/winhttp-proxy-shim.exe", "mxc/plm.exe", "mxc/LICENSE", "mxc/SHA256SUMS", "mxc/build-info.json"):
+        assert (stage / relative).is_file(), relative
     # FAR-2346: the backend root files travel beside backend/src.
     assert (stage / "backend/alembic.ini").is_file()
     assert (stage / "backend/pyproject.toml").is_file()
@@ -714,6 +800,10 @@ def test_launcher_clean_environment_contract(launcher_source: str) -> None:
     assert "build_clean_environment" in launcher_source
     assert "CREATE_UNICODE_ENVIRONMENT" in launcher_source
     assert "inherited_allowlist" in launcher_source
+    # FAR-3537: the launcher forwards the explicit operator-safe FARNA_CONTROL_*
+    # allowlist (never arbitrary inherited env; secrets stay out).
+    assert "operator_env_allowlist" in launcher_source
+    assert 'L"FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"' in launcher_source
 
 
 def test_launcher_contract(launcher_source: str) -> None:
@@ -789,6 +879,10 @@ def test_workflow_contract(workflow_source: str, build_script_source: str) -> No
     # plus the build-time gate that checks the produced tree against the resolver.
     assert "-PostgresSource $pgRoot" in workflow_source
     assert "-GarnetSource $garnetDir" in workflow_source
+    assert "-MxcSource $mxcStaged" in workflow_source
+    assert "scripts/mxc_bundle_stage.py" in workflow_source
+    assert "mxc-windows-x64" in workflow_source
+    assert "scripts/mxc_bundle_smoke.py" in workflow_source
     assert "check_windows_bundle_payload.py" in workflow_source
     # FAR-2323: the pinned source build and its RESP smoke gates.
     assert "actions/setup-dotnet@" in workflow_source
@@ -860,14 +954,38 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
     )
     for source in sources:
         assert "${{ " + source + " }}" in manifest_step, source
-    for section in ("garnet", "python", "postgres", "generated_at", "generated_by"):
+    for section in ("garnet", "python", "postgres", "mxc", "toolchain", "generated_at", "generated_by"):
         assert f"{section} =" in manifest_step, section
+    assert "mxc/build-info.json" in manifest_step
+    assert "mxc = @{ platform=$mxcInfo.platform" in manifest_step
     assert "provenance='source-built'" in manifest_step
     assert "runtime_identifier='win-x64'" in manifest_step
     assert "self_contained=$true" in manifest_step
-    assert "external-release-pinned" not in manifest_step
+    # FAR-3126: downloaded external archives (PostgreSQL, CPython) are marked
+    # external-release-pinned with the explicit disclosure-only policy label;
+    # this is never a provenance control.
+    assert manifest_step.count("provenance='external-release-pinned'") == 2
+    assert manifest_step.count("provenance_policy='${{ steps.pins.outputs.EXTERNAL_ARCHIVE_PROVENANCE_POLICY }}'") == 2
+    assert "EXTERNAL_ARCHIVE_PROVENANCE_POLICY -ne 'disclosure-only'" in workflow_source
+    assert "provenance='source-built'; provenance_policy='${{ steps.pins.outputs.GARNET_PROVENANCE_POLICY }}'" in manifest_step
     assert 'generated_by = "github-actions-${{ github.run_id }}"' in manifest_step
     assert "ConvertTo-Json -Depth 5" in manifest_step
+    # FAR-3126: the manifest records the pinned/verified toolchain (runner image,
+    # MSVC, Python, Node, uv, pnpm, .NET SDK).
+    for toolchain_source in (
+        "steps.garnet.outputs.dotnet_version",
+        "steps.launcher.outputs.msvc_toolset",
+        "steps.launcher.outputs.msvc_compiler_version",
+        "steps.launcher.outputs.visual_studio_version",
+        "steps.toolchain.outputs.python_version",
+        "steps.toolchain.outputs.node_version",
+        "steps.toolchain.outputs.uv_version",
+        "steps.toolchain.outputs.pnpm_version",
+        "$env:ImageOS",
+        "$env:ImageVersion",
+    ):
+        assert toolchain_source in manifest_step, toolchain_source
+    assert "runner_label = 'windows-2025'" in manifest_step
 
     # The emitted manifest shape survives the JSON round trip the workflow relies on.
     payload = {
@@ -884,6 +1002,16 @@ def test_manifest_round_trip(tmp_path: Path, workflow_source: str) -> None:
         },
         "python": {"version": "3.12.14", "release": "20260901", "archive_sha256": "c" * 64},
         "postgres": {"version": "16.15", "archive_sha256": "d" * 64},
+        "mxc": {
+            "platform": "windows-x64",
+            "executor": "wxc-exec.exe",
+            "containment": "processcontainer",
+            "tag": "v1.0.0",
+            "commit": "7bf210247986cb73b1b314df60c2f1109c479c0b",
+            "licence": "MIT",
+            "assets": [{"name": "wxc-exec.exe", "size": 5, "sha256": "e" * 64}],
+            "gates": {"findings": 0},
+        },
         "generated_at": "2026-12-14T00:00:00Z",
         "generated_by": "github-actions-1",
     }
@@ -1030,3 +1158,599 @@ def test_runner_image_pin_gate_fails_the_placeholder_and_passes_once_injected(tm
     refused = _run_pin_helper(repo_root, template, "--image-ref", placeholder_ref)
     assert refused.returncode == 1
     assert "all-zero placeholder" in refused.stderr
+
+
+# ---------------------------------------------------------------------------
+# FAR-3126: payload digest + attestation, installer attestation in the signing
+# job, pinned toolchain, SBOM/signed-manifest native digests and disclosure label.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="session")
+def installer_workflow_source(repo_root: Path) -> str:
+    return (repo_root / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8")
+
+
+@pytest.fixture(scope="session")
+def release_workflow_source(repo_root: Path) -> str:
+    return (repo_root / ".github" / "workflows" / "release-unified.yml").read_text(encoding="utf-8")
+
+
+def test_windows_artifacts_exports_payload_sha256_through_workflow_call(workflow_source: str) -> None:
+    """FAR-3126: the payload digest crosses the reusable-workflow boundary."""
+    workflow = yaml.safe_load(workflow_source)
+    triggers = workflow.get("on", workflow.get(True))
+    outputs = triggers["workflow_call"]["outputs"]
+    assert outputs["payload_sha256"]["value"] == "${{ jobs.download-and-verify.outputs.payload_sha256 }}"
+    job = workflow["jobs"]["download-and-verify"]
+    assert job["outputs"]["payload_sha256"] == "${{ steps.package.outputs.payload_sha256 }}"
+    assert "payload_sha256=$payloadHash" in workflow_step_run(workflow_source, PACKAGE_STEP_NAME)
+
+
+def test_manifest_records_the_toolchain_and_runner_image(workflow_source: str) -> None:
+    """FAR-3126: the toolchain is pinned and recorded in the attested payload manifest."""
+    assert "runs-on: windows-2025" in workflow_source
+    assert "runs-on: windows-latest" not in workflow_source
+    toolchain_step = workflow_step_run(workflow_source, "Record toolchain versions")
+    for command in ("'python'", "'node'", "'uv'", "'pnpm'"):
+        assert f"Get-ToolVersion {command}" in toolchain_step, command
+    manifest_step = workflow_step_run(workflow_source, PACKAGE_STEP_NAME)
+    assert "$toolchain = [ordered]@{" in manifest_step
+    assert "toolchain = $toolchain" in manifest_step
+    assert "if (-not $imageOs -or -not $imageVersion)" in manifest_step
+    assert "msvc_toolset" in manifest_step
+    assert "python = '${{ steps.toolchain.outputs.python_version }}'" in manifest_step
+    assert "node = '${{ steps.toolchain.outputs.node_version }}'" in manifest_step
+    assert "uv = '${{ steps.toolchain.outputs.uv_version }}'" in manifest_step
+    assert "dotnet_sdk = '${{ steps.garnet.outputs.dotnet_version }}'" in manifest_step
+
+
+def setup_uv_versions(workflow_source: str) -> list[str]:
+    """Return the ``with.version`` value of every astral-sh/setup-uv step."""
+    workflow = yaml.safe_load(workflow_source)
+    versions: list[str] = []
+    for job in workflow["jobs"].values():
+        if not isinstance(job, dict):
+            continue
+        for step in job.get("steps", []):
+            if not isinstance(step, dict):
+                continue
+            if not str(step.get("uses", "")).startswith("astral-sh/setup-uv@"):
+                continue
+            with_block = step.get("with", {})
+            version = with_block.get("version")
+            assert isinstance(version, str), "astral-sh/setup-uv step must pin with.version"
+            versions.append(version)
+    return versions
+
+
+def test_workflow_pins_python_toolchain_inputs(workflow_source: str, repo_root: Path) -> None:
+    """FAR-3126: uv and the build-script Python are pinned, not floating."""
+    uv_versions = setup_uv_versions(workflow_source)
+    assert uv_versions
+    for version in uv_versions:
+        # Exact X.Y.Z only: no leading v, caret or range spec.
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    smoke_source = (repo_root / ".github" / "workflows" / "windows-import-smoke.yml").read_text(encoding="utf-8")
+    smoke_versions = setup_uv_versions(smoke_source)
+    assert smoke_versions
+    for version in smoke_versions:
+        assert re.fullmatch(r"\d+\.\d+\.\d+", version), version
+    # The two workflows share the uv pin and must move together.
+    assert set(uv_versions) == set(smoke_versions)
+    assert "python-version: '3.12.4'" in workflow_source
+    launcher_step = workflow_step(workflow_source, "Build native launcher")
+    assert isinstance(launcher_step.get("id"), str)
+    assert launcher_step["id"] == "launcher"
+    launcher_run = workflow_step_run(workflow_source, "Build native launcher")
+    assert "msvc_toolset=" in launcher_run
+    assert "msvc_compiler_version=" in launcher_run
+    assert "visual_studio_version=" in launcher_run
+    assert "VC/Tools/MSVC" in launcher_run
+
+
+def test_installer_verifies_payload_digest_and_attestation_before_staging(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3126: fail closed on missing/mismatched digest or unverifiable attestation."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    inputs = workflow.get("on", workflow.get(True))["workflow_call"]["inputs"]
+    assert inputs["payload_sha256"]["type"] == "string"
+    assert inputs["payload_sha256"]["required"] is False
+    node = next(step for step in workflow["jobs"]["build"]["steps"] if step.get("uses", "").startswith("actions/download-artifact@"))
+    assert node["with"]["name"] == "windows-native-artifacts"
+
+    steps = workflow["jobs"]["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    verify_name = "Verify payload digest and attestation"
+    assert names.index("Download native Windows payload") < names.index(verify_name) < names.index("Stage native Windows payload")
+    verify = next(step for step in steps if step.get("name") == verify_name)
+    assert verify["if"] == "${{ inputs.mode != 'dry-run' }}"
+    assert verify["env"]["PAYLOAD_SHA256"] == "${{ inputs.payload_sha256 }}"
+    assert verify["env"]["GH_TOKEN"] == "${{ github.token }}"
+    verify_run = verify["run"]
+    assert ". ./scripts/windows/windows-payload-verify.ps1" in verify_run
+    assert "Assert-WindowsPayloadVerified -ArchivePath $archive" in verify_run
+    assert "VERIFIED_PAYLOAD_SHA256=$actual" in verify_run
+    helper_source = (repo_root / "scripts" / "windows" / "windows-payload-verify.ps1").read_text(encoding="utf-8")
+    assert "Get-FileHash -Algorithm SHA256" in helper_source
+    assert "gh attestation verify $ArchivePath --repo $Repository" in helper_source
+    assert helper_source.index("$actual -ne $expected") < helper_source.index("gh attestation verify")
+    # The build job needs attestations: read to verify the payload attestation.
+    assert workflow["jobs"]["build"]["permissions"]["attestations"] == "read"
+
+
+def test_release_unified_passes_the_payload_digest_to_the_installer(release_workflow_source: str) -> None:
+    """FAR-3126: the release caller threads the payload digest into windows-installer."""
+    workflow = yaml.safe_load(release_workflow_source)
+    with_inputs = workflow["jobs"]["windows-installer"]["with"]
+    assert with_inputs["payload_sha256"] == "${{ needs.windows-native-artifacts.outputs.payload_sha256 }}"
+    assert "windows-native-artifacts" in workflow["jobs"]["windows-installer"]["needs"]
+
+
+def test_installer_signing_job_verifies_the_embedded_farna_labs_signer(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3125: installer signing must not trust the Windows catalog signer."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    steps = workflow["jobs"]["sign"]["steps"]
+    names = [step.get("name") for step in steps]
+    verify_name = "Verify embedded signer certificate (envelope + nested)"
+    assert verify_name in names
+    assert names.index("Sign with Azure Trusted Signing") < names.index(verify_name)
+    assert names.index(verify_name) < names.index("Verify signed installer and record its digest")
+    verify = next(step for step in steps if step.get("name") == verify_name)
+    run = verify["run"]
+    for marker in (
+        "Get-PeSignedDataBlobs",
+        "Get-SignerSubjects",
+        "CheckSignature",
+        "1.3.6.1.4.1.311.2.4.1",
+        "SignedCms",
+        "No signer certificate contains the company identity",
+    ):
+        assert marker in run, marker
+    assert "$subject -notlike" not in run
+
+    canary = yaml.safe_load((repo_root / ".github" / "workflows" / "signing-canary.yml").read_text(encoding="utf-8"))
+    canary_steps = next(iter(canary["jobs"].values()))["steps"]
+    canary_verify = next(step for step in canary_steps if str(step.get("name", "")).startswith("Verify Authenticode signature"))
+    canary_run = canary_verify["run"]
+    start = canary_run.index("function Get-PeSignedDataBlobs")
+    end = canary_run.index("$blobs = Get-PeSignedDataBlobs", start)
+    verify_start = run.index("function Get-PeSignedDataBlobs")
+    verify_end = run.index("$blobs = Get-PeSignedDataBlobs", verify_start)
+    assert run[verify_start:verify_end] == canary_run[start:end]
+
+
+_SIGNING_PE_FIXTURE_SCRIPT = r"""
+param([string]$OutPath, [string]$Subject, [switch]$Tamper, [string]$NestedSubject)
+$ErrorActionPreference = 'Stop'
+function New-TestCertificate([string]$CertSubject) {
+  $certRsa = [System.Security.Cryptography.RSA]::Create(2048)
+  $certReq = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+    $CertSubject, $certRsa,
+    [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+    [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+  return $certReq.CreateSelfSigned([DateTimeOffset]::UtcNow.AddDays(-1), [DateTimeOffset]::UtcNow.AddDays(30))
+}
+$cert = New-TestCertificate $Subject
+$content = [System.Text.Encoding]::ASCII.GetBytes('payload')
+$cmsSigner = [System.Security.Cryptography.Pkcs.CmsSigner]::new($cert)
+if ($NestedSubject) {
+  $nestedCert = New-TestCertificate $NestedSubject
+  $nestedCms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
+  $nestedCms.ComputeSignature([System.Security.Cryptography.Pkcs.CmsSigner]::new($nestedCert))
+  $nestedOid = [System.Security.Cryptography.Oid]::new('1.3.6.1.4.1.311.2.4.1')
+  $nestedAsn = [System.Security.Cryptography.AsnEncodedData]::new($nestedOid, $nestedCms.Encode())
+  $nestedValues = [System.Security.Cryptography.AsnEncodedDataCollection]::new($nestedAsn)
+  $nestedAttr = [System.Security.Cryptography.CryptographicAttributeObject]::new($nestedOid, $nestedValues)
+  $null = $cmsSigner.UnsignedAttributes.Add($nestedAttr)
+}
+$cms = [System.Security.Cryptography.Pkcs.SignedCms]::new([System.Security.Cryptography.Pkcs.ContentInfo]::new($content), $false)
+$cms.ComputeSignature($cmsSigner)
+$der = $cms.Encode()
+if ($Tamper) { $der[$der.Length - 5] = $der[$der.Length - 5] -bxor 0xFF }
+$pe = New-Object byte[] 0x200
+$pe[0] = 0x4D; $pe[1] = 0x5A
+[BitConverter]::GetBytes([int]0x80).CopyTo($pe, 0x3C)
+$pe[0x80] = 0x50; $pe[0x81] = 0x45
+[BitConverter]::GetBytes([uint16]0x20B).CopyTo($pe, 0x98)
+$certOffset = $pe.Length
+$entryLen = 8 + $der.Length
+$padded = ($entryLen + 7) -band -bnot 7
+$out = New-Object byte[] ($pe.Length + $padded)
+[Array]::Copy($pe, $out, $pe.Length)
+[BitConverter]::GetBytes([uint32]$entryLen).CopyTo($out, $certOffset)
+[BitConverter]::GetBytes([uint16]0x0200).CopyTo($out, $certOffset + 4)
+[BitConverter]::GetBytes([uint16]0x0002).CopyTo($out, $certOffset + 6)
+[Array]::Copy($der, 0, $out, $certOffset + 8, $der.Length)
+[BitConverter]::GetBytes([uint32]$certOffset).CopyTo($out, 0x128)
+[BitConverter]::GetBytes([uint32]$padded).CopyTo($out, 0x12C)
+[IO.File]::WriteAllBytes($OutPath, $out)
+"""
+
+_INSTALLER_VERIFIER_HARNESS_PREFIX = r"""
+function Get-AuthenticodeSignature {
+  param([string]$FilePath)
+  return [pscustomobject]@{
+    Status = 'Valid'
+    SignatureType = 'Embedded'
+    SignerCertificate = [pscustomobject]@{
+      Subject = 'CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US'
+      Thumbprint = '31337'
+    }
+  }
+}
+"""
+
+
+def _run_installer_signer_verifier(
+    tmp_path: Path,
+    repo_root: Path,
+    *,
+    subject: str,
+    tamper: bool,
+    nested_subject: str | None = None,
+) -> subprocess.CompletedProcess[str]:
+    assert POWERSHELL is not None
+    workflow = yaml.safe_load((repo_root / ".github" / "workflows" / "windows-installer.yml").read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["sign"]["steps"]
+    step = next(candidate for candidate in steps if candidate.get("name") == "Verify embedded signer certificate (envelope + nested)")
+    verifier = tmp_path / "verify-embedded-signer.ps1"
+    verifier.write_text(_INSTALLER_VERIFIER_HARNESS_PREFIX + str(step["run"]), encoding="utf-8")
+    fixture_script = tmp_path / "make-signed-pe.ps1"
+    fixture_script.write_text(_SIGNING_PE_FIXTURE_SCRIPT, encoding="utf-8")
+
+    runner_temp = tmp_path / "runner-temp"
+    installer_dir = runner_temp / "native-installer"
+    installer_dir.mkdir(parents=True)
+    version = "1.2.3"
+    exe = installer_dir / f"farna-control-{version}-windows-amd64.exe"
+
+    def _powershell(args: list[str], env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
+        if sys.platform == "win32":
+            command += ["-ExecutionPolicy", "Bypass"]
+        return subprocess.run(  # noqa: S603 - resolved PowerShell and test-owned fixture paths
+            command + args,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+            env=env,
+        )
+
+    base_env = dict(os.environ)
+    fixture_args = ["-File", str(fixture_script), "-OutPath", str(exe), "-Subject", subject]
+    if tamper:
+        fixture_args.append("-Tamper")
+    if nested_subject is not None:
+        fixture_args += ["-NestedSubject", nested_subject]
+    build = _powershell(fixture_args, base_env)
+    assert build.returncode == 0, build.stderr
+
+    verify_env = dict(base_env)
+    verify_env["RUNNER_TEMP"] = str(runner_temp)
+    verify_env["VERSION_NUM"] = version
+    return _powershell(["-File", str(verifier)], verify_env)
+
+
+@requires_powershell
+def test_installer_verifier_passes_for_the_farna_labs_embedded_signer(tmp_path: Path, repo_root: Path) -> None:
+    """Executing the shipped verification accepts an embedded FARNA LABS signer."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "Company identity verified in:" in result.stdout + result.stderr
+
+
+@requires_powershell
+def test_installer_verifier_rejects_the_microsoft_windows_signer(tmp_path: Path, repo_root: Path) -> None:
+    """An outer-only Microsoft-signed envelope must not satisfy the company-identity check."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+        tamper=False,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "No signer certificate contains the company identity" in result.stdout + result.stderr
+
+
+@requires_powershell
+def test_installer_verifier_accepts_farna_labs_signer_nested_inside_microsoft_envelope(tmp_path: Path, repo_root: Path) -> None:
+    """FAR-3125: Azure dual-signs; the FARNA LABS cert is a nested SPC_NESTED_SIGNATURE."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=Microsoft Windows, O=Microsoft Corporation, L=Redmond, S=Washington, C=US",
+        nested_subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=False,
+    )
+    assert result.returncode == 0, result.stderr
+    combined = result.stdout + result.stderr
+    assert "signature[0]/nested: signature verified" in combined
+    assert "Company identity verified in:" in combined
+    assert "FARNA LABS LTD" in combined
+
+
+@requires_powershell
+def test_installer_verifier_rejects_a_tampered_embedded_signature(tmp_path: Path, repo_root: Path) -> None:
+    """A FARNA LABS cert with a corrupted signature must fail cryptographic verification."""
+    result = _run_installer_signer_verifier(
+        tmp_path,
+        repo_root,
+        subject="CN=FARNA LABS LTD, O=FARNA LABS LTD, L=London, C=GB",
+        tamper=True,
+    )
+    assert result.returncode == 1, result.stderr
+    assert "signature failed to verify" in result.stdout + result.stderr
+
+
+def test_installer_attestation_is_minted_in_the_signing_job(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3126: no separate download-and-attest job; the signer attests and publishes."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    assert "attest" not in workflow["jobs"]
+    sign = workflow["jobs"]["sign"]
+    assert sign["runs-on"] == "windows-2025"
+    assert sign["permissions"]["attestations"] == "write"
+    assert sign["permissions"]["id-token"] == "write"
+    steps = sign["steps"]
+    names = [step.get("name") for step in steps]
+    assert names.index("Sign with Azure Trusted Signing") < names.index("Verify signed installer and record its digest")
+
+    signing = next(step for step in steps if step.get("name") == "Sign with Azure Trusted Signing")
+    # FAR-3126: the signing folder holds only the installer executable, so the
+    # azure/trusted-signing-action parameters stay identical to the verifier and
+    # canary workflows (no files-folder-filter).
+    assert "files-folder-filter" not in signing["with"]
+    assert signing["with"]["files-folder"] == r"${{ runner.temp }}\\native-installer"
+    for product_workflow in ("verifier-binaries.yml", "signing-canary.yml"):
+        document = yaml.safe_load((repo_root / ".github" / "workflows" / product_workflow).read_text(encoding="utf-8"))
+        product_steps = [step for job in document["jobs"].values() for step in (job.get("steps") or [])]
+        product_sign = next(step for step in product_steps if str(step.get("uses", "")).startswith("Azure/trusted-signing-action@"))
+        assert "files-folder-filter" not in product_sign["with"]
+        assert signing["with"].keys() == product_sign["with"].keys()
+
+    downloads = [step for step in steps if str(step.get("uses", "")).startswith("actions/download-artifact@")]
+    unsigned = [step for step in downloads if step["with"]["name"] == "windows-installer-unsigned-${{ inputs.version }}"]
+    manifest_downloads = [step for step in downloads if step["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"]
+    assert len(unsigned) == 1
+    assert unsigned[0]["with"]["path"] == r"${{ runner.temp }}\native-installer"
+    assert len(manifest_downloads) == 1
+    assert manifest_downloads[0]["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
+
+    digest_step = next(step for step in steps if step.get("name") == "Verify signed installer and record its digest")
+    assert "Add-Member -NotePropertyName installer" in digest_step["run"]
+    assert "Add-Member -NotePropertyName installer_sha256" in digest_step["run"]
+    assert "Add-Member -NotePropertyName signature" in digest_step["run"]
+    assert "kind = 'authenticode'" in digest_step["run"]
+    assert "signed = $true" in digest_step["run"]
+    assert "Get-FileHash -Algorithm SHA256" in digest_step["run"]
+    assert "Join-Path (Join-Path $env:RUNNER_TEMP 'installer-manifest') 'windows-installer-manifest.json'" in digest_step["run"]
+    assert "Join-Path $output 'windows-installer-manifest.json'" in digest_step["run"]
+
+    attest_step = next(step for step in steps if str(step.get("uses", "")).startswith("actions/attest-build-provenance@"))
+    assert attest_step["with"]["subject-path"] == "${{ runner.temp }}/native-installer/farna-control-*-windows-amd64.exe"
+    upload = next(step for step in steps if step.get("name") == "Upload attested Windows installer")
+    assert upload["with"]["name"] == "windows-installer-${{ inputs.version }}"
+    assert names.index("Verify signed installer and record its digest") < names.index("Upload attested Windows installer")
+
+
+def test_installer_provenance_manifest_carries_payload_and_toolchain(installer_workflow_source: str) -> None:
+    """FAR-3126: the installer manifest embeds the attested payload manifest + toolchain."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    build_steps = workflow["jobs"]["build"]["steps"]
+    write_step = next(step for step in build_steps if step.get("name") == "Write installer provenance manifest")
+    assert write_step["if"] == "${{ inputs.mode != 'dry-run' }}"
+    script = write_step["run"]
+    for expected in (
+        "windows-installer-provenance-v1",
+        "windows-native-payload\\manifest.json",
+        "attestation_verified = $true",
+        "VERIFIED_PAYLOAD_SHA256",
+        "windows-installer-manifest.json",
+        "inno_setup_version = $innoVersion",
+        "inno_setup_sha256 = $innoSha256",
+        "inno_setup",
+        "msvc_toolset = $payloadToolchain.msvc_toolset",
+        "python = $payloadToolchain.python",
+        "node = $payloadToolchain.node",
+        "uv = $payloadToolchain.uv",
+        "runner_label = 'windows-2025'",
+        "image_os = $imageOs",
+        "image_version = $imageVersion",
+    ):
+        assert expected in script, expected
+    # FAR-3126: the manifest is written to its own directory, outside the folder
+    # the signing step signs, and uploaded as a separate artifact.
+    assert "Join-Path $env:RUNNER_TEMP 'installer-manifest'" in script
+    assert "$manifestPath = Join-Path $manifestDir 'windows-installer-manifest.json'" in script
+    unsigned_upload = next(step for step in build_steps if step.get("name") == "Upload unsigned Windows installer")
+    assert unsigned_upload["with"]["path"] == r"${{ runner.temp }}\native-installer"
+    manifest_upload = next(step for step in build_steps if step.get("name") == "Upload installer provenance manifest")
+    assert manifest_upload["with"]["name"] == "windows-installer-manifest-${{ inputs.version }}"
+    assert manifest_upload["with"]["path"] == r"${{ runner.temp }}\installer-manifest"
+    assert manifest_upload["with"]["if-no-files-found"] == "error"
+
+
+def test_installer_manifest_records_release_identity_fields(installer_workflow_source: str) -> None:
+    """FAR-3124: the installer manifest carries version/commit_sha/installer_sha256 and program_files."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    build_steps = workflow["jobs"]["build"]["steps"]
+    write_step = next(step for step in build_steps if step.get("name") == "Write installer provenance manifest")
+    script = write_step["run"]
+    assert "git rev-parse HEAD" in script
+    assert "commit_sha = $commitSha" in script
+    assert "installer_sha256 = $installerSha256" in script
+    assert "signed = $false" in script
+    assert "program_files = $programFiles" in script
+    assert "STAGED_LAUNCHER_REL" in script
+    assert "STAGED_RUNTIME_MARKER_REL" in script
+    assert "NOTICE: staged Windows bundle does not include manifest.json" in script
+    # The build job records the unsigned installer; only the sign job adds signature.
+    assert "signature" not in script
+    stage = next(step for step in build_steps if step.get("name") == "Stage native Windows payload")
+    stage_script = stage["run"]
+    assert "STAGED_LAUNCHER_REL=$launcherRel" in stage_script
+    assert "STAGED_RUNTIME_MARKER_REL=$runtimeMarkerRel" in stage_script
+
+
+def test_inno_setup_is_pinned_with_version_and_digest_in_installer_workflow(installer_workflow_source: str, repo_root: Path) -> None:
+    """FAR-3126: both installer jobs call the pinned helper, which verifies the hash before installing."""
+    workflow = yaml.safe_load(installer_workflow_source)
+    for job_name in ("compile-check", "build"):
+        steps = [step for step in workflow["jobs"][job_name]["steps"] if step.get("name") == "Install pinned Inno Setup"]
+        assert len(steps) == 1, job_name
+        assert steps[0].get("shell") == "pwsh", job_name
+        script = steps[0]["run"]
+        assert ". ./scripts/windows/inno-setup.ps1" in script, job_name
+        assert "Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'" in script, job_name
+    helper = (repo_root / "scripts" / "windows" / "inno-setup.ps1").read_text(encoding="utf-8")
+    for name in ("INNO_SETUP_VERSION", "INNO_SETUP_URL", "INNO_SETUP_SHA256"):
+        assert f"-Name '{name}'" in helper, name
+    assert "Get-FileHash -Algorithm SHA256" in helper
+    assert "Start-Process -FilePath $installerPath" in helper
+    assert "/VERYSILENT" in helper
+    assert "Inno Setup version mismatch" in helper
+    assert "choco install innosetup" not in helper
+    assert "Add-Content -Path $env:GITHUB_PATH" in helper
+    assert helper.index("Assert-InnoSetupInstallerDigest") < helper.index("Start-Process -FilePath $installerPath")
+    # Every Windows runner in the installer workflow is pinned, never windows-latest.
+    assert "windows-latest" not in installer_workflow_source
+    for job_name in ("compile-check", "version-parity", "build", "sign"):
+        assert workflow["jobs"][job_name]["runs-on"] == "windows-2025", job_name
+
+
+def test_release_unified_embeds_windows_provenance_in_the_signed_manifest(release_workflow_source: str) -> None:
+    """FAR-3126: the signed release manifest carries the native digests and toolchain."""
+    workflow = yaml.safe_load(release_workflow_source)
+    steps = workflow["jobs"]["final-release-manifest"]["steps"]
+    build_step = next(step for step in steps if step.get("name") == "Build final signed manifest after every platform artifact")
+    script = build_step["run"]
+    assert "windows-installer-manifest.json" in script
+    assert 'manifest_extras["windows_provenance"] = windows_manifest' in script
+    assert "body.update(manifest_extras)" in script
+    assert 'installer_entry.get("sha256") != digest(root / installer_name)' in script
+    assert 'payload_entry.get("attestation_verified") is not True' in script
+    assert "windows-installer-manifest.json carries no payload manifest digests/toolchain" in script
+    # The manifest payload (and therefore windows_provenance) is inside the signed bytes.
+    assert script.index("body.update(manifest_extras)") < script.index("payload = json.dumps(body, indent=2, sort_keys=True).encode()")
+
+
+def test_payload_verify_helper_checks_digest_before_attestation() -> None:
+    source = (Path(__file__).parents[4] / "scripts" / "windows" / "windows-payload-verify.ps1").read_text(encoding="utf-8")
+    assert source.index("$actual -ne $expected") < source.index("gh attestation verify")
+    assert "$expected -notmatch '^[a-f0-9]{64}$'" in source
+    assert "if ($LASTEXITCODE -ne 0)" in source
+
+
+def _payload_verify_script_path() -> Path:
+    return Path(__file__).parents[4] / "scripts" / "windows" / "windows-payload-verify.ps1"
+
+
+def _run_pwsh_command(script: str, *, env_extra: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    assert POWERSHELL is not None  # guaranteed by requires_powershell
+    command = [POWERSHELL, "-NoProfile", "-NonInteractive"]
+    if sys.platform == "win32":
+        command += ["-ExecutionPolicy", "Bypass"]
+    command += ["-Command", script]
+    environment = dict(os.environ)
+    if env_extra:
+        environment.update(env_extra)
+    return subprocess.run(  # noqa: S603 - resolved PowerShell runs a fixed test script with isolated temp paths
+        command,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+        env=environment,
+    )
+
+
+def _write_fake_gh(directory: Path, *, exit_code: int, record: Path) -> None:
+    if sys.platform == "win32":
+        path = directory / "gh.cmd"
+        path.write_text(f'@echo off\r\necho %* > "{record}"\r\nexit /b {exit_code}\r\n', encoding="utf-8")
+        return
+    path = directory / "gh"
+    path.write_text(f"#!/bin/sh\necho \"$*\" > '{record}'\nexit {exit_code}\n", encoding="utf-8")
+    path.chmod(0o755)
+
+
+def _payload_verify_env(fake_dir: Path) -> dict[str, str]:
+    current = os.environ.get("PATH", "")
+    return {"PATH": f"{fake_dir}{os.pathsep}{current}"}
+
+
+@requires_powershell
+def test_payload_verify_helper_accepts_matching_digest_and_verified_attestation(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"payload bytes")
+    digest = hashlib.sha256(b"payload bytes").hexdigest()
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=0, record=record)
+    result = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert result.returncode == 0, result.stderr
+    assert digest in result.stdout
+    called = record.read_text(encoding="utf-8")
+    assert "attestation verify" in called
+    assert "--repo farnalabs/farna-control" in called
+
+
+@requires_powershell
+def test_payload_verify_helper_rejects_tampered_digest_without_attestation_call(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"tampered bytes")
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=0, record=record)
+    result = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{'0' * 64}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert result.returncode != 0
+    assert "digest mismatch" in result.stderr
+    assert not record.exists()
+
+
+@requires_powershell
+def test_payload_verify_helper_rejects_malformed_expected_digest_and_failed_attestation(tmp_path: Path) -> None:
+    verify_script = _payload_verify_script_path()
+    archive = tmp_path / "windows-native-artifacts.zip"
+    archive.write_bytes(b"payload bytes")
+    digest = hashlib.sha256(b"payload bytes").hexdigest()
+    fake_dir = tmp_path / "bin"
+    fake_dir.mkdir()
+    record = tmp_path / "gh-call.txt"
+    _write_fake_gh(fake_dir, exit_code=1, record=record)
+
+    malformed = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 'not-a-digest' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert malformed.returncode != 0
+    assert "payload_sha256 input is required" in malformed.stderr
+
+    failed = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{archive}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert failed.returncode != 0
+    assert "gh attestation verify failed" in failed.stderr
+
+    missing = _run_pwsh_command(
+        f". '{verify_script}'; Assert-WindowsPayloadVerified -ArchivePath '{tmp_path / 'absent.zip'}' -ExpectedSha256 '{digest}' -Repository 'farnalabs/farna-control'",
+        env_extra=_payload_verify_env(fake_dir),
+    )
+    assert missing.returncode != 0
+    assert "is missing" in missing.stderr

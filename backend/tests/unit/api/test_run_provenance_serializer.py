@@ -218,7 +218,7 @@ class TestRunProvenanceFields:
         assert run_provenance_fields(row) == {"execution_origin": None, "provenance": None}
 
     def test_a_missing_row_reads_null_so_the_key_is_never_omitted(self) -> None:
-        """The eval.blocked audit's degrade arm passes ``None`` after a failed
+        """The check.blocked audit's degrade arm passes ``None`` after a failed
         origin read: the keys stay present with NULL."""
         assert run_provenance_fields(None) == {"execution_origin": None, "provenance": None}
 

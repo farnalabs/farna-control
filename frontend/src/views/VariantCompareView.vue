@@ -36,13 +36,13 @@
         </template>
       </PageHeader>
 
-      <!-- FAR-2598: one line naming what a comparison is and where evals live.
-           The old unlabelled dropdown read as a list of evals; this states the
-           relationship up front and links to the full eval list. -->
+      <!-- FAR-2598: one line naming what a comparison is and where checks live.
+           The old unlabelled dropdown read as a list of checks; this states the
+           relationship up front and links to the full check list. -->
       <p class="mt-2 text-sm text-muted-foreground">
         {{ $t('views.variantCompare.explainer') }}
-        <router-link to="/evals" class="font-medium text-primary hover:underline">
-          {{ $t('views.variantCompare.explainerEvalsLink') }}
+        <router-link to="/checks" class="font-medium text-primary hover:underline">
+          {{ $t('views.variantCompare.explainerChecksLink') }}
         </router-link>
       </p>
 
@@ -99,11 +99,11 @@
             <template #cell-variants_count="{ row }">
               <span class="tabular-nums">{{ row.variants_count }}</span>
             </template>
-            <template #cell-declared_evals_count="{ row }">
+            <template #cell-declared_checks_count="{ row }">
               <span
                 class="tabular-nums"
-                :title="$t('views.variantCompare.declaredEvalsTooltip')"
-              >{{ row.declared_evals_count }}</span>
+                :title="$t('views.variantCompare.declaredChecksTooltip')"
+              >{{ row.declared_checks_count }}</span>
             </template>
             <template #cell-strategy="{ row }">
               <span class="text-muted-foreground">{{ row.strategy }}</span>
@@ -211,10 +211,10 @@
                         class="text-xs text-muted-foreground"
                       >—</span>
                     </div>
-                    <div v-if="getNodeEvalResults(node, v.name).length > 0" class="flex flex-wrap gap-1">
+                    <div v-if="getNodeCheckResults(node, v.name).length > 0" class="flex flex-wrap gap-1">
                       <span
-                        v-for="er in getNodeEvalResults(node, v.name)"
-                        :key="er.eval_id"
+                        v-for="er in getNodeCheckResults(node, v.name)"
+                        :key="er.check_id"
                         class="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground"
                         :title="er.detail ?? undefined"
                       >
@@ -379,15 +379,15 @@ type VariantGroup = components['schemas']['VariantGroupResponse']
 type PipelineResponse = components['schemas']['PipelineResponse']
 type RunResponse = components['schemas']['RunResponse']
 type RunIOResponse = components['schemas']['RunIOResponse']
-interface RunEvalItem {
-  eval_id: string
+interface RunCheckItem {
+  check_id: string
   node_id: string
   passed: boolean
   score: number | null
   detail?: string | null
 }
 
-interface RunEvalListResponse { items?: RunEvalItem[] }
+interface RunCheckListResponse { items?: RunCheckItem[] }
 interface VariantDefinition {
   [key: string]: unknown
   name: string
@@ -401,7 +401,7 @@ interface RunEntry {
   totalCostUsd: number | null
   tokenConsumption: Record<string, unknown> | null
   nodeOutputs: Record<string, unknown> | null
-  evalResults: RunEvalItem[]
+  checkResults: RunCheckItem[]
 }
 
 // The endpoint returns a bare array and defaults to page_size=20, so the list
@@ -468,15 +468,15 @@ function handleFilterUpdate(key: string, value: string) {
 }
 
 /**
- * Distinct eval ids DECLARED on a group's variants. These are declarations
+ * Distinct check ids DECLARED on a group's variants. These are declarations
  * only: nothing uses them to score a run, and the UI builder writes them as an
- * empty list, so this is deliberately labelled "Declared evals" rather than a
+ * empty list, so this is deliberately labelled "Declared checks" rather than a
  * score count. Real per-run scores live on the run/batch surfaces.
  */
-function declaredEvalCount(group: VariantGroup): number {
+function declaredCheckCount(group: VariantGroup): number {
   const ids = new Set<string>()
   for (const variant of group.variants ?? []) {
-    const list = (variant as { eval_definition_ids?: unknown }).eval_definition_ids
+    const list = (variant as { check_definition_ids?: unknown }).check_definition_ids
     if (!Array.isArray(list)) continue
     for (const id of list) {
       if (typeof id === 'string' && id) ids.add(id)
@@ -496,10 +496,10 @@ const groupRows = computed<DataTableRow[]>(() => {
       name: group.name,
       pipeline: nameById.get(group.pipeline_id) ?? group.pipeline_id,
       variants_count: (group.variants ?? []).length,
-      declared_evals_count: declaredEvalCount(group),
+      declared_checks_count: declaredCheckCount(group),
       strategy: group.selection_strategy || '—',
       run_count: group.run_count ?? 0,
-      degraded: Boolean(group.degraded_evals),
+      degraded: Boolean(group.degraded_checks),
     }))
 })
 
@@ -511,7 +511,7 @@ const groupColumns = computed<Column[]>(() => [
   { key: 'name', label: t('views.variantCompare.columnName'), sortable: true, width: '22%' },
   { key: 'pipeline', label: t('views.variantCompare.columnPipeline'), sortable: true, width: '18%', hideBelow: 'md' },
   { key: 'variants_count', label: t('views.variantCompare.columnVariants'), numeric: true, sortable: true, width: '8%' },
-  { key: 'declared_evals_count', label: t('views.variantCompare.columnDeclaredEvals'), numeric: true, sortable: true, width: '8%', hideBelow: 'sm' },
+  { key: 'declared_checks_count', label: t('views.variantCompare.columnDeclaredChecks'), numeric: true, sortable: true, width: '8%', hideBelow: 'sm' },
   { key: 'strategy', label: t('views.variantCompare.columnStrategy'), width: '12%', hideBelow: 'xl' },
   { key: 'run_count', label: t('views.variantCompare.columnRuns'), numeric: true, sortable: true, width: '9%', hideBelow: 'sm' },
   { key: 'degraded', label: t('views.variantCompare.columnDegraded'), width: '9%', hideBelow: 'md' },
@@ -595,8 +595,8 @@ const summaryByVariant = computed(() => {
   const seen = new Set<string>()
 
   for (const entry of runEntries.value.values()) {
-    const passCount = entry.evalResults.filter(r => r.passed).length
-    const totalCount = entry.evalResults.length
+    const passCount = entry.checkResults.filter(r => r.passed).length
+    const totalCount = entry.checkResults.length
     const tc = entry.tokenConsumption as { total_tokens?: number } | null
     result.push({
       name: entry.variantName,
@@ -633,18 +633,18 @@ function passRateClass(rate: number): string {
   return 'badge badge-status-destructive'
 }
 
-function getNodeEvalResults(nodeName: string, variantName: string): RunEvalItem[] {
+function getNodeCheckResults(nodeName: string, variantName: string): RunCheckItem[] {
   const entry = variantRunData.value.get(variantName)
   if (!entry) return []
-  return entry.evalResults.filter(r => r.node_id === nodeName)
+  return entry.checkResults.filter(r => r.node_id === nodeName)
 }
 
 function getCellStatus(nodeName: string, variantName: string): 'pass' | 'fail' | 'partial' | null {
-  const evals = getNodeEvalResults(nodeName, variantName)
-  if (evals.length === 0) return null
-  const allPass = evals.every(r => r.passed)
+  const checks = getNodeCheckResults(nodeName, variantName)
+  if (checks.length === 0) return null
+  const allPass = checks.every(r => r.passed)
   if (allPass) return 'pass'
-  const allFail = evals.every(r => !r.passed)
+  const allFail = checks.every(r => !r.passed)
   if (allFail) return 'fail'
   return 'partial'
 }
@@ -741,7 +741,7 @@ function seedFiredRuns() {
       totalCostUsd: null,
       tokenConsumption: null,
       nodeOutputs: null,
-      evalResults: [],
+      checkResults: [],
     })
     runningVariants.value.add(r.variant_name)
     void pollRunStatus(r.run_id, r.variant_name)
@@ -805,7 +805,7 @@ async function runVariants() {
       totalCostUsd: null,
       tokenConsumption: null,
       nodeOutputs: null,
-      evalResults: [],
+      checkResults: [],
     }
     runEntries.value.set(variant_name, entry)
 
@@ -839,7 +839,7 @@ async function refreshRunEntry(runId: string, variantName: string): Promise<stri
 async function handleTerminalStatus(runId: string, variantName: string, status: string): Promise<void> {
   if (status === 'complete') {
     await fetchRunIO(runId, variantName)
-    await fetchRunEvals(runId, variantName)
+    await fetchRunChecks(runId, variantName)
   } else {
     error.value = `${t('views.variantCompare.runFailedStatus')} ${status}`
   }
@@ -895,18 +895,18 @@ async function fetchRunIO(runId: string, variantName: string) {
   }
 }
 
-async function fetchRunEvals(runId: string, variantName: string) {
+async function fetchRunChecks(runId: string, variantName: string) {
   try {
-    const { data } = await api.GET('/api/v1/runs/{run_id}/evals', {
+    const { data } = await api.GET('/api/v1/runs/{run_id}/checks', {
       params: { path: { run_id: runId } },
     })
     if (data) {
-      const evalResp = data as unknown as RunEvalListResponse
+      const checkResp = data as unknown as RunCheckListResponse
       const existing = runEntries.value.get(variantName)
       if (existing) {
         runEntries.value.set(variantName, {
           ...existing,
-          evalResults: evalResp.items ?? [],
+          checkResults: checkResp.items ?? [],
         })
       }
     }

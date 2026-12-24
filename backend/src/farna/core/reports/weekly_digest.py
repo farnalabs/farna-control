@@ -198,7 +198,7 @@ async def generate_weekly_digest(
         "policy_stops": make_fact(
             len(policy_stops),
             PROVENANCE_DERIVED,
-            "activity report: runs stopped by a guardrail/eval gate",
+            "activity report: runs stopped by a guardrail/check gate",
         ),
         "refusals": make_fact(
             len(refusals),

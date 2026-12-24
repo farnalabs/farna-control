@@ -44,7 +44,7 @@ Gitleaks runs as a pre-commit hook and in CI to catch accidental commits of thes
    `FERNET_KEY_OLD` during the rotation window so existing values remain
    decryptable.
 3. Restart Farna Control services (a rolling restart is recommended).
-4. As a system administrator (permission `system.config.manage`), start the
+4. As a system administrator (permission `admin.rotation.manage`), start the
    rotation:
 
    ```bash

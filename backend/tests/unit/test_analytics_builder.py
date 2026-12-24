@@ -159,6 +159,12 @@ class TestCompiledSql:
         assert "'complete'" not in sql, "filter values must be bound, never literal"
         assert "'webhook'" not in sql, "filter values must be bound, never literal"
 
+    def test_check_failed_status_filter_binds_legacy_storage_spelling(self) -> None:
+        _stmt, params = build_facts_query(_query(status=AnalyticsStatus.CHECK_FAILED))
+        assert params["status"] == "eval_failed"
+        _cstmt, cparams = build_concurrency_query(_query(status=AnalyticsStatus.CHECK_FAILED))
+        assert cparams["status"] == "eval_failed"
+
 
 class TestFAR102Filters:
     """Multi-value pipeline filter + error_code filter (FAR-102, Part B)."""
@@ -312,17 +318,56 @@ class TestFAR102Filters:
         assert "NOT IN" in str(_cstmt.compile(dialect=postgresql.dialect())).upper()
 
     def test_error_code_specific_unmapped_input_keeps_in_clause(self) -> None:
-        # A specific unmapped code keeps the expand_code_variants IN-clause
-        # behaviour: it matches only its own literal rows, never the whole
-        # unknown slice.
+        # A class-shaped unmapped input resolves through the shared fallback
+        # (harness.executor_failed), so its filter carries the canonical
+        # variants IN-clause plus the class-shaped fallback predicate.
         stmt, params = build_facts_query(_query(error_code="SomeMysteryError"))
         sql = str(stmt.compile(dialect=postgresql.dialect()))
-        assert set(params["error_codes"]) == {"SomeMysteryError", "harness.unknown"}
+        assert set(params["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
         assert "IN" in sql.upper()
-        assert "NOT IN" not in sql.upper()
+        assert "NOT IN" in sql.upper(), "the class-shaped fallback excludes known aliases bound elsewhere"
 
         _cstmt, cparams = build_concurrency_query(_query(error_code="SomeMysteryError"))
-        assert set(cparams["error_codes"]) == {"SomeMysteryError", "harness.unknown"}
+        assert set(cparams["error_codes"]) == {"SomeMysteryError", "harness.executor_failed", "executor_failed", "executor_setup_failed"}
+
+    def test_unmapped_class_shaped_code_dimension_and_filters_agree(self) -> None:
+        import sqlalchemy as sa
+        from sqlalchemy import create_engine, text
+
+        from farna.core.analytics.builder import build_error_code_condition
+
+        engine = create_engine("sqlite://")
+        codes: list[str | None] = [
+            None,
+            "SomeMysteryError",
+            "AnotherMysteryError",
+            "executor_failed",
+            "executor_setup_failed",
+            "DockerError",
+            "harness.unknown",
+            "some_mystery_code",
+            "SomeError!",
+        ]
+        with engine.begin() as conn:
+            conn.execute(text("CREATE TABLE run_daily_facts (error_code TEXT)"))
+            for code in codes:
+                conn.execute(text("INSERT INTO run_daily_facts (error_code) VALUES (:code)"), {"code": code})
+
+        def matched(filter_code: str) -> set[str]:
+            bind: dict[str, object] = {}
+            condition = build_error_code_condition(bind, filter_code)
+            with engine.connect() as conn:
+                rows = conn.execute(sa.select(RunDailyFact.error_code).where(condition), bind).scalars().all()
+            return {str(code) for code in rows if code is not None}
+
+        assert _row_dimension_key(SimpleNamespace(error_code="SomeMysteryError"), AnalyticsDimension.ERROR_CODE) == "harness.executor_failed"
+        assert matched("harness.executor_failed") == {
+            "SomeMysteryError",
+            "AnotherMysteryError",
+            "executor_failed",
+            "executor_setup_failed",
+        }
+        assert matched("harness.unknown") == {"harness.unknown", "some_mystery_code", "SomeError!"}
 
     def test_error_code_dimension_selects_raw_key(self) -> None:
         stmt, _ = build_facts_query(_query(dimension=AnalyticsDimension.ERROR_CODE))
@@ -469,7 +514,9 @@ class TestFAR102Metrics:
     def test_stall_error_codes_constant_members(self) -> None:
         from farna.core.analytics.builder import STALL_ERROR_CODES
 
+        assert "agent.stall" in STALL_ERROR_CODES
         assert "executor_stalled" in STALL_ERROR_CODES
+        assert "node.timeout" in STALL_ERROR_CODES
         assert "node_timeout" in STALL_ERROR_CODES
         assert "TimeoutError" in STALL_ERROR_CODES
 
@@ -1984,3 +2031,20 @@ class TestFAR2895ConditionalNoMatch:
         # spelling, so each spelling must appear in the EXCLUDE set.
         _stmt, params = build_facts_query(_query(error_code="harness.unknown"))
         assert set(params["error_codes"]) >= self.ALL_SPELLINGS
+
+
+def _docker_error_alias_query():
+    return build_facts_query(_query(error_code="DockerError"))
+
+
+def test_docker_error_alias_filter_and_dimension_agree() -> None:
+    """A raw exception class filter, its dimension key and the unknown slice agree."""
+    from farna.core.pipeline_engine.error_codes import known_error_codes
+
+    _stmt, params = _docker_error_alias_query()
+    assert {"DockerError", "sandbox.spawn"} <= set(params["error_codes"])
+    row = SimpleNamespace(error_code="DockerError")
+    assert _row_dimension_key(row, AnalyticsDimension.ERROR_CODE) == "sandbox.spawn"
+    assert "DockerError" in known_error_codes()
+    _unknown_stmt, unknown_params = build_facts_query(_query(error_code="harness.unknown"))
+    assert "DockerError" in unknown_params["error_codes"]

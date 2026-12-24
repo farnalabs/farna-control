@@ -1,7 +1,7 @@
 <template>
   <!-- A stack sized to its content; PipelineEdge centres it on the edge. -->
   <div class="flex w-max max-w-56 flex-col items-center gap-1">
-    <!-- The warning and eval tints are translucent, so each of those chips sits
+    <!-- The warning and check tints are translucent, so each of those chips sits
          on an opaque card backing: the edge line must not strike through it. -->
     <div v-if="hasHitl" class="flex flex-wrap justify-center gap-1">
       <div class="rounded bg-card">
@@ -10,15 +10,15 @@
         </span>
       </div>
       <!-- FAR-2462: the gate's real mode is additive to the kind badge, so the
-           human-only marker and the eval condition render only when declared. -->
+           human-only marker and the check condition render only when declared. -->
       <div v-if="humanOnly" class="rounded bg-card">
         <span class="block rounded bg-warning/20 px-1.5 py-0.5 text-[10px] font-medium text-warning-text" data-testid="pipeline-edge-semantic-hitl">
           · {{ t('views.PipelineEditorView.semantic_badge_human_only') }}
         </span>
       </div>
-      <div v-if="evalName" class="rounded bg-card">
-        <span class="block rounded bg-eval-marker/10 px-1.5 py-0.5 text-[10px] font-medium text-eval-marker-text" data-testid="pipeline-edge-semantic-eval">
-          {{ t('views.PipelineEditorView.semantic_badge_eval') }} · {{ evalName }}
+      <div v-if="checkName" class="rounded bg-card">
+        <span class="block rounded bg-check-marker/10 px-1.5 py-0.5 text-[10px] font-medium text-check-marker-text" data-testid="pipeline-edge-semantic-check">
+          {{ t('views.PipelineEditorView.semantic_badge_check') }} · {{ checkName }}
         </span>
       </div>
     </div>
@@ -38,7 +38,7 @@ import { useI18n } from 'vue-i18n'
 interface EdgeReviewConfig {
   description?: string
   human_only?: boolean
-  eval_condition?: { eval_name?: string } | null
+  check_condition?: { check_name?: string } | null
 }
 
 interface EdgeData {
@@ -53,7 +53,7 @@ const { t } = useI18n()
 const data = computed(() => props.data ?? {})
 const hasHitl = computed(() => Boolean(data.value.hitl_review_config))
 const humanOnly = computed(() => data.value.hitl_review_config?.human_only === true)
-const evalName = computed(() => data.value.hitl_review_config?.eval_condition?.eval_name ?? '')
+const checkName = computed(() => data.value.hitl_review_config?.check_condition?.check_name ?? '')
 const isLoop = computed(() => data.value.edge_type === 'loop')
 const isLlm = computed(() => data.value.edge_type === 'llm')
 const maxIterations = computed(() => data.value.max_iterations ?? 0)

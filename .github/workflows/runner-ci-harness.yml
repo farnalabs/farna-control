@@ -141,8 +141,8 @@ jobs:
         # caller-payload class of bug PR #2775 removed from the macOS
         # installer, and it would replace a working filter with a guess.
         #
-        # The ONE deliberate exception is `base_ref`: the merge train's caller
-        # event is `schedule`/`workflow_dispatch` (merge-queue.yml), which this
+        # The ONE deliberate exception is `base_ref`: the composed-branch
+        # validation's caller event is `schedule`/`workflow_dispatch`, which this
         # filter would fail OPEN on, so the train names its base branch
         # explicitly and the filter diffs the composed branch against it. That
         # is a branch NAME the caller controls, not a mutating event fact.

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import { h, nextTick } from 'vue'
+import { h, nextTick, type Component, type Slot } from 'vue'
 
 // The module doubles live in ./helpers/pipelineEditorViewApi; the router and
 // mount host live in ./helpers/pipelineEditorViewHarness, so the four
@@ -21,6 +21,334 @@ vi.mock('../lib/api/client', async () => (await import('./helpers/pipelineEditor
 
 import PipelineEditorView from '../views/PipelineEditorView.vue'
 import { usePlanStore } from '../stores/planStore'
+import type { FolderItem } from '../lib/api/folders'
+import type { CapabilityScopeLike } from '../utils/pipeline-graph'
+import type { ParameterValueMap } from '../views/parameterValues'
+import { defaultEdgeForm } from '../views/pipelineEditorConstants'
+import type {
+  CanvasEdgeData,
+  CanvasFlowEdge,
+  CanvasNodeData,
+  CanvasNodeProjection,
+} from '../types/pipeline-graph-projection'
+import type {
+  AgentRecord,
+  CanvasEdgeClickEvent,
+  CanvasNodeClickEvent,
+  ConnectorRecord,
+  EditorEdge,
+  EditorNode,
+  HitlReviewConfigWire,
+  ParameterDefinition,
+  ParameterSchemaRecord,
+  ParameterSetRecord,
+  PipelineRecord,
+} from '../views/pipelineEditorTypes'
+
+// ---------------------------------------------------------------------------
+// The view's setup bindings, declared for the specs.
+//
+// `PipelineEditorView` is a `<script setup>` component whose `defineExpose`
+// carries only the two conversion helpers, while `wrapper.vm` really is the
+// whole setup proxy. These specs drive that proxy directly, so the bindings
+// they touch are declared here and `editorVm` checks the instance carries
+// them before handing it back.
+// ---------------------------------------------------------------------------
+
+/**
+ * A HITL gate config as a spec seeds it. Older payloads carry keys the current
+ * schema does not declare, and the editor must keep tolerating them, so the
+ * fixture keeps an open tail.
+ */
+type HitlConfigFixture = Omit<Partial<HitlReviewConfigWire>, 'check_condition'> & {
+  check_condition?: Partial<NonNullable<HitlReviewConfigWire['check_condition']>>
+  [extra: string]: unknown
+}
+
+/**
+ * A raw graph node as a spec seeds it: wider than the generated wire schema,
+ * because the editor must tolerate and preserve payloads that schema does not
+ * model (a legacy `agent_command` scalar, `execution_metadata`, non-string
+ * command rows, a canvas-only `type`).
+ */
+interface RawNodeFixture extends Omit<EditorNode, 'node_type' | 'hitl_config' | 'agent_commands'> {
+  node_type?: string
+  hitl_config?: HitlConfigFixture | null
+  agent_command?: string | null
+  agent_commands?: unknown[] | null
+  execution_metadata?: Record<string, unknown>
+  [extra: string]: unknown
+}
+
+/**
+ * A raw graph edge as a spec seeds it: same licence as {@link RawNodeFixture}.
+ * The wire fields are optional because the editor also accepts legacy import
+ * shapes, and `source_port`/`target_port` are never read by the edge form.
+ */
+interface RawEdgeFixture
+  extends Omit<
+    EditorEdge,
+    | 'id'
+    | 'source_node_id'
+    | 'target_node_id'
+    | 'edge_type'
+    | 'hitl_review_config'
+    | 'source_port'
+    | 'target_port'
+  > {
+  id: string
+  source_node_id?: string
+  target_node_id?: string
+  edge_type?: string
+  source_port?: string
+  target_port?: string
+  hitl_review_config?: HitlConfigFixture | null
+  default_target?: string | null
+  [extra: string]: unknown
+}
+
+/**
+ * A canvas node as a spec seeds it: the id plus the projection fields the case
+ * reads. The view always builds a complete {@link CanvasNodeProjection}; specs
+ * fill in only the fields they assert on.
+ */
+interface FlowNodeFixture extends Partial<Omit<CanvasNodeProjection, 'id' | 'data'>> {
+  id: string
+  data: Partial<CanvasNodeData>
+}
+
+/** Canvas edge as a spec seeds it - same rationale as {@link FlowNodeFixture}. */
+interface FlowEdgeFixture extends Partial<Omit<CanvasFlowEdge, 'id' | 'data'>> {
+  id: string
+  data: Partial<Omit<CanvasEdgeData, 'hitl_review_config'>> & {
+    hitl_review_config?: HitlConfigFixture | null
+  }
+}
+
+/** Catalog fixtures are partial by design: a case seeds just the fields it reads. */
+type AgentFixture = Partial<AgentRecord>
+type ConnectorFixture = Partial<ConnectorRecord>
+type ParameterSchemaFixture = Partial<ParameterSchemaRecord>
+type ParameterSetFixture = Partial<ParameterSetRecord>
+
+/**
+ * The pipeline is a partial too. `retry_policy` is re-declared as `unknown`
+ * because the specs deliberately seed malformed policies (arrays, non-numeric
+ * fields) to drive the panel's defensive parsing.
+ */
+type PipelineFixture = Omit<Partial<PipelineRecord>, 'retry_policy'> & {
+  retry_policy?: Record<string, unknown> | unknown[] | null
+}
+
+/** The raw-node fields `nodeCommandFields` reads. */
+interface CommandFieldsSourceFixture {
+  node_type?: string
+  agent_commands?: unknown[] | null
+  commands_concatenation_string?: string | null
+}
+
+/** The raw-edge fields `populateEdgeForm` reads. */
+interface EdgeFormSourceFixture {
+  edge_type?: string
+  condition_expression?: string | null
+  max_iterations?: number | null
+  routing_label?: string | null
+  hitl_review_config?: HitlConfigFixture | null
+}
+
+interface PipelineEditorVm {
+  // graph state
+  rawNodes: RawNodeFixture[]
+  rawEdges: RawEdgeFixture[]
+  flowNodes: FlowNodeFixture[]
+  flowEdges: FlowEdgeFixture[]
+  selectedNodeData: RawNodeFixture | null
+  selectedEdgeData: RawEdgeFixture | null
+  selectedNodeOverrides: ParameterValueMap
+  selectedNodeParamSetId: string | undefined
+  nodeCapabilityScope: {
+    allowed_connectors: string[]
+    allowed_tools: string[]
+    context_scope: string[]
+  }
+  edgeForm: typeof defaultEdgeForm
+  nodeTypes: Record<string, Component>
+  nodeTypeOptions: Array<{ value: string; label: string }>
+  // catalogs
+  agents: AgentFixture[]
+  connectors: ConnectorFixture[]
+  folders: FolderItem[]
+  paramSchemas: ParameterSchemaFixture[]
+  paramSets: ParameterSetFixture[]
+  // pipeline + editor state
+  pipeline: PipelineFixture | null | undefined
+  pageError: string | null
+  pipelineLoadError: string | null
+  runPrompt: string
+  runError: string | null
+  confirmEmptyRun: boolean
+  emptyRunWarning: string | null
+  showRunDialog: boolean
+  showRenameDialog: boolean
+  renameName: string
+  renameError: string | null
+  showRevertDialog: boolean
+  revertSnapshotId: string
+  revertError: string | null
+  revertLoading: boolean
+  showAgentPicker: boolean
+  pickerAgentId: string
+  pickerConnectorId: string
+  convertError: string | null
+  showSaveAsComposite: boolean
+  saveAsName: string
+  saveAsDescription: string
+  saveAsError: string | null
+  saveAsSelectedNodeIds: string[]
+  savingGraph: boolean
+  saveGraphError: string | null
+  savingEdge: boolean
+  edgeSaveError: string | null
+  maxDurationInput: number | undefined
+  retryPolicyOpen: boolean
+  retryPolicyMode: 'all' | 'specific'
+  retryPolicyEvents: string[]
+  retryPolicyMaxRetries: number
+  retryPolicyDelaySeconds: number
+  retryPolicyMultiplier: number
+  retryPolicyNoRetriesWarning: string | null
+  capabilityToolInput: string
+  capabilityContextInput: string
+  // lifecycle maps are deliberately NOT exposed any more (regression guard)
+  linkedLifecycleMaps?: unknown
+  loadLifecycleMaps?: unknown
+  // computed values
+  outOfScopeConnectors: string[]
+  availableParamSets: ParameterSetFixture[]
+  paramSetOverridesKeys: string[]
+  // node helpers
+  nodeTypeBadgeClass: (nodeType: string | undefined) => string
+  nodeTypeLabel: (nodeType: string | undefined) => string
+  connectorName: (binding: { type: string; instance_id?: string } | null | undefined) => string
+  addCapabilityEntry: (field: 'allowed_tools' | 'context_scope') => void
+  removeCapabilityEntry: (field: 'allowed_tools' | 'context_scope', value: string) => void
+  doesNodeHaveCapabilityScope: (
+    node: { capability_scope?: CapabilityScopeLike | null } | null | undefined,
+  ) => boolean
+  // graph editing
+  onNodeClick: (event: CanvasNodeClickEvent) => void
+  onEdgeClick: (event: CanvasEdgeClickEvent) => void
+  populateEdgeForm: (edge: EdgeFormSourceFixture) => void
+  buildHitlReviewConfig: () => HitlReviewConfigWire | null
+  buildNodePayload: (node: RawNodeFixture) => Record<string, unknown>
+  convertBackendNode: (node: RawNodeFixture) => CanvasNodeProjection
+  nodeCommandFields: (node: CommandFieldsSourceFixture) => {
+    agent_commands?: string[] | null
+    commands_concatenation_string?: string | null
+  }
+  syncNodeToFlow: () => void
+  // parameters
+  agentParamSchema: (agentId: string | null | undefined) => ParameterSchemaFixture | undefined
+  agentParamSchemaName: (agentId: string) => string | undefined
+  paramDefByKey: (key: string) => Partial<ParameterDefinition> | undefined
+  paramDefLabel: (key: string) => string
+  onParamSetChange: (value?: unknown) => void
+  loadParamSets: () => Promise<void>
+  saveAsNewParamSet: () => Promise<void>
+  // loaders
+  loadGraph: (preserveDraftOwnership?: boolean) => Promise<boolean>
+  loadCatalog: () => Promise<void>
+  loadFolders: () => Promise<void>
+  loadPipeline: () => Promise<void>
+  // saving / actions
+  saveGraph: () => Promise<void>
+  saveEdgeConfig: () => Promise<void>
+  saveRetryPolicy: () => Promise<void>
+  syncRetryPolicyFromPipeline: () => void
+  closeRetryPolicy: () => void
+  onRetryPolicyKeydown: (event: KeyboardEvent) => void
+  triggerRun: () => Promise<void>
+  handleSaveAsComposite: () => Promise<void>
+  convertToAgent: () => Promise<void>
+  revertToManual: () => Promise<void>
+  handleUnarchive: () => Promise<void>
+  updateMaxDuration: () => Promise<void>
+  handleRename: () => Promise<void>
+  openSaveAsComposite: () => void
+  openAgentPicker: () => void
+  openRevertDialog: () => void
+  openRenameDialog: () => void
+  openRunDialog: () => void
+  closeRunDialog: () => void
+  onRunDialogKeydown: (event: KeyboardEvent) => void
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/**
+ * Runtime check that the mounted instance carries the setup bindings these
+ * specs drive. It asserts presence, not a shape: the binding types above are
+ * the view's own, and the compiler governs their use.
+ */
+function isPipelineEditorVm(value: unknown): value is PipelineEditorVm {
+  return (
+    isRecord(value) &&
+    'flowNodes' in value &&
+    'rawNodes' in value &&
+    'pipeline' in value &&
+    typeof Reflect.get(value, 'saveGraph') === 'function'
+  )
+}
+
+/** The mounted component instance, typed as the bindings these specs drive. */
+function editorVm(wrapper: { vm: unknown }): PipelineEditorVm {
+  const vm = wrapper.vm
+  if (!isPipelineEditorVm(vm)) {
+    throw new Error('mounted instance does not expose the PipelineEditorView bindings')
+  }
+  return vm
+}
+
+/** The JSON body of a recorded request; throws when the call carried none. */
+function requestBody(init: unknown): Record<string, unknown> {
+  const body = isRecord(init) ? init.body : undefined
+  if (!isRecord(body)) throw new Error('recorded request carried no JSON body')
+  return body
+}
+
+/** True when the recorded request body carries `field`. */
+function bodyHas(init: unknown, field: string): boolean {
+  const body = isRecord(init) ? init.body : undefined
+  return isRecord(body) && field in body
+}
+
+/** A saved graph payload: the PUT body the editor writes. */
+interface SavedGraphBody {
+  nodes: RawNodeFixture[]
+  edges: RawEdgeFixture[]
+}
+
+function isSavedGraphBody(value: unknown): value is SavedGraphBody {
+  return isRecord(value) && Array.isArray(value.nodes) && Array.isArray(value.edges)
+}
+
+/** The saved graph payload of a recorded request; throws when absent. */
+function savedGraphBody(init: unknown): SavedGraphBody {
+  const body = requestBody(init)
+  if (!isSavedGraphBody(body)) throw new Error('recorded request carried no saved graph body')
+  return body
+}
+
+/** A PATCH body carrying a pipeline retry-policy block. */
+interface RetryPolicyPatchBody {
+  retry_policy: Record<string, unknown>
+}
+
+function isRetryPolicyPatchBody(value: unknown): value is RetryPolicyPatchBody {
+  return isRecord(value) && isRecord(value.retry_policy)
+}
 
 beforeEach(async () => {
   setPipelineEditorRoute()
@@ -49,7 +377,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.nodeTypeBadgeClass('manual')).toContain('warning')
     expect(vm.nodeTypeBadgeClass('router')).toContain('node-router')
@@ -81,7 +409,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.connectors = [{ id: 'conn-1', name: 'Slack Dev', connector_type_id: 'slack' }]
 
     // null binding
@@ -102,7 +430,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -147,7 +475,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -177,7 +505,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 }, capability_scope: { allowed_tools: ['tool-a'] } },
     ]
@@ -191,7 +519,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     vm.nodeCapabilityScope.context_scope = []
     await nextTick()
 
-    expect(vm.selectedNodeData.capability_scope).toBeNull()
+    expect(vm.selectedNodeData!.capability_scope).toBeNull()
     wrapper.unmount()
   })
 
@@ -201,7 +529,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -228,7 +556,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.doesNodeHaveCapabilityScope({})).toBe(false)
     expect(vm.doesNodeHaveCapabilityScope({ capability_scope: null })).toBe(false)
@@ -245,7 +573,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.onNodeClick({ node: null })
     expect(vm.selectedNodeData).toBeNull()
@@ -262,7 +590,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.onEdgeClick({ edge: null })
     expect(vm.selectedEdgeData).toBeNull()
@@ -274,12 +602,12 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
   })
 
   // -- populateEdgeForm: all condition branches --
-  it('populateEdgeForm handles jmespath, eval, and none condition types', async () => {
+  it('populateEdgeForm handles jmespath, check, and none condition types', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // jmespath condition
     vm.populateEdgeForm({
@@ -293,27 +621,37 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     expect(vm.edgeForm.edge_type).toBe('loop')
     expect(vm.edgeForm.max_iterations).toBe(5)
 
-    // eval condition
+    // check condition
     vm.populateEdgeForm({
       edge_type: 'llm', routing_label: 'go',
-      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, eval_condition: { eval_name: 'quality', threshold: 0.9, operator: 'gte' } },
+      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, check_condition: { check_name: 'quality', threshold: 0.9, operator: 'gte' } },
     })
-    expect(vm.edgeForm.condition_type).toBe('eval')
-    expect(vm.edgeForm.eval_name).toBe('quality')
-    expect(vm.edgeForm.eval_threshold).toBe(0.9)
-    expect(vm.edgeForm.eval_operator).toBe('gte')
+    expect(vm.edgeForm.condition_type).toBe('check')
+    expect(vm.edgeForm.check_name).toBe('quality')
+    expect(vm.edgeForm.check_threshold).toBe(0.9)
+    expect(vm.edgeForm.check_operator).toBe('gte')
     expect(vm.edgeForm.condition).toBe('')
     expect(vm.edgeForm.edge_type).toBe('llm')
     expect(vm.edgeForm.routing_label).toBe('go')
 
-    // none condition (no condition or eval_condition in the config)
+    // check condition without check_name falls back to an empty name
+    vm.populateEdgeForm({
+      edge_type: 'llm', routing_label: 'go',
+      hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.', claim_expiry_minutes: 15, check_condition: { threshold: 0.4, operator: 'lt' } },
+    })
+    expect(vm.edgeForm.condition_type).toBe('check')
+    expect(vm.edgeForm.check_name).toBe('')
+    expect(vm.edgeForm.check_threshold).toBe(0.4)
+    expect(vm.edgeForm.check_operator).toBe('lt')
+
+    // none condition (no condition or check_condition in the config)
     vm.populateEdgeForm({
       edge_type: 'reject',
       hitl_review_config: { label: 'Gate', description: 'Approve the deploy only after a human reviews the plan.' },
     })
     expect(vm.edgeForm.condition_type).toBe('none')
     expect(vm.edgeForm.condition).toBe('')
-    expect(vm.edgeForm.eval_name).toBe('')
+    expect(vm.edgeForm.check_name).toBe('')
     expect(vm.edgeForm.edge_type).toBe('reject')
 
     // no hitl_review_config (gate-less edge)
@@ -332,7 +670,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.edgeForm.hitl_enabled = false
     expect(vm.buildHitlReviewConfig()).toBeNull()
@@ -345,28 +683,28 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     vm.edgeForm.description = 'A gate description for testing'
     vm.edgeForm.claim_expiry_minutes = 15
     vm.edgeForm.human_only = true
-    vm.selectedEdgeData = { hitl_review_config: { reject_target: 'node-x', required_team_id: 'team-1' } }
+    vm.selectedEdgeData = { id: 'edge-1', hitl_review_config: { reject_target: 'node-x', required_team_id: 'team-1' } }
     const config = vm.buildHitlReviewConfig()
-    expect(config.condition).toBe('status == "ok"')
-    expect(config.eval_condition).toBeUndefined()
-    expect(config.reject_target).toBe('node-x')
-    expect(config.required_team_id).toBe('team-1')
+    expect(config!.condition).toBe('status == "ok"')
+    expect(config!.check_condition).toBeUndefined()
+    expect(config!.reject_target).toBe('node-x')
+    expect(config!.required_team_id).toBe('team-1')
 
-    // eval condition
-    vm.edgeForm.condition_type = 'eval'
-    vm.edgeForm.eval_name = 'quality'
-    vm.edgeForm.eval_threshold = 0.9
-    vm.edgeForm.eval_operator = 'gte'
+    // check condition
+    vm.edgeForm.condition_type = 'check'
+    vm.edgeForm.check_name = 'quality'
+    vm.edgeForm.check_threshold = 0.9
+    vm.edgeForm.check_operator = 'gte'
     vm.edgeForm.condition = ''
-    const evalConfig = vm.buildHitlReviewConfig()
-    expect(evalConfig.eval_condition).toEqual({ eval_name: 'quality', threshold: 0.9, operator: 'gte' })
-    expect(evalConfig.condition).toBeUndefined()
+    const checkConfig = vm.buildHitlReviewConfig()
+    expect(checkConfig!.check_condition).toEqual({ check_name: 'quality', threshold: 0.9, operator: 'gte' })
+    expect(checkConfig!.condition).toBeUndefined()
 
     // none condition
     vm.edgeForm.condition_type = 'none'
     const noneConfig = vm.buildHitlReviewConfig()
-    expect(noneConfig.condition).toBeUndefined()
-    expect(noneConfig.eval_condition).toBeUndefined()
+    expect(noneConfig!.condition).toBeUndefined()
+    expect(noneConfig!.check_condition).toBeUndefined()
 
     wrapper.unmount()
   })
@@ -377,7 +715,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
     vm.rawEdges = [
       { id: 'e1', source_node_id: 'n1', target_node_id: 'n1', edge_type: 'loop', max_iterations: 3, condition_expression: 'x > 1', hitl_review_config: null, source_port: 'out', target_port: 'in' },
@@ -388,12 +726,14 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await flushPromises()
 
     const patch = vi.mocked(api.PUT).mock.calls[0]
-    const savedEdges = (patch[1] as any).body.edges
-    const loopEdge = savedEdges.find((e: any) => e.id === 'e1')
+    const savedEdges = savedGraphBody(patch[1]).edges
+    const loopEdge = savedEdges.find((e) => e.id === 'e1')
+    if (!loopEdge) throw new Error('saved graph omitted edge e1')
     expect(loopEdge.max_iterations).toBe(3)
     expect(loopEdge.condition_expression).toBe('x > 1')
     expect(loopEdge.routing_label).toBeUndefined()
-    const conditionalEdge = savedEdges.find((e: any) => e.id === 'e2')
+    const conditionalEdge = savedEdges.find((e) => e.id === 'e2')
+    if (!conditionalEdge) throw new Error('saved graph omitted edge e2')
     expect(conditionalEdge.routing_label).toBe('retry')
     expect(conditionalEdge.max_iterations).toBeUndefined()
 
@@ -406,7 +746,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const payload = vm.buildNodePayload({
       id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 },
@@ -440,7 +780,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     await vm.loadGraph()
     await flushPromises()
@@ -457,7 +797,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     await vm.loadCatalog()
@@ -478,7 +818,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
     await vm.loadFolders()
@@ -493,7 +833,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.loadLifecycleMaps).toBeUndefined()
     expect(vm.linkedLifecycleMaps).toBeUndefined()
@@ -523,7 +863,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     await vm.loadGraph()
     await flushPromises()
@@ -540,7 +880,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = null
 
     await vm.triggerRun()
@@ -555,7 +895,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline' }
     vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent', description: '' } }]
     vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'Agent', description: '', position: { x: 0, y: 0 } }]
@@ -596,7 +936,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.showSaveAsComposite = true
     vm.saveAsName = ''
     vm.saveAsSelectedNodeIds = ['node-1']
@@ -613,7 +953,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.showSaveAsComposite = true
     vm.saveAsName = 'My Composite'
     vm.saveAsSelectedNodeIds = []
@@ -630,7 +970,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-manual', node_type: 'manual', label: 'M', description: '', position: { x: 0, y: 0 } },
     ]
@@ -654,7 +994,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -675,7 +1015,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -698,7 +1038,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     // should not throw
     vm.syncNodeToFlow()
@@ -711,7 +1051,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
     vm.saveGraphError = 'old_error'
 
@@ -729,7 +1069,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = null
 
     const callsBefore = vi.mocked(api.PUT).mock.calls.length
@@ -744,7 +1084,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { retry_policy: null }
 
     // open
@@ -772,7 +1112,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     // null policy
     vm.pipeline = { retry_policy: null }
@@ -796,7 +1136,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { on: 'not-an-array', max_retries: 2 } }
     vm.syncRetryPolicyFromPipeline()
@@ -811,7 +1151,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 'not-a-number' } }
     vm.syncRetryPolicyFromPipeline()
@@ -826,7 +1166,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 1, backoff_schedule: { delay_seconds: 60 } } }
     vm.syncRetryPolicyFromPipeline()
@@ -841,7 +1181,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.retryPolicyMode = 'specific'
     vm.retryPolicyEvents = []
@@ -870,7 +1210,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.agents = [{
       id: 'agent-1', name: 'Agent One', parameter_schema_id: 'ps-1',
     }]
@@ -888,7 +1228,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     // agentParamSchema returns the schema
     const schema = vm.agentParamSchema('agent-1')
     expect(schema).toBeTruthy()
-    expect(schema.name).toBe('Temp Schema')
+    expect(schema!.name).toBe('Temp Schema')
 
     // no schema for unknown agent
     expect(vm.agentParamSchema('agent-unknown')).toBeUndefined()
@@ -900,7 +1240,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     // paramDefByKey
     const def = vm.paramDefByKey('temperature')
     expect(def).toBeTruthy()
-    expect(def.type).toBe('number')
+    expect(def!.type).toBe('number')
 
     // paramDefLabel
     expect(vm.paramDefLabel('temperature')).toBe('Temperature')
@@ -919,7 +1259,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.agents = [{ id: 'agent-1', name: 'Agent One', parameter_schema_id: 'ps-1' }]
     vm.paramSchemas = [{ id: 'ps-1', name: 'Temp Schema' }]
     vm.paramSets = [
@@ -944,7 +1284,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeOverrides = { temperature: 0.5, top_p: 0.9 }
     expect(vm.paramSetOverridesKeys).toEqual(['temperature', 'top_p'])
     wrapper.unmount()
@@ -956,7 +1296,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } },
       { id: 'n2', node_type: 'manual', label: 'B', description: '', position: { x: 100, y: 0 } },
@@ -978,7 +1318,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.openAgentPicker()
     expect(vm.showAgentPicker).toBe(true)
@@ -999,7 +1339,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { name: 'My Pipeline' }
 
     vm.openRenameDialog()
@@ -1019,7 +1359,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.runPrompt = 'old prompt'
     vm.runError = 'old error'
     vm.confirmEmptyRun = true
@@ -1040,7 +1380,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.showRunDialog = true
     vm.runPrompt = 'prompt'
     vm.runError = 'error'
@@ -1062,7 +1402,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.confirmEmptyRun = true
     vm.emptyRunWarning = 'warning'
@@ -1079,7 +1419,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.renameName = '   '
     vm.showRenameDialog = true
 
@@ -1095,13 +1435,13 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.maxDurationInput = 120
 
     await vm.updateMaxDuration()
     await flushPromises()
-    expect(vm.pipeline.max_duration_seconds).toBe(120)
+    expect(vm.pipeline!.max_duration_seconds).toBe(120)
     expect(vm.saveGraphError).toBeNull()
     wrapper.unmount()
   })
@@ -1112,15 +1452,16 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', name: 'Test' }
     vm.maxDurationInput = 0
 
     await vm.updateMaxDuration()
     await flushPromises()
-    const patch = vi.mocked(api.PATCH).mock.calls.find(c => 'max_duration_seconds' in ((c[1] as any).body ?? {}))
+    const patch = vi.mocked(api.PATCH).mock.calls.find(c => bodyHas(c[1], 'max_duration_seconds'))
     expect(patch).toBeTruthy()
-    expect((patch as any)[1].body.max_duration_seconds).toBeUndefined()
+    if (!patch) throw new Error('no PATCH carried max_duration_seconds')
+    expect(requestBody(patch[1]).max_duration_seconds).toBeUndefined()
     wrapper.unmount()
   })
 
@@ -1130,7 +1471,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 2, backoff: 10 } }
     vm.syncRetryPolicyFromPipeline()
     await nextTick()
@@ -1140,7 +1481,9 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
 
     const patch = vi.mocked(api.PATCH).mock.calls.find(c => String(c[0]).includes('pipelines'))
     expect(patch).toBeTruthy()
-    const body = (patch as any)[1].body
+    if (!patch) throw new Error('no pipeline PATCH was recorded')
+    const body = requestBody(patch[1])
+    if (!isRetryPolicyPatchBody(body)) throw new Error('PATCH carried no retry_policy')
     expect(body.retry_policy.backoff).toBe(10)
     expect(body.retry_policy.on).toEqual(['failure'])
     wrapper.unmount()
@@ -1152,7 +1495,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { retry_policy: { on: ['failure'], max_retries: 2 } }
     vm.syncRetryPolicyFromPipeline()
     await nextTick()
@@ -1162,7 +1505,9 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
 
     const patch = vi.mocked(api.PATCH).mock.calls.find(c => String(c[0]).includes('pipelines'))
     expect(patch).toBeTruthy()
-    const body = (patch as any)[1].body
+    if (!patch) throw new Error('no pipeline PATCH was recorded')
+    const body = requestBody(patch[1])
+    if (!isRetryPolicyPatchBody(body)) throw new Error('PATCH carried no retry_policy')
     expect(body.retry_policy).not.toHaveProperty('backoff')
     wrapper.unmount()
   })
@@ -1173,9 +1518,9 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
-    const values = (vm.nodeTypeOptions as Array<{ value: string }>).map((o) => o.value)
+    const values = vm.nodeTypeOptions.map((o) => o.value)
     // FAR-1395: a connector query node is authorable from the palette.
     expect(values).toEqual(['agent', 'connector'])
     // Router/HITL still cannot emit the config the backend requires.
@@ -1190,13 +1535,13 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.pipeline = { id: 'test-pipeline-id', archived_at: '2026-01-01' }
 
     ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ data: { id: 'test-pipeline-id', archived_at: null }, error: undefined })
     await vm.handleUnarchive()
     await flushPromises()
-    expect(vm.pipeline.archived_at).toBeNull()
+    expect(vm.pipeline!.archived_at).toBeNull()
     wrapper.unmount()
   })
 
@@ -1206,7 +1551,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const node = vm.convertBackendNode({ id: 'x1', node_type: 'unknown_type', label: 'X', description: '', position: { x: 0, y: 0 } })
     expect(node.type).toBe('agent')
@@ -1223,7 +1568,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const converted = vm.convertBackendNode({ id: 'c1', node_type: 'connector', label: 'Slack', position: { x: 0, y: 0 } })
     expect(converted.type).toBe('connector')
@@ -1237,7 +1582,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } }]
     vm.flowNodes = [{ id: 'n1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.onNodeClick({ node: { id: 'n1' } })
@@ -1248,8 +1593,8 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await vm.saveGraph()
     await flushPromises()
 
-    expect(vm.selectedNodeData.parameter_set_id).toBe('ps-1')
-    expect(vm.selectedNodeData.parameter_overrides).toEqual({ temp: 0.7 })
+    expect(vm.selectedNodeData!.parameter_set_id).toBe('ps-1')
+    expect(vm.selectedNodeData!.parameter_overrides).toEqual({ temp: 0.7 })
     wrapper.unmount()
   })
 
@@ -1259,7 +1604,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 }, parameter_set_id: 'old' }]
     vm.flowNodes = [{ id: 'n1', type: 'agent', data: { label: 'A', description: '' } }]
     vm.onNodeClick({ node: { id: 'n1' } })
@@ -1271,7 +1616,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await flushPromises()
 
     const patch = vi.mocked(api.PUT).mock.calls[0]
-    const savedNode = (patch[1] as any).body.nodes[0]
+    const savedNode = savedGraphBody(patch[1]).nodes[0]
     expect(savedNode.parameter_set_id).toBeNull()
     expect(savedNode.parameter_overrides).toBeNull()
     wrapper.unmount()
@@ -1283,7 +1628,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     expect(vm.savingGraph).toBe(false)
 
     await vm.saveGraph()
@@ -1298,7 +1643,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1322,7 +1667,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1348,7 +1693,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1374,7 +1719,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1399,7 +1744,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1413,8 +1758,8 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     vm.selectedNodeParamSetId = 'set-1'
     vm.onParamSetChange()
     expect(vm.selectedNodeOverrides).toEqual({ temperature: 0.9, top_p: 0.95 })
-    expect(vm.selectedNodeData.parameter_set_id).toBe('set-1')
-    expect(vm.selectedNodeData.parameter_overrides).toEqual({ temperature: 0.9, top_p: 0.95 })
+    expect(vm.selectedNodeData!.parameter_set_id).toBe('set-1')
+    expect(vm.selectedNodeData!.parameter_overrides).toEqual({ temperature: 0.9, top_p: 0.95 })
 
     // deselect
     vm.selectedNodeParamSetId = undefined
@@ -1429,7 +1774,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementationOnce((url: string) => {
       if (url.includes('/pipelines/{pipeline_id}') && !url.includes('/graph') && !url.includes('/snapshots')) {
@@ -1440,7 +1785,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
 
     await vm.loadPipeline()
     await flushPromises()
-    expect(vm.pipeline.name).toBe('Loaded')
+    expect(vm.pipeline!.name).toBe('Loaded')
     expect(vm.maxDurationInput).toBe(300)
     expect(vm.retryPolicyMaxRetries).toBe(3)
     wrapper.unmount()
@@ -1452,7 +1797,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
       return Promise.reject(new Error('pipeline_not_found'))
@@ -1480,7 +1825,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     ;(api.GET as ReturnType<typeof vi.fn>).mockImplementationOnce((url: string) => {
       if (url.includes('/pipelines/{pipeline_id}') && !url.includes('/graph') && !url.includes('/snapshots')) {
@@ -1501,7 +1846,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.showRunDialog = true
 
     vm.onRunDialogKeydown(new KeyboardEvent('keydown', { key: 'Escape' }))
@@ -1520,7 +1865,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.retryPolicyOpen = true
 
     vm.onRetryPolicyKeydown(new KeyboardEvent('keydown', { key: 'a' }))
@@ -1534,7 +1879,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1542,7 +1887,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     vm.onNodeClick({ node: { id: 'node-1' } })
     await nextTick()
 
-    vm.selectedNodeData.label = 'Changed'
+    vm.selectedNodeData!.label = 'Changed'
     vm.syncNodeToFlow()
     // should not throw, flowNodes still empty
     expect(vm.flowNodes.length).toBe(0)
@@ -1555,7 +1900,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.nodeCommandFields({ node_type: 'agent', agent_commands: ['cmd'] })).toEqual({})
     expect(vm.nodeCommandFields({ node_type: 'manual', agent_commands: null })).toEqual({})
@@ -1568,7 +1913,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const result = vm.nodeCommandFields({
       node_type: 'sandbox_agent',
@@ -1587,7 +1932,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const result = vm.nodeCommandFields({
       node_type: 'sandbox_agent',
@@ -1604,7 +1949,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     const result = vm.nodeCommandFields({
       node_type: 'sandbox_agent',
@@ -1622,7 +1967,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'n1', node_type: 'agent', label: 'A', description: '', position: { x: 0, y: 0 } }]
 
     ;(api.PUT as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error('save_failed'))
@@ -1639,7 +1984,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawEdges = [
       { id: 'edge-1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal', hitl_review_config: null, condition_expression: null },
     ]
@@ -1663,7 +2008,7 @@ describe('PipelineEditorView — coverage: script logic branches', () => {
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawEdges = [{
       id: 'edge-1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal',
       hitl_review_config: { label: 'Gate', description: 'short' }, condition_expression: null,
@@ -1714,7 +2059,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
         plugins: [pinia, router],
         stubs: {
           VueFlow: {
-            render(this: { $slots: Record<string, any> }) {
+            render(this: { $slots: Record<string, Slot | undefined> }) {
               const slot = this.$slots['edge-smoothstep']
               return h('div', [
                 slot?.({ ...EDGE_GEOMETRY, data: { hitl_review_config: { label: 'Gate' }, edge_type: 'normal' } }),
@@ -1739,9 +2084,9 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     wrapper.unmount()
   })
 
-  it('renders the human-only and eval-condition edge badges from the gate config', async () => {
+  it('renders the human-only and check-condition edge badges from the gate config', async () => {
     // FAR-2462: the edge card states the gate's real mode. Both the
-    // human-only marker and the eval-condition badge are additive, so each
+    // human-only marker and the check-condition badge are additive, so each
     // needs a config that actually declares it.
     const pinia = createPinia()
     setActivePinia(pinia)
@@ -1755,7 +2100,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
         plugins: [pinia, router],
         stubs: {
           VueFlow: {
-            render(this: { $slots: Record<string, any> }) {
+            render(this: { $slots: Record<string, Slot | undefined> }) {
               const slot = this.$slots['edge-smoothstep']
               return h('div', [
                 slot?.({
@@ -1764,7 +2109,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
                     hitl_review_config: {
                       label: 'Gate',
                       human_only: true,
-                      eval_condition: { eval_name: 'quality', threshold: 0.8, operator: 'gte' },
+                      check_condition: { check_name: 'quality', threshold: 0.8, operator: 'gte' },
                     },
                     edge_type: 'normal',
                   },
@@ -1781,7 +2126,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     await nextTick()
 
     expect(wrapper.find('[data-testid="pipeline-edge-semantic-hitl"]').text()).toContain('human-only')
-    expect(wrapper.find('[data-testid="pipeline-edge-semantic-eval"]').text()).toContain('quality')
+    expect(wrapper.find('[data-testid="pipeline-edge-semantic-check"]').text()).toContain('quality')
     wrapper.unmount()
   })
 
@@ -1790,7 +2135,7 @@ describe('PipelineEditorView — coverage: edge slot + non-selected edge mapping
     await router.isReady()
     const wrapper = mountEditor()
     await flushPromises()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.rawEdges = [
       { id: 'edge-1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal', hitl_review_config: null, condition_expression: null },
@@ -1844,7 +2189,7 @@ describe('PipelineEditorView — coverage: connector node slot', () => {
         stubs: {
           VueFlow: {
             props: ['nodeTypes'],
-            render(this: { nodeTypes: Record<string, any> }) {
+            render(this: { nodeTypes: Record<string, Component> }) {
               const connector = this.nodeTypes.connector
               return h('div', [
                 h(connector, { id: 'connector-authored', data: { label: 'Slack', description: 'Send a message', node_type: 'connector' } }),
@@ -1905,7 +2250,7 @@ describe('PipelineEditorView - agent reference is not a dead link', () => {
     })
     await flushPromises()
 
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'A', description: '', position: { x: 0, y: 0 } },
     ]
@@ -1955,7 +2300,7 @@ describe('PipelineEditorView — FAR-2410 router/HITL node cards', () => {
         stubs: {
           VueFlow: {
             props: ['nodeTypes'],
-            render(this: { nodeTypes: Record<string, any> }) {
+            render(this: { nodeTypes: Record<string, Component> }) {
               const router = this.nodeTypes.router
               const hitl = this.nodeTypes.hitl
               return h('div', [
@@ -2012,7 +2357,7 @@ describe('PipelineEditorView — default node slot fallback', () => {
         stubs: {
           VueFlow: {
             props: ['nodeTypes'],
-            render(this: { $slots: Record<string, any> }) {
+            render(this: { $slots: Record<string, Slot | undefined> }) {
               const slot = this.$slots['node-default']
               return h('div', [
                 slot?.({ type: 'agent', id: 'known', selected: false, data: { label: 'Known', node_type: 'agent' } }),

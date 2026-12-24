@@ -78,7 +78,22 @@
 #         ├── pg/                             (PostgreSQL server + client binaries)
 #         ├── redis/                          (redis-server + redis-cli)
 #         ├── backend/                        (backend src, .venv, pyproject.toml, uv.lock)
+#         ├── mxc/                            (pinned MXC executor assets, LICENSE, SHA256SUMS, build-info.json)
 #         └── frontend-dist/                  (built SPA static files)
+#
+# The installer also publishes the verified MXC tree at <install_root>/mxc/,
+# the exact path the OS-sandbox executor resolver reads (FAR-3279/FAR-3318):
+# <install_root>/mxc/lxc-exec. Ordering: the new tree is verified in a staging
+# sibling BEFORE anything live changes, then swapped in immediately before the
+# `current` symlink swap; if the `current` swap fails the previous MXC tree is
+# restored. The two renames are not one atomic operation, so a process killed
+# between them leaves `current` on the old version with the new mxc/ tree in
+# place - re-running the installer re-publishes the matching tree and repairs
+# the pair. A missing or tampered executor in a bundle that carries mxc/ (or
+# declares it in its SHA256SUMS) fails the install closed before `current` is
+# touched. A pre-MXC bundle without mxc/ still installs (provided its outer
+# SHA256SUMS verifies at least one entry) and leaves any existing installed
+# executor tree untouched (FAR-3501), matching the launcher upgrade.
 
 set -euo pipefail
 
@@ -152,6 +167,11 @@ FORCE=0
 FROM_FILE=""
 FROM_BUNDLE=""
 SKIP_BACKUP=0
+# MXC tree publish state (see stage_mxc_tree / publish_mxc_tree / rollback_mxc_tree).
+MXC_STAGED_TREE=""
+MXC_BACKUP_TREE=""
+MXC_PUBLISHED=0
+MXC_TREE_ABSENT=0
 # Opt-in post-install start (FAR-3029): never automatic; only when --start is
 # passed. A start failure must NOT fail an otherwise-successful install.
 START_AFTER_INSTALL=0
@@ -429,6 +449,10 @@ on_exit() {
     rm -rf -- "${tmp}" 2>/dev/null || true
     tmp=""
   fi
+  if [[ -n "${MXC_STAGED_TREE:-}" ]]; then
+    rm -rf -- "${MXC_STAGED_TREE}" 2>/dev/null || true
+    MXC_STAGED_TREE=""
+  fi
   if [[ "${rc}" -ne 0 ]]; then
     print_support_block || true
   fi
@@ -473,10 +497,14 @@ sha256_of() {
 
 verify_sums_in_dir() {
   # verify_sums_in_dir <dir> — verify every file listed in <dir>/SHA256SUMS.
+  # A manifest with no verified entries (empty or blank-line-only) is rejected:
+  # iterating zero lines must never succeed, or a malformed bundle would pass
+  # with no file binding to the signed release (FAR-3501).
   # Validate every path component before invoking either checksum tool;
   # sha256sum --check follows symlinks named in the manifest.
   local dir="$1"
   local sum path actual artifact component current last_component
+  local verified=0
   local -a components
   while IFS= read -r line || [[ -n "${line}" ]]; do
     [[ -z "${line}" ]] && continue
@@ -512,7 +540,160 @@ verify_sums_in_dir() {
     [[ -f "${artifact}" && ! -L "${artifact}" ]] || die "bundle integrity check FAILED: unsafe or missing artifact path '${path}'"
     actual="$(sha256_of "${artifact}")"
     [[ "${actual}" = "${sum}" ]] || die "bundle integrity check FAILED for ${path}: expected ${sum}, got ${actual}"
+    verified=$((verified + 1))
   done < "${dir}/SHA256SUMS"
+  [[ "${verified}" -gt 0 ]] || die \
+    "malformed bundle: ${dir}/SHA256SUMS lists no entries to verify (refusing a bundle with no verified files)"
+}
+
+# The Linux MXC executor binary name (deploy/mxc/PIN.json platforms linux-x64
+# and linux-arm64). install.sh verifies and publishes the bundled tree at the
+# resolver's <install_root>/mxc/<executor> path.
+MXC_EXECUTOR_NAME="lxc-exec"
+
+bundle_declares_mxc() {
+  # bundle_declares_mxc <bundle-dir> — whether the outer SHA256SUMS lists any
+  # mxc/ artifact. A pre-MXC bundle has no mxc/ directory and declares none; a
+  # bundle that declares mxc/ but lacks the directory is malformed.
+  local dir="$1"
+  grep -Eq '^[[:xdigit:]]{64}  (\./)?mxc/' "${dir}/SHA256SUMS"
+}
+
+verify_bundle_mxc() {
+  # verify_bundle_mxc <bundle-dir> — a bundle carrying mxc/ must contain the
+  # pinned MXC tree with its own SHA256SUMS intact; a missing/empty/tampered
+  # executor fails the install closed before extraction is moved or `current`
+  # is touched. A bundle with no mxc/ directory and no mxc/ entry in its outer
+  # SHA256SUMS is a pre-MXC bundle and is accepted without an executor tree,
+  # provided its outer SHA256SUMS verifies at least one entry (enforced by
+  # verify_sums_in_dir).
+  local dir="$1"
+  local mxc_dir="${dir}/mxc"
+  if [[ ! -e "${mxc_dir}" && ! -L "${mxc_dir}" ]]; then
+    if bundle_declares_mxc "${dir}"; then
+      die "malformed bundle: the MXC executor directory mxc/ is missing although the bundle SHA256SUMS declares it (expected the pinned linux ${MXC_EXECUTOR_NAME} under mxc/)"
+    fi
+    info "pre-MXC bundle: no mxc/ executor tree in ${dir} (skipping MXC verification)"
+    return 0
+  fi
+  [[ -d "${mxc_dir}" && ! -L "${mxc_dir}" ]] || die \
+    "malformed bundle: the MXC executor directory mxc/ is not a regular directory"
+  [[ -f "${mxc_dir}/${MXC_EXECUTOR_NAME}" && ! -L "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
+    "malformed bundle: the required MXC executor mxc/${MXC_EXECUTOR_NAME} is missing"
+  [[ -x "${mxc_dir}/${MXC_EXECUTOR_NAME}" ]] || die \
+    "malformed bundle: the MXC executor mxc/${MXC_EXECUTOR_NAME} is not executable (missing execute bit)"
+  [[ -f "${mxc_dir}/LICENSE" && ! -L "${mxc_dir}/LICENSE" && -s "${mxc_dir}/LICENSE" ]] || die \
+    "malformed bundle: the MXC licence mxc/LICENSE is missing or empty"
+  [[ -f "${mxc_dir}/SHA256SUMS" && ! -L "${mxc_dir}/SHA256SUMS" ]] || die \
+    "malformed bundle: the MXC integrity manifest mxc/SHA256SUMS is missing"
+  verify_sums_in_dir "${mxc_dir}"
+  info "MXC executor verified: ${mxc_dir}/${MXC_EXECUTOR_NAME}"
+}
+
+stage_mxc_tree() {
+  # stage_mxc_tree <version-dir> — copy + verify the new bundle's MXC tree into
+  # a staging sibling under the install root. Publishes NOTHING live: the
+  # existing <install_root>/mxc/ and the `current` symlink are untouched until
+  # publish_mxc_tree runs, so a failed verification aborts before any swap.
+  local version_dir="$1"
+  local source="${version_dir}/mxc"
+  local staging="${INSTALL_ROOT}/.mxc.staging.$$"
+  if [[ ! -e "${source}" && ! -L "${source}" ]]; then
+    MXC_TREE_ABSENT=1
+    info "pre-MXC bundle: no mxc/ executor tree to stage; leaving any existing executor tree untouched"
+    return 0
+  fi
+  [[ -d "${source}" && ! -L "${source}" ]] || die "malformed bundle: mxc/ in ${version_dir} is not a regular directory"
+  rm -rf -- "${staging}"
+  mkdir -p -- "${staging}"
+  MXC_STAGED_TREE="${staging}"
+  if ! cp -a -- "${source}/." "${staging}/"; then
+    rm -rf -- "${staging}"
+    die "could not copy the MXC executor tree into ${staging}"
+  fi
+  # Verify the copied tree against its own SHA256SUMS before it can be published.
+  if ! verify_sums_in_dir "${staging}"; then
+    rm -rf -- "${staging}"
+    die "staged MXC executor tree failed SHA256SUMS verification"
+  fi
+  if [[ ! -x "${staging}/${MXC_EXECUTOR_NAME}" ]]; then
+    rm -rf -- "${staging}"
+    die "staged MXC executor is missing or not executable: ${staging}/${MXC_EXECUTOR_NAME}"
+  fi
+  if [[ ! -s "${staging}/LICENSE" ]]; then
+    rm -rf -- "${staging}"
+    die "staged MXC licence is missing or empty: ${staging}/LICENSE"
+  fi
+  MXC_STAGED_TREE="${staging}"
+}
+
+publish_mxc_tree() {
+  # publish_mxc_tree — swap the staged tree into <install_root>/mxc (the
+  # resolver path), recording the previous tree as MXC_BACKUP_TREE so a failed
+  # `current` swap can be rolled back. Must run AFTER stage_mxc_tree and
+  # IMMEDIATELY BEFORE the `current` symlink swap; finalize_mxc_tree is called
+  # once `current` points at the new bundle.
+  local destination="${INSTALL_ROOT}/mxc"
+  local staging="${MXC_STAGED_TREE:-}"
+  if [[ "${MXC_TREE_ABSENT}" -eq 1 ]]; then
+    info "pre-MXC bundle: leaving ${destination} untouched"
+    return 0
+  fi
+  [[ -n "${staging}" ]] || die "internal error: no staged MXC tree to publish"
+  if [[ -L "${destination}" ]]; then
+    rm -rf -- "${staging}"
+    MXC_STAGED_TREE=""
+    die "refusing to replace ${destination}: it is a symlink; remove it and re-run"
+  fi
+  MXC_BACKUP_TREE=""
+  if [[ -e "${destination}" ]]; then
+    if [[ ! -d "${destination}" ]]; then
+      rm -rf -- "${staging}"
+      MXC_STAGED_TREE=""
+      die "refusing to replace ${destination}: it is not a directory"
+    fi
+    MXC_BACKUP_TREE="${INSTALL_ROOT}/.mxc.previous.$$"
+    rm -rf -- "${MXC_BACKUP_TREE}"
+    if ! mv -- "${destination}" "${MXC_BACKUP_TREE}"; then
+      rm -rf -- "${staging}"
+      MXC_STAGED_TREE=""
+      die "could not move the existing MXC tree aside: ${destination}"
+    fi
+  fi
+  if ! mv -- "${staging}" "${destination}"; then
+    if [[ -n "${MXC_BACKUP_TREE}" ]]; then
+      mv -- "${MXC_BACKUP_TREE}" "${destination}" || true
+      MXC_BACKUP_TREE=""
+    fi
+    rm -rf -- "${staging}"
+    MXC_STAGED_TREE=""
+    die "could not install the MXC executor tree into ${destination}"
+  fi
+  MXC_STAGED_TREE=""
+  MXC_PUBLISHED=1
+  info "installed MXC executor tree: ${destination}"
+}
+
+rollback_mxc_tree() {
+  # rollback_mxc_tree — restore the pre-publish tree after a failed `current`
+  # swap (or remove the newly published tree on a fresh install).
+  local destination="${INSTALL_ROOT}/mxc"
+  if [[ -n "${MXC_BACKUP_TREE:-}" ]]; then
+    rm -rf -- "${destination}" 2>/dev/null || true
+    mv -- "${MXC_BACKUP_TREE}" "${destination}" 2>/dev/null || true
+    MXC_BACKUP_TREE=""
+  elif [[ "${MXC_PUBLISHED}" -eq 1 ]]; then
+    rm -rf -- "${destination}" 2>/dev/null || true
+  fi
+  MXC_PUBLISHED=0
+}
+
+finalize_mxc_tree() {
+  # finalize_mxc_tree — discard the backup once `current` points at the new bundle.
+  if [[ -n "${MXC_BACKUP_TREE:-}" ]]; then
+    rm -rf -- "${MXC_BACKUP_TREE}"
+    MXC_BACKUP_TREE=""
+  fi
 }
 
 validate_legacy_shim_collision() {
@@ -667,6 +848,24 @@ refuse_when_locked() {
   info "INFO: stale lock record (holder PID ${holder_pid}${holder_mode:+, mode ${holder_mode}} is gone) — the kernel released the lock; proceeding."
 }
 
+# select_upgrade_helper_module — the installed bundle's upgrade helper module.
+# Only the current package name exists: the pre-rebrand backend/src/modulo
+# tree was renamed to backend/src/farna, so a bundle with the old module
+# cannot be run by a helper whose env contract predates the rename. Fail with
+# the actionable message instead of invoking a helper whose env contract no
+# longer exists (or raising a raw ImportError traceback).
+select_upgrade_helper_module() {
+  local old_root="$1"
+  local action="$2"
+  if [[ -f "${old_root}/backend/src/farna/launcher/upgrade.py" ]]; then
+    printf '%s' "farna.launcher.upgrade"
+  elif [[ -f "${old_root}/backend/src/modulo/launcher/upgrade.py" ]]; then
+    die "cannot run the ${action}: the installed bundle ships the upgrade helper under the pre-rebrand 'modulo' package, whose env contract predates the rename: upgrade from a bundle that ships backend/src/farna/launcher/upgrade.py"
+  else
+    die "cannot run the ${action}: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
+  fi
+}
+
 # run_pre_upgrade_dump — the INSTALLER-ENFORCED pre-upgrade pg_dump (ADR 031
 # Decision 7). Runs the OLD (current) installation's bundled runtime upgrade
 # helper: bundled pg_dump client, versioned snapshot inside the data dir,
@@ -680,19 +879,7 @@ run_pre_upgrade_dump() {
   local py="${old_root}/runtime/bin/python3"
   local module
   local rc snapshot_path
-  # Only the current package name exists: the pre-rebrand backend/src/modulo
-  # tree was renamed to backend/src/farna, so a bundle with the old module
-  # cannot be run by a helper whose env contract predates the rename. The old
-  # helper reads the pre-rebrand bundled-bin-dir name; this installer sets only
-  # FARNA_CONTROL_BUNDLED_BIN_DIR. Fail with the actionable message instead of
-  # invoking a helper whose env contract no longer exists.
-  if [[ -f "${old_root}/backend/src/farna/launcher/upgrade.py" ]]; then
-    module="farna.launcher.upgrade"
-  elif [[ -f "${old_root}/backend/src/modulo/launcher/upgrade.py" ]]; then
-    die "cannot run the pre-upgrade pg_dump: the installed bundle ships the upgrade helper under the pre-rebrand 'modulo' package, whose env contract predates the rename: it reads the old bundled-bin-dir variable, which this installer does not set (it sets only FARNA_CONTROL_BUNDLED_BIN_DIR), so the helper cannot find the bundled pg_dump. Upgrade from a bundle that ships backend/src/farna/launcher/upgrade.py"
-  else
-    die "cannot run the pre-upgrade pg_dump: the installed bundle predates the launcher upgrade helper (looked for backend/src/farna/launcher/upgrade.py)"
-  fi
+  module="$(select_upgrade_helper_module "${old_root}" "pre-upgrade pg_dump")"
   # Run the helper inside the OLD bundle's OWN environment: its import chain
   # reaches third-party packages that live there, not beside backend/src. With
   # only backend/src on PYTHONPATH the helper died importing cryptography, after
@@ -766,6 +953,61 @@ run_pre_upgrade_dump() {
   UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
   info "Pre-upgrade snapshot verified: ${UPGRADE_SNAPSHOT_PATH}"
   info "  Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
+}
+
+# verify_existing_upgrade_snapshot — the --skip-backup acceptance check.
+#
+# --skip-backup skips the DUMP, not the recovery point, and the flow requires
+# the bundled stack to be STOPPED (a stopped stack cannot be dumped), so the
+# live database cannot be queried. The existing snapshot must be intact AND
+# its recorded schema revision(s) must agree with the alembic_version rows in
+# its own dump AND with the incumbent bundle's own migration-tree head(s).
+# Runs the installed bundle's own shared helper (never an mtime
+# guess) inside the old bundle's environment (its venv interpreter and
+# site-packages when present, else the bundled runtime). Prints the verified
+# snapshot path and returns 0 only when the helper accepts it; any other
+# outcome returns non-zero with a clean error on stderr.
+verify_existing_upgrade_snapshot() {
+  local old_root="${INSTALL_ROOT}/current"
+  local py="${old_root}/runtime/bin/python3"
+  local module helper_pythonpath="${old_root}/backend/src"
+  local site_dir
+  module="$(select_upgrade_helper_module "${old_root}" "existing-snapshot verification")"
+  if [[ -x "${old_root}/backend/.venv/bin/python3" ]]; then
+    py="${old_root}/backend/.venv/bin/python3"
+  fi
+  [[ -x "${py}" ]] || die "cannot verify the existing pre-upgrade snapshot: no bundled runtime at ${py}"
+  for site_dir in "${old_root}/backend/.venv/lib/python"*/site-packages \
+      "${old_root}/runtime/python/Lib/site-packages"; do
+    [[ -d "${site_dir}" ]] || continue
+    helper_pythonpath="${helper_pythonpath}:${site_dir}"
+  done
+  if [[ -n "${PYTHONPATH:-}" ]]; then
+    helper_pythonpath="${helper_pythonpath}:${PYTHONPATH}"
+  fi
+  PYTHONPATH="${helper_pythonpath}" "${py}" -c '
+import importlib
+import sys
+from pathlib import Path
+
+try:
+    upgrade = importlib.import_module(sys.argv[1])
+    data_dir = Path(sys.argv[2])
+    verify = getattr(upgrade, "verify_existing_snapshot_stopped", None)
+    if verify is not None:
+        print(verify(data_dir))
+        raise SystemExit(0)
+
+    # Older (N-1) bundle: its helper predates the stopped-stack verifier. Use
+    # the schema state that helper can resolve without a database connection:
+    # the incumbent installation own migration-tree head(s).
+    print(upgrade._require_existing_snapshot(data_dir, current_heads=upgrade._alembic_heads()))
+except SystemExit:
+    raise
+except Exception as exc:
+    print(f"ERROR: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+' "${module}" "${DATA_DIR}"
 }
 
 resolve_latest_tag() {
@@ -1160,6 +1402,7 @@ fi
 [[ -f "${bundle_dir}/SHA256SUMS" && ! -L "${bundle_dir}/SHA256SUMS" ]] || \
   die "malformed bundle: SHA256SUMS missing from the archive"
 stage "verify (bundle checksums)"
+verify_bundle_mxc "${bundle_dir}"
 verify_sums_in_dir "${bundle_dir}"
 info "bundle internal SHA256SUMS verified"
 
@@ -1180,13 +1423,6 @@ apply_legacy_install_migration
 # this installer) boots its data dir as-is; `current` is created fresh over
 # an empty versions/ tree, so the swap below is inert in that case.
 
-# newest pre-upgrade snapshot in the data dir (mtime order), for the
-# --skip-backup path: the operator must KNOW which snapshot is authoritative.
-newest_pre_upgrade_snapshot() {
-  # shellcheck disable=SC2012  # ls -1dt IS the newest-first mtime primitive; find has no portable mtime sort.
-  ls -1dt "${DATA_DIR}"/pre-upgrade-dump-* 2>/dev/null | head -n 1
-}
-
 stage "pre-upgrade backup"
 UPGRADE_SNAPSHOT_PATH=""
 UPGRADE_SNAPSHOT_NOT_NEEDED=0
@@ -1194,13 +1430,12 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   if [[ -f "${INSTALL_ROOT}/current/runtime/bin/python3" ]]; then
     if [[ "${SKIP_BACKUP}" -eq 1 ]]; then
       printf 'WARNING: --skip-backup: installing WITHOUT creating a new pre-upgrade snapshot.\nYou (the operator) passed the loud explicit flag: confirm a verified snapshot already\nexists in %s and that the bundled stack is stopped (a stopped stack cannot be dumped;\nthe previous installer run printed its snapshot path and left it in the data dir).\n' "${DATA_DIR}" >&2
-      newest_snapshot="$(newest_pre_upgrade_snapshot)"
-      if [[ -n "${newest_snapshot}" ]]; then
-        UPGRADE_SNAPSHOT_PATH="${newest_snapshot}"
-        info "Newest pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
+      if snapshot_path="$(verify_existing_upgrade_snapshot)"; then
+        UPGRADE_SNAPSHOT_PATH="${snapshot_path}"
+        info "Verified pre-upgrade snapshot found in ${DATA_DIR}: ${UPGRADE_SNAPSHOT_PATH}"
         info "Restore later with: farna-control restore ${UPGRADE_SNAPSHOT_PATH} --data-dir ${DATA_DIR} --yes"
       else
-        info "No pre-upgrade snapshot directory found in ${DATA_DIR} — verify manually that a snapshot exists before continuing."
+        die "--skip-backup refused: no verified pre-upgrade snapshot of the current schema exists in ${DATA_DIR}; run the installer once with the stack live so the shared integrity check can verify it"
       fi
     else
       run_pre_upgrade_dump
@@ -1216,7 +1451,7 @@ if [[ -f "${DATA_DIR}/state.json" ]]; then
   elif [[ "${UPGRADE_SNAPSHOT_NOT_NEEDED}" -eq 1 ]]; then
     info "Upgrade snapshot requirement satisfied (no migration is pending against the new bundle)"
   else
-    info "Upgrade snapshot requirement satisfied (--skip-backup run; the existing snapshot in ${DATA_DIR} must be verified by the operator)"
+    info "No prior native runtime at ${INSTALL_ROOT}/current/runtime/bin/python3; adopting the populated data dir as-is (no pre-upgrade snapshot is required)"
   fi
 fi
 
@@ -1462,14 +1697,40 @@ fi
 mv "${staging}" "${target}"
 info "installed bundle to ${target}"
 
+# Stage the new MXC executor tree BEFORE any live swap. Verification happens
+# on the staged copy; nothing under <install_root>/mxc or `current` changes
+# until both the staged tree and the symlink target are ready.
+stage "mxc (verifying the new executor tree)"
+stage_mxc_tree "${target}"
+
+# Publish the MXC executor tree at the resolver's <install_root>/mxc/ path and
+# swap `current`. The MXC tree is published first and rolled back if the
+# symlink swap fails, so a failed install never leaves `current` on the new
+# bundle with the old (or missing) executor. See the header comment for the
+# crash window: the two renames are not one atomic operation, and re-running
+# the installer repairs the pair because each version keeps its own mxc/.
+stage "layout (publishing the MXC tree and switching current)"
+publish_mxc_tree
 # Atomic-ish symlink swap: build a temp symlink, then rename it over `current`
 # (GNU mv -T). The upgrade machinery (FAR-672) reuses this primitive.
-ln -sfn "versions/${VERSION_NUM}" "${INSTALL_ROOT}/.current.new.$$"
-if [[ "${OS}" = "darwin" ]]; then
-  mv -f "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"
-else
-  mv -Tf "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"
+if ! ln -sfn "versions/${VERSION_NUM}" "${INSTALL_ROOT}/.current.new.$$"; then
+  rollback_mxc_tree
+  die "could not create the new current symlink under ${INSTALL_ROOT}"
 fi
+if [[ "${OS}" = "darwin" ]]; then
+  if ! mv -f "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"; then
+    rm -f -- "${INSTALL_ROOT}/.current.new.$$"
+    rollback_mxc_tree
+    die "could not switch the current symlink to versions/${VERSION_NUM}"
+  fi
+else
+  if ! mv -Tf "${INSTALL_ROOT}/.current.new.$$" "${INSTALL_ROOT}/current"; then
+    rm -f -- "${INSTALL_ROOT}/.current.new.$$"
+    rollback_mxc_tree
+    die "could not switch the current symlink to versions/${VERSION_NUM}"
+  fi
+fi
+finalize_mxc_tree
 info "current -> $(readlink "${INSTALL_ROOT}/current")"
 
 # Persist the shared application runtime keys before any launcher child starts.

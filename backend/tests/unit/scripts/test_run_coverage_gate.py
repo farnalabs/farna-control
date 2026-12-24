@@ -980,6 +980,21 @@ def test_packaging_tree_is_excluded_from_the_gate():
     assert mod._is_excluded("backend/src/farna/settings.py") is False
 
 
+def test_deploy_tooling_is_excluded_from_the_gate():
+    """Deployment scripts under ``deploy/`` are never measured by the backend scan.
+
+    Kind rehearsal harnesses and Fly bootstrap helpers are invoked by workflows
+    or operators, not imported by backend tests, so no line under ``deploy/``
+    reaches the ``pytest --cov=src/farna`` coverage report. Excluding the tree
+    keeps a deploy-only change from being charged as 0% unmeasured.
+    """
+    assert mod._is_excluded("deploy/kind/real_roll_rehearsal.py") is True
+    assert mod._is_excluded("deploy/fly/bootstrap.py") is True
+    assert "deploy/**" in mod._EXCLUDE_PATTERNS
+    # Real production source must still be gated.
+    assert mod._is_excluded("backend/src/farna/settings.py") is False
+
+
 def test_changed_production_files_uses_merge_base_range():
     """Regression: ``git diff`` must use the three-dot merge-base range.
 

@@ -239,7 +239,7 @@ const MOCK_ADMIN_FEATURE_FLAGS = {
  * `{items,total}` envelope: answering that shape leaves
  * `planStore.userPermissions` empty, the gate fails closed, and every route
  * declaring `required_permissions` (the compliance evidence index, analytics,
- * determination, evals, library search, system maps, ...) is refused before its
+ * determination, checks, library search, system maps, ...) is refused before its
  * view ever mounts.
  *
  * The mock models a fully-enabled org admin, so it grants exactly the
@@ -275,10 +275,10 @@ const MOCK_NOW = '2026-07-07T09:00:00Z'
  * FAR-2707: the seeded pipeline, and one pipeline id the pipelines read does
  * NOT return.
  *
- * `EvalsListView` joins each row's node label from its pipeline graph. An eval
- * row outlives its pipeline (a delete removes the pipeline, not the evals bound
+ * `ChecksListView` joins each row's node label from its pipeline graph. An check
+ * row outlives its pipeline (a delete removes the pipeline, not the checks bound
  * to it), so the list can hold a row whose `pipeline_id` is gone. Seeding such
- * a row is the whole point of the `/evals` regression in
+ * a row is the whole point of the `/checks` regression in
  * `tests/e2e/explorer-regressions.spec.ts`: without a row bound to a node the
  * page requests no graph at all and the guard would pass vacuously.
  *
@@ -295,16 +295,16 @@ const MOCK_STALE_PIPELINE_ID = '00000000-0000-4000-8000-00000000dea1'
 // behind a 200 and making the regression guard untestable.
 const PIPELINE_GRAPH_PATH = /^\/api\/v1\/pipelines\/([^/]+)\/graph$/
 
-// GET /api/v1/evals - EvalResponse page (`{items, total}`). Two rows bound to a
+// GET /api/v1/checks - CheckResponse page (`{items, total}`). Two rows bound to a
 // NODE (not all-outputs), one of them to the stale pipeline above.
-const MOCK_EVALS_PAGE = {
+const MOCK_CHECKS_PAGE = {
   items: [
     {
       id: '00000000-0000-4000-8000-00000000e5a1',
       pipeline_id: MOCK_STALE_PIPELINE_ID,
       node_id: 'node-stale-1',
-      name: 'Stale pipeline eval',
-      eval_type: 'exact_match',
+      name: 'Stale pipeline check',
+      check_type: 'exact_match',
       pass_threshold: 0.8,
       judge: null,
       created_at: MOCK_NOW,
@@ -313,8 +313,8 @@ const MOCK_EVALS_PAGE = {
       id: '00000000-0000-4000-8000-00000000e5a2',
       pipeline_id: MOCK_SEEDED_PIPELINE_ID,
       node_id: 'node-seeded-1',
-      name: 'Seeded pipeline eval',
-      eval_type: 'exact_match',
+      name: 'Seeded pipeline check',
+      check_type: 'exact_match',
       pass_threshold: 0.8,
       judge: null,
       created_at: MOCK_NOW,
@@ -488,6 +488,15 @@ export async function setupLocalMockApi(page: Page) {
         body: JSON.stringify({ permissions: MOCK_PERMISSIONS }),
       })
     }
+    if (method === 'GET' && new URL(url).pathname === '/api/v1/me/assistant/capabilities') {
+      // AssistantCapabilitiesResponse: the /assistant page fails closed to its
+      // unavailable state unless the read reports a chat-capable tier.
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ tier: 'chat_only', enabled: true, capabilities: ['chat'], ui_read: false, edits: false }),
+      })
+    }
     if (method === 'GET' && new URL(url).pathname === '/api/v1/me/assistant/skills') {
       // Bare array (`list[SkillResponse]`). UserAssistantSkillsView does
       // `skills = computed(() => skillsResp ?? [])` and `v-for`s it, so an OBJECT
@@ -525,28 +534,28 @@ export async function setupLocalMockApi(page: Page) {
         body: JSON.stringify({ nodes: [], edges: [] }),
       })
     }
-    if (new URL(url).pathname === '/api/v1/evals' && method === 'GET') {
-      // FAR-2707: a page of eval rows bound to nodes, including one bound to a
-      // pipeline the list read does not return (see MOCK_EVALS_PAGE). Without
-      // this the /evals route answered the generic empty page and its
+    if (new URL(url).pathname === '/api/v1/checks' && method === 'GET') {
+      // FAR-2707: a page of check rows bound to nodes, including one bound to a
+      // pipeline the list read does not return (see MOCK_CHECKS_PAGE). Without
+      // this the /checks route answered the generic empty page and its
       // node-label join was never exercised.
       //
-      // Honour the eval_type query filter. /settings/guardrails reads this SAME
-      // endpoint with `eval_type=guardrail` and the view projects each row via
-      // fieldLabel() -> config_json.field. MOCK_EVALS_PAGE rows are exact_match
-      // evals that carry no config_json, so returning them to the guardrails
+      // Honour the check_type query filter. /settings/guardrails reads this SAME
+      // endpoint with `check_type=guardrail` and the view projects each row via
+      // fieldLabel() -> config_json.field. MOCK_CHECKS_PAGE rows are exact_match
+      // checks that carry no config_json, so returning them to the guardrails
       // read crashed its render ("Cannot read properties of undefined (reading
       // 'field')") and failed the WCAG contrast + render-error route scan. The
       // real backend has no guardrails (settings-guardrails.spec.ts asserts the
       // empty state), so answer the guardrail projection with an empty page.
-      if (new URL(url).searchParams.get('eval_type') === 'guardrail') {
+      if (new URL(url).searchParams.get('check_type') === 'guardrail') {
         return route.fulfill({
           status: 200,
           contentType: 'application/json',
           body: JSON.stringify({ items: [], total: 0, page: 1, page_size: 100 }),
         })
       }
-      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_EVALS_PAGE) })
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_CHECKS_PAGE) })
     }
     if (url.includes('/api/v1/pipelines') && method === 'GET') {
       // A graph request is handled ABOVE (PIPELINE_GRAPH_PATH) and never
@@ -558,7 +567,7 @@ export async function setupLocalMockApi(page: Page) {
       // collapsed the old instance-admin /api/v1/admin/feature-flags reads into
       // it). FAR-2665: the payload also carries the entitlement grant — see
       // MOCK_PLAN.
-      // dev_mode: true so unreleased routes (evals, runs-diff, feedback
+      // dev_mode: true so unreleased routes (checks, runs-diff, feedback
       // inbox, saved views, node categories, feature flags, monitoring,
       // error forwarders, runtime config, rate limits, ...) resolve on the
       // local mock-API target instead of redirecting to the dashboard. Local
@@ -617,17 +626,17 @@ export async function setupLocalMockApi(page: Page) {
           total_runs: 128,
           active_pipelines: 4,
           run_counts_by_status: { running: 1, awaiting_human: 0, failed: 3, idle: 124 },
-          eval_pass_rate: {
+          check_pass_rate: {
             overall_pass_rate: 92,
-            total_evals: 50,
-            passed_evals: 46,
+            total_checks: 50,
+            passed_checks: 46,
             per_pipeline: {},
             per_team_pipeline: {},
           },
           trend: DASHBOARD_TREND_DATES.map((date, i) => ({
             date,
             run_count: 12 + i * 3,
-            eval_pass_rate: 88 + i,
+            check_pass_rate: 88 + i,
             token_spend_usd: 3.5 + i * 0.75,
             avg_time_to_approve_ms: 120000 + i * 5000,
             rejection_rate: 5 + i,
@@ -639,7 +648,7 @@ export async function setupLocalMockApi(page: Page) {
               total_runs: 128,
               active_pipelines: 4,
               run_counts_by_status: { running: 1, awaiting_human: 0, failed: 3, idle: 124 },
-              eval_pass_rate: { total_evals: 50, passed_evals: 46, pass_rate: 92 },
+              check_pass_rate: { total_checks: 50, passed_checks: 46, pass_rate: 92 },
             },
           ],
           recent_runs: [
@@ -665,11 +674,11 @@ export async function setupLocalMockApi(page: Page) {
         body: JSON.stringify({
           days: DASHBOARD_TREND_DATES.length,
           run_counts: DASHBOARD_TREND_DATES.map((date, i) => ({ date, run_count: 12 + i * 3 })),
-          eval_pass_rates: DASHBOARD_TREND_DATES.map((date, i) => ({ date, total_evals: 8, passed_evals: 7, pass_rate: 88 + i })),
+          check_pass_rates: DASHBOARD_TREND_DATES.map((date, i) => ({ date, total_checks: 8, passed_checks: 7, pass_rate: 88 + i })),
           token_spend: DASHBOARD_TREND_DATES.map((date, i) => ({ date, total_spend_usd: 3.5 + i * 0.75 })),
           hitl_volume: DASHBOARD_TREND_DATES.map((date, i) => ({ date, total_decisions: 4, approved_count: 3, rejected_count: 1, rejection_rate: 25, avg_time_to_approve_ms: 120000 + i * 5000 })),
           rejection_trend: DASHBOARD_TREND_DATES.map((date, i) => ({ date, rolling_rejection_rate: 5 + i, raw_rejection_rate: 6 + i })),
-          correlation: DASHBOARD_TREND_DATES.map((date, i) => ({ date, rejection_rate: 5 + i, eval_pass_rate: 88 + i })),
+          correlation: DASHBOARD_TREND_DATES.map((date, i) => ({ date, rejection_rate: 5 + i, check_pass_rate: 88 + i })),
           feedback_volume: DASHBOARD_TREND_DATES.map((date) => ({ date, feedback_count: 2, resolved_count: 1, correcting_count: 1 })),
         }),
       })

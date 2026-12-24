@@ -41,6 +41,28 @@
 name: "MXC: pinned executor build"
 
 on:
+  workflow_call:
+    inputs:
+      platforms:
+        description: "Whitespace/comma separated pin platform ids to build (empty = every platform in the pin)."
+        type: string
+        required: false
+        default: ""
+      ref:
+        description: "Git ref to check the pin and scripts out from (empty = the triggering ref)."
+        type: string
+        required: false
+        default: ""
+    outputs:
+      matrix:
+        description: "Resolved build matrix JSON (filtered to the requested platforms)."
+        value: ${{ jobs.pin.outputs.matrix }}
+      platforms:
+        description: "Comma-separated pin platform ids this run builds."
+        value: ${{ jobs.pin.outputs.platforms }}
+      artefacts:
+        description: "JSON object mapping each selected pin platform id to its uploaded artefact name (mxc-<platform>)."
+        value: ${{ jobs.pin.outputs.artefacts }}
   workflow_dispatch:
   push:
     # A change to the pin, the workflow, the gate script, the shared request
@@ -54,8 +76,13 @@ on:
       - ".github/workflows/mxc-build.yml"
 
 concurrency:
-  group: mxc-build-${{ github.ref }}
-  cancel-in-progress: true
+  # A reusable workflow sees the CALLER's github context, so github.event_name
+  # is never "workflow_call" here; keying on it would cancel concurrent
+  # callers. The group is unique per calling run and requested platform set,
+  # and cancel-in-progress is off, so same-run per-platform calls never collide
+  # and no run ever cancels another caller's build (a newer run simply queues).
+  group: mxc-build-${{ github.run_id }}-${{ inputs.platforms || 'all' }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -74,6 +101,8 @@ jobs:
       contents: read
     outputs:
       matrix: ${{ steps.pin.outputs.matrix }}
+      platforms: ${{ steps.pin.outputs.platforms }}
+      artefacts: ${{ steps.pin.outputs.artefacts }}
       commit: ${{ steps.pin.outputs.commit }}
       tag: ${{ steps.pin.outputs.tag }}
       source: ${{ steps.pin.outputs.source }}
@@ -85,13 +114,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
       - name: Validate the pin and emit the build matrix
         id: pin
+        env:
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           python3 scripts/mxc_gates.py validate-pin --pin "${MXC_PIN}"
-          python3 scripts/mxc_gates.py matrix --pin "${MXC_PIN}" >> "${GITHUB_OUTPUT}"
+          python3 scripts/mxc_gates.py matrix --pin "${MXC_PIN}" --platforms "${PLATFORMS_INPUT}" >> "${GITHUB_OUTPUT}"
           cat "${GITHUB_OUTPUT}"
       - name: Prove the pinned tag still resolves to the pinned commit
         env:
@@ -138,7 +170,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
+
+      - name: Resolve the checked-out source identity for attestation
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked_out="$(git rev-parse HEAD)"
+          source_ref="${{ inputs.ref || github.ref }}"
+          {
+            echo "commit=${checked_out}"
+            echo "ref=${source_ref}"
+          } >> "${GITHUB_OUTPUT}"
+          if [ "${checked_out}" = "${GITHUB_SHA}" ]; then
+            echo "attest=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "attest=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::attestation will be skipped: checked-out commit ${checked_out} is not the run's source commit ${GITHUB_SHA} (checked out ref ${source_ref})"
+          fi
 
       - name: Fetch the pinned MXC source and record the runner
         shell: bash
@@ -242,6 +293,8 @@ jobs:
             --from "mxc-src/src/target/${TARGET}/release" \
             --source-root mxc-src \
             --provider-def-root mxc-src/src/target \
+            --source-commit "${{ steps.source.outputs.commit }}" \
+            --source-ref "${{ steps.source.outputs.ref }}" \
             --out "${out}" | tee "${out}/artefact-gates.txt"
 
       - name: Smoke test (Windows processcontainer)
@@ -832,9 +885,32 @@ jobs:
           } >> "${GITHUB_OUTPUT}"
 
       - name: Attest build provenance for the built files
+        # Only attest when the checked-out commit IS this run's source commit:
+        # provenance is bound to the run's commit/ref, so a caller that checked
+        # out another ref must not get an attestation describing the wrong
+        # source. A pull_request validation run (called from
+        # windows-artifacts.yml) has no OIDC attestation identity and must not
+        # mint provenance for an unmerged commit; the telemetry/licence/smoke
+        # gates above still run either way.
+        if: github.event_name != 'pull_request' && steps.source.outputs.attest == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.subjects.outputs.paths }}
+
+      - name: Record that build-provenance attestation was skipped
+        if: github.event_name != 'pull_request' && steps.source.outputs.attest != 'true'
+        shell: bash
+        run: |
+          echo "::warning::build-provenance attestation skipped: the checked-out source commit ${{ steps.source.outputs.commit }} (ref ${{ steps.source.outputs.ref }}) is not this run's source commit ${GITHUB_SHA}. build-info.json records the true source commit/ref; the pin, digest, telemetry, licence and smoke gates still ran and failed closed."
+          {
+            echo "### MXC build provenance: attestation skipped"
+            echo
+            echo "- checked-out source commit: \`${{ steps.source.outputs.commit }}\`"
+            echo "- checked-out source ref: \`${{ steps.source.outputs.ref }}\`"
+            echo "- run source commit: \`${GITHUB_SHA}\`"
+            echo
+            echo "Attestation was not produced because it would describe ${GITHUB_SHA}, not the commit actually built. The staged \`build-info.json\` records this run's \`build_source\`."
+          } >> "${GITHUB_STEP_SUMMARY}"
 
       - name: Job summary
         if: always()
@@ -880,24 +956,45 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref || github.ref }}
           persist-credentials: false
+      - name: Resolve the checked-out source identity for attestation verification
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          checked_out="$(git rev-parse HEAD)"
+          if [ "${checked_out}" = "${GITHUB_SHA}" ]; then
+            echo "attest=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "attest=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::attestation verification will be skipped: checked-out commit ${checked_out} is not the run's source commit ${GITHUB_SHA}"
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mxc-*
           path: downloaded
           merge-multiple: false
       - name: Verify every downloaded artefact against the pin and re-run the gates on its bytes
+        env:
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
           ls -R downloaded
-          python3 scripts/mxc_gates.py verify-artefacts --pin "${MXC_PIN}" --root downloaded
+          python3 scripts/mxc_gates.py verify-artefacts --pin "${MXC_PIN}" --root downloaded --platforms "${PLATFORMS_INPUT}"
       - name: Verify build-provenance attestations for every artefact file
+        # Pinned and fail-fast: the attestation must name this workflow, this
+        # run's source commit and this run's source ref. Skipped only when the
+        # build job deliberately skipped attestation (PR run, or a caller ref
+        # that is not this run's commit).
+        if: github.event_name != 'pull_request' && steps.source.outputs.attest == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          PLATFORMS_INPUT: ${{ inputs.platforms }}
         shell: bash
         run: |
           set -euo pipefail
-          python3 scripts/mxc_gates.py attest-subjects --pin "${MXC_PIN}" --root downloaded > mxc-subjects.txt
+          python3 scripts/mxc_gates.py attest-subjects --pin "${MXC_PIN}" --root downloaded --platforms "${PLATFORMS_INPUT}" > mxc-subjects.txt
           count=0
           while IFS= read -r subject; do
             echo "attestation verify: ${subject}"
@@ -913,3 +1010,13 @@ jobs:
             exit 1
           fi
           echo "verified ${count} build-provenance attestation subject(s)"
+      - name: Record that build-provenance verification was skipped
+        if: github.event_name != 'pull_request' && steps.source.outputs.attest != 'true'
+        shell: bash
+        run: |
+          echo "::warning::build-provenance attestation verification skipped: the checked-out source commit is not this run's source commit ${GITHUB_SHA}; the downloaded artefacts were still verified against the pin and every content gate."
+          {
+            echo "### MXC artefact provenance: attestation verification skipped"
+            echo
+            echo "Reason: the checked-out source commit is not this run's source commit \`${GITHUB_SHA}\` (attestation was skipped at build time). The pin/digest/telemetry/licence gates still ran on the downloaded bytes."
+          } >> "${GITHUB_STEP_SUMMARY}"

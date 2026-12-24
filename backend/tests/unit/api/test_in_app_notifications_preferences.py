@@ -211,13 +211,13 @@ def test_get_preferences_returns_full_category_map(client: TestClient) -> None:
 def test_put_preferences_round_trip_get_returns_identical_map(client: TestClient) -> None:
     first = client.get(_PREFERENCES_PATH).json()
 
-    update = {**first["notification_opt_outs"], "run.failed": True, "eval.regression": True}
+    update = {**first["notification_opt_outs"], "run.failed": True, "check.regression": True}
     put_resp = client.put(_PREFERENCES_PATH, json={"dashboard_level": "error", "notification_opt_outs": update})
     assert put_resp.status_code == 200, put_resp.text
     put_body = put_resp.json()
     assert put_body["dashboard_level"] == "error"
     assert put_body["notification_opt_outs"]["run.failed"] is True
-    assert put_body["notification_opt_outs"]["eval.regression"] is True
+    assert put_body["notification_opt_outs"]["check.regression"] is True
     assert put_body["notification_opt_outs"]["run.stalled"] is False
 
     get_back = client.get(_PREFERENCES_PATH)

@@ -30,6 +30,7 @@ from farna.core.pipeline_engine.executor import (
     _seed_state,
     _terminal_failure,
 )
+from farna.core.pipeline_engine.executor_parts.support import _RunScope, _StreamConfig
 from farna.core.pipeline_engine.node_runner import (
     SANDBOX_AGENT_FAILED_SUMMARY,
     ConnectorNodeFailedError,
@@ -52,6 +53,16 @@ from farna.core.run_context.autonomy import PIPELINE_EARNED_AT_START_KEY
 from farna.db.crud.run import SandboxConcurrencyLimit
 from farna.otel_bridge import trace_id_for_thread
 from tests.unit.api.mock_session import make_empty_execute_result
+
+
+@pytest.fixture(autouse=True)
+def _stub_binding_snapshot_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mocked-session executor tests do not run the full binding-snapshot mint."""
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.executor_parts.run_execute.ensure_run_binding_snapshot_in_session",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(PipelineExecutor, "_init_model_backend_hub", AsyncMock(return_value=None))
 
 
 class _InterruptState(TypedDict, total=False):
@@ -751,18 +762,18 @@ async def test_resume_fails_open_when_retry_policy_access_raises():
     # Build a resume session whose pipeline query returns our raising pipeline.
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = pipe
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
-    eval_result.scalar_one_or_none.return_value = pipe
+    check_result.scalars.return_value = scalars_mock
+    check_result.scalar_one_or_none.return_value = pipe
     graph_json_result = MagicMock()
     graph_json_result.scalar_one_or_none.return_value = snapshot.graph_json
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
     count_result = MagicMock()
     count_result.scalar.return_value = 0
-    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, eval_result, count_result])
+    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, check_result, count_result])
 
     async def _execute(*_a: Any, **_k: Any) -> Any:
         try:
@@ -910,9 +921,9 @@ async def test_stream_graph_detaches_context_on_exception():
 
 
 async def test_stream_graph_maps_output_schema_validation_error_to_domain_code():
-    """An OutputSchemaValidationError from a node resolves to the domain
-    ``schema_validation_failure`` error code — never a raw exception name —
-    and publishes a ``run_failed`` payload carrying that code."""
+    """An OutputSchemaValidationError from a node resolves to the canonical
+    ``contract.schema`` error code — never a raw exception name — and publishes
+    a ``run_failed`` payload carrying that code."""
     from farna.core.pipeline_engine.node_runner import OutputSchemaValidationError
 
     compiled = _mock_compiled_raising(OutputSchemaValidationError("Manual output missing required field 'name'"))
@@ -936,14 +947,14 @@ async def test_stream_graph_maps_output_schema_validation_error_to_domain_code()
         )
 
     assert status == "failed"
-    assert error_code == "schema_validation_failure"
+    assert error_code == "contract.schema"
     assert error_code != "ValueError"
     assert error_code != "OutputSchemaValidationError"
     assert "missing required field 'name'" in detail
 
     published = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
     assert len(published) == 1
-    assert published[0][1]["error"] == "schema_validation_failure"
+    assert published[0][1]["error"] == "contract.schema"
     assert "missing required field 'name'" in published[0][1]["detail"]
     executor._otel_bridge.end_run_root.assert_called_once()
     detach.assert_called_once()
@@ -1086,16 +1097,16 @@ def _make_session(snapshot: MagicMock) -> AsyncMock:
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
 
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    # Return pipeline first, snapshot second, then eval query, then count query
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    # Return pipeline first, snapshot second, then check query, then count query
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -1145,17 +1156,17 @@ def _make_resume_session(snapshot: MagicMock, retry_policy: dict[str, Any] | Non
     graph_json_result = MagicMock()
     graph_json_result.scalar_one_or_none.return_value = snapshot.graph_json
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
     # The pipeline query (select(Pipeline)) resolves to this mock's
     # scalar_one_or_none(); ensure it returns the pipeline (with any configured
     # retry_policy) regardless of which iterator slot resume() consumes it from.
-    eval_result.scalar_one_or_none.return_value = pipeline
+    check_result.scalar_one_or_none.return_value = pipeline
 
     # FAR-939 M4: the fire-time evaluation-mode stamp read (one
-    # gate_config_json select per fired claim) sits between the eval load and
+    # gate_config_json select per fired claim) sits between the check load and
     # the second session block.
     claim_stamp_result = MagicMock()
     claim_stamp_result.scalars.return_value = []
@@ -1163,7 +1174,7 @@ def _make_resume_session(snapshot: MagicMock, retry_policy: dict[str, Any] | Non
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, claim_stamp_result, eval_result, count_result])
+    execute_results = iter([graph_json_result, snapshot_result, pipeline_result, claim_stamp_result, check_result, count_result])
 
     async def _execute(*_args: Any, **_kwargs: Any) -> Any:
         try:
@@ -1536,6 +1547,37 @@ async def test_execute_success_transitions_status():
     assert call.kwargs["status"] == "complete"
     assert call.kwargs.get("error_code") is None
     assert call.kwargs["is_terminal"] is True
+
+
+async def test_execute_clears_binding_snapshot_on_normal_completion():
+    """A completed execute() must not leave its run binding snapshot bound."""
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run = _make_run()
+    final_run = _make_run(run_id=run.id, status="complete")
+    snapshot = _make_snapshot()
+    session = _make_session(snapshot)
+    factory = _make_session_factory(session)
+    compiled = _mock_compiled()
+    registry = _mock_registry()
+
+    with (
+        patch("farna.core.pipeline_engine.executor.async_sessionmaker", return_value=factory),
+        patch("farna.core.pipeline_engine.executor.get_run", return_value=final_run),
+        patch("farna.core.pipeline_engine.executor.finalize_cost", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_org"),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context"),
+        patch("farna.core.pipeline_engine.executor.get_or_compile", return_value=compiled),
+        patch("farna.core.pipeline_engine.executor.get_registry", return_value=registry),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", new=_mock_graph_validator()),
+        patch.object(PipelineExecutor, "_check_capacity", _bypass_capacity),
+    ):
+        executor = PipelineExecutor(MagicMock())
+        set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
+        result = await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={"x": 1})
+
+    assert result is final_run
+    assert get_run_binding_snapshot() is None
 
 
 async def test_execute_publishes_run_completed_event():
@@ -2049,7 +2091,7 @@ async def test_execute_marks_failed_on_graph_exception():
     assert result is final_run
     call = mock_finalize.await_args
     assert call.kwargs["status"] == "failed"
-    assert call.kwargs.get("error_code") == "RuntimeError"
+    assert call.kwargs.get("error_code") == "harness.executor_failed"
     assert call.kwargs["is_terminal"] is True
 
 
@@ -2076,7 +2118,7 @@ async def test_execute_error_code_matches_exception_type():
         executor = PipelineExecutor(MagicMock())
         await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={})
 
-    assert mock_finalize.await_args.kwargs.get("error_code") == "ValueError"
+    assert mock_finalize.await_args.kwargs.get("error_code") == "harness.executor_failed"
 
 
 # ---------------------------------------------------------------------------
@@ -2313,12 +2355,12 @@ async def test_interrupt_window_resolution_cancellation_propagates():
     hitl_manager.create_gate.assert_not_awaited()
 
 
-async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config():
+async def test_interrupt_gate_stamps_frozen_check_modes_onto_the_resolved_config():
     """FAR-939 chunk 12 (M4): the fire-time evaluation-mode snapshot is
     merged onto the RESOLVED review config on the claim row, so a resume can
     re-freeze the DTO universe (``gate_config_json`` is the stamp's home —
-    see ``executor._overlay_frozen_gated_eval_modes`` on resume)."""
-    from farna.core.pipeline_engine.executor import _GATED_EVAL_MODES_KEY
+    see ``executor._overlay_frozen_gated_check_modes`` on resume)."""
+    from farna.core.pipeline_engine.executor import _GATED_CHECK_MODES_KEY
 
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
@@ -2329,7 +2371,7 @@ async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config(
     pipeline.name = "Human Gate Pipeline"
     frozen = [
         {
-            "eval_id": str(uuid.uuid4()),
+            "check_id": str(uuid.uuid4()),
             "policy_gate_id": str(uuid.uuid4()),
             "evaluation_mode": "human",
         }
@@ -2365,13 +2407,13 @@ async def test_interrupt_gate_stamps_frozen_eval_modes_onto_the_resolved_config(
             review_id="native-gate",
             pipeline_id=uuid.uuid4(),
             required_team_id=None,
-            frozen_gated_eval_modes=frozen,
+            frozen_gated_check_modes=frozen,
         )
 
     assert pipeline_name == "Human Gate Pipeline"
     assert coalesce_reused is False
     gate_config = hitl_manager.create_gate.await_args.kwargs["gate_config_json"]
-    assert gate_config == {"human_only": True, _GATED_EVAL_MODES_KEY: frozen}
+    assert gate_config == {"human_only": True, _GATED_CHECK_MODES_KEY: frozen}
 
 
 async def test_interrupt_threads_matched_condition_result_into_the_context():
@@ -2996,7 +3038,7 @@ async def test_execute_sets_cancelled_on_run_cancelled_error():
 
 
 # ---------------------------------------------------------------------------
-# PipelineExecutor.execute — EvalBlockedError → eval_failed
+# PipelineExecutor.execute — CheckBlockedError → check_failed
 # ---------------------------------------------------------------------------
 
 
@@ -3007,15 +3049,15 @@ async def _bypass_capacity(mock_self, **kwargs):
     return run
 
 
-async def test_execute_sets_eval_failed_on_eval_blocked_error():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_sets_check_failed_on_check_blocked_error():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("test-eval", "score 0.3 below threshold 0.8"))
+    compiled = _mock_compiled_raising(CheckBlockedError("test-check", "score 0.3 below threshold 0.8"))
     registry = _mock_registry()
 
     with (
@@ -3034,20 +3076,20 @@ async def test_execute_sets_eval_failed_on_eval_blocked_error():
 
     assert result is final_run
     call = mock_finalize.await_args
-    assert call.kwargs["status"] == "eval_failed"
-    assert call.kwargs.get("error_code") == "eval_blocked"
+    assert call.kwargs["status"] == "check_failed"
+    assert call.kwargs.get("error_code") == "check.blocked"
     assert call.kwargs["is_terminal"] is True
 
 
-async def test_execute_publishes_run_failed_on_eval_blocked():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_publishes_run_failed_on_check_blocked():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("test-eval", "regex mismatch"))
+    compiled = _mock_compiled_raising(CheckBlockedError("test-check", "regex mismatch"))
     registry = _mock_registry()
 
     with (
@@ -3071,19 +3113,19 @@ async def test_execute_publishes_run_failed_on_eval_blocked():
     published_events = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
     assert len(published_events) == 1
     payload = published_events[0][1]
-    assert payload["error"] == "eval_blocked"
+    assert payload["error"] == "check.blocked"
     assert "regex mismatch" in payload["detail"]
 
 
-async def test_execute_eval_failed_stores_error_detail():
-    from farna.core.eval_engine import EvalBlockedError
+async def test_execute_check_failed_stores_error_detail():
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("quality-check", "failed llm judge"))
+    compiled = _mock_compiled_raising(CheckBlockedError("quality-check", "failed llm judge"))
     registry = _mock_registry()
 
     with (
@@ -3103,7 +3145,7 @@ async def test_execute_eval_failed_stores_error_detail():
     call = mock_finalize.await_args
     assert call.kwargs.get("error_detail") is not None
     assert "failed llm judge" in call.kwargs["error_detail"]
-    assert call.kwargs["status"] == "eval_failed"
+    assert call.kwargs["status"] == "check_failed"
 
 
 async def test_execute_run_failed_detail_is_sanitized():
@@ -3143,17 +3185,17 @@ async def test_execute_run_failed_detail_is_sanitized():
     assert "<redacted>" in persisted
 
 
-async def test_eval_blocked_audit_payload_error_detail_is_sanitized():
-    """The eval.blocked audit payload (immutable, hash-linked) must carry the
+async def test_check_blocked_audit_payload_error_detail_is_sanitized():
+    """The check.blocked audit payload (immutable, hash-linked) must carry the
     SANITIZED error detail — write-site redaction, never the raw message."""
-    from farna.core.eval_engine import EvalBlockedError
+    from farna.core.check_engine import CheckBlockedError
 
     run = _make_run()
-    final_run = _make_run(run_id=run.id, status="eval_failed")
+    final_run = _make_run(run_id=run.id, status="check_failed")
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
     factory = _make_session_factory(session)
-    compiled = _mock_compiled_raising(EvalBlockedError("qa", "conn failed postgresql://user:pass@host:5432/farna_control"))
+    compiled = _mock_compiled_raising(CheckBlockedError("qa", "conn failed postgresql://user:pass@host:5432/farna_control"))
     registry = _mock_registry()
 
     with (
@@ -3172,7 +3214,7 @@ async def test_eval_blocked_audit_payload_error_detail_is_sanitized():
         await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={})
 
     call = mock_audit.await_args
-    assert call.kwargs["event_type"] == "eval.blocked"
+    assert call.kwargs["event_type"] == "check.blocked"
     detail = call.kwargs["payload_json"]["error_detail"]
     assert "supersecret" not in detail
     assert "<redacted>" in detail
@@ -3781,7 +3823,7 @@ async def test_check_capacity_admission_clears_marker():
     assert run.error_code is None
 
 
-@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "eval_failed"])
+@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "check_failed"])
 async def test_check_capacity_never_resurrects_terminal_run(terminal_status: str):
     """A run that went terminal while a retry backed off must stay terminal."""
     session = _make_capacity_session()
@@ -4321,7 +4363,7 @@ async def test_resume_stored_zero_sandbox_capacity_denies_even_with_zero_active(
         await executor.resume(run_id=run.id, org_id=org_id, resume_data={"action": "approved"})
 
 
-@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "eval_failed"])
+@pytest.mark.parametrize("terminal_status", ["complete", "failed", "cancelled", "check_failed"])
 async def test_execute_returns_terminal_run_without_retry_task(terminal_status: str):
     """A terminal run returned by _check_capacity is returned as-is, never resurrected.
 
@@ -5081,13 +5123,20 @@ class TestTerminalFailure:
         broker = MagicMock()
         usage = {"node-a": {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}}
         result = _terminal_failure(broker, "failed", "executor_stalled", "detail-here", usage)
-        assert result == ("failed", "executor_stalled", "detail-here", usage)
-        broker.publish.assert_called_once_with("run_failed", {"error": "executor_stalled", "detail": "detail-here"})
+        assert result == ("failed", "agent.stall", "detail-here", usage)
+        broker.publish.assert_called_once_with("run_failed", {"error": "agent.stall", "detail": "detail-here"})
 
     def test_empty_or_none_usage_normalizes_to_none(self) -> None:
         broker = MagicMock()
         assert _terminal_failure(broker, "failed", "code", "detail", None)[3] is None
         assert _terminal_failure(broker, "failed", "code", "detail", {})[3] is None
+        assert _terminal_failure(broker, "failed", "node.timeout", None, None) == ("failed", "node.timeout", None, None)
+
+    def test_raw_exception_class_code_canonicalized_and_retained_in_detail(self) -> None:
+        broker = MagicMock()
+        result = _terminal_failure(broker, "failed", "DockerError", "container create failed", None)
+        assert result == ("failed", "sandbox.spawn", "DockerError: container create failed", None)
+        broker.publish.assert_called_once_with("run_failed", {"error": "sandbox.spawn", "detail": "DockerError: container create failed"})
 
 
 class TestAccumulateChatModelTokens:
@@ -5196,7 +5245,7 @@ class TestTransientFailureDetail:
             execution_attempt_count=1,
             retries=1,
         )
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert detail.startswith("Sandbox node cancelled (transient) after retries exhausted:")
         assert "killed" in detail
 
@@ -5264,13 +5313,13 @@ class TestTransientFailureDetail:
             node_id="node-a",
         )
         code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=True, execution_attempt_count=1, retries=1)
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert "likely hung" in detail
 
     def test_non_idempotent_graph_retry_suppression_detail(self) -> None:
         exc = SandboxNodeFailedError("side-effect fail", node_id="node-a")
         code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=False, execution_attempt_count=0, retries=1)
-        assert code == "node_cancelled"
+        assert code == "node.cancelled"
         assert "retry suppressed because a node in the graph is non-idempotent" in detail
         assert "idempotent=false" in detail
 
@@ -5284,6 +5333,30 @@ class TestTransientFailureDetail:
         )
         code, _detail = TestTransientFailureDetail._executor()._transient_failure_detail(exc=exc, script_lease_ok=True, graph_idempotent=True, execution_attempt_count=1, retries=1)
         assert code == "model.rate_limited"
+
+    def test_capped_no_output_prefers_provider_rate_limit_code(self) -> None:
+        """FAR-2565: the class attempt cap must not hide a provider signature
+        carried in the retained stdout. The cap still refuses the retry, but
+        the code is the provider classification and the detail names both facts
+        instead of calling the fault deterministic."""
+        exc = SandboxNodeFailedError(
+            'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}',
+            node_id="node-a",
+        )
+        code, detail = TestTransientFailureDetail._executor()._transient_failure_detail(
+            exc=exc,
+            script_lease_ok=True,
+            graph_idempotent=True,
+            execution_attempt_count=2,
+            retries=5,
+            failure_class_code="sandbox.no_output_json",
+            attempt_cap=2,
+        )
+        assert code == "model.rate_limited"
+        assert "capped at 2 attempt(s)" in detail
+        assert "sandbox.no_output_json" in detail
+        assert "model.rate_limited" in detail
+        assert "same deterministic fault" not in detail
 
     def test_non_retryable_code_detail_names_the_class_not_exhaustion(self) -> None:
         """FAR-1800: when requeue was REFUSED because the failure class is
@@ -5656,6 +5729,9 @@ async def test_teardown_model_backend_hub_when_connector_hub_init_raises_pre_str
     executor = PipelineExecutor(MagicMock())
     executor._otel_bridge = MagicMock()
 
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run_id)
     model_hub = _FakeModelBackendHub()
     with (
         patch.object(executor, "_init_model_backend_hub", new=AsyncMock(return_value=model_hub)),
@@ -5681,11 +5757,42 @@ async def test_teardown_model_backend_hub_when_connector_hub_init_raises_pre_str
             )
 
     assert model_hub.exited is True
+    assert get_run_binding_snapshot() is None
     set_mb.assert_called_once_with(None)
     set_ch.assert_called_once_with(None)
     assert set_cc.call_args_list[-1] == call(None)
     assert set_ah.call_args_list[-1] == call(None)
     registry.close.assert_called_once_with(run_id)
+
+
+async def test_post_stream_teardown_clears_binding_snapshot() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run_id = uuid.uuid4()
+    executor = PipelineExecutor(MagicMock())
+    executor._run_post_stream_tail = AsyncMock(return_value=("complete", None, None))
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run_id)
+
+    with (
+        patch("farna.core.pipeline_engine.executor.set_cancellation_check", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_audit_hook", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_model_backend_hub", new=MagicMock()),
+        patch("farna.core.pipeline_engine.executor.set_connector_hub", new=MagicMock()),
+    ):
+        result = await executor._run_post_stream_and_teardown(
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            final_status="complete",
+            error_code=None,
+            error_detail=None,
+            completed_node_outputs={},
+            model_backend_hub=None,
+            connector_hub=None,
+        )
+
+    assert result == ("complete", None, None)
+    assert get_run_binding_snapshot() is None
 
 
 class TestNodeOutputConnectorFailure:
@@ -6369,6 +6476,46 @@ async def test_resume_load_and_validate_raises_on_invalid_graph() -> None:
             )
 
 
+async def test_resume_load_and_validate_clears_binding_snapshot_on_pin_stop() -> None:
+    """A policy-gate pin stop must not leave the run's binding snapshot context behind."""
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
+    run = _make_run()
+    snapshot = _make_snapshot()
+    snapshot_result = MagicMock()
+    snapshot_result.scalar_one.return_value = snapshot
+    session = AsyncMock(spec=AsyncSession)
+    session.execute = AsyncMock(return_value=snapshot_result)
+
+    validation = MagicMock()
+    validation.is_valid = True
+    validator_cls = MagicMock()
+    validator_cls.return_value.validate_for_run = AsyncMock(return_value=validation)
+    pin_run = MagicMock()
+
+    executor = PipelineExecutor(MagicMock())
+    executor._check_policy_gate_pin = AsyncMock(return_value=pin_run)
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
+    with (
+        patch("farna.core.pipeline_engine.executor.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_rls_execution_context", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.set_mutation_row_lock_timeout", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.get_run", new=AsyncMock(return_value=run)),
+        patch("farna.core.pipeline_engine.executor.update_run_status", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.executor.GraphValidator", validator_cls),
+    ):
+        result = await executor._resume_load_and_validate(
+            session=session,
+            run_id=run.id,
+            org_id=uuid.uuid4(),
+            claim_token=None,
+            expected_claim_status=None,
+            check_sandbox_capacity=False,
+        )
+    assert result[1] is None
+    assert get_run_binding_snapshot() is None
+
+
 async def test_resume_prepare_second_transaction_raises_when_pipeline_missing() -> None:
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = None
@@ -6434,7 +6581,7 @@ async def _run_resume_stream_raising(exc: BaseException) -> tuple[str, str | Non
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            eval_definitions_by_node={},
+            check_definitions_by_node={},
             node_type_map={},
         )
 
@@ -6443,7 +6590,7 @@ async def test_resume_stream_maps_checkpointer_runtime_error_to_configuration_er
     status, code, detail, _ntu = await _run_resume_stream_raising(RuntimeError("checkpointer unavailable"))
 
     assert status == "failed"
-    assert code == "configuration_error"
+    assert code == "config.error"
     assert "checkpointer" in (detail or "")
 
 
@@ -6455,6 +6602,15 @@ async def test_resume_stream_reraises_non_checkpointer_runtime_error() -> None:
 async def test_resume_stream_propagates_cancellation() -> None:
     with pytest.raises(asyncio.CancelledError):
         await _run_resume_stream_raising(asyncio.CancelledError())
+
+
+async def test_resume_stream_reraises_capacity_exceeded_error() -> None:
+    """FAR-3302: a dispatch-seam capacity refusal must escape the resume stream
+    so resume()/run_executor_with_watchdog can defer a committed HITL decision."""
+    from farna.core.pipeline_engine.executor import SandboxCapacityExceededError
+
+    with pytest.raises(SandboxCapacityExceededError):
+        await _run_resume_stream_raising(SandboxCapacityExceededError(uuid.uuid4()))
 
 
 async def _run_resume_stream_scope_entry_raising(
@@ -6485,7 +6641,7 @@ async def _run_resume_stream_scope_entry_raising(
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            eval_definitions_by_node={},
+            check_definitions_by_node={},
             node_type_map={},
         )
 
@@ -6499,7 +6655,7 @@ async def test_resume_stream_terminalizes_when_checkpointer_scope_entry_fails() 
     status, code, detail, _ntu = await _run_resume_stream_scope_entry_raising(ConnectionError("connection refused"))
 
     assert status == "failed"
-    assert code == "ConnectionError"
+    assert code == "harness.executor_failed"
     assert "connection refused" in (detail or "")
 
 
@@ -6507,7 +6663,7 @@ async def test_resume_stream_maps_checkpointer_scope_entry_runtime_error() -> No
     status, code, detail, _ntu = await _run_resume_stream_scope_entry_raising(RuntimeError("checkpointer pool exhausted"))
 
     assert status == "failed"
-    assert code == "configuration_error"
+    assert code == "config.error"
     assert "checkpointer" in (detail or "")
 
 
@@ -6535,6 +6691,37 @@ async def test_execute_pre_stream_checks_tracks_phases_and_returns_ceiling_run()
     tracker.enter_phase.assert_has_calls([call("capacity_check"), call("spend_check")])
 
 
+def _retry_policy_scope() -> _RunScope:
+    return _RunScope(
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        snapshot_id=uuid.uuid4(),
+        thread_id="thread-1",
+    )
+
+
+def _retry_policy_stream_config(
+    *,
+    broker: Any,
+    pipeline_retry_policy: dict[str, Any] | None,
+) -> _StreamConfig:
+    return _StreamConfig(
+        snapshot=MagicMock(),
+        input_payload={},
+        variant_config_snapshot=None,
+        graph_json={},
+        check_defs_by_node={},
+        node_ids=set(),
+        completed_node_outputs={},
+        guard=RunawayGuard(),
+        node_type_map={},
+        pipeline_node_timeout_seconds=600,
+        broker=broker,
+        pipeline_retry_policy=pipeline_retry_policy,
+    )
+
+
 async def test_execute_retry_policy_flags_side_effect_unknown() -> None:
     executor = PipelineExecutor(MagicMock())
     with patch(
@@ -6544,18 +6731,18 @@ async def test_execute_retry_policy_flags_side_effect_unknown() -> None:
         mock_maybe.return_value = "side_effect_unknown"
 
         decision, status, code, detail = await executor._execute_retry_policy(
-            run_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            pipeline_retry_policy={"max_retries": 1},
+            scope=_retry_policy_scope(),
+            stream_config=_retry_policy_stream_config(
+                broker=MagicMock(),
+                pipeline_retry_policy={"max_retries": 1},
+            ),
             final_status="failed",
             error_code="script.failed",
             error_detail="boom",
             is_correction_run=False,
             graph_idempotent=True,
-            graph_json={},
             model_backend_hub=None,
             connector_hub=None,
-            broker=MagicMock(),
             retry_policy_eligible=True,
         )
 
@@ -6656,6 +6843,8 @@ async def test_interrupt_gate_window_resolution_swallows_failure() -> None:
 
 
 async def test_resume_raises_without_configured_checkpointer() -> None:
+    from farna.binding_snapshot import build_slot_snapshots, get_run_binding_snapshot, set_run_binding_snapshot
+
     run = _make_run()
     snapshot = _make_snapshot()
     session = _make_session(snapshot)
@@ -6663,11 +6852,14 @@ async def test_resume_raises_without_configured_checkpointer() -> None:
     executor._session_factory = _make_session_factory(session)
     executor._checkpointer_conn_string = None
     executor._resume_load_and_validate = AsyncMock(return_value=(run, snapshot, snapshot.graph_json, {"node-a": ""}))
-    executor._resume_load_eval_defs = AsyncMock(return_value={})
+    executor._resume_load_check_defs = AsyncMock(return_value={})
     executor._resume_prepare_second_transaction = AsyncMock(return_value=(_make_pipeline(), {"guard": MagicMock()}))
+    set_run_binding_snapshot(build_slot_snapshots(), run_id=run.id)
 
     with pytest.raises(RuntimeError, match="Cannot resume without a checkpointer"):
         await executor.resume(run_id=run.id, org_id=uuid.uuid4(), resume_data={})
+
+    assert get_run_binding_snapshot() is None
 
 
 async def test_execute_retry_policy_none_when_eligible_but_no_policy() -> None:
@@ -6678,18 +6870,18 @@ async def test_execute_retry_policy_none_when_eligible_but_no_policy() -> None:
         new_callable=AsyncMock,
     ) as mock_maybe:
         decision, status, code, _detail = await executor._execute_retry_policy(
-            run_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            pipeline_retry_policy=None,
+            scope=_retry_policy_scope(),
+            stream_config=_retry_policy_stream_config(
+                broker=MagicMock(),
+                pipeline_retry_policy=None,
+            ),
             final_status="failed",
             error_code="script.failed",
             error_detail="boom",
             is_correction_run=False,
             graph_idempotent=True,
-            graph_json={},
             model_backend_hub=None,
             connector_hub=None,
-            broker=MagicMock(),
             retry_policy_eligible=True,
         )
 
@@ -6775,3 +6967,88 @@ async def test_open_event_store_falls_back_to_zero_on_seed_failure(
     assert isinstance(store, _FailingStore)
     assert start_seq == 0
     assert any("pipeline.event_store_seed_failed" in record.message for record in caplog.records)
+
+
+async def test_resume_stream_maps_environment_profile_pin_mismatch_to_canonical_error_code() -> None:
+    """FAR-3512 review round 2: resume persists the canonical pin-mismatch code."""
+    from unittest.mock import AsyncMock
+
+    from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+    error = EnvironmentProfilePinMismatchError(
+        node_id="leaf-1",
+        profile_id=str(uuid.uuid4()),
+        pinned_digest="pinned",
+        current_digest="changed",
+    )
+    status, code, detail, _token_usage = await _run_resume_stream_raising(error)
+    assert status == "failed"
+    assert code == "environment_profile_pin_mismatch"
+    assert "environment_profile_pin_mismatch" in (detail or "")
+
+    executor = PipelineExecutor(MagicMock())
+    finalized = MagicMock()
+    executor._finalize_then_publish_completed = AsyncMock(return_value=finalized)
+    run = await executor._resume_cleanup_and_finalize(
+        final_status=status,
+        run_id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        node_type_map={},
+        error_code=code,
+        error_detail=detail,
+        node_token_usage=None,
+        completed_node_outputs={},
+        node_ids=set(),
+    )
+    assert run is finalized
+    assert executor._finalize_then_publish_completed.await_args.kwargs["error_code"] == "environment_profile_pin_mismatch"
+
+
+async def test_stream_graph_maps_environment_profile_pin_mismatch_to_canonical_code():
+    """FAR-3512 review round 3: the real streaming path maps the dispatch
+    pin-mismatch exception to its canonical non-retryable code (never the raw
+    class name) and publishes that code on run_failed."""
+    from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+
+    error = EnvironmentProfilePinMismatchError(
+        node_id="leaf-1",
+        profile_id=str(uuid.uuid4()),
+        pinned_digest="pinned",
+        current_digest="changed",
+    )
+    compiled = _mock_compiled_raising(error)
+    broker = _mock_registry().get_or_create.return_value
+    executor = PipelineExecutor(MagicMock())
+    executor._otel_bridge = MagicMock()
+    executor._otel_bridge.start_run_root.return_value = MagicMock()
+
+    with (
+        patch("farna.core.pipeline_engine.executor.context_api.attach", return_value="tok"),
+        patch("farna.core.pipeline_engine.executor.context_api.detach") as detach,
+    ):
+        status, error_code, detail, _token_usage = await executor._stream_graph(
+            compiled,
+            None,
+            {"configurable": {"thread_id": "org:run"}},
+            {"leaf-1"},
+            broker,
+            uuid.uuid4(),
+        )
+
+    assert status == "failed"
+    assert error_code == "environment_profile_pin_mismatch"
+    assert error_code != "EnvironmentProfilePinMismatchError"
+    assert "environment_profile_pin_mismatch" in (detail or "")
+    published = [call.args for call in broker.publish.call_args_list if call.args[0] == "run_failed"]
+    assert len(published) == 1
+    assert published[0][1]["error"] == "environment_profile_pin_mismatch"
+    executor._otel_bridge.end_run_root.assert_called_once()
+    detach.assert_called_once()
+
+
+def test_retry_policy_treats_environment_profile_pin_mismatch_as_non_retryable():
+    """FAR-3512 review round 3: a failure retry policy must not retry pin drift."""
+    policy = {"on": ["failure"], "max_retries": 2}
+    assert retry_after_policy(policy, "failed", "environment_profile_pin_mismatch") is None
+    assert retry_after_policy(policy, "failed", "EnvironmentProfilePinMismatchError") is None

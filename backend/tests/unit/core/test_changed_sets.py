@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from farna.core.eval_engine.changed_sets import (
+from farna.core.check_engine.changed_sets import (
     AGENT_CONFIG_RISK_PATTERNS,
     CHANGED_SET_EVIDENCE_PREFIX,
     ChangedSet,
@@ -26,7 +26,7 @@ from farna.core.eval_engine.changed_sets import (
     record_changed_set_evidence,
     resolve_changed_set,
 )
-from farna.core.eval_engine.evidence_layer import (
+from farna.core.check_engine.evidence_layer import (
     EvidenceWriteAuthorisationError,
     assert_write_authorisation,
 )
@@ -364,4 +364,4 @@ def test_derived_producer_is_authorised_for_changed_set_keys() -> None:
 
 def test_derived_producer_is_not_authorised_for_foreign_keys() -> None:
     with pytest.raises(EvidenceWriteAuthorisationError):
-        assert_write_authorisation("derived", "eval_something")
+        assert_write_authorisation("derived", "check_something")

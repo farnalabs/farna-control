@@ -913,3 +913,30 @@ def test_engine_configured_agrees_with_reconciler_skip_reason(monkeypatch: pytes
     assert docker_engine_configured() is (docker_endpoint_skip_reason() is None) is False
     monkeypatch.setenv("DOCKER_HOST", "tcp://127.0.0.1:2375")
     assert docker_engine_configured() is (docker_endpoint_skip_reason() is None) is True
+
+
+def test_engine_not_configured_when_docker_provider_module_fails_to_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FAR-3490: the status seam follows the shared gate, including provider
+    module importability — an unimportable Docker provider module means the hub
+    registers no Docker provider, so status must not report an engine."""
+    _clear_endpoint_env(monkeypatch)
+    for var in (
+        "FARNA_CONTROL_E2B_API_KEY",
+        "FARNA_CONTROL_KUBERNETES_ENABLED",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+        "FARNA_CONTROL_DOCKER_ALLOW_INSECURE_ENDPOINT",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("FARNA_CONTROL_DOCKER_HOST", "tcp://127.0.0.1:2375")
+    real_import = __import__
+
+    def _fake_import(name: str, *args: object, **kwargs: object) -> object:
+        if name == "farna.core.runtime_provider.docker" or name.startswith("farna.core.runtime_provider.docker."):
+            raise ImportError("aiodocker dependency missing")
+        return real_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=_fake_import):
+        assert docker_engine_configured() is False

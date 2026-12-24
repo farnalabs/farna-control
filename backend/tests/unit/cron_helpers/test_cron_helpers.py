@@ -26,9 +26,11 @@ from sqlalchemy.exc import OperationalError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 from sqlalchemy.pool import QueuePool
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers as ch
-from farna.db.models.eval_suite_run import SuiteRun
+from farna.db.models.check_suite_run import CheckSuiteRun
 from farna.db.sqlstates import sqlstate_of
+from farna.ports import UnboundSlotError
 from tests.unit.cron_helpers._helpers import (
     _Begin as _MockBegin,
 )
@@ -1197,13 +1199,14 @@ class TestEnqueueFireJob:
         assert q.enqueue.await_args.kwargs["key"] == f"fire:{TRIGGER_A}:123"
 
     @pytest.mark.asyncio
-    async def test_returns_none_when_saq_deduped(self) -> None:
-        """A concurrent machine already enqueued the epoch -> SAQ returns None
-        and the scheduler must count it as NOT enqueued."""
+    async def test_returns_existing_job_id_when_saq_deduped(self) -> None:
+        """A deduped epoch is handled only when its SAQ job still exists."""
         q = MagicMock()
         q.enqueue = AsyncMock(return_value=None)
+        q.job = AsyncMock(return_value=SimpleNamespace(id="saq:job:runs:fire:x:1"))
         job_id = await ch._enqueue_fire_job_async(q, "f", "fire:x:1")
-        assert job_id is None
+        assert job_id == "saq:job:runs:fire:x:1"
+        q.job.assert_awaited_once_with("fire:x:1")
 
 
 # ---------------------------------------------------------------------------
@@ -1211,10 +1214,10 @@ class TestEnqueueFireJob:
 # ---------------------------------------------------------------------------
 
 
-class TestSuiteRunDispatchRouting:
+class TestCheckSuiteRunDispatchRouting:
     @pytest.mark.asyncio
     async def test_suite_run_row_enqueues_fire_suite_run_trigger(self) -> None:
-        """A ``run_kind == 'suite_run'`` cron row routes to the SuiteRun fire job.
+        """A ``run_kind == 'suite_run'`` cron row routes to the CheckSuiteRun fire job.
 
         Prove-the-fix: without the FAR-377 discriminator the due-row enqueue
         would always call ``fire_cron_trigger`` (building a pipeline ``Run``).
@@ -1229,7 +1232,7 @@ class TestSuiteRunDispatchRouting:
         suite_row = SimpleNamespace(
             id=TRIGGER_A,
             pipeline_id=uuid.uuid4(),
-            config_json={"eval_suite_id": str(uuid.uuid4())},
+            config_json={"check_suite_id": str(uuid.uuid4())},
             cron_expression="0 0 * * *",
             cron_timezone=None,
             next_fire_at=now - timedelta(hours=1),
@@ -1309,7 +1312,7 @@ class TestSuiteRunDispatchRouting:
 
     @pytest.mark.asyncio
     async def test_suite_run_polling_row_enqueues_fire_suite_run_trigger(self) -> None:
-        """A ``run_kind == 'suite_run'`` POLLING row routes to the SuiteRun fire
+        """A ``run_kind == 'suite_run'`` POLLING row routes to the CheckSuiteRun fire
         job (mirroring the cron scan) — never ``fire_polling_trigger`` (which
         runs a connector poll query + ``create_run`` and would write a pipeline
         ``Run``). The write-surface loop guard depends on this discriminator.
@@ -1340,7 +1343,7 @@ class TestSuiteRunDispatchRouting:
 
     @pytest.mark.asyncio
     async def test_suite_run_ongoing_row_enqueues_fire_suite_run_trigger(self) -> None:
-        """A ``run_kind == 'suite_run'`` ONGOING row routes to the SuiteRun fire
+        """A ``run_kind == 'suite_run'`` ONGOING row routes to the CheckSuiteRun fire
         job — never ``fire_ongoing_trigger`` (which tops up + dispatches pipeline
         ``Run`` s via ``create_run``). It must not pass a snapshot id; the suite
         run resolves its own dataset/backend from the trigger config.
@@ -2013,6 +2016,33 @@ class TestFireCronTrigger:
         assert "next_fire_at" not in compiled
 
     @pytest.mark.asyncio
+    async def test_create_run_unbound_slot_rejects_naming_slot_and_requirement(self) -> None:
+        trigger = _make_trigger(config_json={"input_template": {}})
+        session = _MockSession([_lock_result(True), _trigger_result(trigger), MagicMock()])
+        factory = MagicMock(return_value=session)
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+            patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await ch.fire_cron_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                cron_expression="* * * * *",
+                snapshot_id=uuid.uuid4(),
+            )
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        log_event.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_skips_when_trigger_busy(self) -> None:
         trigger = _make_trigger()
         session = _MockSession([_lock_result(False)])
@@ -2332,6 +2362,44 @@ class TestFirePollingTrigger:
         assert "next_fire_at" not in compiled
 
     @pytest.mark.asyncio
+    async def test_polling_create_run_unbound_slot_rejects_naming_slot_and_requirement(self) -> None:
+        trigger = _make_trigger(config_json={"snapshot_id": str(uuid.uuid4())})
+        connector_instance = SimpleNamespace(id=uuid.uuid4(), connector_type_id="github", config_json={})
+        connector = MagicMock()
+        connector.query = AsyncMock(return_value=SimpleNamespace(records=[{"id": 1}], total=1))
+        backend = MagicMock()
+        backend.get_secret = AsyncMock(return_value=json.dumps({"token": "x"}))
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+
+        with (
+            _tick_scope(self._session_results(trigger, connector_instance), redis=False) as (
+                _session,
+                _redis_client,
+            ),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "get_settings", return_value=_settings()),
+            patch("farna.core.secrets_backend.create_secrets_backend", return_value=backend),
+            patch("farna.core.trigger_engine.polling._build_polling_connector", return_value=connector),
+            patch("farna.core.trigger_engine.polling.evaluate_condition", return_value=True),
+            patch.object(ch, "_log_poll_event", new_callable=AsyncMock) as log_poll,
+            patch("farna.db.crud.run.create_run", new_callable=AsyncMock, side_effect=error),
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await ch.fire_polling_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                connector_instance_id=connector_instance.id,
+                poll_query="issues",
+                condition_expression=None,
+            )
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        log_poll.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_skips_when_concurrency_limit_reached(self) -> None:
         """Polling fire honours max_concurrent_runs — the poll query is never
         run against the external service while the trigger is over budget."""
@@ -2567,7 +2635,7 @@ class TestFirePollingTrigger:
         assert log_poll.await_args.kwargs["result"] == "no_match"
 
     @pytest.mark.asyncio
-    async def test_returns_error_when_condition_eval_fails(self) -> None:
+    async def test_returns_error_when_condition_check_fails(self) -> None:
         trigger = _make_trigger()
         connector_instance = SimpleNamespace(id=uuid.uuid4(), connector_type_id="github", config_json={})
         connector = MagicMock()
@@ -2598,7 +2666,7 @@ class TestFirePollingTrigger:
             )
 
         assert result["status"] == "error"
-        assert result["reason"] == "condition_eval_failed"
+        assert result["reason"] == "condition_check_failed"
         log_poll.assert_awaited_once()
         assert log_poll.await_args.kwargs["result"] == "poll_error"
 
@@ -2687,7 +2755,10 @@ class TestCreateRunPauseClassification:
 
         run_number_result = _mock_result(scalar_one=0)
         session = _MockSession([run_number_result])
-        with patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True):
+        with (
+            patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
+            patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+        ):
             if pause_eligible:
                 with pytest.raises(TriggersPausedError):
                     await create_run(
@@ -2719,7 +2790,10 @@ class TestCreateRunPauseClassification:
 
         run_number_result = _mock_result(scalar_one=0)
         session = _MockSession([run_number_result])
-        with patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True):
+        with (
+            patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
+            patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+        ):
             run = await create_run(
                 session,
                 org_id=ORG,
@@ -3160,13 +3234,13 @@ class TestGetSystemEngine:
             ch._SYSTEM_ENGINE = None
 
 
-class TestFireSuiteRunTriggerPersists:
+class TestFireCheckSuiteRunTriggerPersists:
     """``fire_suite_run_trigger`` must persist a JSON-serialisable ``run.extra``.
 
     The fire path previously wrote a raw ``decimal.Decimal`` into ``run.extra``
     (a plain ``JSON`` column with no ``default=str`` serializer), which raises
     ``TypeError`` at flush — every fire rolled back inside ``session.begin()``
-    and no ``SuiteRun`` was ever created. This class round-trips the real
+    and no ``CheckSuiteRun`` was ever created. This class round-trips the real
     function against a session double whose ``flush()`` mimics the Postgres JSON
     bind (``json.dumps`` on ``run.extra``), proving the bug is fixed without a
     live database.
@@ -3188,7 +3262,7 @@ class TestFireSuiteRunTriggerPersists:
         trigger.active = True
         trigger.deleted_at = None
         trigger.run_kind = "suite_run"
-        trigger.eval_suite_id = suite_id
+        trigger.check_suite_id = suite_id
         trigger.max_concurrent_runs = 5
         trigger.daily_spend_limit = None
         trigger.config_json = {
@@ -3198,13 +3272,13 @@ class TestFireSuiteRunTriggerPersists:
             "suite_ceiling": "5.00",
             "entity_thresholds": {"min_pass_rate": 0.8},
             "scenario_inputs": {"temperature": 0.2},
-            "eval_definition_version": 1,
+            "check_definition_version": 1,
         }
 
-        captured: list[SuiteRun] = []
+        captured: list[CheckSuiteRun] = []
 
-        def fake_build_suite_run(session: object, **kwargs: object) -> SuiteRun:
-            run = SuiteRun(
+        def fake_build_suite_run(session: object, **kwargs: object) -> CheckSuiteRun:
+            run = CheckSuiteRun(
                 id=run_id,
                 organisation_id=org_id,
                 suite_id=suite_id,
@@ -3244,11 +3318,11 @@ class TestFireSuiteRunTriggerPersists:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.build_suite_run",
+                "farna.core.check_engine.execute_suite_run.build_suite_run",
                 side_effect=fake_build_suite_run,
             ),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[],
             ),
         ):
@@ -3287,7 +3361,7 @@ class TestFireSuiteRunTriggerPersists:
         trigger.active = True
         trigger.deleted_at = None
         trigger.run_kind = "suite_run"
-        trigger.eval_suite_id = suite_id
+        trigger.check_suite_id = suite_id
         trigger.max_concurrent_runs = 5
         trigger.daily_spend_limit = None
         # No ``cost_per_llm_case`` / ``suite_ceiling`` keys.
@@ -3296,10 +3370,10 @@ class TestFireSuiteRunTriggerPersists:
             "model_backend_id": str(model_backend_id),
         }
 
-        captured: list[SuiteRun] = []
+        captured: list[CheckSuiteRun] = []
 
-        def fake_build_suite_run(session: object, **kwargs: object) -> SuiteRun:
-            run = SuiteRun(
+        def fake_build_suite_run(session: object, **kwargs: object) -> CheckSuiteRun:
+            run = CheckSuiteRun(
                 id=run_id,
                 organisation_id=org_id,
                 suite_id=suite_id,
@@ -3335,11 +3409,11 @@ class TestFireSuiteRunTriggerPersists:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.build_suite_run",
+                "farna.core.check_engine.execute_suite_run.build_suite_run",
                 side_effect=fake_build_suite_run,
             ),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[],
             ),
         ):
@@ -3381,7 +3455,7 @@ class TestFireSuiteRunTriggerPersists:
         trigger.active = True
         trigger.deleted_at = None
         trigger.run_kind = "suite_run"
-        trigger.eval_suite_id = suite_id
+        trigger.check_suite_id = suite_id
         trigger.max_concurrent_runs = 5
         trigger.daily_spend_limit = None
         trigger.config_json = {
@@ -3389,9 +3463,9 @@ class TestFireSuiteRunTriggerPersists:
             "model_backend_id": str(model_backend_id),
         }
 
-        # EvalDefinitionRow-shaped double carrying an ``model_judge`` eval_type.
+        # CheckDefinitionRow-shaped double carrying an ``model_judge`` check_type.
         model_judge_def = MagicMock()
-        model_judge_def.eval_type = "model_judge"
+        model_judge_def.check_type = "model_judge"
 
         built_run = MagicMock()
         built_run.id = run_id
@@ -3410,11 +3484,11 @@ class TestFireSuiteRunTriggerPersists:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[model_judge_def],
             ) as load_defs,
             patch(
-                "farna.core.eval_engine.execute_suite_run.build_suite_run",
+                "farna.core.check_engine.execute_suite_run.build_suite_run",
                 return_value=built_run,
             ) as build_suite_run,
         ):
@@ -3435,7 +3509,7 @@ class TestFireSuiteRunTriggerPersists:
         build_suite_run.assert_awaited_once()
 
 
-class TestSuiteRunLlmJudgeGuard:
+class TestCheckSuiteRunLlmJudgeGuard:
     """``_suite_run_model_judge_guard`` narrows the former blanket judge refusal (FAR-1742).
 
     FAR-1712 wired an org-scoped judge callable into ``execute_suite_run``, so a
@@ -3445,9 +3519,9 @@ class TestSuiteRunLlmJudgeGuard:
     """
 
     @staticmethod
-    def _def(eval_type: str) -> MagicMock:
+    def _def(check_type: str) -> MagicMock:
         definition = MagicMock()
-        definition.eval_type = eval_type
+        definition.check_type = check_type
         return definition
 
     @staticmethod
@@ -3461,7 +3535,7 @@ class TestSuiteRunLlmJudgeGuard:
         """A suite with no ``model_judge`` definition never queries model backends."""
         session = _MockSession([self._backend_result(active=False)])
         with patch(
-            "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+            "farna.core.check_engine.execute_suite_run.load_suite_definitions",
             return_value=[self._def("regex")],
         ):
             result = await ch._suite_run_model_judge_guard(session, ORG, uuid.uuid4())
@@ -3474,7 +3548,7 @@ class TestSuiteRunLlmJudgeGuard:
         """A judge suite whose org has an ACTIVE backend is allowed to fire."""
         session = _MockSession([self._backend_result(active=True)])
         with patch(
-            "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+            "farna.core.check_engine.execute_suite_run.load_suite_definitions",
             return_value=[self._def("model_judge")],
         ):
             result = await ch._suite_run_model_judge_guard(session, ORG, uuid.uuid4())
@@ -3486,7 +3560,7 @@ class TestSuiteRunLlmJudgeGuard:
         suite_id = uuid.uuid4()
         session = _MockSession([self._backend_result(active=False)])
         with patch(
-            "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+            "farna.core.check_engine.execute_suite_run.load_suite_definitions",
             return_value=[self._def("model_judge")],
         ):
             result = await ch._suite_run_model_judge_guard(session, ORG, suite_id)
@@ -3497,7 +3571,7 @@ class TestSuiteRunLlmJudgeGuard:
         }
 
 
-class TestFireSuiteRunTriggerSpendPool:
+class TestFireCheckSuiteRunTriggerSpendPool:
     """``fire_suite_run_trigger`` enforces the daily spend pool PER TRIGGER.
 
     FAR-377 reviewer (major): the suite-run ``daily_spend_limit`` must be enforced
@@ -3514,7 +3588,7 @@ class TestFireSuiteRunTriggerSpendPool:
         trigger.active = True
         trigger.deleted_at = None
         trigger.run_kind = "suite_run"
-        trigger.eval_suite_id = uuid.uuid4()
+        trigger.check_suite_id = uuid.uuid4()
         trigger.max_concurrent_runs = 5
         trigger.daily_spend_limit = daily_spend_limit
         trigger.config_json = {
@@ -3547,15 +3621,15 @@ class TestFireSuiteRunTriggerSpendPool:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.build_suite_run",
+                "farna.core.check_engine.execute_suite_run.build_suite_run",
                 return_value=MagicMock(id=uuid.uuid4()),
             ),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[],
             ),
             patch(
-                "farna.core.eval_engine.execute_suite_run.suite_run_daily_spend_used_for_trigger",
+                "farna.core.check_engine.execute_suite_run.suite_run_daily_spend_used_for_trigger",
                 spend,
             ),
         ):
@@ -3592,11 +3666,11 @@ class TestFireSuiteRunTriggerSpendPool:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[],
             ),
             patch(
-                "farna.core.eval_engine.execute_suite_run.suite_run_daily_spend_used_for_trigger",
+                "farna.core.check_engine.execute_suite_run.suite_run_daily_spend_used_for_trigger",
                 spend,
             ),
             patch.object(ch, "_log_event", new_callable=AsyncMock),
@@ -3633,7 +3707,7 @@ class TestFireSuiteRunTriggerSpendPool:
             patch.object(ch, "get_settings", return_value=_settings()),
             patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
             patch(
-                "farna.core.eval_engine.execute_suite_run.load_suite_definitions",
+                "farna.core.check_engine.execute_suite_run.load_suite_definitions",
                 return_value=[],
             ),
             patch.object(ch, "_log_event", new_callable=AsyncMock),
@@ -4735,3 +4809,44 @@ class TestSystemEnginePoolKnobs:
         assert "max_overflow" not in kwargs
         assert "pool_timeout" not in kwargs
         assert kwargs["connect_args"]["timeout"] == ch._SYSTEM_CONNECT_TIMEOUT_SECONDS
+
+
+class TestCronEnvironmentProfileBindingRefusal:
+    @pytest.mark.asyncio
+    async def test_fire_cron_trigger_records_typed_skip_without_run(self) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        trigger = _make_trigger()
+        session = _MockSession([_lock_result(True), _trigger_result(trigger)])
+        factory = MagicMock(return_value=session)
+        error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+        create_run = AsyncMock()
+        with (
+            patch.object(ch, "_open_factory", return_value=factory),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+            patch.object(ch, "_advance_cron_next_fire_at", new_callable=AsyncMock) as advance,
+            patch(
+                "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph",
+                new_callable=AsyncMock,
+                side_effect=error,
+            ),
+            patch("farna.db.crud.run.create_run", create_run),
+        ):
+            result = await ch.fire_cron_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                cron_expression="* * * * *",
+                snapshot_id=None,
+            )
+        assert result == {
+            "status": "skipped",
+            "reason": "environment_profile_binding_invalid",
+            "error_code": "node_environment_profile_invalid",
+        }
+        create_run.assert_not_awaited()
+        assert log_event.await_args.kwargs["result"] == "validation_failed"
+        assert "node_environment_profile_invalid" in log_event.await_args.kwargs["error_detail"]
+        advance.assert_awaited_once()

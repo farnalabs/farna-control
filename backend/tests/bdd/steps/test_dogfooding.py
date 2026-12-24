@@ -20,7 +20,7 @@ KNOWN_AGENTS: set[str] = {
     "correction-proposer",
     "dependency-analyzer",
     "doc-generator",
-    "eval-proposal-writer",
+    "check-proposal-writer",
     "feedback-analyzer",
     "migration-planner",
     "prd-summarizer",

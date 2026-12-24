@@ -17,8 +17,8 @@ the webhook-subscribable subset is ``AVAILABLE_EVENTS`` in
   - hitl_deadline_warning → level: warning, scope: admin (FAR-1295)
   - hitl_approve_sweep_suspected → level: warning, scope: admin (FAR-611)
   - hitl_review_removed / hitl_review_removal_denied → scope: admin (hitl-gate guard)
-  - eval_regression   → level: warning, scope: org
-  - eval_blocked      → level: error,  scope: org
+  - check_regression   → level: warning, scope: org
+  - check_blocked      → level: error,  scope: org
   - trigger_deactivated → level: warning, scope: org (FAR-190; wording is
                           payload-driven per trigger_type — FAR-1410)
   - trigger_streak_alert → level: warning, scope: org (FAR-1410, a notify-only
@@ -53,10 +53,10 @@ from farna.core.notifier import (
     EVENT_CAPACITY_RECOVERED,
     EVENT_CAPACITY_REDIS_PRESSURE,
     EVENT_CAPACITY_SATURATION,
+    EVENT_CHECK_BLOCKED,
+    EVENT_CHECK_REGRESSION,
     EVENT_CIRCUIT_BREAKER_TRIPPED,
     EVENT_CLAIM_EXPIRED,
-    EVENT_EVAL_BLOCKED,
-    EVENT_EVAL_REGRESSION,
     EVENT_GUARDRAIL_ENFORCEMENT_GAP,
     EVENT_GUARDRAIL_KILL_SWITCH,
     EVENT_GUARDRAIL_UNEXPECTED_SKIP,
@@ -76,6 +76,7 @@ from farna.core.notifier import (
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
+from farna.core.pipeline_engine.error_codes import canonicalize_error_code_for_write
 from farna.db.crud.notifications import create_notification
 from farna.db.models.notification import Notification
 
@@ -193,18 +194,18 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 168,
     },
-    EVENT_EVAL_REGRESSION: {
+    EVENT_CHECK_REGRESSION: {
         "level": "warning",
         "scope": "org",
-        "category": "eval.regression",
+        "category": "check.regression",
         "dismiss_strategy": "any_scope",
         "dismissible_at_scope": True,
         "ttl_hours": 336,
     },
-    EVENT_EVAL_BLOCKED: {
+    EVENT_CHECK_BLOCKED: {
         "level": "error",
         "scope": "org",
-        "category": "eval.blocked",
+        "category": "check.blocked",
         "dismiss_strategy": "any_scope",
         "dismissible_at_scope": True,
         "ttl_hours": 168,
@@ -382,8 +383,8 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_HITL_APPROVE_SWEEP: "HITL approve sweep suspected",
     EVENT_HITL_REVIEW_REMOVED: "HITL review weakened — {pipeline_name}",
     EVENT_HITL_REVIEW_REMOVAL_DENIED: "HITL review removal denied",
-    EVENT_EVAL_REGRESSION: "Eval regression detected — {agent_name}",
-    EVENT_EVAL_BLOCKED: "Eval blocked — {pipeline_name}",
+    EVENT_CHECK_REGRESSION: "Check regression detected — {agent_name}",
+    EVENT_CHECK_BLOCKED: "Check blocked — {pipeline_name}",
     EVENT_TRIGGER_DEACTIVATED: "Ongoing trigger auto-deactivated — {pipeline_name}",
     EVENT_TRIGGER_STREAK_ALERT: "No-delivery streak detected — {pipeline_name}",
     EVENT_ORG_TRIGGERS_AUTO_PAUSED: "Triggers paused — budget exceeded",
@@ -414,8 +415,8 @@ _BODY_TEMPLATES: dict[str, str] = {
     EVENT_HITL_APPROVE_SWEEP: ("{approve_count} HITL reviews across {distinct_pipeline_count} pipelines were approved by actor {actor} within {window_seconds} seconds — possible bulk-approve sweep."),
     EVENT_HITL_REVIEW_REMOVED: 'A HITL review on "{pipeline_name}" was weakened or removed.',
     EVENT_HITL_REVIEW_REMOVAL_DENIED: "A non-privileged attempt to weaken a HITL review was denied.",
-    EVENT_EVAL_REGRESSION: 'Eval pass rate dropped for agent "{agent_name}".',
-    EVENT_EVAL_BLOCKED: 'An eval check blocked pipeline "{pipeline_name}".',
+    EVENT_CHECK_REGRESSION: 'Check pass rate dropped for agent "{agent_name}".',
+    EVENT_CHECK_BLOCKED: 'An check check blocked pipeline "{pipeline_name}".',
     EVENT_TRIGGER_DEACTIVATED: ('Ongoing trigger "{pipeline_name}" was auto-deactivated after {streak} consecutive no-delivery runs (threshold {threshold}).'),
     EVENT_TRIGGER_STREAK_ALERT: ('Cron trigger "{pipeline_name}" reached {streak} consecutive no-delivery runs (threshold {threshold}). No action was taken — the trigger was not deactivated. Auto-deactivation for a cron trigger is opt-in via no_delivery_auto_deactivate.'),
     EVENT_ORG_TRIGGERS_AUTO_PAUSED: ("All pipeline triggers were auto-paused because {reason_label}: spend reached {spend_usd} USD (limit {limit_usd} USD). In-flight runs are finishing; resume triggers from the admin org settings."),
@@ -458,8 +459,8 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     EVENT_HITL_REVIEW_REMOVED: None,
     EVENT_HITL_APPROVE_SWEEP: None,
     EVENT_HITL_REVIEW_REMOVAL_DENIED: None,
-    EVENT_EVAL_REGRESSION: "/evals",
-    EVENT_EVAL_BLOCKED: _RUN_DETAIL_URL,
+    EVENT_CHECK_REGRESSION: "/checks",
+    EVENT_CHECK_BLOCKED: _RUN_DETAIL_URL,
     EVENT_TRIGGER_DEACTIVATED: None,
     EVENT_TRIGGER_STREAK_ALERT: "/settings/triggers",
     EVENT_ORG_TRIGGERS_AUTO_PAUSED: None,
@@ -524,6 +525,23 @@ def notification_categories() -> frozenset[str]:
     return frozenset(cfg["category"] for cfg in _EVENT_CONFIG.values())
 
 
+def canonicalize_error_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    """Return *payload* with a canonical dotted ``error_code`` (when present).
+
+    Notification events are a downstream read surface: a caller may still pass
+    a legacy spelling or a raw exception class name; rendering and webhook
+    payloads present the canonical dotted code instead. A payload with no
+    string ``error_code`` is returned unchanged.
+    """
+    raw = payload.get("error_code")
+    if not isinstance(raw, str) or not raw:
+        return payload
+    canonical = canonicalize_error_code_for_write(raw)
+    if canonical == raw:
+        return payload
+    return {**payload, "error_code": canonical}
+
+
 class NotificationEventMapper:
     """Maps platform events to in-app notifications and creates DB records."""
 
@@ -544,6 +562,7 @@ class NotificationEventMapper:
         if config is None:
             _log.debug("mapper.unknown_event_type", extra={"event_type": event_type})
             return None
+        payload = canonicalize_error_payload(payload)
 
         # FAR-1410 — title/body wording may vary by the payload's trigger_type
         # (e.g. trigger_deactivated renders ongoing- or cron-worded copy);

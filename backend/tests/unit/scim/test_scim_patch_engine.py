@@ -29,8 +29,11 @@ from farna.api.scim.patch import (
 from farna.auth.scim_auth import get_scim_plan_context
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
 from farna.scim.schema import (
+    ENTERPRISE_USER_SCHEMA,
+    ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
     READ_ONLY,
+    SCIM_STRING_MAX_LENGTH,
     TYPE_COMPLEX,
     TYPE_STRING,
     USER_SCHEMA,
@@ -78,6 +81,7 @@ def _apply_user_error(
 class _Account:
     email: str
     display_name: str
+    scim_display_name: str | None = None
 
 
 class _FakeGroup:
@@ -193,15 +197,15 @@ def test_path_grammar_accepts_the_resource_schema_urn_prefix() -> None:
     [
         pytest.param(USER_SCHEMA, "org_role", SCIM_TYPE_INVALID_PATH, id="unknown-user-attribute"),
         pytest.param(USER_SCHEMA, "nickName", SCIM_TYPE_INVALID_PATH, id="unimplemented-nickName"),
-        pytest.param(USER_SCHEMA, "emails", SCIM_TYPE_INVALID_PATH, id="unimplemented-emails"),
+        pytest.param(USER_SCHEMA, "phoneNumbers", SCIM_TYPE_INVALID_PATH, id="unimplemented-phoneNumbers"),
         pytest.param(USER_SCHEMA, "name.nickName", SCIM_TYPE_INVALID_PATH, id="unknown-sub-attribute"),
-        pytest.param(USER_SCHEMA, "name.middleName", SCIM_TYPE_INVALID_PATH, id="unimplemented-sub-attribute"),
+        pytest.param(USER_SCHEMA, "name.honorificPrefix", SCIM_TYPE_INVALID_PATH, id="unimplemented-sub-attribute"),
         pytest.param(USER_SCHEMA, "userName.givenName", SCIM_TYPE_INVALID_PATH, id="sub-on-scalar"),
         pytest.param(USER_SCHEMA, "name..givenName", SCIM_TYPE_INVALID_PATH, id="malformed-double-dot"),
         pytest.param(USER_SCHEMA, "", SCIM_TYPE_INVALID_PATH, id="empty-path"),
         pytest.param(USER_SCHEMA, "id", SCIM_TYPE_MUTABILITY, id="read-only-top-level"),
         pytest.param(USER_SCHEMA, "meta.created", SCIM_TYPE_MUTABILITY, id="read-only-complex"),
-        pytest.param(USER_SCHEMA, "groups", SCIM_TYPE_INVALID_PATH, id="unimplemented-read-only"),
+        pytest.param(USER_SCHEMA, "groups", SCIM_TYPE_MUTABILITY, id="read-only-groups"),
         pytest.param(USER_SCHEMA, 'active[value eq "x"]', SCIM_TYPE_INVALID_PATH, id="filter-on-scalar"),
         pytest.param(GROUP_SCHEMA, 'members[display eq "x"]', SCIM_TYPE_INVALID_PATH, id="filter-unimplemented-sub"),
         pytest.param(GROUP_SCHEMA, "members[bad filter]", SCIM_TYPE_INVALID_PATH, id="malformed-filter"),
@@ -317,8 +321,11 @@ def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: 
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_PATH, id="write-filtered-path"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path=f'members[value eq "{USER_ID}"]', value=[]), SCIM_TYPE_INVALID_VALUE, id="remove-filtered-with-value"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="active", value=True), SCIM_TYPE_INVALID_VALUE, id="remove-scalar-with-value"),
-        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="userName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-userName"),
-        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path="displayName"), SCIM_TYPE_INVALID_VALUE, id="remove-required-displayName"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="userName"), SCIM_TYPE_MUTABILITY, id="remove-required-userName"),
+        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="remove", path="displayName"), SCIM_TYPE_MUTABILITY, id="remove-required-displayName"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="groups"), SCIM_TYPE_MUTABILITY, id="remove-read-only-groups"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="meta"), SCIM_TYPE_MUTABILITY, id="remove-read-only-meta"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="remove", path="id"), SCIM_TYPE_MUTABILITY, id="remove-read-only-id"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value="maybe"), SCIM_TYPE_INVALID_VALUE, id="active-not-boolean"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="active", value=123), SCIM_TYPE_INVALID_VALUE, id="active-number"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="userName", value=123), SCIM_TYPE_INVALID_VALUE, id="userName-number"),
@@ -326,7 +333,7 @@ def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: 
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value="not-object"), SCIM_TYPE_INVALID_VALUE, id="name-not-object"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"givenName": 1}), SCIM_TYPE_INVALID_VALUE, id="name-sub-invalid-type"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"unknown": "x"}), SCIM_TYPE_INVALID_PATH, id="name-unknown-sub"),
-        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"middleName": "x"}), SCIM_TYPE_INVALID_PATH, id="name-unimplemented-sub"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name", value={"honorificPrefix": "x"}), SCIM_TYPE_INVALID_PATH, id="name-unimplemented-sub"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="name.givenName", value=1), SCIM_TYPE_INVALID_VALUE, id="sub-path-invalid-type"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value="not-a-list"), SCIM_TYPE_INVALID_VALUE, id="members-not-list"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[123]), SCIM_TYPE_INVALID_VALUE, id="member-not-object"),
@@ -373,6 +380,13 @@ def test_user_name_paths_rebuild_display_name(
     account = _Account(email="jane@example.com", display_name=before)
     apply_user_patch_operations(account, USER_SCHEMA, operations)
     assert account.display_name == after
+
+
+def test_user_remove_writable_optional_display_name_is_allowed() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_display_name = "Stored Name"
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.scim_display_name is None
 
 
 def test_recorded_okta_name_patch_applies_exactly() -> None:
@@ -493,6 +507,153 @@ def test_user_external_id_at_the_length_bound_is_accepted() -> None:
         [ScimPatchOperation(op="replace", path="externalId", value=value)],
     )
     assert outcome.external_id == value
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        pytest.param({"op": "replace", "path": "displayName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}, id="display-name"),
+        pytest.param({"op": "replace", "path": "name.givenName", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}, id="name-part"),
+        pytest.param(
+            {"op": "replace", "path": "emails", "value": [{"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}]},
+            id="email-value",
+        ),
+        pytest.param(
+            {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:department", "value": "x" * (SCIM_STRING_MAX_LENGTH + 1)},
+            id="enterprise-field",
+        ),
+        pytest.param(
+            {"op": "replace", "path": "manager", "value": {"value": "x" * (SCIM_STRING_MAX_LENGTH + 1)}},
+            id="manager-value",
+        ),
+    ],
+)
+def test_user_overlong_string_attribute_is_invalid_value(operation: dict[str, object]) -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    with pytest.raises(HTTPException) as exc_info:
+        apply_user_patch_operations(
+            account,
+            USER_SCHEMA,
+            [ScimPatchOperation(**operation)],
+            extensions=(ENTERPRISE_USER_SCHEMA,),
+        )
+    assert exc_info.value.status_code == 400
+    detail = exc_info.value.detail
+    assert isinstance(detail, dict)
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+
+
+def test_user_string_attribute_at_the_length_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [
+            ScimPatchOperation(op="replace", path="displayName", value=value),
+            ScimPatchOperation(op="replace", path="name.givenName", value=value),
+        ],
+    )
+    assert account.display_name == value
+
+
+def test_user_name_object_combined_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [
+            ScimPatchOperation(
+                op="replace",
+                path="name",
+                value={"givenName": "x" * SCIM_STRING_MAX_LENGTH, "familyName": "y" * SCIM_STRING_MAX_LENGTH},
+            ),
+        ],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_name_sub_attribute_combined_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="replace", path="name.familyName", value="y" * SCIM_STRING_MAX_LENGTH)],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_name_object_add_merges_existing_parts_within_the_bound() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * 127  # type: ignore[attr-defined]
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="add", path="name", value={"familyName": "y" * 127})],
+    )
+    assert len(account.display_name) == SCIM_STRING_MAX_LENGTH
+    assert account.display_name == "x" * 127 + " " + "y" * 127
+
+
+def test_user_name_object_add_merges_existing_parts_over_the_bound_is_invalid_value() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    detail = _apply_user_error(
+        USER_SCHEMA,
+        account,
+        [ScimPatchOperation(op="add", path="name", value={"familyName": "y"})],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
+    assert account.display_name == "User Name"
+
+
+def test_user_display_name_at_the_bound_is_accepted() -> None:
+    account = _Account(email="user@example.com", display_name="User Name")
+    value = "x" * SCIM_STRING_MAX_LENGTH
+    apply_user_patch_operations(
+        account,
+        USER_SCHEMA,
+        [ScimPatchOperation(op="replace", path="displayName", value=value)],
+    )
+    assert account.display_name == value
+
+
+def test_user_remove_display_name_truncates_a_long_joined_name_fallback() -> None:
+    account = _Account(email="user@example.com", display_name="Stale")
+    account.scim_display_name = "Stale"  # type: ignore[attr-defined]
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
+def test_user_remove_display_name_truncates_a_long_email_fallback() -> None:
+    email = "x" * 320
+    account = _Account(email=email, display_name="Stale")
+    account.scim_display_name = "Stale"  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="displayName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
+def test_user_remove_name_sub_attribute_rebounds_a_long_derived_name() -> None:
+    account = _Account(email="user@example.com", display_name="Stale")
+    account.scim_name_given = "x" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    account.scim_name_family = "y" * SCIM_STRING_MAX_LENGTH  # type: ignore[attr-defined]
+    apply_user_patch_operations(account, USER_SCHEMA, [ScimPatchOperation(op="remove", path="name.familyName")])
+    assert account.display_name == "x" * SCIM_STRING_MAX_LENGTH
+
+
+def test_group_display_name_too_long_is_invalid_value() -> None:
+    group = _FakeGroup([])
+    detail = _apply_group_error(
+        group,
+        GROUP_SCHEMA,
+        [ScimPatchOperation(op="replace", path="displayName", value="x" * (SCIM_STRING_MAX_LENGTH + 1))],
+    )
+    assert detail["scimType"] == SCIM_TYPE_INVALID_VALUE
 
 
 def test_user_external_id_absent_leaves_outcome_unset() -> None:

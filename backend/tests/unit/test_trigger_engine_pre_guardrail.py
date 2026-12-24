@@ -98,7 +98,7 @@ def _make_guardrail_row(
     row.pipeline_id = uuid.uuid4()
     row.node_id = None
     row.name = name
-    row.eval_type = "guardrail"
+    row.check_type = "guardrail"
     row.config_json = config or _guardrail_config(action)
     row.failure_behaviour = "warn"
     row.pass_threshold = None
@@ -485,7 +485,7 @@ async def test_handle_webhook_mechanism_error_fails_closed_for_block() -> None:
     with (
         patch(
             "farna.core.trigger_engine.pre_guardrail.run_interception_pass",
-            side_effect=RuntimeError("eval backend unavailable"),
+            side_effect=RuntimeError("check backend unavailable"),
         ),
         pytest.raises(GuardrailBlockedAtIntakeError) as exc_info,
     ):
@@ -514,7 +514,7 @@ async def test_handle_webhook_mechanism_error_preserves_muted_evidence_with_acti
     with (
         patch(
             "farna.core.trigger_engine.pre_guardrail.run_interception_pass",
-            side_effect=RuntimeError("eval backend unavailable"),
+            side_effect=RuntimeError("check backend unavailable"),
         ),
         patch.object(TriggerEngine, "_persist_pre_trigger_guardrail_evidence", new_callable=MagicMock) as persist,
         pytest.raises(GuardrailBlockedAtIntakeError),
@@ -533,7 +533,7 @@ async def test_handle_webhook_mechanism_error_preserves_muted_evidence_with_acti
     persist.assert_called_once()
     guardrail_results = persist.call_args.kwargs["guardrail_results"]
     assert len(guardrail_results) == 2
-    assert {result.eval_id for result in guardrail_results} == {active.id, muted.id}
+    assert {result.check_id for result in guardrail_results} == {active.id, muted.id}
     assert all(result.passed is False for result in guardrail_results)
     assert all("mechanism error" in result.detail for result in guardrail_results)
 
@@ -551,7 +551,7 @@ async def test_handle_webhook_mechanism_error_does_not_block_muted_block() -> No
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch(
             "farna.core.trigger_engine.pre_guardrail.run_interception_pass",
-            side_effect=RuntimeError("eval backend unavailable"),
+            side_effect=RuntimeError("check backend unavailable"),
         ),
         patch("farna.core.trigger_engine.time.time", return_value=int(time.time())),
     ):
@@ -581,7 +581,7 @@ async def test_handle_webhook_mechanism_error_advisory_for_observe() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch(
             "farna.core.trigger_engine.pre_guardrail.run_interception_pass",
-            side_effect=RuntimeError("eval backend unavailable"),
+            side_effect=RuntimeError("check backend unavailable"),
         ),
         patch("farna.core.trigger_engine.time.time", return_value=int(time.time())),
     ):

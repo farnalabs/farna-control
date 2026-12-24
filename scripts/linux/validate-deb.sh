@@ -13,7 +13,7 @@
 #
 # Flow: apt install the .deb -> as a NON-root user `farna-control start
 # --detach` -> /healthz 200 on the api_port from state.json -> GET / serves the
-# SPA index -> both SAQ workers alive per `farna-control status --json` ->
+# SPA index -> SAQ worker components alive per `farna-control status --json` ->
 # `farna-control stop` -> apt remove (user data dir must survive) -> apt purge
 # (user data dir must STILL survive, package tree gone).
 #
@@ -21,7 +21,7 @@
 # ubuntu:22.04 / ubuntu:24.04 matrix, so a local Docker run reproduces CI.
 #
 # FARNA_DEB_FULL_CHECK=1 adds the long-run assertions: the stack must stay up
-# (healthz 200 + both SAQ workers alive) for FARNA_DEB_STABILITY_SECONDS
+# (healthz 200 + SAQ worker components alive) for FARNA_DEB_STABILITY_SECONDS
 # (default 180) after boot, and an admin created with `farna-control users add`
 # must be able to log in. It is ON by default in CI now that FAR-2581 is Done
 # (the saq-system crash loop that used to tear the stack down is fixed); the
@@ -119,6 +119,38 @@ dpkg -s farna-control | sed -n '/^Package:/p;/^Version:/p;/^Depends:/p'
 [[ -x /usr/bin/farna-control ]] || fail "/usr/bin/farna-control missing after install"
 [[ -L /opt/farna-control/current ]] || fail "/opt/farna-control/current symlink missing"
 printf 'current -> %s\n' "$(readlink /opt/farna-control/current)"
+[[ -x /opt/farna-control/mxc/lxc-exec ]] || fail "bundled MXC executor missing or not executable at /opt/farna-control/mxc/lxc-exec"
+[[ -s /opt/farna-control/mxc/LICENSE ]] || fail "bundled MXC licence missing or empty at /opt/farna-control/mxc/LICENSE"
+printf 'mxc executor: %s\n' "$(ls -l /opt/farna-control/mxc/lxc-exec)"
+
+step "mxc executor ELF dependencies (NEEDED / glibc floor / bundled sonames)"
+# The published /opt/farna-control/mxc/ tree ships real ELF files (the executor
+# and its companion libraries), so validate the same NEEDED-soname, bundled-
+# soname and glibc-floor invariants the .deb builder scanned. A NEEDED soname
+# must be shipped inside the package or resolvable on the host; GLIBC must stay
+# within the 2.35 Ubuntu 22.04 build baseline.
+declare -A mxc_bundled_sonames=()
+while IFS= read -r -d '' so_file; do
+  mxc_bundled_sonames["$(basename -- "${so_file}")"]=1
+done < <(find /opt/farna-control -name '*.so*' \( -type f -o -type l \) -print0)
+mxc_elf_count=0
+while IFS= read -r -d '' mxc_elf; do
+  mxc_elf_count=$((mxc_elf_count + 1))
+  readelf -h -- "${mxc_elf}" >/dev/null 2>&1 || fail "shipped MXC file is not an ELF binary: ${mxc_elf}"
+  while IFS= read -r soname; do
+    [[ -n "${soname}" ]] || continue
+    [[ -n "${mxc_bundled_sonames[${soname##*/}]:-}" ]] && continue
+    ldconfig -p | awk -v so="${soname}" '$1 == so { found = 1 } END { exit(found ? 0 : 1) }' \
+      || fail "MXC ELF ${mxc_elf} needs unresolvable system library ${soname}"
+  done < <(readelf -d -- "${mxc_elf}" 2>/dev/null | sed -nE '/\(NEEDED\)/s/.*\[([^]]*)\].*/\1/p')
+  mxc_max_glibc="$(readelf -V -- "${mxc_elf}" 2>/dev/null | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -Vu | tail -n1)"
+  if [[ -n "${mxc_max_glibc}" ]]; then
+    [[ "$(printf '%s\n%s\n' '2.35' "${mxc_max_glibc}" | sort -V | tail -n 1)" = '2.35' ]] \
+      || fail "MXC ELF ${mxc_elf} requires GLIBC_${mxc_max_glibc}, above the 2.35 Ubuntu 22.04 baseline"
+  fi
+done < <(find /opt/farna-control/mxc -type f \( -perm /111 -o -name '*.so*' \) -print0)
+[[ "${mxc_elf_count}" -gt 0 ]] || fail "no ELF files found under /opt/farna-control/mxc"
+printf 'mxc ELF scan: %s file(s) checked\n' "${mxc_elf_count}"
 
 step "create non-root user ${VALIDATION_USER}"
 id "${VALIDATION_USER}" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "${VALIDATION_USER}"
@@ -161,7 +193,8 @@ printf 'GET / -> SPA index (%s bytes)\n' "${#index}"
 
 assert_all_components_alive() {
   # Every component (postgres, redis, api, saq-runs, saq-system) must be alive
-  # per `farna-control status --json`; both SAQ workers are named explicitly.
+  # per `farna-control status --json`; the runs aggregate (`saq-runs`) and
+  # system worker (`saq-system`) components are named explicitly.
   #
   # The verdict and the printed table come from ONE `status --json` snapshot:
   # two separate status calls can disagree while a worker is restarting. A
@@ -195,7 +228,7 @@ print("DOWN " + " ".join(down) if down else "ALL_ALIVE")
   done
 }
 
-step "farna-control status: both SAQ workers alive ($((SECONDS - START_SECONDS))s after start)"
+step "farna-control status: SAQ worker components alive ($((SECONDS - START_SECONDS))s after start)"
 assert_all_components_alive
 
 step "first-run setup is advertised on a fresh install"

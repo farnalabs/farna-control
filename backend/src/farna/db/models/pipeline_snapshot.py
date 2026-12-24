@@ -74,6 +74,7 @@ class PipelineSnapshot(OrgScoped):
         index=True,
     )
     graph_json: Mapped[dict[str, Any]] = mapped_column(JSONB_COL, nullable=False)
+    environment_profile_pins_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     connector_bindings_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     schema_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
     prompt_pins_json: Mapped[list[dict[str, Any]]] = mapped_column(JSONB_COL, nullable=False)
@@ -95,7 +96,7 @@ class PipelineSnapshot(OrgScoped):
     guardrail_pins_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # FAR-967 chunk 10 (§3.3): policy-gate snapshot pin set and integrity
     # fingerprint.  ``policy_gate_pins_json`` carries per-gate entries
-    # (policy_gate_id, eval_id, action, node_id, evaluation_mode — the last
+    # (policy_gate_id, check_id, action, node_id, evaluation_mode — the last
     # added by FAR-1749) captured at snapshot creation;
     # ``policy_gate_pins_fingerprint`` is a canonical SHA-256 over the
     # serialized pin set.  Both nullable for backward compatibility with

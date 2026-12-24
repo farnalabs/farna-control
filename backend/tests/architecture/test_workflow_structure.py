@@ -1,17 +1,17 @@
 """Architecture tests: workflow-structure invariants for the autonomous PR
-lifecycle (FAR-1843, FAR-1939, FAR-1940, FAR-2001).
+lifecycle (FAR-1843, FAR-2001, FAR-2308, FAR-2656).
 
 CI never exercises ``.github/workflows/`` itself, so structural drift in the
 wiring is invisible to every other suite. These tests pin the load-bearing
-invariants of the PR-reviewer / Branch-Fixer / merge-queue triangle:
+invariants of the PR-reviewer / Branch-Fixer / merge-pipeline triangle:
 
 - **Reviewer dispatch decoupling** — the PR-reviewer webhook dispatch lives in
   ``pr-review.yml`` (driven by a ``workflow_run`` completion trigger), NOT as a
   job inside ``ci.yml``. When the dispatch lived inside ``CI: Fast Validation``
   (job ``notify-pr-review``), a dispatch outage (e.g. an app HTTP 429) marked
-  the whole CI run failed, which the merge-queue CI gate could not distinguish
-  from a product-CI failure — blocking every merge while red CI fanned Branch
-  Fixer runs into the org sandbox cap, starving the reviewer itself
+  the whole CI run failed, which the merge gate could not distinguish from a
+  product-CI failure — blocking every merge while red CI fanned Branch Fixer
+  runs into the org sandbox cap, starving the reviewer itself
   (self-amplifying outage, 2026-10-15). Re-coupling the dispatch into
   ``ci.yml`` reintroduces that failure mode; this test fails if it returns.
 - **Reviewer dispatch is independent of CI colour** — the ``pr-review.yml`` job
@@ -20,33 +20,16 @@ invariants of the PR-reviewer / Branch-Fixer / merge-queue triangle:
   fixes its checks concurrently, and the reviewer reports the failing checks in
   its body instead of mirroring CI into a second CHANGES_REQUESTED. Only a
   ``cancelled`` (superseded) run may be skipped.
-- **Merge-queue CI gate is product-CI-only** — every per-branch CI gate in
-  ``merge-queue.yml`` must query only the product-CI workflow
-  (``CI: Fast Validation``), never the review workflow, so a review-dispatch
-  outage can never block merges again.
-- **An undelivered Branch Fixer notification is never silent** — every webhook
-  POST in ``merge-queue.yml`` must name the affected PR(s) and comment on them
-  when the dispatch ultimately fails (FAR-1939).
 - **A saturated Branch Fixer trigger is retried, never terminally dropped** —
   both ``ci.yml`` notify steps share one byte-identical retry policy that
   classifies HTTP 429 as capacity saturation, honours ``Retry-After``, is
   bounded by a wall-clock budget, and leaves a durable signal when it gives up
   (2026-10-20).
-- **The git credential is configured exactly once** — one mechanism
-  (``url.<base>.insteadOf``), never a second ``http.<url>.extraheader``
-  Authorization header, or pushes are rejected with a duplicate header
-  (FAR-1940).
-- **The validated train is the tree that lands** — the merge train's base SHA is
-  recorded at build time and re-checked before merging (a moved ``main`` refuses
-  the train without merging anything), and the landed ``main`` tree is proven
-  equal to the validated train tree, certified with a ``merge-train/validated``
-  status, before any deploy is auto-dispatched (FAR-2915).
-- **A notification cannot be silently unpostable** — across ``ci.yml``,
-  ``merge-queue.yml`` and ``pr-conflict-reconcile.yml``, a repo-context
-  notification (``gh pr comment`` / ``gh pr edit`` / a repo-scoped ``gh api``)
-  in a job with no checkout, a no-op ``||`` fallback attached to it, or a
-  notification step whose failure cannot fail the job, is a hard failure
-  (FAR-2001).
+- **A notification cannot be silently unpostable** — across ``ci.yml`` and
+  ``pr-conflict-reconcile.yml``, a repo-context notification
+  (``gh pr comment`` / ``gh pr edit`` / a repo-scoped ``gh api``) in a job with
+  no checkout, a no-op ``||`` fallback attached to it, or a notification step
+  whose failure cannot fail the job, is a hard failure (FAR-2001).
 - **Every product job reaches every notifier** — each notifier's ``needs:`` list
   must name every product job (every job except the notifiers themselves), so a
   failing job is never invisible to the Branch Fixer guard
@@ -83,27 +66,10 @@ WORKFLOWS = REPO / ".github" / "workflows"
 
 CI_YML = WORKFLOWS / "ci.yml"
 PR_REVIEW_YML = WORKFLOWS / "pr-review.yml"
-MERGE_QUEUE_YML = WORKFLOWS / "merge-queue.yml"
 PR_CONFLICT_YML = WORKFLOWS / "pr-conflict-reconcile.yml"
-MERGE_TRAIN_ADMIT_PY = REPO / ".github" / "scripts" / "merge_train_admit.py"
-MERGE_TRAIN_ELIGIBILITY_PY = REPO / ".github" / "scripts" / "merge_train_eligibility.py"
-MERGE_TRAIN_BUILD_PY = REPO / ".github" / "scripts" / "merge_train_build.py"
 
-#: The product-CI workflow's display name — the only workflow the merge
-#: queue's per-branch CI gate may consult.
+#: The product-CI workflow's display name.
 PRODUCT_CI_WORKFLOW_NAME = "CI: Fast Validation"
-
-#: ``gh run list --workflow`` / ``gh workflow run`` values that are legitimate
-#: inside merge-queue.yml. Anything else (in particular the PR-reviewer
-#: workflow) must never be consulted as a merge gate.
-ALLOWED_MERGE_QUEUE_WORKFLOW_REFS = frozenset(
-    {
-        PRODUCT_CI_WORKFLOW_NAME,
-        "ci.yml",  # filename form of the same product-CI workflow
-        "deploy.yml",  # post-merge dispatch, never a merge gate
-        "merge-queue.yml",  # the queue's own run bookkeeping
-    }
-)
 
 
 def _load_yaml(path: Path) -> dict:
@@ -130,12 +96,6 @@ def _job_names(workflow: dict) -> set[str]:
     return {job.get("name", "") for job in jobs.values() if isinstance(job, dict)}
 
 
-def _workflow_refs(raw: str) -> list[str]:
-    """All ``gh ... --workflow <ref>`` argument values in the file."""
-    pattern = re.compile(r"--workflow\s+(?:\"([^\"]+)\"|'([^']+)'|(\S+))")
-    return [next(group for group in match.groups() if group is not None) for match in pattern.finditer(raw)]
-
-
 def _code(raw: str) -> str:
     """The file with full-line comments stripped — structure assertions key
     on live YAML/script content, never on explanatory comments (a comment may
@@ -153,7 +113,7 @@ def test_ci_yml_has_no_pr_reviewer_dispatch_job() -> None:
     ``CI: Fast Validation`` with ``always()`` + ``needs:`` every failing-capable
     job, so a webhook dispatch failure (HTTP 429 backpressure) concluded the
     whole CI run as ``failure`` — indistinguishable from product-CI failure to
-    the merge-queue gate, blocking every merge. The dispatch now lives in
+    the merge-pipeline gate, blocking every merge. The dispatch now lives in
     ``pr-review.yml``, driven by a ``workflow_run: completed`` trigger; a
     dispatch failure there fails only that workflow's own run."""
     raw = _code(CI_YML.read_text(encoding="utf-8"))
@@ -241,7 +201,7 @@ def test_pr_review_dispatches_on_red_ci_too() -> None:
 # min (PR #2153 52m36s, PR #2246 48m), and the reviewer was dispatched ONLY on
 # that workflow's completion. PR #2246 opened 18:55, CI completed ~19:53, the
 # review arrived 20:00 — 67 min in which nothing about the PR changed — and the
-# merge queue idled at APPROVED_COUNT=0. Review is a quality gate independent of
+# merge pipeline idled at APPROVED_COUNT=0. Review is a quality gate independent of
 # CI colour (the workflow header), so gating its START on CI completion is
 # stricter than the stated design.
 #
@@ -348,7 +308,7 @@ def test_pr_review_yml_dispatches_the_review_when_the_pr_is_ready() -> None:
     types = product_ci.get("types") or []
     if EARLY_WORKFLOW_RUN_ACTION not in types:
         violations.append(
-            f"  workflow_run.types must include {EARLY_WORKFLOW_RUN_ACTION!r} (got {types!r}) — without it the review waits the whole ~50-min product-CI run (Test (Backend) alone is 48-53 min), so every PR waits an hour before it can be approved and the merge queue idles at APPROVED_COUNT=0"
+            f"  workflow_run.types must include {EARLY_WORKFLOW_RUN_ACTION!r} (got {types!r}) — without it the review waits the whole ~50-min product-CI run (Test (Backend) alone is 48-53 min), so every PR waits an hour before it can be approved and the merge pipeline idles at APPROVED_COUNT=0"
         )
     if POST_CI_WORKFLOW_RUN_ACTION not in types:
         violations.append(f"  workflow_run.types must include {POST_CI_WORKFLOW_RUN_ACTION!r} (got {types!r}) — the post-CI dispatch for a PR whose early run was skipped (a draft) is lost")
@@ -362,8 +322,8 @@ def test_pr_review_early_trigger_keeps_its_checks_off_the_pr_head() -> None:
     """The early dispatch must not attach a check run to the PR head.
 
     A ``pull_request``-triggered workflow attaches its check run to the PR HEAD.
-    The app-leg merge queue requires EVERY check run on a PR's head SHA to be
-    ``completed``/``success`` (``dogfood/pipeline-scripts/merge-queue.py``
+    The app-leg merge pipeline requires EVERY check run on a PR's head SHA to be
+    ``completed``/``success`` (``dogfood/pipeline-scripts/merge-pipeline.py``
     ``checks_pass``), so a failed review dispatch would then block that PR's
     merge — the exact FAR-1843 regression the decoupling exists to prevent
     ("a review-dispatch outage can never block merges").
@@ -379,7 +339,7 @@ def test_pr_review_early_trigger_keeps_its_checks_off_the_pr_head() -> None:
     on = _trigger_block()
     assert "pull_request" not in on, (
         "pr-review.yml: a plain `pull_request` trigger is present. Its check run lands on the PR HEAD, and "
-        "the app-leg merge queue requires every head check run to be success — a failed review dispatch "
+        "the app-leg merge pipeline requires every head check run to be success — a failed review dispatch "
         "would block that PR's merge (FAR-1843). Use `workflow_run`: its check runs attach to the default "
         "branch SHA."
     )
@@ -469,1367 +429,6 @@ def test_ci_yml_dispatches_no_reviewer_webhook() -> None:
     assert "FARNA_CONTROL_PR_REVIEW_WEBHOOK_SECRET" not in raw, "ci.yml signs PR-review webhooks (FARNA_CONTROL_PR_REVIEW_WEBHOOK_SECRET) — reviewer dispatch must live only in pr-review.yml (FAR-1843)"
 
 
-# --- D2/D5: merge-queue CI gate is product-CI-only -------------------------
-
-
-def test_merge_queue_ci_gate_references_only_product_ci() -> None:
-    """Every ``--workflow`` reference in ``merge-queue.yml`` must be a
-    product-CI / queue / post-merge workflow — never the reviewer workflow.
-
-    FAR-1843: the merge gate ``gh run list --branch ... --workflow "CI: Fast
-    Validation"`` must reflect product CI alone. If the reviewer dispatch job
-    is re-added to ``ci.yml`` (see the test above) or the gate is pointed at
-    another workflow, a non-product failure can again block every merge."""
-    raw = _code(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    for ref in _workflow_refs(raw):
-        if ref not in ALLOWED_MERGE_QUEUE_WORKFLOW_REFS:
-            violations.append(f"  merge-queue.yml: --workflow {ref!r} is not in the allowed set {sorted(ALLOWED_MERGE_QUEUE_WORKFLOW_REFS)} — the merge gate may consult product CI only")
-    if "pr-review" in raw or "Review: Farna Control Agent" in raw:
-        violations.append("  merge-queue.yml: references the PR-reviewer workflow — a review outage must not gate merges")
-    assert not violations, "merge-queue.yml CI gate is no longer product-CI-only (FAR-1843):\n" + "\n".join(violations)
-
-
-def test_merge_train_admission_gate_uses_product_ci_name() -> None:
-    """The per-branch admission gate must query the product-CI workflow by its
-    display name (the stable identifier across renames of the file).
-
-    The per-PR fast-tier gate is applied during admission, so it lives in
-    ``.github/scripts/merge_train_admit.py``. The script must name the product
-    CI workflow by its display name; the workflow YAML must never consult the
-    PR-reviewer workflow as a gate (pinned by the test above)."""
-    raw = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    if f'FAST_TIER_WORKFLOW = "{PRODUCT_CI_WORKFLOW_NAME}"' not in raw:
-        violations.append(f"  merge_train_admit.py: FAST_TIER_WORKFLOW is not {PRODUCT_CI_WORKFLOW_NAME!r}")
-    if "--workflow" not in raw:
-        violations.append("  merge_train_admit.py: the fast-tier gate does not pass --workflow at all")
-    if "FAST_TIER_WORKFLOW" not in raw.split("--workflow", 1)[-1].split("--commit", 1)[0]:
-        violations.append("  merge_train_admit.py: the fast-tier `gh run list` does not query by FAST_TIER_WORKFLOW")
-    assert not violations, "the merge train's admission gate no longer queries product CI by name (FAR-1843):\n" + "\n".join(violations)
-
-
-def test_merge_train_admission_gate_is_pinned_to_the_pr_head_sha() -> None:
-    """The per-branch product-CI query must be pinned to the PR head SHA (FAR-2341).
-
-    Taking the latest run on the branch lets a green run for an OLDER commit
-    read as green for a newer, untested one. The admission gate must filter on
-    ``--commit``, request ``headSha``, and re-check the returned run's head so a
-    mismatch or missing run falls into the waiting path."""
-    raw = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    if '"--commit"' not in raw:
-        violations.append("  merge_train_admit.py: the fast-tier gate does not pass --commit")
-    if '"--commit",\n                head_sha,' not in raw:
-        violations.append("  merge_train_admit.py: the fast-tier gate is not pinned to the PR head SHA")
-    if "headSha" not in raw:
-        violations.append("  merge_train_admit.py: the fast-tier gate does not request headSha")
-    if 'r.get("headSha") == head_sha' not in raw:
-        violations.append("  merge_train_admit.py: a run for an older head can still count - the returned headSha is not compared")
-    assert not violations, "the merge train's admission gate is not pinned to the PR head SHA (FAR-2341):\n" + "\n".join(violations)
-
-
-# --- Merge-queue concurrency serialises the WHOLE train ----------------------
-#
-# A merge train is a multi-JOB sequence (admit -> build -> validate -> merge),
-# and job-level concurrency cannot serialise a sequence: each job releases the
-# group when it finishes. So the group must be declared at WORKFLOW level.
-# It must ALSO be the only place it is declared: GitHub keeps workflow-run and
-# job concurrency in one shared repository-wide group namespace, so a job that
-# re-declares the run's `merge-queue` group queues behind its own run and can
-# never start (permanently, since cancel-in-progress is false). This test fails
-# CI if the workflow-level group is missing or if any job re-declares it.
-
-
-def test_merge_queue_serialises_the_whole_train_at_workflow_level() -> None:
-    """The ``merge-queue`` group must be declared at WORKFLOW level ONLY.
-
-    Only a workflow-level group spans the train's jobs (admit -> build ->
-    validate -> merge); scoping it to the merging job alone leaves
-    ``admit``/``build``/``validate`` unserialised, so overlapping runs build
-    and validate concurrently and race for the merge lock.
-
-    ``cancel-in-progress`` must be ``false`` so a later run never cancels an
-    in-flight train. And NO job may re-declare the group: GitHub keeps
-    workflow-run and job concurrency in one shared repository-wide namespace,
-    so a job that repeats the run's own group queues behind its own run's
-    workflow-level lock and never starts — permanently, stalling the merge
-    queue.
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    jobs = workflow.get("jobs") or {}
-
-    violations: list[str] = []
-
-    workflow_concurrency = workflow.get("concurrency")
-    if not isinstance(workflow_concurrency, dict):
-        violations.append("  merge-queue.yml: missing workflow-level `concurrency` — the merge train (admit -> build -> validate -> merge) is no longer serialised across runs, so overlapping runs build/validate concurrently and a stale train can merge after a newer one")
-    else:
-        if workflow_concurrency.get("group") != "merge-queue":
-            violations.append(f"  merge-queue.yml: workflow-level concurrency.group must be 'merge-queue' (got {workflow_concurrency.get('group')!r})")
-        if workflow_concurrency.get("cancel-in-progress") is not False:
-            violations.append(f"  merge-queue.yml: workflow-level concurrency.cancel-in-progress must be false (got {workflow_concurrency.get('cancel-in-progress')!r}) — a later run must never cancel an in-flight train")
-
-    def _merges_to_main(job: object) -> bool:
-        if not isinstance(job, dict):
-            return False
-        return any(isinstance(step, dict) and "gh pr merge" in (step.get("run") or "") for step in (job.get("steps") or []))
-
-    merging_jobs = {name: job for name, job in jobs.items() if _merges_to_main(job)}
-    assert merging_jobs, "merge-queue.yml: no job runs `gh pr merge` — the merge jobs moved; update this test deliberately"
-
-    # No job may re-declare the workflow-level group: workflow-run and job
-    # concurrency share one repository-wide namespace, so a job that repeats the
-    # group queues behind its own run and never starts.
-    for name, job in jobs.items():
-        job_concurrency = job.get("concurrency") if isinstance(job, dict) else None
-        if not isinstance(job_concurrency, dict):
-            continue
-        job_group = job_concurrency.get("group")
-        if job_group == "merge-queue":
-            violations.append(f"  merge-queue.yml: jobs.{name}.concurrency.group re-declares the workflow-level group {job_group!r} — GitHub shares one concurrency namespace across workflow runs and jobs, so this job queues behind its own run and never starts")
-    assert not violations, "merge-queue.yml no longer serialises the merge train on the workflow-level merge-queue group:\n" + "\n".join(violations)
-
-
-# --- The queue's verdict is a required gate on every landing path -----------
-#
-# `merge-gate/verified` is a commit status the merge queue posts on a PR's head
-# SHA immediately before it runs `gh pr merge`, and it is a REQUIRED status
-# check on main. That is what makes the queue the ONLY path that can land a PR:
-# a direct `gh pr merge`, or a `gh pr merge --admin` bypass by a human or an
-# agent, fails the required check unless the queue posted the status. The queue
-# already refuses to merge unless every check run on the PR head is completed
-# and successful; this status turns that refusal into a repository-wide gate
-# instead of an honour system (2026-11-26: a direct merge landed a commit with
-# two failing Sonar checks while branch protection required only one review).
-#
-# The post is load-bearing, so three things hold structurally:
-#   1. every path that runs `gh pr merge` posts it (today only the merge
-#      train's `merge` job) - a new merge path without it reopens the bypass;
-#   2. it is pinned to the PR head SHA the guards approved, never to main or a
-#      merge commit - a status on the wrong SHA certifies nothing;
-#   3. it is posted immediately before the merge, after the review-decision,
-#      same-repo and SHA-pin guards, and it fails the job when the post fails -
-#      an early or swallowed post either certifies an unverified PR or lets the
-#      merge run without the gate.
-
-#: The status context name a repository required check will match.
-MERGE_GATE_STATUS_CONTEXT = "merge-gate/verified"
-
-#: The status must be pinned to the RECORDED validated head (``$VALIDATED_HEAD``)
-#: - the commit the train composed, which the head-pin check has just proven is
-#: still the PR's head (FAR-3032). Never a freshly resolved SHA.
-MERGE_GATE_STATUS_URL_FRAGMENT = "/statuses/${VALIDATED_HEAD}"
-
-#: The only landing path this workflow owns: the merge train's `merge` job.
-REQUIRED_LANDING_JOBS = frozenset({"merge"})
-
-#: A real `gh pr merge` invocation, not a mention in a comment or an echo. The
-#: command is written as `if GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash ...`.
-_MERGE_COMMAND_RE = re.compile(
-    r"^\s*(?:if\s+)?(?:GH_TOKEN=\"[^\"]*\"\s+)?gh\s+pr\s+merge\b",
-    re.MULTILINE,
-)
-
-
-def _landing_steps(workflow: dict) -> list[tuple[str, str, dict]]:
-    """``(job_id, step_name, step)`` for every step that runs ``gh pr merge``."""
-    found: list[tuple[str, str, dict]] = []
-    for job_id, job in (workflow.get("jobs") or {}).items():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            if isinstance(step, dict) and _MERGE_COMMAND_RE.search(step.get("run") or ""):
-                found.append((job_id, step.get("name") or "<unnamed>", step))
-    return found
-
-
-def test_merge_queue_required_verdict_gates_every_landing_path() -> None:
-    """Every `gh pr merge` path must post `merge-gate/verified` before merging.
-
-    The status is what a repository required check on main will enforce. If any
-    landing path merges without posting it, that path silently reopens the
-    direct-merge bypass, and the required check no longer proves the queue ran.
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    landing = _landing_steps(workflow)
-    assert landing, "merge-queue.yml: no step runs `gh pr merge` - the landing paths moved; update this test deliberately"
-
-    landing_jobs = {job_id for job_id, _name, _step in landing}
-    missing_jobs = sorted(REQUIRED_LANDING_JOBS - landing_jobs)
-    assert not missing_jobs, f"merge-queue.yml: the expected landing job(s) no longer run `gh pr merge`: {missing_jobs}. The train's merge job is the sole merge-to-main path; if it was renamed or removed, update this test deliberately."
-
-    jobs = workflow.get("jobs") or {}
-    violations: list[str] = []
-    for job_id, step_name, step in landing:
-        run = step.get("run") or ""
-        permissions = jobs[job_id].get("permissions")
-        if not isinstance(permissions, dict) or permissions.get("statuses") != "write":
-            violations.append(f"  jobs.{job_id}: runs `gh pr merge` but does not grant `statuses: write`, so it cannot create the merge-gate/verified status")
-
-        merge_match = _MERGE_COMMAND_RE.search(run)
-        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-        merge_index = merge_match.start()
-        context_index = run.find(MERGE_GATE_STATUS_CONTEXT)
-        if context_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: runs `gh pr merge` without posting the merge-gate/verified status - a direct merge can bypass the queue on this path")
-            continue
-        if context_index > merge_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted AFTER `gh pr merge` - the status must gate the merge, not follow it")
-        if MERGE_GATE_STATUS_URL_FRAGMENT not in run:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is not posted to {MERGE_GATE_STATUS_URL_FRAGMENT!r} (the guarded PR head SHA)")
-        review_index = run.find("reviewDecision")
-        if review_index == -1 or review_index > context_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted before the review-decision re-check")
-        head_index = run.find("HEAD_OID=")
-        if head_index == -1 or head_index > context_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: merge-gate/verified is posted before the head-SHA (HEAD_OID) resolution")
-        failure_arm = run[context_index:merge_index]
-        if "exit 1" not in failure_arm:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a failed merge-gate/verified post does not fail the job before merging - the status must fail closed")
-
-    assert not violations, "merge-queue.yml no longer makes its own verification a required gate on every landing path:\n" + "\n".join(violations)
-
-
-def test_merge_gate_status_is_never_posted_outside_a_landing_step() -> None:
-    """The status is posted only at the point of no return.
-
-    A post anywhere earlier than the landing step would certify a PR that has
-    not yet passed the merge-time guards (review decision, same-repo author,
-    SHA-pin, and - on the train path - a successful build+validate job).
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    strays: list[str] = []
-    for job_id, job in (workflow.get("jobs") or {}).items():
-        if not isinstance(job, dict):
-            continue
-        for step in job.get("steps") or []:
-            if not isinstance(step, dict):
-                continue
-            run = step.get("run") or ""
-            if MERGE_GATE_STATUS_CONTEXT in run and not _MERGE_COMMAND_RE.search(run):
-                strays.append(f"{job_id} / {step.get('name') or '<unnamed>'}")
-    assert not strays, "merge-queue.yml references merge-gate/verified in a step that does not merge - it must be posted only immediately before `gh pr merge`:\n  " + "\n  ".join(strays)
-
-
-# --- Admission only collects PRs that target main --------------------------
-
-
-def test_merge_train_admission_collects_only_prs_targeting_main() -> None:
-    """A stacked PR must never enter the train.
-
-    The train squash-merges each admitted PR's head onto a branch cut from
-    main. A stacked PR (its base is another, still-unmerged feature branch)
-    carries that whole base branch in its head, which conflicts with whatever
-    main has taken since the base was cut. 2026-10-20: PR #2029 (stacked on
-    unmerged #2017) was approved and GREEN, was collected, conflicted on
-    ``classify.py`` / ``trigger-engine.md`` / ``manifest.yaml``, and failed
-    every pass, starving the queue of all merges. It becomes eligible only when
-    its base lands and it is retargeted to main.
-    """
-    raw = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    if "baseRefName" not in raw:
-        violations.append("  merge_train_admit.py does not request `baseRefName` — it cannot filter stacked PRs")
-    if 'pr.get("baseRefName") != "main"' not in raw:
-        violations.append("  merge_train_admit.py has no gate that rejects a PR whose base branch is not main")
-    if '"skip"' not in raw:
-        violations.append("  merge_train_admit.py does not skip a non-main PR (it would still be admitted)")
-    assert not violations, "the merge train can admit a stacked PR and deadlock every pass on its base-branch conflict:\n" + "\n".join(violations)
-
-
-# --- FAR-1939: an undelivered Branch Fixer notification is never silent -----
-
-#: The shared-policy invocation every Branch Fixer webhook POST funnels
-#: through. Both triage steps (excluded PRs, build/validation failure) dispatch
-#: with exactly this call.
-BRANCH_FIXER_POST = "bash scripts/dispatch_with_retry.sh"
-
-
-def _train_steps(workflow: dict) -> list[dict]:
-    """Every step across the train's jobs (admit -> build -> validate -> merge)."""
-    steps: list[dict] = []
-    for job in (workflow.get("jobs") or {}).values():
-        if isinstance(job, dict):
-            steps.extend(step for step in job.get("steps") or [] if isinstance(step, dict))
-    assert steps, "merge-queue.yml: the merge train declares no steps"
-    return steps
-
-
-def _failure_branch(run: str) -> str:
-    """Text after the LAST ``else`` in a run block — a step's failure arm."""
-    return run.rsplit("else", 1)[-1]
-
-
-def test_merge_queue_branch_fixer_dispatch_failures_are_attributable() -> None:
-    """An undelivered Branch Fixer notification must be attributable and durable.
-
-    FAR-1939: on 2026-10-13 (run ``39026353546``) every retry of the
-    merge-conflict webhook POST failed with HTTP 429 ("Concurrent run limit of 5
-    reached"). The only trace was an ``::error::`` line inside an
-    already-failing run's log, so PR #1925 sat conflicted with nothing on the PR
-    (or anywhere durable) saying the Branch Fixer had never been asked to
-    reconcile it.
-
-    The train's two triage steps own this contract now. Each labels and
-    comments every affected PR first, then dispatches the fixer through the
-    shared retry script; when the dispatch is undelivered the failure arm must
-    warn loudly and name the durable PR comments that remain the signal, and it
-    must NOT fail the pass for a notification-only failure (a dispatch failure
-    must never discard a train that already landed PRs).
-    """
-    steps = _train_steps(_load_yaml(MERGE_QUEUE_YML))
-    posting = [step for step in steps if BRANCH_FIXER_POST in (step.get("run") or "")]
-    assert len(posting) >= 2, f"merge-queue.yml: expected the two shared-script triage steps (excluded PRs, build/validation failure); found {len(posting)} — the notification surface moved; update this test deliberately"
-    violations: list[str] = []
-    for step in posting:
-        name = step.get("name", "<unnamed>")
-        env = step.get("env") or {}
-        run = step.get("run") or ""
-        arm = _failure_branch(run)
-        if "GH_TOKEN" not in env:
-            violations.append(f"  {name!r}: env has no GH_TOKEN — the durable `gh pr comment` cannot authenticate")
-        if 'gh pr comment "$NUM"' not in run:
-            violations.append(f'  {name!r}: no `gh pr comment "$NUM"` — an undelivered notification leaves no durable signal on the PR')
-        attributed = [line.strip() for line in arm.splitlines() if "::warning::" in line or "::error::" in line]
-        if not attributed:
-            violations.append(f"  {name!r}: the dispatch failure arm has no ::warning::/::error:: annotation")
-        if not any("durable" in line.lower() for line in attributed):
-            violations.append(f"  {name!r}: the dispatch failure arm does not name the durable PR comments as the remaining signal")
-        if "exit 1" in arm:
-            violations.append(f"  {name!r}: the dispatch failure arm fails the pass - a notification failure must not discard a train that already landed PRs")
-    assert not violations, "merge-queue.yml Branch Fixer notifications can be dropped silently (FAR-1939):\n" + "\n".join(violations)
-
-
-# --- FAR-1940: the git credential is configured exactly once ----------------
-
-#: The two credential mechanisms that must never coexist: the env-driven
-#: ``url.<base>.insteadOf`` rewrite (token in the remote URL) and a persisted
-#: ``http.<url>.extraheader`` Authorization header.
-CREDENTIAL_MECHANISMS = ("insteadOf", "extraheader")
-
-#: The push that puts the train branch on origin. It carries the admitted PRs'
-#: merged content, which may include ``.github/workflows/*`` changes, so it must
-#: use the workflows-scoped PAT.
-BRANCH_PUSH_FRAGMENT = 'git push origin "${{ steps.build.outputs.branch_ref }}:'
-
-
-def test_merge_queue_configures_the_git_credential_exactly_once() -> None:
-    """One credential mechanism, or GitHub rejects the push outright.
-
-    FAR-1940: ``merge-queue.yml`` configured the same PAT twice — the
-    ``GIT_CONFIG`` ``insteadOf`` rewrite (token embedded in the push URL) AND a
-    persisted ``http.https://github.com/.extraheader`` Authorization header.
-    Git then sent two Authorization headers and GitHub's receive-pack rejected
-    the push with ``remote: Duplicate header: "Authorization"`` (2026-10-13,
-    run ``39026353546``), which is why neither branch push could complete. The
-    surviving mechanism is the ``insteadOf`` rewrite.
-    """
-    raw = _code(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    steps = _train_steps(workflow)
-    violations: list[str] = []
-
-    present = [name for name in CREDENTIAL_MECHANISMS if name in raw]
-    if len(present) != 1:
-        violations.append(f"  merge-queue.yml: expected exactly ONE git-credential mechanism, found {present} — two mechanisms put two Authorization headers on the push (FAR-1940)")
-    if "extraheader" in present:
-        violations.append("  merge-queue.yml: the eliminated http.<url>.extraheader Authorization header is back; keep the url.<base>.insteadOf rewrite only (FAR-1940)")
-
-    env = workflow.get("env") or {}
-    if "insteadOf" in present and str(env.get("GIT_CONFIG_COUNT", "")) != "1":
-        violations.append(f"  merge-queue.yml: workflow-level GIT_CONFIG_COUNT must inject exactly one url rewrite (got {env.get('GIT_CONFIG_COUNT')!r}) — a second entry is a second credential mechanism")
-
-    checkouts = [step for step in steps if str(step.get("uses", "")).startswith("actions/checkout@")]
-    if not checkouts:
-        violations.append("  merge-queue.yml: the merge train has no actions/checkout step")
-    for step in checkouts:
-        if (step.get("with") or {}).get("persist-credentials") is not False:
-            violations.append("  merge-queue.yml: actions/checkout must set `persist-credentials: false` — otherwise it re-persists an http.extraheader Authorization header and the duplicate returns (FAR-1940)")
-
-    pushes = [step for step in steps if BRANCH_PUSH_FRAGMENT in (step.get("run") or "")]
-    assert len(pushes) >= 1, f"merge-queue.yml: expected the train branch push; found {len(pushes)} — the push surface moved; update this test deliberately"
-    for step in pushes:
-        name = step.get("name", "<unnamed>")
-        step_env = step.get("env") or {}
-        key0 = str(step_env.get("GIT_CONFIG_KEY_0", ""))
-        if "FARNA_CONTROL_REVIEWBOT_TOKEN" not in key0 or "insteadOf" not in key0:
-            violations.append(f"  {name!r}: does not route the push through the single insteadOf rewrite carrying secrets.FARNA_CONTROL_REVIEWBOT_TOKEN — a branch containing .github/workflows/* needs the workflows-scoped PAT (FAR-1940)")
-        if "|| true" in (step.get("run") or "") or "|| :" in (step.get("run") or ""):
-            violations.append(f"  {name!r}: the push failure is swallowed - a silently-swallowed push failure is exactly how the duplicate-header breakage hid (FAR-1940)")
-
-    assert not violations, "merge-queue.yml no longer configures the git credential exactly once (FAR-1940):\n" + "\n".join(violations)
-
-
-# --- FAR-2915: the validated train is the tree that lands -------------------
-#
-# The train branch is validated as ONE composed tree, then each admitted PR is
-# squash-merged onto main individually. Nothing structurally tied those two
-# trees together, so a main advance during validation, a differently resolved
-# squash merge, or a PR skipped in the merge loop could land a tree that was
-# never validated. Two steps close the gap:
-#   * "Refuse to merge a stale train" runs BEFORE the merge: it compares the
-#     recorded base_sha with a freshly fetched origin/main and refuses the train
-#     without merging anything when main moved (the PRs are not at fault).
-#   * "Verify the landed tree ..." runs AFTER the merge: it requires every
-#     validated PR to have landed, compares origin/main^{tree} with the train
-#     branch's tree, and posts a `merge-train/validated` status on the landed
-#     main SHA so the landing is certified, not assumed.
-# The deploy dispatch is gated on that certification; main CI is not (a landing
-# that cannot be certified must still be built).
-
-STALE_TRAIN_STEP_NAME = "Refuse to merge a stale train (main moved since build)"
-TREE_PROOF_STEP_NAME = "Verify the landed tree matches the validated train tree"
-MERGE_STEP_NAME = "Merge source PRs via gh pr merge"
-TRAIN_VALIDATED_STATUS_CONTEXT = "merge-train/validated"
-
-
-def _merge_job_steps() -> list[dict]:
-    """Every step of the train's `merge` job, in declaration order."""
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    job = (workflow.get("jobs") or {}).get("merge")
-    assert isinstance(job, dict), "merge-queue.yml: no `merge` job — the train's landing jobs moved; update this test deliberately"
-    steps = [step for step in job.get("steps") or [] if isinstance(step, dict)]
-    assert steps, "merge-queue.yml: the `merge` job declares no steps"
-    return steps
-
-
-def _merge_step_index(steps: list[dict], name: str) -> int:
-    for index, step in enumerate(steps):
-        if step.get("name") == name:
-            return index
-    raise AssertionError(f"merge-queue.yml: no step named {name!r} — it moved or was removed; update this test deliberately")
-
-
-def _merge_step_named(steps: list[dict], name: str) -> dict:
-    return steps[_merge_step_index(steps, name)]
-
-
-def test_landing_integrity_stale_train_guard_precedes_the_merge() -> None:
-    """A train whose base moved during validation must be refused, not merged.
-
-    The train branch is cut from origin/main at build time. If main advances
-    while the train validates, the individual squash merges compose onto a
-    different base than the one that was validated. The guard fails closed
-    (no merge), records stale=true, tells every admitted PR it stays open and is
-    not at fault, and must NOT apply the merge-queue-failed cool-down label.
-    """
-    steps = _merge_job_steps()
-    stale = _merge_step_named(steps, STALE_TRAIN_STEP_NAME)
-    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
-    stale_index = _merge_step_index(steps, STALE_TRAIN_STEP_NAME)
-
-    assert stale_index < merge_index, "merge-queue.yml: the stale-train guard runs after the merge step — a stale train could merge before the base is re-checked"
-
-    run = stale.get("run") or ""
-    condition = stale.get("if") or ""
-    violations: list[str] = []
-    if stale.get("id") != "stale_train":
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: id is {stale.get('id')!r}, expected 'stale_train'")
-    if "needs.build.result == 'success'" not in condition or "needs.validate.result == 'success'" not in condition:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: `if:` does not gate on build+validate success ({condition!r})")
-    if ".base_sha" not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not read the recorded base_sha from train-state")
-    if "git fetch --no-tags origin main" not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not re-fetch origin/main before comparing")
-    if "git rev-parse origin/main" not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not resolve the live origin/main SHA")
-    if "stale=true" not in run or "stale=false" not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not set stale=true on refusal and stale=false on success")
-    if "::error::" not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: a refusal does not emit an ::error:: annotation")
-    if 'gh pr comment "$NUM"' not in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: does not comment on the admitted PRs when the train is discarded")
-    if "merge-queue-failed" in run:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: applies the merge-queue-failed label — the PR is not at fault and must not be skipped for an hour")
-    assert not violations, "merge-queue.yml can merge a train whose base moved since build (FAR-2915):\n" + "\n".join(violations)
-
-
-def test_landing_integrity_merge_chain_is_gated_on_the_stale_train_guard() -> None:
-    """Neither the freeze re-check nor the merge may run for a stale train."""
-    steps = _merge_job_steps()
-    merge_condition = _merge_step_named(steps, MERGE_STEP_NAME).get("if") or ""
-    toctou = _merge_step_named(steps, "Re-verify freeze before merging (TOCTOU guard)")
-    toctou_condition = toctou.get("if") or ""
-    violations: list[str] = []
-    for label, condition in ((MERGE_STEP_NAME, merge_condition), ("Re-verify freeze before merging (TOCTOU guard)", toctou_condition)):
-        if "steps.stale_train.outputs.stale != 'true'" not in condition:
-            violations.append(f"  {label!r}: `if:` is not gated on steps.stale_train.outputs.stale != 'true' ({condition!r})")
-    assert not violations, "the merge chain is not gated on the stale-train guard (FAR-2915):\n" + "\n".join(violations)
-
-
-def test_landing_integrity_polls_mergeability_between_verdict_and_merge() -> None:
-    """The mergeability-race poll sits between the verdict and the merge (FAR-2943).
-
-    GitHub recomputes a PR's mergeability asynchronously, so a
-    `merge-gate/verified` status posted immediately before `gh pr merge` can be
-    invisible to the very next call: the merge then fails with "the base branch
-    policy prohibits the merge" for a PR that is in fact mergeable (observed on
-    #3732, which merged unchanged on the next cycle). The landing step must
-    therefore poll `mergeStateStatus` after posting the verdict and before
-    merging, and a poll timeout must still fall through to the merge attempt -
-    the poll is advisory, the merge itself is the authority.
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    landing = _landing_steps(workflow)
-    train = [(job_id, step_name, step) for job_id, step_name, step in landing if job_id in REQUIRED_LANDING_JOBS]
-    assert train, "merge-queue.yml: the expected landing job(s) no longer run `gh pr merge` - the landing paths moved; update this test deliberately"
-
-    violations: list[str] = []
-    for job_id, step_name, step in train:
-        run = step.get("run") or ""
-        merge_match = _MERGE_COMMAND_RE.search(run)
-        assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-        merge_index = merge_match.start()
-        verdict_index = run.find(MERGE_GATE_STATUS_CONTEXT)
-        poll_index = run.find("MERGE_STATE=")
-        if verdict_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: does not post {MERGE_GATE_STATUS_CONTEXT!r}, so there is no verdict for the poll to precede")
-            continue
-        if poll_index == -1:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: does not poll mergeStateStatus - a status posted just before `gh pr merge` can be invisible to GitHub's asynchronous mergeability recompute and the merge then fails on a mergeable PR")
-            continue
-        if not verdict_index < poll_index < merge_index:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the mergeStateStatus poll does not sit between the {MERGE_GATE_STATUS_CONTEXT!r} post and `gh pr merge`")
-        poll_block = run[poll_index:merge_index]
-        if "--json mergeStateStatus" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll does not read `gh pr view --json mergeStateStatus`")
-        if "for ATTEMPT in" not in poll_block or "sleep 5" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: the poll is not a bounded retry loop with a back-off sleep")
-        if "attempting the merge anyway" not in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout does not fall through to the merge attempt - the poll must be advisory, never a reason to skip the merge")
-        if "continue" in poll_block or "exit 1" in poll_block:
-            violations.append(f"  jobs.{job_id} / {step_name!r}: a poll timeout skips or aborts instead of attempting the merge - the merge itself is the authority")
-
-    assert not violations, "merge-queue.yml can fail to land a mergeable PR on GitHub's asynchronous mergeability recompute (FAR-2943):\n" + "\n".join(violations)
-
-
-def test_landing_integrity_retries_only_transient_post_status_merge_refusal() -> None:
-    """The merge command retries a transient not-mergeable refusal, bounded and fail-closed.
-
-    Even after the mergeStateStatus poll reports CLEAN, GitHub's asynchronous
-    mergeability recompute can reject the next `gh pr merge` with "the base
-    branch policy prohibits the merge" immediately after the status post
-    (observed 2026-12-15 on PR #4368), leaving a validated PR open. The landing
-    step must retry the ACTUAL merge command, bounded, with the same squash
-    method and same MERGE_TOKEN - never `--admin` and never a bypass - and only
-    for that transient refusal. A non-transient refusal is not retried. A
-    successful merge is recorded once, after the attempt succeeds.
-    """
-    steps = _merge_job_steps()
-    merge = _merge_step_named(steps, MERGE_STEP_NAME)
-    run = merge.get("run") or ""
-    merge_match = _MERGE_COMMAND_RE.search(run)
-    assert merge_match is not None, "merge-queue.yml: landing step lost its `gh pr merge` command between detection and inspection; update this test deliberately"
-    merge_index = merge_match.start()
-    line_end = run.find("\n", merge_index)
-    merge_line = run[run.rfind("\n", 0, merge_index) + 1 : line_end if line_end != -1 else len(run)]
-
-    violations: list[str] = []
-    if 'GH_TOKEN="$MERGE_TOKEN" gh pr merge --squash "$NUM"' not in merge_line:
-        violations.append("  landing step no longer runs the real `gh pr merge --squash` with the per-PR MERGE_TOKEN")
-    command_lines = "\n".join(line for line in run.splitlines() if line.strip() and not line.lstrip().startswith("#"))
-    if "--admin" in command_lines:
-        violations.append("  landing step uses --admin - a retry must never bypass the merge gate")
-    if run.count("gh pr merge --squash") != 1:
-        violations.append("  landing step no longer has exactly one squash-merge command to retry in place")
-
-    attempts_index = run.find("MERGE_ATTEMPTS=5")
-    loop_index = run.find('while [ "$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS" ]')
-    if attempts_index == -1:
-        violations.append("  landing step has no bounded attempt count (MERGE_ATTEMPTS=5)")
-    if loop_index == -1:
-        violations.append("  landing step has no bounded retry loop around the merge command")
-    if attempts_index != -1 and loop_index != -1 and attempts_index > loop_index:
-        violations.append("  the attempt bound is declared after the retry loop")
-    if loop_index != -1 and loop_index > merge_index:
-        violations.append("  the retry loop does not wrap the `gh pr merge` command")
-
-    retry_end_index = run.find("done", merge_index)
-    if retry_end_index == -1:
-        violations.append("  the merge retry loop is not terminated after the merge command")
-        retry_block = ""
-    else:
-        retry_block = run[merge_index:retry_end_index]
-    if '> "$MERGE_OUT_FILE" 2>&1' not in merge_line:
-        violations.append("  the merge attempt output is not captured for classification and logging")
-    if "PR #$NUM merge attempt" not in retry_block:
-        violations.append("  each merge attempt is not logged")
-    grep_index = retry_block.find("grep -Eqi")
-    if grep_index == -1:
-        violations.append("  the merge refusal is not classified before deciding to retry")
-        transient_arm = ""
-        else_arm = ""
-    else:
-        else_index = retry_block.find("else", grep_index)
-        if else_index == -1:
-            violations.append("  the transient-refusal classification has no non-transient arm")
-            transient_arm = retry_block[grep_index:]
-            else_arm = ""
-        else:
-            transient_arm = retry_block[grep_index:else_index]
-            else_arm = retry_block[else_index:]
-    if "base branch policy prohibits the merge" not in transient_arm:
-        violations.append("  the transient classification does not match 'the base branch policy prohibits the merge'")
-    if "not mergeable" not in transient_arm:
-        violations.append("  the transient classification does not match the not-mergeable refusal")
-    if "sleep 5" not in transient_arm:
-        violations.append("  a transient refusal is not retried after a bounded 5s sleep")
-    if '"$MERGE_ATTEMPT" -lt "$MERGE_ATTEMPTS"' not in transient_arm:
-        violations.append("  the final retry attempt is not prevented from sleeping again")
-    if "break" not in else_arm:
-        violations.append("  a non-transient refusal is retried instead of failing closed on its first attempt")
-    if "sleep" in else_arm:
-        violations.append("  a non-transient refusal sleeps before failing closed")
-
-    gh_merged_index = run.find('GH_MERGED="$GH_MERGED $NUM"')
-    success_arm_index = run.find('if [ "$MERGE_OK" = "true" ]')
-    if run.count('GH_MERGED="$GH_MERGED $NUM"') != 1:
-        violations.append("  a successful merge is not recorded exactly once")
-    if success_arm_index == -1:
-        violations.append("  there is no success arm after the retry loop")
-    if gh_merged_index != -1 and retry_end_index != -1 and gh_merged_index < retry_end_index:
-        violations.append("  a successful merge is recorded inside the retry loop instead of once after success")
-    if gh_merged_index != -1 and success_arm_index != -1 and gh_merged_index < success_arm_index:
-        violations.append("  a successful merge is recorded before the merge-success guard")
-    failure_index = run.find("failed to merge via gh after ${MERGE_ATTEMPT} attempt(s)")
-    if failure_index == -1:
-        violations.append("  merge exhaustion does not fail closed with the current attempt count message")
-    elif 'FAILED="$FAILED $NUM"' not in run[failure_index:]:
-        violations.append("  an exhausted merge is not recorded as failed for the pass summary")
-    warning_index = run.find("squash-merge failed after ${MERGE_ATTEMPT} attempt(s)")
-    if warning_index == -1:
-        violations.append("  merge exhaustion does not surface the captured refusal in a ::warning::")
-
-    assert not violations, "merge-queue.yml no longer retries a transient post-status merge refusal safely:\n" + "\n".join(violations)
-
-
-# --- FAR-2949: a batch of four, repaired in place on failure -----------------
-#
-# A run admits up to TRAIN_BATCH_SIZE (default 4) eligible PRs. A failed batch is
-# repaired, not re-selected: the triage parses the failing log for file paths,
-# implicates the admitted PRs that touch them (or the whole batch when none
-# match), posts one durable comment per implicated PR and dispatches the Branch
-# Fixer at the SAME batch so the fix is pushed onto the PR branches. No hold
-# label is applied on a first failure; it is recorded with a retry marker. Only a
-# SECOND failure of the same batch halves it: the newer half is marked
-# `<!-- merge-train-halve -->`, which admission treats as a one-hour deferral so
-# a permanently incompatible pair cannot stall the queue.
-
-TRIAGE_FAILURE_STEP_NAME = "Triage build/validation failure"
-FAILURE_FILES_HELPER = ".github/scripts/merge_train_failure_files.py"
-TRAIN_EVIDENCE_HELPER = ".github/scripts/merge_train_triage.py"
-
-
-def test_merge_train_admits_a_batch_of_four_by_default() -> None:
-    """Admission is one named knob (`TRAIN_BATCH_SIZE`, default 4), not three."""
-    source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    workflow_raw = MERGE_QUEUE_YML.read_text(encoding="utf-8")
-    violations: list[str] = []
-    if "DEFAULT_BATCH_SIZE = 4" not in source:
-        violations.append("  merge_train_admit.py: the default batch size is not 4")
-    if '"TRAIN_BATCH_SIZE"' not in source:
-        violations.append("  merge_train_admit.py: does not read the TRAIN_BATCH_SIZE repository variable")
-    if "eligible[:batch_size]" not in source:
-        violations.append("  merge_train_admit.py: does not admit the oldest `batch_size` eligible PRs")
-    for field in ('"admitted": admitted', '"waiting"', '"skipped": skipped', '"eligible_count"', '"deferred_count"', '"batch_size": batch_size'):
-        if field not in source:
-            violations.append(f"  merge_train_admit.py: the manifest no longer exposes {field}")
-    if "vars.TRAIN_BATCH_SIZE" not in workflow_raw:
-        violations.append("  merge-queue.yml: the admit job does not pass the TRAIN_BATCH_SIZE variable")
-    for knob in ("--target", "--max", "--window-minutes"):
-        if knob in source:
-            violations.append(f"  merge_train_admit.py: sizing grew a second knob ({knob}); TRAIN_BATCH_SIZE is the only one")
-    assert not violations, "the merge train is no longer a batch of four (FAR-2949):\n" + "\n".join(violations)
-
-
-def test_merge_queue_accepts_a_nominated_pr_set() -> None:
-    """FAR-3024: the merge queue can be triggered with a nominated PR set.
-
-    An OPT-IN ``nominated_prs`` input on ``workflow_dispatch`` and the same field
-    on the ``repository_dispatch`` ``client_payload`` feed ``NOMINATED_PRS`` into
-    the eligibility gate and admission. Empty/absent keeps today's auto-selection
-    (oldest approved up to TRAIN_BATCH_SIZE). The nomination selects only WHICH
-    approved PRs are admitted; every authoritative gate still runs.
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    on = _on_block(workflow)
-    raw = _code(MERGE_QUEUE_YML.read_text(encoding="utf-8"))
-    admit_source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    eligibility_source = _code(MERGE_TRAIN_ELIGIBILITY_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-
-    workflow_dispatch = on.get("workflow_dispatch")
-    if not isinstance(workflow_dispatch, dict):
-        violations.append("  merge-queue.yml: workflow_dispatch is no longer a mapping (the nominated_prs input moved)")
-    else:
-        inputs = workflow_dispatch.get("inputs") or {}
-        if "nominated_prs" not in inputs:
-            violations.append("  merge-queue.yml: workflow_dispatch has no nominated_prs input")
-
-    if "client_payload.nominated_prs" not in raw:
-        violations.append("  merge-queue.yml: does not honour nominated_prs from the repository_dispatch client_payload")
-
-    jobs = workflow.get("jobs") or {}
-
-    def _step_env(job_name: str, step_name: str) -> dict:
-        job = jobs.get(job_name) or {}
-        for step in job.get("steps") or []:
-            if isinstance(step, dict) and step.get("name") == step_name:
-                return step.get("env") or {}
-        return {}
-
-    eligibility_env = _step_env("eligibility-gate", "Decide whether any open PR is eligible for the merge train")
-    if "NOMINATED_PRS" not in eligibility_env:
-        violations.append("  merge-queue.yml: the eligibility gate does not receive NOMINATED_PRS, so a nomination cannot force the train to run")
-    admit_env = _step_env("admit", "Admit a batch of PRs onto the train manifest")
-    if "NOMINATED_PRS" not in admit_env:
-        violations.append("  merge-queue.yml: the admit job does not pass NOMINATED_PRS into admission")
-
-    if "NOMINATED_PRS" not in admit_source:
-        violations.append("  merge_train_admit.py: does not read the NOMINATED_PRS nomination")
-    if "def parse_nominated_prs" not in eligibility_source:
-        violations.append("  merge_train_eligibility.py: the single nomination parser (parse_nominated_prs) is missing")
-    if "parse_nominated_prs" not in admit_source:
-        violations.append("  merge_train_admit.py: does not use the shared nomination parser (parse_nominated_prs)")
-
-    # A nominated run that defers PRs must carry the remaining nomination into the
-    # self-chain, never silently fall back to auto-selection on the follow-up pass.
-    admit_outputs = (jobs.get("admit") or {}).get("outputs") or {}
-    if "remaining_nominated" not in admit_outputs:
-        violations.append("  merge-queue.yml: the admit job exposes no remaining_nominated output for the self-chain")
-    chain_steps = [step for step in (jobs.get("merge") or {}).get("steps") or [] if "merge-queue-chain" in (step.get("run") or "")]
-    for chain in chain_steps:
-        run = chain.get("run") or ""
-        if "nominated_prs" not in run:
-            violations.append(f"  merge-queue.yml: {chain.get('name')!r} dispatches a chain without carrying nominated_prs")
-        if "REMAINING_NOMINATED" not in run:
-            violations.append(f"  merge-queue.yml: {chain.get('name')!r} does not pass the remaining nominated set into the chained payload")
-
-    assert not violations, "merge-queue.yml lost the nominated-PR-set surface (FAR-3024):\n" + "\n".join(violations)
-
-
-# --- FAR-3032: head pinning, pre-merge tree equality, one locked merge path ---
-#
-# The merge train is becoming the SOLE full-suite validator of the exact
-# composed tree, so three invariants are pinned here:
-#   * HEAD PINNING - the build records the head it validated, and the merge job
-#     refuses a PR whose head moved and posts `merge-gate/verified` on the
-#     RECORDED validated commit, never a freshly resolved one.
-#   * PRE-MERGE TREE EQUALITY - a gate before `gh pr merge` recomposes base +
-#     validated heads and refuses to merge unless the result is the validated
-#     train tree. The post-merge proof remains as a redundant backstop.
-#   * ONE LOCKED MERGE PATH - exactly one job runs `gh pr merge`, and it does so
-#     inside the workflow-level `merge-queue` lock, so the base-SHA
-#     check-to-merge window is closed.
-
-PRE_MERGE_TREE_GATE_STEP_NAME = "Verify the composed tree matches the validated train tree (pre-merge gate)"
-
-
-def test_merge_train_has_a_single_locked_merge_path() -> None:
-    """Exactly one job merges, and it runs under the workflow-level lock (FAR-3032).
-
-    A second `gh pr merge` path (another job, or a merge outside the lock) would
-    reopen the window between the base-SHA check and the merge, letting a stale
-    or unvalidated tree land. The workflow-level group is the only lock; a job
-    that re-declares it queues behind its own run and never starts.
-    """
-    workflow = _load_yaml(MERGE_QUEUE_YML)
-    landing = _landing_steps(workflow)
-    landing_jobs = sorted({job_id for job_id, _name, _step in landing})
-    assert landing_jobs == ["merge"], f"merge-queue.yml: `gh pr merge` runs in {landing_jobs}, expected only the 'merge' job - the single locked merge path (FAR-3032) was duplicated"
-
-    concurrency = workflow.get("concurrency") or {}
-    assert isinstance(concurrency, dict), "merge-queue.yml: no workflow-level concurrency block"
-    assert concurrency.get("group") == "merge-queue"
-    assert concurrency.get("cancel-in-progress") is False
-
-    jobs = workflow.get("jobs") or {}
-    assert "concurrency" not in (jobs.get("merge") or {}), "merge-queue.yml: the merge job re-declares concurrency - it would queue behind its own run's workflow-level lock"
-
-
-def test_merge_train_pins_the_validated_head_at_merge_time() -> None:
-    """A moved head is refused, and the verdict is pinned to the validated head.
-
-    FAR-3032: the build records each accepted PR's validated head SHA. At merge
-    time the job re-reads the PR's head and refuses THIS PR when it differs (a
-    comment, the PR left open, no hold label), and posts `merge-gate/verified`
-    against the recorded validated commit rather than a freshly resolved one.
-    """
-    steps = _merge_job_steps()
-    run = _code(_merge_step_named(steps, MERGE_STEP_NAME).get("run") or "")
-    violations: list[str] = []
-    if ".validated_heads" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not read the recorded validated heads from train-state")
-    if "--json headRefOid" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not re-read the PR's current head")
-    if '"$HEAD_OID" != "$VALIDATED_HEAD"' not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: does not refuse a PR whose head moved since the train validated it")
-    moved_arm = run.split('"$HEAD_OID" != "$VALIDATED_HEAD"', 1)[1] if '"$HEAD_OID" != "$VALIDATED_HEAD"' in run else ""
-    if 'gh pr comment "$NUM"' not in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not comment on the PR")
-    if "merge-queue-failed" in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm applies the hold label - the PR is not at fault and must not be skipped for an hour")
-    if "continue" not in moved_arm:
-        violations.append(f"  {MERGE_STEP_NAME!r}: the moved-head arm does not skip THIS PR (continue) and leave it open")
-    if "statuses/${VALIDATED_HEAD}" not in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: posts the verdict against a freshly resolved head instead of the recorded validated head")
-    if "statuses/${HEAD_OID}" in run:
-        violations.append(f"  {MERGE_STEP_NAME!r}: still posts a status against the freshly resolved head")
-    assert not violations, "merge-queue.yml no longer pins the merge to the validated head (FAR-3032):\n" + "\n".join(violations)
-
-
-def test_premerge_tree_equality_gate_precedes_the_merge() -> None:
-    """The composed tree is proven equal to the validated tree BEFORE the merge.
-
-    FAR-3032: the pre-merge gate recomposes base + recorded validated heads and
-    refuses to merge when the result differs from the validated train tree. It
-    fails closed (non-zero exit, so the merge step's `success()` gate skips it),
-    comments on every admitted PR, and applies no hold label.
-    """
-    steps = _merge_job_steps()
-    gate = _merge_step_named(steps, PRE_MERGE_TREE_GATE_STEP_NAME)
-    gate_index = _merge_step_index(steps, PRE_MERGE_TREE_GATE_STEP_NAME)
-    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
-    assert gate_index < merge_index, "merge-queue.yml: the pre-merge tree gate runs after the merge - it would be a postcondition alarm, not a gate"
-
-    run = _code(gate.get("run") or "")
-    condition = gate.get("if") or ""
-    merge_condition = _merge_step_named(steps, MERGE_STEP_NAME).get("if") or ""
-    violations: list[str] = []
-    if gate.get("id") != "tree_gate":
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: id is {gate.get('id')!r}, expected 'tree_gate'")
-    if "steps.stale_train.outputs.stale != 'true'" not in condition:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: `if:` is not gated on the stale-train guard ({condition!r})")
-    if "--verify-composed-tree" not in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not run the composition verifier")
-    if "equal=true" not in run or "equal=false" not in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not emit equal=true/false")
-    if "exit 1" not in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not fail closed on a tree mismatch")
-    if 'gh pr comment "$NUM"' not in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: does not tell the admitted PRs why the merge was refused")
-    if "merge-queue-failed" in run:
-        violations.append(f"  {PRE_MERGE_TREE_GATE_STEP_NAME!r}: applies the hold label - the PRs are not at fault and must not be skipped for an hour")
-    if "steps.tree_gate.outputs.equal == 'true'" not in merge_condition:
-        violations.append(f"  {MERGE_STEP_NAME!r}: `if:` is not gated on steps.tree_gate.outputs.equal == 'true' ({merge_condition!r})")
-    assert not violations, "merge-queue.yml can merge a tree it never proved was the validated one (FAR-3032):\n" + "\n".join(violations)
-
-
-def test_merge_train_build_records_the_validated_head_and_offers_the_compose_gate() -> None:
-    """The build is the source of the pin, and it can run the compose gate.
-
-    FAR-3032: `merge_train_build.py` records the head it actually composed for
-    each accepted PR (`validated_heads` in train-state), refuses a PR whose head
-    moved between admission and composition, and exposes `--verify-composed-tree`
-    so the workflow's pre-merge gate reuses the same composition logic instead of
-    a second implementation.
-    """
-    source = _code(MERGE_TRAIN_BUILD_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    if "validated_heads" not in source:
-        violations.append("  merge_train_build.py: does not record validated_heads in the train state")
-    if "head moved between admission and build" not in source:
-        violations.append("  merge_train_build.py: does not refuse a head that moved between admission and composition")
-    if "--verify-composed-tree" not in source:
-        violations.append("  merge_train_build.py: has no --verify-composed-tree gate")
-    if "def verify_composed_tree" not in source:
-        violations.append("  merge_train_build.py: the composition verifier is missing")
-    assert not violations, "merge_train_build.py lost the head pin / compose gate (FAR-3032):\n" + "\n".join(violations)
-
-
-def test_merge_train_admission_records_the_head_and_audits_a_nominated_override() -> None:
-    """Admission records the head at admission and audits a nominated override.
-
-    FAR-3032: an admitted record carries the head SHA read at admission so the
-    build can detect a moved head, and a nomination that admits a held/hotfix PR
-    is audited (a PR comment plus a run notice) instead of being silent.
-    """
-    source = _code(MERGE_TRAIN_ADMIT_PY.read_text(encoding="utf-8"))
-    violations: list[str] = []
-    if "head_sha" not in source:
-        violations.append("  merge_train_admit.py: does not record the head SHA on an admitted record")
-    if "_nominated_override" not in source:
-        violations.append("  merge_train_admit.py: has no nominated-override helper")
-    if "post_nominated_override_audit" not in source:
-        violations.append("  merge_train_admit.py: does not post the nominated-override audit")
-    if "::notice::" not in source:
-        violations.append("  merge_train_admit.py: the override has no run note")
-    assert not violations, "merge_train_admit.py lost the head record / override audit (FAR-3032):\n" + "\n".join(violations)
-
-
-def test_failed_train_triage_repairs_the_batch_instead_of_reselecting() -> None:
-    """A failed batch is triaged in place from sanitized evidence: no hold.
-
-    The triage consumes the uploaded sanitized train-evidence artifacts (never a
-    scraped console log), implicates the admitted PRs whose changed files
-    intersect the failing test files conservatively, posts the failing jobs +
-    run URL per implicated PR, and dispatches the Branch Fixer with both the
-    batch and the implicated set ONLY when attribution is conclusive - an
-    unknown attribution notifies the batch but never dispatches a blanket repair.
-    """
-    steps = _merge_job_steps()
-    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
-    run = triage.get("run") or ""
-    condition = triage.get("if") or ""
-    violations: list[str] = []
-    if "needs.build.result" not in condition or "needs.validate.result" not in condition:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: no longer triggers on a failed build/validate ({condition!r})")
-    if 'for NUM in "${ADMITTED_ARR[@]}"; do' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not iterate the admitted batch")
-    if TRAIN_EVIDENCE_HELPER not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not consume sanitized evidence with {TRAIN_EVIDENCE_HELPER}")
-    if "--argjson" in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: passes large JSON inline with --argjson instead of a file-based jq read")
-    if "gh run view" in run or "--log-failed" in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: scrapes the run console log instead of consuming uploaded train-evidence artifacts")
-    if 'ATTRIBUTION_CONCLUSIVE" = "true"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not gate the Branch Fixer dispatch on conclusive attribution (never a blanket repair on unknowns)")
-    if '"repos/$REPO/pulls/$NUM/files' not in run or "--slurp" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not read each admitted PR's changed files (paginated with --slurp) to implicate it")
-    if "IMPLICATED=" not in run or 'IMPLICATED="$ADMITTED"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not name the whole batch for notification when no PR touches a failing file")
-    if 'gh pr comment "$NUM"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not post a durable comment on the implicated PR(s)")
-    if "FAILING" not in run or "/actions/runs/" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the PR comment does not carry the failing job names and the run URL")
-    if "merge-queue-failed" in _code(run):
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: applies the merge-queue-failed hold label on a failed batch - a first failure must repair, not hold")
-    if '--arg merged_prs "$ADMITTED"' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the batch")
-    if '--arg implicated_prs "$IMPLICATED"' not in run or "implicatedPrs:" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the Branch Fixer dispatch does not carry the implicated set")
-    if "mergedPrs:" not in run or "failureDescription:" not in run or "runUrl:" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: the dispatch payload lost a field the receiving pipeline expects (mergedPrs / failureDescription / runUrl)")
-    assert not violations, "merge-queue.yml does not repair a failed batch in place (FAR-2949):\n" + "\n".join(violations)
-
-
-def test_failed_train_triage_halves_on_the_second_failure() -> None:
-    """A second failure of the same batch halves it instead of looping forever.
-
-    The first failure records `merge-train-retry:1`. When every admitted PR
-    already carries it, the triage writes `merge-train-retry:2`, marks the newer
-    half with `merge-train-halve` (a one-hour deferral admission honours) and sets
-    a `halved` step output. No hold label is applied either way.
-    """
-    steps = _merge_job_steps()
-    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
-    run = triage.get("run") or ""
-    # The marker literals live in the step env and are referenced by name in the
-    # run block, so pin the whole step text, not just the shell body.
-    step_text = run + "\n" + "\n".join(str(value) for value in (triage.get("env") or {}).values())
-    violations: list[str] = []
-    if "merge-train-retry:1" not in step_text:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record the first retry with the merge-train-retry:1 marker")
-    if "merge-train-retry:2" not in step_text:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not record the second retry with the merge-train-retry:2 marker")
-    if "merge-train-halve" not in step_text:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not write the merge-train-halve marker")
-    if 'RETRIED" -ge' not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not key the halve on the admitted PRs already carrying retry:1")
-    if "halved=" not in run:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: does not set a halved step output")
-    assert not violations, "merge-queue.yml cannot halve a batch that failed twice (FAR-2949):\n" + "\n".join(violations)
-
-
-# --- Excluded / conflicting PRs: repair first, cool down only as a last resort
-#
-# Owner's directive: a conflicting PR whose combined batch cannot be composed is
-# REPAIRED inline (the Branch Fixer is dispatched at the same batch) and
-# re-composed. It must NOT be labelled `merge-queue-failed` (a one-hour
-# cool-down) on the first exclusion - that stalls the fix the fixer is about to
-# push. The label is a last resort, applied only once the SAME PR has been
-# excluded MAX_EXCLUSIONS times, counted from `<!-- merge-train-excluded:N -->`
-# marker comments.
-
-TRIAGE_EXCLUDED_STEP_NAME = "Triage excluded PRs (migration collisions / conflicts)"
-EXCLUSION_LIMIT = 3
-
-
-def test_excluded_prs_are_repaired_before_being_cooled_down() -> None:
-    """The hold label is gated on the exclusion count, not applied unconditionally.
-
-    Exclusions 1 and 2 post a repair-and-recompose comment plus the next
-    ``<!-- merge-train-excluded:N -->`` marker and apply NO label; only a PR
-    excluded ``MAX_EXCLUSIONS`` times is cooled down. This fails against the old
-    unconditional label (there is no exclusion-count gate at all then).
-    """
-    steps = _merge_job_steps()
-    step = _merge_step_named(steps, TRIAGE_EXCLUDED_STEP_NAME)
-    run = step.get("run") or ""
-    env = step.get("env") or {}
-    violations: list[str] = []
-
-    if str(env.get("MAX_EXCLUSIONS")) != str(EXCLUSION_LIMIT):
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: MAX_EXCLUSIONS is {env.get('MAX_EXCLUSIONS')!r}, expected {EXCLUSION_LIMIT}")
-    if "<!-- merge-train-excluded:" not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not read the merge-train-excluded marker comments")
-    if "issues/$NUM/comments" not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not read the PR's comments to count prior exclusions")
-    if "EXCLUSION_COUNT=$((PRIOR_EXCLUSIONS + 1))" not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: does not derive EXCLUSION_COUNT from the prior count")
-
-    gate = 'if [ "$EXCLUSION_COUNT" -ge "$MAX_EXCLUSIONS" ]; then'
-    marker = "<!-- merge-train-excluded:$EXCLUSION_COUNT -->"
-    label_call = "/issues/$NUM/labels"
-    if gate not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the merge-queue-failed label is not gated on the exclusion count")
-    if run.count(label_call) != 1:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: expected exactly ONE label application, found {run.count(label_call)}")
-    if marker not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the repair path does not record the next merge-train-excluded marker")
-    if not violations:
-        gate_index = run.index(gate)
-        label_index = run.index(label_call)
-        marker_index = run.index(marker)
-        # The label lives inside the gate's `then` arm (after the gate header,
-        # before the repair `else` arm that records the marker). A label moved
-        # before the gate, or back to unconditional after it, breaks this order.
-        if gate_index > label_index:
-            violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the merge-queue-failed label is applied before the exclusion-count gate")
-        if label_index > marker_index:
-            violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the repair marker precedes the gated label - the label is no longer inside the last-resort arm")
-    if "repair and re-compose" not in run:
-        violations.append(f"  {TRIAGE_EXCLUDED_STEP_NAME!r}: the first-exclusion comment does not say the train repairs and re-composes")
-
-    assert not violations, "merge-queue.yml cools down an excluded PR on the first occurrence instead of repairing it:\n" + "\n".join(violations)
-
-
-# --- No-change PRs: close as landed, never livelock -------------------------
-#
-# A squash that produces no diff means the PR's content is already on main. The
-# build records it in `no_changes_prs` (a list of ints, NOT `excluded_prs` -
-# nothing is wrong with the PR). Before this guard the build silently `continue`d,
-# leaving the PR open with no label, so every run re-admitted it and the train
-# livelocked (PR #3851, run 46595546277). The merge job must close it as landed,
-# never apply the hold label, count it as progress for the self-chain, and fail
-# closed when a successful build produced no branch for an unknown reason.
-
-NO_CHANGES_STEP_NAME = "Close admitted PRs that have no changes to merge"
-
-
-def test_no_change_pr_is_closed_as_landed_not_livelocked() -> None:
-    """A no-diff PR is closed as landed, never silently skipped.
-
-    A squash that produces no diff means the PR's content is already on main.
-    Silently skipping it left the PR open with no label, so every run re-admitted
-    it and the train livelocked (PR #3851, run 46595546277). The step must close
-    it as already-landed (never applying the merge-queue-failed hold label,
-    because nothing is wrong with it), record the count in the step summary, and
-    fail closed when a successful build produced no branch for an unknown reason.
-    A no-change close also counts as progress for the existing self-chain.
-    """
-    steps = _merge_job_steps()
-    step = _merge_step_named(steps, NO_CHANGES_STEP_NAME)
-    run = step.get("run") or ""
-    condition = step.get("if") or ""
-    violations: list[str] = []
-
-    if step.get("id") != "no_changes":
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: id is {step.get('id')!r}, expected 'no_changes'")
-    if "needs.build.result == 'success'" not in condition:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not require a successful build ({condition!r})")
-    if "needs.build.outputs.should_validate != 'true'" not in condition:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: `if:` does not restrict to the no-branch path (should_validate != 'true') ({condition!r})")
-
-    # It must run BEFORE the exclusion triage: a no-change PR is closed as
-    # landed, separately from a genuine exclusion.
-    no_changes_index = _merge_step_index(steps, NO_CHANGES_STEP_NAME)
-    exclusion_index = _merge_step_index(steps, "Triage excluded PRs (migration collisions / conflicts)")
-    if no_changes_index > exclusion_index:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: runs after the exclusion triage — a no-change PR must be closed before, and separately from, genuine exclusions")
-
-    if "no_changes_prs" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not read `no_changes_prs` from train-state")
-    if 'gh pr comment "$NUM"' not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not comment on the no-change PR")
-    if "/actions/runs/" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the PR comment does not name the train run URL")
-    if 'gh pr close "$NUM" --delete-branch=false' not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not close the PR with `gh pr close --delete-branch=false`")
-    if "merge-queue-failed" in _code(run):
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: applies the merge-queue-failed hold label — a no-change PR is not an exclusion and must never be held")
-    if "GITHUB_STEP_SUMMARY" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not write the count / outcome to $GITHUB_STEP_SUMMARY")
-    if "already-landed" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the summary/comment does not say plainly the PR was closed as already-landed")
-
-    # Fail-closed arm: a successful build that produced no branch for an unknown
-    # reason must FAIL, not end green. A genuine exclusion (excluded_prs) is the
-    # one legitimate no-branch outcome and must not trip it.
-    if "::error::" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: has no ::error:: for the unknown-no-branch case")
-    fail_closed_arm = run.split("no_changes_prs", 1)[-1]
-    if "excluded_prs" not in fail_closed_arm:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not distinguish a genuine exclusion (excluded_prs) from an unknown no-branch build")
-    if "exit 1" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the fail-closed arm does not exit 1")
-
-    # Chaining: the ONE existing chain step counts a no-change close as progress.
-    chain_steps = [s for s in steps if "merge-queue-chain" in (s.get("run") or "")]
-    assert chain_steps, "merge-queue.yml: no step dispatches merge-queue-chain - a made-progress run will not chain"
-    if len(chain_steps) != 1:
-        violations.append(f"  expected exactly ONE chain-dispatch step, found {len(chain_steps)} — reuse the existing step, do not add a second chain")
-    for chain in chain_steps:
-        chain_condition = chain.get("if") or ""
-        if "steps.no_changes.outputs.closed_count" not in chain_condition:
-            violations.append(f"  {chain.get('name')!r}: the chain does not count a no-change close as progress ({chain_condition!r})")
-        if "needs.admit.outputs.deferred != '0'" not in chain_condition:
-            violations.append(f"  {chain.get('name')!r}: the chain does not require a deferred PR to be waiting ({chain_condition!r})")
-
-    assert not violations, "merge-queue.yml livelocks on a PR whose content is already on main (PR #3851):\n" + "\n".join(violations)
-
-
-# --- FAR-3065: a train-state READ failure fails CLOSED and is never blamed on
-# the base or the composition --------------------------------------------------
-#
-# The "Download train state" step used to turn ANY download failure into a bare
-# ::warning:: and continue, discarding the command's stderr. The real cause was
-# then unknowable and later steps misdiagnosed it: the stale-train guard's
-# missing-state branch exited 0, and the tree-proof / merge steps blamed "main
-# moved" or a composition mismatch. On the merge path (build AND validate both
-# succeeded) the train state is a hard prerequisite - an unreadable artifact is
-# a READ failure that must abort the train, not evidence about the base or the
-# composition. These tests pin the fail-closed exit AND the wording so a revert
-# of either is caught HERE, not by a production incident.
-
-DOWNLOAD_TRAIN_STATE_STEP_NAME = "Download train state"
-
-#: The exact missing-state opener shared by the merge-job guards. The stale-train
-#: guard's branch is the one FAR-3065 changed from exit 0 to exit 1.
-MISSING_TRAIN_STATE_OPENER = "if [ ! -f /tmp/train_state.json ]; then"
-
-
-def _first_if_body(run: str, opener: str) -> str:
-    """The body of the FIRST ``opener`` block, up to its closing ``fi``.
-
-    Indentation-agnostic (the step body is nested under ``run: |``): it ends at
-    the first line whose trimmed content is exactly ``fi``. Callers only use it
-    on a branch with no nested ``if`` (the stale-train missing-state branch).
-    """
-    start = run.find(opener)
-    if start == -1:
-        return ""
-    body: list[str] = []
-    for line in run[start + len(opener) :].splitlines():
-        if line.strip() == "fi":
-            break
-        body.append(line)
-    return "\n".join(body)
-
-
-def test_train_state_read_failure_fails_closed_and_is_not_misdiagnosed() -> None:
-    """A train-state READ failure must abort the merge path and say so.
-
-    FAR-3065: the download step silently warned and continued on any failure, so
-    the cause was unknowable and downstream steps blamed the base / composition.
-    Three invariants pin the fix (each fails against the pre-change workflow):
-    the download step exits non-zero on the merge path, the stale-train guard's
-    missing-state branch exits 1 (not the old 0), and both name a READ failure
-    rather than a moved ``main`` or a composition mismatch.
-    """
-    steps = _merge_job_steps()
-    download = _merge_step_named(steps, DOWNLOAD_TRAIN_STATE_STEP_NAME)
-    run = download.get("run") or ""
-    violations: list[str] = []
-
-    # The download step must record and name the read-failure state it reports onward.
-    if "state_present=false" not in run:
-        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does not record state_present=false when the state cannot be read")
-    if "could NOT read the train state" not in run:
-        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does not say the train state could NOT be read")
-
-    # Fail CLOSED on the merge path: an exit 1 gated on build+validate success.
-    gate = run.find("needs.build.result")
-    exit_one = run.find("exit 1", gate) if gate != -1 else -1
-    if gate == -1:
-        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: has no merge-path (needs.build.result) gate")
-    elif exit_one == -1:
-        violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: does NOT exit non-zero after the build+validate gate - a failed train-state read silently continues on the merge path")
-    else:
-        gate_block = run[gate:exit_one]
-        if "needs.validate.result" not in gate_block or "success" not in gate_block:
-            violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: the exit is not gated on BOTH build and validate succeeding")
-        warn = run.find("did not both succeed", gate)
-        if warn != -1 and warn < exit_one:
-            violations.append(f"  {DOWNLOAD_TRAIN_STATE_STEP_NAME!r}: warns-and-continues BEFORE the merge-path abort")
-
-    # The stale-train guard's missing-state branch must fail CLOSED and never
-    # claim the base moved or the composition failed.
-    stale_run = _merge_step_named(steps, STALE_TRAIN_STEP_NAME).get("run") or ""
-    branch = _first_if_body(stale_run, MISSING_TRAIN_STATE_OPENER)
-    if not branch:
-        violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: no `{MISSING_TRAIN_STATE_OPENER}` missing-state branch")
-    else:
-        if "exit 1" not in branch:
-            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch does not exit non-zero")
-        if "exit 0" in branch:
-            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch exits 0 - a missing train state must fail CLOSED")
-        if "could NOT read the train state" not in branch:
-            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch does not say the train state could NOT be read")
-        if "main moved" in branch:
-            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch claims `main moved` - a missing state is a READ failure, not a moved base")
-        if "composition" in branch.lower():
-            violations.append(f"  {STALE_TRAIN_STEP_NAME!r}: the missing-state branch blames the composition - a missing state is a READ failure")
-
-    assert not violations, "a train-state read failure can fail open or be misdiagnosed as a moved base/composition (FAR-3065):\n" + "\n".join(violations)
-
-
-def test_no_changes_path_names_a_train_state_read_failure() -> None:
-    """The no-validation path must not blame the build for a train-state READ failure.
-
-    FAR-3065: off the merge path the download step only warns and continues, so
-    the no_changes step saw an empty train state and reported "the build produced
-    no branch for an unknown reason" - blaming the build for a READ failure. It
-    must consult the read-failure signal (state_present / a missing state file)
-    and report the READ failure instead.
-    """
-    step = _merge_step_named(_merge_job_steps(), NO_CHANGES_STEP_NAME)
-    run = step.get("run") or ""
-    violations: list[str] = []
-    if "state_present" not in run:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: does not consult the state_present read-failure signal")
-    read_failure = run.find("could NOT read the train state")
-    if read_failure == -1:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: never reports a train-state READ failure")
-    no_branch = run.find("the build produced no branch for an unknown reason")
-    if no_branch == -1:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: lost the genuine unknown-no-branch message")
-    if read_failure != -1 and no_branch != -1 and read_failure > no_branch:
-        violations.append(f"  {NO_CHANGES_STEP_NAME!r}: the train-state READ failure is reported after (only as) the build-produced-no-branch message")
-    assert not violations, "the no_changes path misdiagnoses a train-state read failure as a build failure (FAR-3065):\n" + "\n".join(violations)
-
-
-def test_merge_queue_chains_the_next_batch_run() -> None:
-    """A landed batch with another eligible PR waiting chains the next run.
-
-    Throughput is recovered by chaining: when the run landed at least one PR and
-    `deferred_count > 0`, it dispatches the next `merge-queue-chain` run
-    immediately. The dispatch is gated on a successful landing so a failing run
-    never spins the chain.
-    """
-    steps = _merge_job_steps()
-    chain_steps = [step for step in steps if "merge-queue-chain" in (step.get("run") or "")]
-    assert chain_steps, "merge-queue.yml: no step dispatches merge-queue-chain - a landed PR with more approved PRs waiting will not chain"
-    violations: list[str] = []
-    for step in chain_steps:
-        condition = step.get("if") or ""
-        run = step.get("run") or ""
-        if "steps.ghmerge.outputs.gh_merged_pr_nums != ''" not in condition:
-            violations.append(f"  {step.get('name')!r}: chains without requiring a landed PR ({condition!r})")
-        if "needs.admit.outputs.deferred != '0'" not in condition:
-            violations.append(f"  {step.get('name')!r}: chains without checking that an eligible PR is deferred ({condition!r})")
-        if "dispatches" not in run:
-            violations.append(f"  {step.get('name')!r}: does not POST to the repository dispatches API")
-        if "ready_at" not in run:
-            violations.append(f"  {step.get('name')!r}: does not carry the ready_at payload field the event gate reads")
-    assert not violations, "merge-queue.yml cannot chain the next merge-train batch run (FAR-2949):\n" + "\n".join(violations)
-
-
-def test_landing_integrity_tree_proof_certifies_the_landed_tree() -> None:
-    """The landed main tree must be proven equal to the validated train tree.
-
-    The proof requires every validated PR to have landed (set equality - not
-    just count equality, since a skipped validated PR plus an unexpected merged
-    PR keeps the count equal while the landed set differs), then compares
-    ``origin/main^{tree}`` with the train branch's tree, certifies the landed
-    main SHA with ``merge-train/validated``, and fails closed when the trees
-    differ or the status cannot be posted. A skipped PR must never be reported
-    as verified: on a set mismatch it only warns and stops comparing.
-    """
-    steps = _merge_job_steps()
-    proof = _merge_step_named(steps, TREE_PROOF_STEP_NAME)
-    merge_index = _merge_step_index(steps, MERGE_STEP_NAME)
-    proof_index = _merge_step_index(steps, TREE_PROOF_STEP_NAME)
-
-    assert proof_index > merge_index, "merge-queue.yml: the tree proof runs before the merge — it would certify a tree that has not landed yet"
-
-    run = proof.get("run") or ""
-    condition = proof.get("if") or ""
-    violations: list[str] = []
-    if proof.get("id") != "tree_proof":
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: id is {proof.get('id')!r}, expected 'tree_proof'")
-    if "steps.ghmerge.outputs.gh_merged_pr_nums != ''" not in condition:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: `if:` does not require a non-empty merged PR list ({condition!r})")
-    if "steps.stale_train.outputs.stale != 'true'" not in condition:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: `if:` is not gated on the stale-train guard ({condition!r})")
-    if ".merged_prs" not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not read the validated PR list from train-state")
-    if 'MAIN_REF="origin/main"' not in run or '"${MAIN_REF}^{tree}"' not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not compare origin/main's tree")
-    if 'TRAIN_REF="origin/${{ needs.build.outputs.branch_ref }}"' not in run or '"${TRAIN_REF}^{tree}"' not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not compare the validated train branch's tree")
-    if TRAIN_VALIDATED_STATUS_CONTEXT not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not post the {TRAIN_VALIDATED_STATUS_CONTEXT} status")
-    if "/statuses/$MAIN_SHA" not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: certifies the wrong SHA — the status must be pinned to the landed main SHA")
-    if "verified=true" not in run or "verified=false" not in run:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: does not emit verified=true/false")
-
-    # A skipped PR changes the composition: warn, mark unverified, do NOT assert
-    # equality (and never reach the certification status post).
-    mismatch_arm = run.split("git fetch --no-tags origin main", 1)[0]
-    if "::warning::" not in mismatch_arm:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm does not warn")
-    if "verified=false" not in mismatch_arm:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm does not mark the landing unverified")
-    if "exit 1" in mismatch_arm:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the PR-count mismatch arm fails the run instead of reporting skipped PR(s)")
-    # The composition guard must compare the PR SETS, not merely their counts: a
-    # skipped validated PR plus an unexpected merged PR keeps the counts equal
-    # while the landed set differs, and that must never be certified.
-    if "comm -23" not in mismatch_arm or "comm -13" not in mismatch_arm:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the composition arm does not diff the PR sets into SKIPPED/EXTRA (comm -23 / comm -13)")
-    compares_sets = "cmp -s /tmp/train_proof_prs.txt /tmp/landed_proof_prs.txt" in mismatch_arm or ("diff" in mismatch_arm and "landed_proof_prs.txt" in mismatch_arm and "train_proof_prs.txt" in mismatch_arm)
-    if not compares_sets:
-        violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the composition arm does not decide on a set diff of the validated vs merged PRs — an equal-count but different set would be certified")
-
-    # Neither a tree mismatch nor a failed certification may end green.
-    for marker, label in (("Landed tree does not match the validated train tree", "tree mismatch"), ("Could not post merge-train/validated", "status post failure")):
-        arm = run.split(marker, 1)[1] if marker in run else ""
-        if "exit 1" not in arm:
-            violations.append(f"  {TREE_PROOF_STEP_NAME!r}: the {label} arm does not fail closed (exit 1)")
-
-    assert not violations, "merge-queue.yml can land a tree it never proved was the validated one (FAR-2915):\n" + "\n".join(violations)
-
-
-def test_landing_integrity_deploy_dispatch_requires_a_certified_landing() -> None:
-    """A deploy is auto-dispatched only for a certified landing; main CI still runs.
-
-    The old combined step dispatched `deploy.yml` unconditionally once PRs
-    merged. A landing the tree proof could not certify must not auto-deploy —
-    but main CI must still run for it, so `ci.yml` is dispatched on any landing
-    and `deploy.yml` only when ``tree_proof.outputs.verified == 'true'``. The
-    CI dispatch is `!cancelled()` (not `success()`) so a failed tree proof
-    cannot skip it.
-    """
-    steps = _merge_job_steps()
-    ci_dispatches = [step for step in steps if "gh workflow run ci.yml" in (step.get("run") or "")]
-    deploy_dispatches = [step for step in steps if "gh workflow run deploy.yml" in (step.get("run") or "")]
-    violations: list[str] = []
-    if not ci_dispatches:
-        violations.append("  no step dispatches `gh workflow run ci.yml` — a landing no longer runs main CI")
-    if len(deploy_dispatches) != 1:
-        violations.append(f"  expected exactly one deploy dispatch step, found {len(deploy_dispatches)}")
-    for step in deploy_dispatches:
-        condition = step.get("if") or ""
-        if "steps.tree_proof.outputs.verified == 'true'" not in condition:
-            violations.append(f"  {step.get('name')!r}: deploy is auto-dispatched without steps.tree_proof.outputs.verified == 'true' ({condition!r})")
-        if "gh workflow run ci.yml" in (step.get("run") or ""):
-            violations.append(f"  {step.get('name')!r}: the deploy step also dispatches CI — the two must be split so main CI runs even for an uncertified landing")
-    for step in ci_dispatches:
-        condition = step.get("if") or ""
-        if "steps.tree_proof.outputs.verified" in condition:
-            violations.append(f"  {step.get('name')!r}: the CI dispatch is gated on the tree proof — main CI must run for every landing")
-        # `success()` is the cumulative result of the earlier steps, so a failed
-        # tree proof would skip the CI dispatch and silently leave main CI unrun
-        # for a real landing. The dispatch is gated only by the explicit
-        # build/validate/merge conditions, not by prior-step success.
-        if "!cancelled()" not in condition and "always()" not in condition:
-            violations.append(f"  {step.get('name')!r}: the CI dispatch is not decoupled from prior-step failure (!cancelled()/always()) — a failed tree proof would skip main CI ({condition!r})")
-    assert not violations, "merge-queue.yml auto-deploys an uncertified landing (FAR-2915):\n" + "\n".join(violations)
-
-
 # --- FAR-2001: a notification that cannot post, or whose failure is silently
 # --- swallowed, is caught structurally instead of being noticed by its absence.
 #
@@ -1847,8 +446,8 @@ def test_landing_integrity_deploy_dispatch_requires_a_certified_landing() -> Non
 # This is exactly how FAR-1997 survived in `ci.yml`'s `notify-pr-failure` job
 # (no checkout): `gh pr comment "$PR_NUM" ... || echo "::warning::..."` could
 # never post, and the fallback swallowed the failure, so the only signal that
-# the fix loop was dead for that PR went nowhere. `merge-queue.yml` (FAR-1939)
-# and `pr-conflict-reconcile.yml` (FAR-1949) are covered by the same scan.
+# the fix loop was dead for that PR went nowhere. `pr-conflict-reconcile.yml`
+# (FAR-1949) is covered by the same scan.
 
 #: Shell commands that POST a durable notification to a PR/issue. They infer
 #: the repository from a git remote unless `--repo` / `GH_REPO` supplies it.
@@ -2119,12 +718,11 @@ def test_workflow_notifications_cannot_be_silently_unpostable() -> None:
 
     FAR-2001: `ci.yml`'s notify arms were not covered and FAR-1997 survived —
     a `gh pr comment` in a no-checkout job that could never post, whose failure
-    a `|| echo` swallowed. `merge-queue.yml` (FAR-1939) and
-    `pr-conflict-reconcile.yml` (FAR-1949) are scanned here in the same pass so
-    the coverage cannot silently regress.
+    a `|| echo` swallowed. `pr-conflict-reconcile.yml` (FAR-1949) is scanned
+    here in the same pass so the coverage cannot silently regress.
     """
     violations: list[_NotificationViolation] = []
-    for path in (CI_YML, MERGE_QUEUE_YML, PR_CONFLICT_YML):
+    for path in (CI_YML, PR_CONFLICT_YML):
         violations.extend(_notification_violations(path.name, _load_yaml(path)))
     assert not violations, "A workflow notification can be silently undeliverable (FAR-2001):\n" + "\n".join(str(violation) for violation in violations)
 
@@ -2280,10 +878,14 @@ def test_signing_canary_traverses_nested_signatures() -> None:
     violations: list[str] = []
     if SPC_NESTED_SIGNATURE_OID not in run:
         violations.append(f"  signing-canary.yml: missing nested signature OID {SPC_NESTED_SIGNATURE_OID}")
-    if "UnauthenticatedAttributes" not in run:
-        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnauthenticatedAttributes")
+    if "UnauthenticatedAttributes" in run:
+        violations.append("  signing-canary.yml: uses the nonexistent SignerInfo.UnauthenticatedAttributes; the property is UnsignedAttributes")
+    if "UnsignedAttributes" not in run:
+        violations.append("  signing-canary.yml: does not inspect SignerInfo.UnsignedAttributes")
     if "SignedCms" not in run or ".Decode(" not in run:
         violations.append("  signing-canary.yml: does not decode nested SignedCms")
+    if ".Values" not in run:
+        violations.append("  signing-canary.yml: does not read the attribute's .Values AsnEncodedDataCollection")
     assert not violations, "signing-canary.yml does not traverse nested signatures to find the company identity:\n" + "\n".join(violations)
 
 
@@ -2323,7 +925,7 @@ def test_signing_canary_status_gate_remains() -> None:
 #: The PR-scoped Sonar new-issues gate left the PR tier on 2026-11-27: ci.yml no
 #: longer runs a SonarCloud analysis on a pull request, so there is no PR
 #: analysis to query. The gate itself (and the blocking policy it enforces) moved
-#: with the analysis into the merge-train validation, which is where these pins
+#: with the analysis into the composed-validation validation, which is where these pins
 #: now follow it. The train leaves `pr_number` empty and the gate reports a
 #: notice instead of a false pass; a manual dispatch with a PR number gets the
 #: full check.
@@ -2331,7 +933,7 @@ VALIDATE_YML = WORKFLOWS / "merge-validate.yml"
 
 
 def _sonar_new_issues_gate_step() -> dict:
-    """Return the gate step dict from the merge-train validation workflow."""
+    """Return the gate step dict from the composed-validation validation workflow."""
     wf = _load_yaml(VALIDATE_YML)
     jobs = wf.get("jobs") or {}
     job = jobs.get("sonar-new-issues")
@@ -2417,7 +1019,7 @@ def test_sonar_new_issues_gate_is_retired_from_the_pr_tier() -> None:
 
     On 2026-11-27 the PR tier stopped running a SonarCloud analysis, so the
     ``sonarcloud-scan`` and ``sonar-new-issues-gate`` jobs were retired from
-    ci.yml; the analysis and its quality gate moved to the merge train. On
+    ci.yml; the analysis and its quality gate moved to the composed-branch validation. On
     FAR-2949 (2026-11-30) the PR tier regained a Sonar analysis under the NEW
     job id ``sonarcloud`` (pinned by
     test_pr_tier_sonar_scan_runs_the_new_issues_gate_without_coverage), because
@@ -2586,6 +1188,59 @@ def test_train_sonar_waits_for_frontend_and_requires_its_coverage() -> None:
     if "frontend" not in coverage_needs:
         violations.append("  coverage: needs does not include `frontend` - its changed-lines JS leg can silently miss the lcov")
     assert not violations, "merge-validate.yml train sonar/coverage no longer order after frontend and require its coverage (FAR-2949):\n" + "\n".join(violations)
+
+
+def test_train_sonar_uses_pull_request_mode_for_a_validation_pr() -> None:
+    """Non-main validation refs with a PR number must use explicit PR analysis.
+
+    SonarCloud FREE org farnalabs rejects non-main branch analysis but allows
+    pull-request analysis. The composed-validation scan therefore needs a PR mode for a
+    draft validation PR passed via ``pr_number``: the scanner CLI must receive
+    the explicit GitHub PR properties (key/branch/base, provider, repository,
+    revision) and must not be pinned to ``sonar.branch.name`` in that mode. The
+    main-ref pin and the quality gate must remain in place.
+    """
+    job = _train_sonar_job()
+    steps = [step for step in (job.get("steps") or []) if isinstance(step, dict)]
+    step = next((s for s in steps if s.get("name") == "SonarCloud scan"), None)
+    assert step is not None, "merge-validate.yml: sonar SonarCloud scan step missing"
+    env = step.get("env") or {}
+    run = _run_script(step)
+    violations: list[str] = []
+    expected_env = {
+        "PR_NUMBER": "${{ inputs.pr_number }}",
+        "PR_BRANCH": "${{ inputs.ref }}",
+        "BASE_BRANCH": "${{ inputs.base_ref }}",
+    }
+    for key, value in expected_env.items():
+        if env.get(key) != value:
+            violations.append(f"  sonar scan: env {key} is {env.get(key)!r}, expected {value!r}")
+    main_pin = str(env.get("MERGE_TIER_SONAR_BRANCH") or "")
+    if "inputs.ref == 'main'" not in main_pin:
+        violations.append("  sonar scan: MERGE_TIER_SONAR_BRANCH no longer detects the main ref")
+    if "refs/heads/main" not in main_pin:
+        violations.append("  sonar scan: MERGE_TIER_SONAR_BRANCH no longer detects refs/heads/main")
+    for prop in (
+        "-Dsonar.pullrequest.key=${PR_NUMBER}",
+        "-Dsonar.pullrequest.branch=${PR_BRANCH}",
+        "-Dsonar.pullrequest.base=${BASE_BRANCH}",
+        "-Dsonar.pullrequest.provider=github",
+        "-Dsonar.pullrequest.github.repository=farnalabs/farna-control",
+        "-Dsonar.scm.revision=${HEAD_SHA}",
+    ):
+        if prop not in run:
+            violations.append(f"  sonar scan: missing PR-mode property {prop!r}")
+    main_guard = 'if [ -n "${MERGE_TIER_SONAR_BRANCH:-}" ]'
+    pr_guard = 'elif [ -n "${PR_NUMBER:-}" ]'
+    if main_guard not in run:
+        violations.append("  sonar scan: main-branch pin guard missing")
+    if pr_guard not in run:
+        violations.append("  sonar scan: PR-mode guard missing")
+    if main_guard in run and pr_guard in run and run.index(main_guard) > run.index(pr_guard):
+        violations.append("  sonar scan: PR mode is checked before the main-ref pin, so main with a PR number would not pin main")
+    if "sonar.qualitygate.wait=false" in run:
+        violations.append("  sonar scan: disables the SonarCloud quality gate wait")
+    assert not violations, "merge-validate.yml sonar scan no longer supports pull-request mode for validation PRs:\n" + "\n".join(violations)
 
 
 # --- FAR-2139: the deploy escalation email edge is one shared implementation --
@@ -3262,6 +1917,18 @@ def test_production_drain_clears_only_after_all_post_deploy_gates() -> None:
         assert "if" not in step or "rolled_back == 'false'" in str(step.get("if")), f"{name} must remain gated against a rollback"
 
 
+def test_production_drain_never_stalls_with_a_deploy() -> None:
+    """The production drain must be entered before the real pre-deploy
+    migrations, so the migration machine and deploy swap run with admission
+    frozen."""
+    production_steps = (_deploy_jobs().get("deploy-production") or {}).get("steps") or []
+    names = [step.get("name") for step in production_steps if isinstance(step, dict)]
+    required = ["Enter production sandbox drain", "Pre-deploy migrations (one-off machine)"]
+    missing = [name for name in required if name not in names]
+    assert not missing, f"deploy.yml production drain/migration steps missing: {missing}"
+    assert names.index(required[0]) < names.index(required[1]), "production sandbox drain must be entered before pre-deploy migrations"
+
+
 def test_production_drain_bootstrap_does_not_deadlock_the_deploy() -> None:
     """The drain control must tolerate the build that first ships it.
 
@@ -3656,7 +2323,7 @@ def test_merge_validate_runs_the_e2e_route_coverage_gate() -> None:
     frontend job and left in no workflow at all, so nothing exercised it while
     provenance comments claimed it still ran. This pin fails if the script
     leaves every workflow OR its owning job is statically disabled, so it
-    cannot be silently re-orphaned again. The merge train owns it (the fast PR
+    cannot be silently re-orphaned again. The composed-branch validation owns it (the fast PR
     tier is deliberately slimmed to ESLint, vue-tsc and the two cheap ratchet
     guards), so it is pinned here.
     """
@@ -3673,8 +2340,8 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
     in ``frontend/src/__tests__`` that finish in seconds, so the fast PR tier can
     afford them. They must run in ``frontend-lint``: a frontend PR could
     otherwise grow a budgeted file or add a hand-rolled primitive and only fail
-    when the merge train validated the whole batch, costing a full train cycle
-    (merge-train run 46816628155). The step must stay gated on a frontend change
+    when the composed-branch validation validated the whole batch, costing a full train cycle
+    (composed-validation run 46816628155). The step must stay gated on a frontend change
     - it must not run (and install dependencies) on backend-only PRs, and it
     must not be dropped for frontend ones - and it must run after the
     dependency install so the specs can resolve their imports.
@@ -3713,7 +2380,7 @@ def test_frontend_lint_runs_the_frontend_ratchet_guards() -> None:
 
 # --- The changed-lines coverage gate runs on frontend changes at PR tier -----
 #
-# Measured over 28 completed merge-train runs on 2026-12-14: 17 failed, and
+# Measured over 28 completed composed-validation runs on 2026-12-14: 17 failed, and
 # changed-lines coverage was the most common failing job (10 of the 17). Every
 # one of those was JavaScript branch coverage (run 49204910858: 92.2% line /
 # 72.3% branch; 49228722020: 96.8% branch; 49242089122: 99.1% line / 93.7%
@@ -3828,7 +2495,7 @@ def test_frontend_lint_enforces_the_changed_lines_coverage_gate() -> None:
 
 # --- The backend architecture suite runs on every backend PR ----------------
 #
-# 11 of the last 14 merge-train runs failed, and two classes dominated:
+# 11 of the last 14 composed-validation runs failed, and two classes dominated:
 # `Validation: backend non-unit suites` (this suite) and the coverage gate. A
 # violation discovered only at train time fails a 40-70 minute composed batch
 # and lands nothing, even though the suite is fully deterministic (~10 min with
@@ -3857,7 +2524,7 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
     """
     jobs = _load_yaml(CI_YML).get("jobs") or {}
     job = jobs.get("backend-architecture")
-    assert isinstance(job, dict), "ci.yml: `backend-architecture` job missing - the architecture suite is back to merge-train-only and every violation costs a full batch cycle"
+    assert isinstance(job, dict), "ci.yml: `backend-architecture` job missing - the architecture suite is back to composed-validation-only and every violation costs a full batch cycle"
     violations: list[str] = []
 
     if job.get("name") != "Test (Backend) architecture":
@@ -3934,7 +2601,7 @@ def test_backend_architecture_suite_runs_on_every_backend_pr() -> None:
 # included) via `git ls-files`/`git grep`, but it lived only in the
 # `backend-architecture` job, which is gated on a BACKEND change. A
 # frontend-only PR therefore skipped it: a retired-name literal added in a
-# frontend spec stayed green on the PR and failed the merge train twice,
+# frontend spec stayed green on the PR and failed the composed-branch validation twice,
 # withholding two composed batches, until it was replaced. The scan is a pure,
 # fast source scan, so the unconditional `backend-lint` job runs it on every PR -
 # the same fast-tier home as the product-map and behaviour-bindings architecture
@@ -3951,7 +2618,7 @@ def _brand_scan_violations(job: dict) -> list[str]:
     The step is only a gate while three things hold: the job cannot be skipped,
     the step cannot be skipped, and a failing scan cannot be swallowed. The arms
     live in ``gate_step_violations`` so this pin shares one implementation with
-    the behaviour-bindings, product-map and merge-train pins (FAR-3257); the
+    the behaviour-bindings, product-map and composed-validation pins (FAR-3257); the
     FAR-3202 synthetic-fixture tests below are this pin's regression proof.
     """
     return gate_step_violations(
@@ -4102,7 +2769,7 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
     backend-only ``backend-architecture`` job lets a frontend-only PR skip it
     (FAR-3187). It runs in the unconditional ``backend-lint`` job instead, as a
     single-file invocation rather than the ~13-minute ``tests/architecture/``
-    suite, so every PR pays seconds for the gate while the merge train still
+    suite, so every PR pays seconds for the gate while the composed-branch validation still
     proves the whole suite on the composed tree.
 
     It is only a gate while it is *blocking*: a `continue-on-error: true`, a
@@ -4121,7 +2788,7 @@ def test_brand_consistency_runs_on_every_pr_from_the_fast_lint_job() -> None:
 # `scripts/run_check_ticket_id_comments.py` fails on a NEW bracketed Linear
 # ticket id in a production comment or docstring, and its real-tree test walks
 # BOTH `backend/src` and `frontend/src`. It lived only in the pre-commit hook
-# (which a contributor need not have installed) and in the merge train's
+# (which a contributor need not have installed) and in the composed-branch validation's
 # `backend-unit` job, so a bracketed id passed every PR check and failed a whole
 # ~45-minute composed batch: PR #4299 (a frontend-only change adding one to
 # `frontend/src/components/FeatureGate.vue`) and PR #4300 (a backend one, in
@@ -4136,9 +2803,9 @@ def _ticket_id_scan_violations(job: dict) -> list[str]:
     """Every way the repo-wide ticket-id scanner can be made non-blocking or unreachable.
 
     Shares ``gate_step_violations`` with the brand, behaviour-bindings,
-    product-map and merge-train pins (FAR-3257), so a fix to one rejection arm
+    product-map and composed-validation pins (FAR-3257), so a fix to one rejection arm
     lands for all of them. The scanner must run the ONE file, never the whole
-    ``tests/unit/scripts/`` directory - that is the merge train's job, and
+    ``tests/unit/scripts/`` directory - that is the composed-branch validation's job, and
     running it here would add minutes to every PR.
     """
     return gate_step_violations(
@@ -4190,7 +2857,7 @@ def test_ticket_id_scan_guard_flags_a_commented_out_gate() -> None:
 
 
 def test_ticket_id_scan_guard_flags_the_whole_scripts_directory() -> None:
-    """Running the whole `tests/unit/scripts/` directory is the merge train's job, not the PR tier's."""
+    """Running the whole `tests/unit/scripts/` directory is the composed-branch validation's job, not the PR tier's."""
     violations = _ticket_id_scan_violations(_synthetic_ticket_id_job({"run": _TICKET_ID_STEP_RUN + " tests/unit/scripts/"}))
     assert any("tests/unit/scripts/" in violation for violation in violations), "guard did not flag a whole-directory scan:\n" + "\n".join(violations)
 
@@ -4210,7 +2877,7 @@ def test_ticket_id_comment_scanner_runs_on_every_pr_from_the_fast_lint_job() -> 
     bracketed id (PR #4299) while a backend one (PR #4300) was covered. Both
     passed every PR check and failed train runs 49216830878 and 49223255224.
     The unconditional ``backend-lint`` job is the fast-tier home, running the ONE
-    scanner file so every PR pays seconds while the merge train still runs the
+    scanner file so every PR pays seconds while the composed-branch validation still runs the
     whole ``tests/unit/scripts/`` package on the composed tree.
     """
     jobs = _load_yaml(CI_YML).get("jobs") or {}
@@ -4220,19 +2887,15 @@ def test_ticket_id_comment_scanner_runs_on_every_pr_from_the_fast_lint_job() -> 
     assert not violations, "ci.yml no longer runs the repo-wide ticket-id scanner as a blocking gate on every PR:\n" + "\n".join(violations)
 
 
-# --- FAR-2949: a coverage-only train failure holds ONLY the culprit PR ------
+# --- FAR-2949: coverage failures carry machine-readable violated locations ---
 #
-# The changed-lines coverage gate is one of the two dominant merge-train
-# failure causes. Holding every admitted PR for one PR's missing test burns a
-# cycle for the innocent ones. These pins keep the two halves wired: the
-# coverage job must emit the uncovered locations as an artifact, and the merge
-# job must use it to label only the culprits, leaving the innocent PRs unlabelled
-# and free of the retry/halve penalty.
+# The changed-lines coverage gate is one of the two dominant composed-branch
+# validation failure causes. The coverage job emits the uncovered locations as
+# an artifact so the batch merge orchestrator can attribute the failure to the
+# responsible PR(s).
 
 COVERAGE_ARTIFACT_NAME = "coverage-violations"
 COVERAGE_ARTIFACT_FILE = "coverage-violations.json"
-COVERAGE_CULPRIT_STEP_NAME = "Hold only PRs that broke changed-lines coverage"
-COVERAGE_CULPRITS_HELPER = ".github/scripts/merge_train_coverage_culprits.py"
 
 
 def _coverage_job() -> dict:
@@ -4248,20 +2911,11 @@ def _step_with_run_prefix(steps: list[dict], needle: str) -> list[dict]:
     return [step for step in steps if needle in str(step.get("run") or "")]
 
 
-def _shell_loop_body(run: str, header: str) -> str:
-    """The text of a ``for ... do`` loop body, up to its closing ``done``."""
-    start = run.find(header)
-    if start == -1:
-        return ""
-    end = run.find("\ndone", start)
-    return run[start:] if end == -1 else run[start:end]
-
-
 def test_coverage_gate_writes_and_uploads_the_violations_artifact() -> None:
     """The coverage job must emit uncovered locations the train can attribute.
 
     Without ``--violations-out`` (and an ``if: always()`` upload) a failing gate
-    leaves the merge-train triage with no machine-readable input, so it can only
+    leaves the composed-validation triage with no machine-readable input, so it can only
     hold the whole batch (FAR-2949).
     """
     job = _coverage_job()
@@ -4290,68 +2944,6 @@ def test_coverage_gate_writes_and_uploads_the_violations_artifact() -> None:
     assert not violations, "merge-validate.yml does not emit the coverage-violations artifact (FAR-2949):\n" + "\n".join(violations)
 
 
-def test_coverage_only_failure_holds_only_the_culprit() -> None:
-    """A coverage-only failure must hold the culprit PR, never the whole batch.
-
-    The step reads the artifact, computes each admitted PR's added line ranges
-    from its diff, and labels + comments only the PR whose added lines contain an
-    uncovered location. Innocent PRs are told they are not implicated and are
-    NOT labelled, and the retry/halve markers are never written on this path.
-    """
-    steps = _merge_job_steps()
-    step = _merge_step_named(steps, COVERAGE_CULPRIT_STEP_NAME)
-    run = step.get("run") or ""
-    condition = step.get("if") or ""
-    violations: list[str] = []
-
-    if step.get("id") != "coverage_culprits":
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: id is {step.get('id')!r}, expected 'coverage_culprits' (the generic triage gates on its output)")
-    if "needs.validate.result" not in condition:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: `if:` does not require a failed validation ({condition!r})")
-    if not any(str(s.get("name", "")).startswith("Download coverage violations") for s in steps):
-        violations.append("  merge-queue.yml: no step downloads the coverage-violations artifact")
-    if "coverage_violations_present" not in run:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not check for the downloaded artifact")
-    if COVERAGE_CULPRITS_HELPER not in run:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not call {COVERAGE_CULPRITS_HELPER}")
-    if "pulls/$NUM/files" not in run:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not read each admitted PR's diff for its added ranges")
-    if "falling back" not in run.lower():
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: no explicit fall-back message when no PR can be matched")
-    if "handled=true" not in run:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: does not set handled=true when it holds the culprit")
-    if "merge-train-retry:1" in run or "merge-train-retry:2" in run or "merge-train-halve" in run:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: writes a retry/halve marker - innocent PRs must not be penalised on this path")
-
-    culprits_arm = _shell_loop_body(run, "for NUM in $CULPRITS; do")
-    innocent_arm = _shell_loop_body(run, "for NUM in $INNOCENT; do")
-    if "issues/$NUM/labels" not in culprits_arm:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not apply the hold label")
-    if "merge-queue-failed" not in culprits_arm:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not use the merge-queue-failed label")
-    if "gh pr comment" not in culprits_arm:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the culprit loop does not comment the uncovered locations")
-    if "gh pr comment" not in innocent_arm:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the innocent loop does not tell the PR it is not implicated")
-    if "issues/$NUM/labels" in innocent_arm:
-        violations.append(f"  {COVERAGE_CULPRIT_STEP_NAME!r}: the innocent loop labels a non-culpable PR - only culprits may be held")
-
-    assert not violations, "merge-queue.yml does not hold only the coverage culprit (FAR-2949):\n" + "\n".join(violations)
-
-
-def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -> None:
-    """The whole-batch repair must not also run for a handled coverage failure."""
-    steps = _merge_job_steps()
-    triage = _merge_step_named(steps, TRIAGE_FAILURE_STEP_NAME)
-    condition = triage.get("if") or ""
-    violations: list[str] = []
-    if "steps.coverage_culprits.outputs.handled" not in condition:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not consult the coverage-culprit outcome, so the whole batch is still repaired/hold-commented")
-    if "!= 'true'" not in condition:
-        violations.append(f"  {TRIAGE_FAILURE_STEP_NAME!r}: `if:` does not skip when handled == 'true'")
-    assert not violations, "merge-queue.yml runs the whole-batch triage on a handled coverage failure (FAR-2949):\n" + "\n".join(violations)
-
-
 # --- FAR-3314: train changed-lines coverage advisory is safe and loud ---------
 #
 # Duncan asked for the train's changed-lines coverage gate to be ADVISORY so the
@@ -4363,8 +2955,7 @@ def test_generic_triage_is_skipped_when_the_coverage_culprit_path_handles_it() -
 # 'failure'` (the coverage job still failed) and every merge step gated on
 # `success`; and (2) the summary always reports coverage from the job result, so
 # a coverage-only failure names `coverage` and never empties `failed_jobs`
-# (which merge-queue.yml turns into a `build` misattribution via
-# `FAILING="${FAILED_JOBS:-build}"` and a degraded whole-batch hold).
+# (which hides the real failing job from the caller).
 
 COVERAGE_ADVISORY_VAR = "COVERAGE_TRAIN_ADVISORY"
 COVERAGE_GATE_STEP_ID = "changed_lines_gate"
@@ -4434,10 +3025,7 @@ def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_j
 
     Advisory lives at the coverage-job level now. If the summary instead skipped
     ``record coverage`` on a coverage-only failure it would emit an empty
-    ``failed_jobs``; merge-queue.yml then falls back to
-    ``FAILING="${FAILED_JOBS:-build}"`` (misattributing to `build`) and the
-    FAR-2949 coverage-culprit step can no longer match, degrading to a
-    whole-batch hold.
+    ``failed_jobs`` and hides the real failing job from the caller.
     """
     summary_job = (_load_yaml(VALIDATE_YML).get("jobs") or {}).get("summary")
     assert isinstance(summary_job, dict), "merge-validate.yml: `summary` job missing"

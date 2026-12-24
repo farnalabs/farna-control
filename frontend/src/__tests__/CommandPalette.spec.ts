@@ -11,6 +11,7 @@ import { getNavGroups } from '../config/navigation'
 import { api } from '../lib/api/client'
 import { setDemoSession } from '../lib/api/auth'
 import { usePlanStore } from '../stores/planStore'
+import { useFeatureVisibilityStore } from '../stores/featureVisibility'
 
 // The palette gates its results with the nav visibility context, which reads
 // the decoded access token. Mock that one seam so the system-admin gate and the
@@ -381,6 +382,19 @@ describe('CommandPalette', () => {
     const labels = resultLabels()
     const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
     expect(option).toBeDefined()
+    expect(option.querySelector('[data-locked-reason]')).toBeNull()
+  })
+
+  it('keeps a flagged route in the palette when the person hid its feature from the sidebar (FAR-3450)', async () => {
+    authState.orgRole = 'admin'
+    const planStore = usePlanStore()
+    planStore.orgOverrides.webhook_notification_log = true
+    useFeatureVisibilityStore().preferences = { webhook_notification_log: 'hide' }
+
+    await openPalette()
+    const labels = resultLabels()
+    expect(labels).toContain('Webhook Deliveries')
+    const option = resultOptions()[labels.indexOf('Webhook Deliveries')]
     expect(option.querySelector('[data-locked-reason]')).toBeNull()
   })
 

@@ -86,6 +86,10 @@ def _bdd_liveness(request: Any) -> None:
 def _bdd_readiness(request: Any) -> None:
     statuses = _statuses(request)
     with ExitStack() as stack:
+        # FAR-3492: the real API gates Ready on a background OpenAPI/query-
+        # contract build; this minimal app mounts only the health router (no
+        # query-contract middleware), so skip that unrelated warm gate.
+        stack.enter_context(patch("farna.api.routes.health._api_contract_warm_ready", lambda _app: True))
         for name, status in statuses.items():
             stack.enter_context(
                 patch(

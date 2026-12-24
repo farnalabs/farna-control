@@ -8,12 +8,12 @@ from uuid import uuid4
 import pytest
 from langgraph.errors import GraphInterrupt
 
-from farna.core.eval_engine import EvalBlockedError, EvalDefinition, EvalType
+from farna.core.check_engine import CheckBlockedError, CheckDefinition, CheckType
 from farna.core.pipeline_engine.hitl_context import TRUNCATION_MARKER
 from farna.core.pipeline_engine.node_hitl import _resolve_hitl_subject
 from farna.core.pipeline_engine.node_runner import (
     _build_hitl_review_artifact,
-    _evaluate_eval_condition,
+    _evaluate_check_condition,
     _hitl_review_autonomy_result,
     _hitl_review_condition_evaluate,
     _resolve_subject_parent_and_key,
@@ -636,24 +636,24 @@ async def test_condition_true_bool_is_truthy():
 
 
 # ---------------------------------------------------------------------------
-# Eval-before-interrupt (§8.17)
+# Check-before-interrupt (§8.17)
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_block_fails_raises_eval_blocked_error():
-    """Eval with failure_behaviour='block' that fails → EvalBlockedError."""
-    gate_config = {"review_id": "eval-gate"}
-    eval_def = EvalDefinition(
+async def test_check_block_fails_raises_check_blocked_error():
+    """Check with failure_behaviour='block' that fails → CheckBlockedError."""
+    gate_config = {"review_id": "check-gate"}
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="check_score",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "high", "field": "level"},
         failure_behaviour="block",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
-    with pytest.raises(EvalBlockedError, match="check_score"):
+    with pytest.raises(CheckBlockedError, match="check_score"):
         await node_fn(
             {
                 "artifacts": [],
@@ -663,18 +663,18 @@ async def test_eval_block_fails_raises_eval_blocked_error():
         )
 
 
-async def test_eval_warn_fails_still_interrupts():
-    """Eval with failure_behaviour='warn' that fails → interrupt still occurs."""
-    gate_config = {"review_id": "eval-gate"}
-    eval_def = EvalDefinition(
+async def test_check_warn_fails_still_interrupts():
+    """Check with failure_behaviour='warn' that fails → interrupt still occurs."""
+    gate_config = {"review_id": "check-gate"}
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="check_score",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "high", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -686,18 +686,18 @@ async def test_eval_warn_fails_still_interrupts():
         )
 
 
-async def test_eval_all_pass_proceeds_to_interrupt():
-    """All evals pass → interrupt occurs normally."""
-    gate_config = {"review_id": "eval-gate"}
-    eval_def = EvalDefinition(
+async def test_check_all_pass_proceeds_to_interrupt():
+    """All checks pass → interrupt occurs normally."""
+    gate_config = {"review_id": "check-gate"}
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="check_score",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "high", "field": "level"},
         failure_behaviour="block",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -709,10 +709,10 @@ async def test_eval_all_pass_proceeds_to_interrupt():
         )
 
 
-async def test_no_eval_definitions_proceeds_to_interrupt():
-    """No eval_definitions passed → normal interrupt."""
-    gate_config = {"review_id": "eval-gate"}
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=None)
+async def test_no_check_definitions_proceeds_to_interrupt():
+    """No check_definitions passed → normal interrupt."""
+    gate_config = {"review_id": "check-gate"}
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=None)
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -723,10 +723,10 @@ async def test_no_eval_definitions_proceeds_to_interrupt():
         )
 
 
-async def test_empty_eval_definitions_proceeds_to_interrupt():
-    """Empty eval_definitions list → normal interrupt."""
-    gate_config = {"review_id": "eval-gate"}
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[])
+async def test_empty_check_definitions_proceeds_to_interrupt():
+    """Empty check_definitions list → normal interrupt."""
+    gate_config = {"review_id": "check-gate"}
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -738,25 +738,25 @@ async def test_empty_eval_definitions_proceeds_to_interrupt():
 
 
 # ---------------------------------------------------------------------------
-# Eval-reference condition (§8.17 v1)
+# Check-reference condition (§8.17 v1)
 # ---------------------------------------------------------------------------
 
 
-async def test_eval_condition_below_threshold_triggers_interrupt():
-    """Eval-reference condition: score < threshold (operator lt) → interrupt."""
+async def test_check_condition_below_threshold_triggers_interrupt():
+    """Check-reference condition: score < threshold (operator lt) → interrupt."""
     gate_config = {
-        "review_id": "eval-cond-gate",
-        "eval_condition": {"eval_name": "quality-check", "threshold": 0.8, "operator": "lt"},
+        "review_id": "check-cond-gate",
+        "check_condition": {"check_name": "quality-check", "threshold": 0.8, "operator": "lt"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt) as exc_info:
         await node_fn(
@@ -768,24 +768,24 @@ async def test_eval_condition_below_threshold_triggers_interrupt():
         )
 
     interrupt_list = exc_info.value.args[0]
-    assert interrupt_list[0].value["review_id"] == "eval-cond-gate"
+    assert interrupt_list[0].value["review_id"] == "check-cond-gate"
 
 
-async def test_eval_condition_at_threshold_skips_gate():
-    """Eval-reference condition: score >= threshold (operator lt) → gate skipped."""
+async def test_check_condition_at_threshold_skips_gate():
+    """Check-reference condition: score >= threshold (operator lt) → gate skipped."""
     gate_config = {
-        "review_id": "eval-cond-gate",
-        "eval_condition": {"eval_name": "quality-check", "threshold": 0.8, "operator": "lt"},
+        "review_id": "check-cond-gate",
+        "check_condition": {"check_name": "quality-check", "threshold": 0.8, "operator": "lt"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     result = await node_fn(
         {
@@ -798,21 +798,21 @@ async def test_eval_condition_at_threshold_skips_gate():
     assert result["artifacts"][0]["condition_result"] is False
 
 
-async def test_eval_condition_with_gt_operator():
-    """Eval-reference condition with gt: score > threshold → gate fires."""
+async def test_check_condition_with_gt_operator():
+    """Check-reference condition with gt: score > threshold → gate fires."""
     gate_config = {
-        "review_id": "eval-cond-gt",
-        "eval_condition": {"eval_name": "anomaly-check", "threshold": 0.5, "operator": "gt"},
+        "review_id": "check-cond-gt",
+        "check_condition": {"check_name": "anomaly-check", "threshold": 0.5, "operator": "gt"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="anomaly-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "anomaly", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -824,13 +824,13 @@ async def test_eval_condition_with_gt_operator():
         )
 
 
-async def test_eval_condition_no_eval_definition_skips_check():
-    """No eval definitions means eval_condition has nothing to check — gate passes through."""
+async def test_check_condition_no_check_definition_skips_check():
+    """No check definitions means check_condition has nothing to check — gate passes through."""
     gate_config = {
-        "review_id": "eval-cond-absent",
-        "eval_condition": {"eval_name": "missing-eval", "threshold": 0.8, "operator": "lt"},
+        "review_id": "check-cond-absent",
+        "check_condition": {"check_name": "missing-check", "threshold": 0.8, "operator": "lt"},
     }
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -841,9 +841,9 @@ async def test_eval_condition_no_eval_definition_skips_check():
         )
 
 
-async def test_eval_condition_none_skips_check():
-    """eval_condition absent → no condition check, normal interrupt."""
-    gate_config = {"review_id": "no-eval-cond"}
+async def test_check_condition_none_skips_check():
+    """check_condition absent → no condition check, normal interrupt."""
+    gate_config = {"review_id": "no-check-cond"}
     node_fn = make_hitl_review_fn(gate_config)
 
     with pytest.raises(GraphInterrupt):
@@ -855,21 +855,21 @@ async def test_eval_condition_none_skips_check():
         )
 
 
-async def test_eval_condition_score_equal_threshold_with_eq():
-    """eval_condition with operator eq: score == threshold → gate fires."""
+async def test_check_condition_score_equal_threshold_with_eq():
+    """check_condition with operator eq: score == threshold → gate fires."""
     gate_config = {
-        "review_id": "eval-cond-eq",
-        "eval_condition": {"eval_name": "exact-check", "threshold": 1.0, "operator": "eq"},
+        "review_id": "check-cond-eq",
+        "check_condition": {"check_name": "exact-check", "threshold": 1.0, "operator": "eq"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="exact-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "perfect", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt):
         await node_fn(
@@ -881,53 +881,53 @@ async def test_eval_condition_score_equal_threshold_with_eq():
         )
 
 
-async def test_eval_condition_resume_skips_condition_and_eval():
-    """On resume with _hitl_decision, eval_condition is not checked."""
+async def test_check_condition_resume_skips_condition_and_check():
+    """On resume with _hitl_decision, check_condition is not checked."""
     gate_config = {
-        "review_id": "resume-eval-cond",
-        "eval_condition": {"eval_name": "quality", "threshold": 0.8, "operator": "lt"},
+        "review_id": "resume-check-cond",
+        "check_condition": {"check_name": "quality", "threshold": 0.8, "operator": "lt"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="quality",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "x"},
         failure_behaviour="block",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     result = await node_fn(
         {
             "artifacts": [],
             "x": "fail",
-            "_hitl_decision": {"action": "approved", "review_id": "resume-eval-cond"},
+            "_hitl_decision": {"action": "approved", "review_id": "resume-check-cond"},
         }
     )
 
     assert result["artifacts"][0]["result"] == "approved"
-    # No EvalBlockedError means evals were skipped due to resume priority.
+    # No CheckBlockedError means checks were skipped due to resume priority.
 
 
 # ---------------------------------------------------------------------------
-# Condition + eval interaction
+# Condition + check interaction
 # ---------------------------------------------------------------------------
 
 
-async def test_condition_falsy_skips_eval_and_gate():
-    """Condition falsy → gate skipped, evals NOT run (no EvalBlockedError)."""
-    gate_config = {"review_id": "cond-eval-gate", "condition": "score > `0.5`"}
-    eval_def = EvalDefinition(
+async def test_condition_falsy_skips_check_and_gate():
+    """Condition falsy → gate skipped, checks NOT run (no CheckBlockedError)."""
+    gate_config = {"review_id": "cond-check-gate", "condition": "score > `0.5`"}
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="check_score",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="block",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
-    # Condition is falsy (score=0.2), so evals are not run and no interrupt.
+    # Condition is falsy (score=0.2), so checks are not run and no interrupt.
     result = await node_fn(
         {
             "artifacts": [],
@@ -939,20 +939,20 @@ async def test_condition_falsy_skips_eval_and_gate():
     assert result["artifacts"][0]["status"] == "condition_skipped"
 
 
-async def test_resume_skips_condition_and_eval():
-    """On resume, _hitl_decision is checked before condition/evals."""
+async def test_resume_skips_condition_and_check():
+    """On resume, _hitl_decision is checked before condition/checks."""
     gate_config = {"review_id": "resume-gate", "condition": "score > `0.5`"}
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         name="check_score",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="block",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
-    # Resume with _hitl_decision present — condition and evals are skipped.
+    # Resume with _hitl_decision present — condition and checks are skipped.
     result = await node_fn(
         {
             "artifacts": [],
@@ -1053,61 +1053,61 @@ async def test_hitl_review_resume_without_modified_output_skips_output_key():
 
 
 # ---------------------------------------------------------------------------
-# _evaluate_eval_condition pure function
+# _evaluate_check_condition pure function
 # ---------------------------------------------------------------------------
 
 
-class TestEvaluateEvalCondition:
+class TestEvaluateCheckCondition:
     def test_lt_below_threshold_true(self):
-        assert _evaluate_eval_condition(0.4, 0.8, "lt") is True
+        assert _evaluate_check_condition(0.4, 0.8, "lt") is True
 
     def test_lt_equal_threshold_false(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "lt") is False
+        assert _evaluate_check_condition(0.8, 0.8, "lt") is False
 
     def test_lt_above_threshold_false(self):
-        assert _evaluate_eval_condition(0.9, 0.8, "lt") is False
+        assert _evaluate_check_condition(0.9, 0.8, "lt") is False
 
     def test_gt_above_threshold_true(self):
-        assert _evaluate_eval_condition(0.9, 0.8, "gt") is True
+        assert _evaluate_check_condition(0.9, 0.8, "gt") is True
 
     def test_gt_below_threshold_false(self):
-        assert _evaluate_eval_condition(0.4, 0.8, "gt") is False
+        assert _evaluate_check_condition(0.4, 0.8, "gt") is False
 
     def test_lte_at_threshold_true(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "lte") is True
+        assert _evaluate_check_condition(0.8, 0.8, "lte") is True
 
     def test_lte_below_threshold_true(self):
-        assert _evaluate_eval_condition(0.5, 0.8, "lte") is True
+        assert _evaluate_check_condition(0.5, 0.8, "lte") is True
 
     def test_gte_at_threshold_true(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "gte") is True
+        assert _evaluate_check_condition(0.8, 0.8, "gte") is True
 
     def test_gte_above_threshold_true(self):
-        assert _evaluate_eval_condition(0.9, 0.8, "gte") is True
+        assert _evaluate_check_condition(0.9, 0.8, "gte") is True
 
     def test_eq_matching_true(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "eq") is True
+        assert _evaluate_check_condition(0.8, 0.8, "eq") is True
 
     def test_eq_not_matching_false(self):
-        assert _evaluate_eval_condition(0.7, 0.8, "eq") is False
+        assert _evaluate_check_condition(0.7, 0.8, "eq") is False
 
     def test_neq_different_true(self):
-        assert _evaluate_eval_condition(0.7, 0.8, "neq") is True
+        assert _evaluate_check_condition(0.7, 0.8, "neq") is True
 
     def test_neq_same_false(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "neq") is False
+        assert _evaluate_check_condition(0.8, 0.8, "neq") is False
 
     def test_unknown_operator_false(self):
-        assert _evaluate_eval_condition(0.8, 0.8, "unknown") is False
+        assert _evaluate_check_condition(0.8, 0.8, "unknown") is False
 
 
 # ---------------------------------------------------------------------------
-# Eval-before-interrupt — persistence of eval results (§8.17)
+# Check-before-interrupt — persistence of check results (§8.17)
 # ---------------------------------------------------------------------------
 
 
 class _RecordingSession:
-    """Fake async session that records ``EvalResultModel`` rows added."""
+    """Fake async session that records ``CheckResultModel`` rows added."""
 
     def __init__(self) -> None:
         self.added: list[Any] = []
@@ -1125,21 +1125,21 @@ class _RecordingSession:
         self.added.append(obj)
 
 
-async def test_eval_before_interrupt_persists_results(monkeypatch: pytest.MonkeyPatch):
-    """Eval results are written to the ``eval_results`` table via session_factory.
+async def test_check_before_interrupt_persists_results(monkeypatch: pytest.MonkeyPatch):
+    """Check results are written to the ``check_results`` table via session_factory.
 
     With ``session_factory`` + ``org_id`` wired (as the executor does), the
-    gate persists an ``EvalResultModel`` row per node-scoped eval definition
-    before raising the interrupt — so post-run eval checks
+    gate persists an ``CheckResultModel`` row per node-scoped check definition
+    before raising the interrupt — so post-run check checks
     can read committed results.
     """
     import uuid as _uuid
 
-    from farna.db.models.eval_result import EvalResult as EvalResultModel
+    from farna.db.models.check_result import CheckResult as CheckResultModel
 
     org_id = _uuid.UUID("00000000-0000-0000-0000-0000000000a1")
     run_id = _uuid.UUID("00000000-0000-0000-0000-0000000000b2")
-    eval_id = _uuid.UUID("00000000-0000-0000-0000-0000000000c3")
+    check_id = _uuid.UUID("00000000-0000-0000-0000-0000000000c3")
     node_uuid = _uuid.UUID("00000000-0000-0000-0000-0000000000d4")
     session = _RecordingSession()
 
@@ -1149,22 +1149,22 @@ async def test_eval_before_interrupt_persists_results(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_org", AsyncMock())
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_org", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", AsyncMock())
 
     gate_config = {"review_id": "persist-gate"}
-    eval_def = EvalDefinition(
-        id=eval_id,
+    check_def = CheckDefinition(
+        id=check_id,
         org_id=org_id,
         node_id=str(node_uuid),
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
     node_fn = make_hitl_review_fn(
         gate_config,
-        eval_definitions=[eval_def],
+        check_definitions=[check_def],
         session_factory=_fake_factory,
         org_id=org_id,
     )
@@ -1181,20 +1181,20 @@ async def test_eval_before_interrupt_persists_results(monkeypatch: pytest.Monkey
 
     assert len(session.added) == 1
     row = session.added[0]
-    assert isinstance(row, EvalResultModel)
+    assert isinstance(row, CheckResultModel)
     assert row.organisation_id == org_id
     assert row.run_id == run_id
     assert row.node_id == node_uuid
-    assert row.eval_id == eval_id
+    assert row.check_id == check_id
     assert row.passed is False
     assert row.score == 0.0
 
 
-async def test_eval_before_interrupt_persist_failure_does_not_block_interrupt(monkeypatch: pytest.MonkeyPatch):
+async def test_check_before_interrupt_persist_failure_does_not_block_interrupt(monkeypatch: pytest.MonkeyPatch):
     """A persistence failure is logged, not raised — the gate still interrupts.
 
-    Eval-result persistence is best-effort (the run must not die because the
-    ``eval_results`` write failed); the interrupt still fires and the run
+    Check-result persistence is best-effort (the run must not die because the
+    ``check_results`` write failed); the interrupt still fires and the run
     proceeds to ``awaiting_human``.
     """
     import uuid as _uuid
@@ -1209,20 +1209,20 @@ async def test_eval_before_interrupt_persist_failure_does_not_block_interrupt(mo
 
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_org", AsyncMock())
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_org", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", AsyncMock())
 
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=_uuid.UUID("00000000-0000-0000-0000-0000000000c3"),
         org_id=org_id,
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
     node_fn = make_hitl_review_fn(
         {"review_id": "persist-fail-gate"},
-        eval_definitions=[eval_def],
+        check_definitions=[check_def],
         session_factory=_boom_factory,
         org_id=org_id,
     )
@@ -1238,8 +1238,8 @@ async def test_eval_before_interrupt_persist_failure_does_not_block_interrupt(mo
         )
 
 
-async def test_eval_before_interrupt_skips_persist_without_run_id(monkeypatch: pytest.MonkeyPatch):
-    """No ``_run_id`` in state → no eval-result rows are written (nothing to key)."""
+async def test_check_before_interrupt_skips_persist_without_run_id(monkeypatch: pytest.MonkeyPatch):
+    """No ``_run_id`` in state → no check-result rows are written (nothing to key)."""
     import uuid as _uuid
 
     org_id = _uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -1251,20 +1251,20 @@ async def test_eval_before_interrupt_skips_persist_without_run_id(monkeypatch: p
 
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_org", AsyncMock())
     monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.set_rls_execution_context", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_org", AsyncMock())
-    monkeypatch.setattr("farna.core.pipeline_engine.eval_persist_order.set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", AsyncMock())
 
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=_uuid.UUID("00000000-0000-0000-0000-0000000000c3"),
         org_id=org_id,
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
     node_fn = make_hitl_review_fn(
         {"review_id": "no-runid-gate"},
-        eval_definitions=[eval_def],
+        check_definitions=[check_def],
         session_factory=_fake_factory,
         org_id=org_id,
     )
@@ -1282,7 +1282,7 @@ async def test_eval_before_interrupt_skips_persist_without_run_id(monkeypatch: p
 
 
 # ---------------------------------------------------------------------------
-# FAR-311 regression: gate evals target the SOURCE node's contract output
+# FAR-311 regression: gate checks target the SOURCE node's contract output
 # ---------------------------------------------------------------------------
 
 PR_REVIEW_SCHEMA: dict[str, Any] = {
@@ -1294,13 +1294,13 @@ PR_REVIEW_SCHEMA: dict[str, Any] = {
 }
 
 
-def _pr_review_eval_def() -> EvalDefinition:
-    return EvalDefinition(
+def _pr_review_check_def() -> CheckDefinition:
+    return CheckDefinition(
         id=uuid4(),
         org_id=uuid4(),
         node_id="reviewer",
         name="pr-review",
-        eval_type=EvalType.JSON_SCHEMA,
+        check_type=CheckType.JSON_SCHEMA,
         config={"schema": PR_REVIEW_SCHEMA},
         failure_behaviour="block",
     )
@@ -1332,13 +1332,13 @@ def _completed_sandbox_gate_state(contract_output: dict[str, Any]) -> dict[str, 
     }
 
 
-async def test_gate_eval_validates_source_contract_output_for_sandbox_agent():
+async def test_gate_check_validates_source_contract_output_for_sandbox_agent():
     """A source sandbox_agent whose artifact ``output_json`` carries pr_url +
-    changed_files PASSES the pr_url-requiring eval (the merged-state ``output``
+    changed_files PASSES the pr_url-requiring check (the merged-state ``output``
     telemetry alone would fail it)."""
     node_fn = make_hitl_review_fn(
-        {"review_id": "eval-gate"},
-        eval_definitions=[_pr_review_eval_def()],
+        {"review_id": "check-gate"},
+        check_definitions=[_pr_review_check_def()],
         node_type_map={"reviewer": "sandbox_agent"},
     )
 
@@ -1346,40 +1346,40 @@ async def test_gate_eval_validates_source_contract_output_for_sandbox_agent():
         await node_fn(_completed_sandbox_gate_state({"status": "completed", "pr_url": "https://github.com/x/y/pull/1", "changed_files": ["a.py"]}))
 
 
-async def test_gate_eval_blocks_on_contract_output_missing_pr_url():
+async def test_gate_check_blocks_on_contract_output_missing_pr_url():
     """Same graph, but the source's contract output lacks pr_url/changed_files
-    → the block eval fails with EvalBlockedError (not an interrupt)."""
+    → the block check fails with CheckBlockedError (not an interrupt)."""
     node_fn = make_hitl_review_fn(
-        {"review_id": "eval-gate"},
-        eval_definitions=[_pr_review_eval_def()],
+        {"review_id": "check-gate"},
+        check_definitions=[_pr_review_check_def()],
         node_type_map={"reviewer": "sandbox_agent"},
     )
 
-    with pytest.raises(EvalBlockedError, match="pr-review"):
+    with pytest.raises(CheckBlockedError, match="pr-review"):
         await node_fn(_completed_sandbox_gate_state({"status": "completed", "summary": "no pr was made"}))
 
 
-async def test_gate_eval_without_type_map_keeps_whole_state_target():
+async def test_gate_check_without_type_map_keeps_whole_state_target():
     """No node_type_map → the gate evaluates the whole state as before (the
     telemetry-only merged state fails the pr_url schema, documenting the
     pre-fix behaviour)."""
     node_fn = make_hitl_review_fn(
-        {"review_id": "eval-gate"},
-        eval_definitions=[_pr_review_eval_def()],
+        {"review_id": "check-gate"},
+        check_definitions=[_pr_review_check_def()],
     )
 
-    with pytest.raises(EvalBlockedError, match="pr-review"):
+    with pytest.raises(CheckBlockedError, match="pr-review"):
         await node_fn(_completed_sandbox_gate_state({"status": "completed", "pr_url": "https://github.com/x/y/pull/1", "changed_files": ["a.py"]}))
 
 
-async def test_gate_eval_uses_sources_own_output_for_agent_in_fanout():
+async def test_gate_check_uses_sources_own_output_for_agent_in_fanout():
     """FAR-311: an ``agent`` source's contract output is its envelope's
     ``output``. In a parallel fan-out the merged ``state["output"]`` is
     last-write-wins and can belong to a sibling — the gate must take the
     source's own output from its matched artifact, not the merged key."""
     node_fn = make_hitl_review_fn(
-        {"review_id": "eval-gate"},
-        eval_definitions=[_pr_review_eval_def()],
+        {"review_id": "check-gate"},
+        check_definitions=[_pr_review_check_def()],
         node_type_map={"reviewer": "agent"},
     )
     # Sibling "writer" lands last and its top-level `output` (no pr_url) is
@@ -1407,14 +1407,14 @@ async def test_gate_eval_uses_sources_own_output_for_agent_in_fanout():
         await node_fn(state)
 
 
-async def test_gate_eval_ignores_sibling_artifact_in_parallel_fanout():
+async def test_gate_check_ignores_sibling_artifact_in_parallel_fanout():
     """FAR-311: the gate locates the source node's artifact by node_id, NOT by
     position. Parallel fan-out concatenates artifacts in completion order, so a
     sibling's artifact can land last — it must NEVER be mistaken for the
     source's contract output."""
     node_fn = make_hitl_review_fn(
-        {"review_id": "eval-gate"},
-        eval_definitions=[_pr_review_eval_def()],
+        {"review_id": "check-gate"},
+        check_definitions=[_pr_review_check_def()],
         node_type_map={"reviewer": "sandbox_agent"},
     )
     # Sibling "writer" completes last in the artifact list but carries NO

@@ -6,8 +6,8 @@ suppression guard, and the webhook ack-after-validate semantics against
 testcontainers Postgres:
 
   1. a block-action guardrail → ``create_run`` writes the terminal
-     ``eval_failed``/``eval_blocked`` run AND the ``blocked_partial_summary``
-     with the blocking eval name;
+     ``check_failed``/``check_blocked`` run AND the ``blocked_partial_summary``
+     with the blocking check name;
   2. ``compensate_blocked_run`` with a stub connector hub compensates a
      connector write node (close-PR) and writes per-node publish status +
      compensation outcomes + summary-only audit events;
@@ -43,7 +43,8 @@ from farna.core.trigger_engine import is_guardrail_blocked_run
 from farna.db.crud.run import create_run
 from farna.db.crud.run_node_outputs import replace_run_node_outputs
 from farna.db.rls import set_rls_org
-from tests.integration.conftest import EvalFixture, insert_eval
+from farna.vocab_compat import from_storage_status
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = pytest.mark.integration
 
@@ -118,9 +119,12 @@ async def comp_rig(
         ]
     }
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -128,6 +132,7 @@ async def comp_rig(
                 "name": f"FAR-213 Compensation Pipeline {pipeline_id.hex[:8]}",
                 "uid": str(test_user),
                 "graph": json.dumps(graph),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -135,11 +140,11 @@ async def comp_rig(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
-            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "graph": json.dumps(graph)},
+            {"id": str(snapshot_id), "pid": str(pipeline_id), "oid": str(test_org), "graph": json.dumps(graph), "profile": str(profile_id)},
         )
         guardrail_cfg = {
             "action": "block",
@@ -149,16 +154,16 @@ async def comp_rig(
             "pattern": r"SECRET_[A-Z0-9]{8}",
         }
         guardrail_id = uuid.uuid4()
-        # The run-creation seam's guardrail loader reads ``evals``; seed the
-        # row there directly before it can persist the guardrail's eval_result.
-        await insert_eval(
+        # The run-creation seam's guardrail loader reads ``checks``; seed the
+        # row there directly before it can persist the guardrail's check_result.
+        await insert_check(
             conn,
-            EvalFixture(
+            CheckFixture(
                 id=guardrail_id,
                 organisation_id=test_org,
                 pipeline_id=pipeline_id,
                 name="no-secrets",
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=test_user,
                 config=guardrail_cfg,
             ),
@@ -203,7 +208,7 @@ async def _load_run_status(db_engine: AsyncEngine, run_id: uuid.UUID) -> tuple[s
     async with db_engine.connect() as conn:
         row = await conn.execute(text("SELECT status, error_code FROM runs WHERE id = :rid"), {"rid": str(run_id)})
         result = row.first()
-        return (result[0], result[1])
+        return (from_storage_status(result[0]), result[1])
 
 
 class TestBlockedPartialSummaryWrittenAtCreate:
@@ -220,12 +225,12 @@ class TestBlockedPartialSummaryWrittenAtCreate:
             account_id=test_user,
         )
         status, error_code = await _load_run_status(db_engine, run_id)
-        assert status == "eval_failed"
-        assert error_code == "eval_blocked"
+        assert status == "check_failed"
+        assert error_code == "check.blocked"
         summary = await _load_summary(db_engine, run_id)
         assert summary is not None
         assert summary["blocked"] is True
-        assert summary["blocking_eval_name"] == "no-secrets"
+        assert summary["blocking_check_name"] == "no-secrets"
         assert not summary["executed_nodes"]
         assert not summary["nodes"]
 
@@ -272,7 +277,7 @@ class TestCompensateBlockedRunAgainstRealDB:
                 run,
                 guardrail_block="no-secrets blocked",
                 connector_hub=_FakeHub(connector),
-                blocking_eval_name="no-secrets",
+                blocking_check_name="no-secrets",
             )
             await session.flush()
 
@@ -283,7 +288,7 @@ class TestCompensateBlockedRunAgainstRealDB:
 
         persisted = await _load_summary(db_engine, run_id)
         assert persisted is not None
-        assert persisted["blocking_eval_name"] == "no-secrets"
+        assert persisted["blocking_check_name"] == "no-secrets"
         assert persisted["executed_nodes"] == ["node_create_pr"]
         assert persisted["nodes"][0]["publish_status"] == "compensated"
         assert persisted["nodes"][0]["compensation"]["outcome"] == "compensated"
@@ -331,7 +336,7 @@ class TestExecutorMidRunCompensationWiring:
     The existing tests call ``compensate_blocked_run`` directly, which cannot
     catch a MISSING wiring line. These drive the executor's shared finalization
     tail (``_finalize_run_after_stream`` — used by BOTH ``execute()`` and
-    ``resume()``) through a real ``eval_failed``/``eval_blocked`` outcome with
+    ``resume()``) through a real ``check_failed``/``check_blocked`` outcome with
     executed node outputs, and assert the compensating callback fired. If the
     wiring line is removed, the callback is never invoked and the test fails.
     """
@@ -369,8 +374,8 @@ class TestExecutorMidRunCompensationWiring:
         """A real mid-run guardrail block through the executor fires compensation.
 
         The run executed ``node_create_pr`` (pushed a PR) and then a later
-        node's output was guardrail-blocked (terminal ``eval_failed`` /
-        ``eval_blocked``). The executor's finalization tail must compensate the
+        node's output was guardrail-blocked (terminal ``check_failed`` /
+        ``check_blocked``). The executor's finalization tail must compensate the
         PR side effect via a compensating connector callback.
         """
         run_id = await self._seed_midrun_run(db_engine, comp_rig, test_org)
@@ -388,8 +393,8 @@ class TestExecutorMidRunCompensationWiring:
                 org_id=test_org,
                 pipeline_id=comp_rig["pipeline_id"],
                 node_type_map={"node_create_pr": "connector"},
-                final_status="eval_failed",
-                error_code="eval_blocked",
+                final_status="check_failed",
+                error_code="check_blocked",
                 error_detail="no-secrets blocked",
                 node_token_usage=None,
                 completed_node_outputs={"node_create_pr": {"output": {"number": 42}}},
@@ -626,9 +631,15 @@ async def terminal_verdict_rig(
     }
     defaults = {"terminal_verdict": {"node_id": _VERDICT_NODE_ID}}
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=test_org, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, (:defaults)::json, (:graph)::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                "environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
+                "(:defaults)::json, (:graph)::json, :profile)",
             ),
             {
                 "id": str(pipeline_id),
@@ -637,6 +648,7 @@ async def terminal_verdict_rig(
                 "uid": str(test_user),
                 "graph": json.dumps(graph),
                 "defaults": json.dumps(defaults),
+                "profile": str(profile_id),
             },
         )
         await conn.execute(
@@ -644,9 +656,9 @@ async def terminal_verdict_rig(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, "
                 "schema_pins_json, prompt_pins_json, model_backend_pins_json, "
-                "run_context_defaults, config_json) "
+                "run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, 1, (:graph)::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, (:defaults)::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, (:defaults)::json, '{}'::json, :profile)",
             ),
             {
                 "id": str(snapshot_id),
@@ -654,6 +666,7 @@ async def terminal_verdict_rig(
                 "oid": str(test_org),
                 "graph": json.dumps(graph),
                 "defaults": json.dumps(defaults),
+                "profile": str(profile_id),
             },
         )
     return {
@@ -722,9 +735,9 @@ class TestExecutorTerminalVerdictPublish:
                 org_id=test_org,
                 pipeline_id=terminal_verdict_rig["pipeline_id"],
                 node_type_map={},
-                final_status="eval_failed",
-                error_code="eval_blocked",
-                error_detail="eval 'no-secrets' blocked the run",
+                final_status="check_failed",
+                error_code="check_blocked",
+                error_detail="check 'no-secrets' blocked the run",
                 node_token_usage=None,
                 completed_node_outputs={},
                 node_ids=set(),
@@ -741,8 +754,8 @@ class TestExecutorTerminalVerdictPublish:
 
         # The committed terminal status is untouched by the publish.
         status, error_code = await _load_run_status(db_engine, run_id)
-        assert status == "eval_failed"
-        assert error_code == "eval_blocked"
+        assert status == "check_failed"
+        assert error_code == "check.blocked"
 
     async def test_non_blocked_run_does_not_publish(
         self,

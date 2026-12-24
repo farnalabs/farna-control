@@ -75,6 +75,7 @@ pattern below is the contract gate either way.
 import ast
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import pytest
@@ -119,6 +120,46 @@ _LEGACY_NAME_RE = re.compile(r"^" + LEGACY_PREFIX + r"[A-Z0-9_]+$")
 def _pattern(template: str) -> str:
     """Expand the ``{names}`` placeholder (plain replace - the templates contain regex braces)."""
     return template.replace("{names}", _NAME_CLASS)
+
+
+def _c_wide_string_array(source: str, array_name: str) -> list[str]:
+    """Extract the wide-string literal names from a C static array initializer."""
+    match = re.search(
+        rf"static const wchar_t \*const {re.escape(array_name)}\[\] = \{{(?P<body>.*?)\}};",
+        source,
+        re.DOTALL,
+    )
+    assert match is not None, f"{array_name} array not found"
+    return re.findall(r'L"([A-Za-z0-9_]+)"', match.group("body"))
+
+
+#: FAR-3537: the explicit operator-safe ``FARNA_CONTROL_*`` settings the Windows
+#: launcher forwards from the launching process. Deliberately an explicit list,
+#: never a prefix scan: secrets and the config.env-owned default stay out of the
+#: clean child environment.
+_EXPECTED_OPERATOR_ENV_ALLOWLIST: tuple[str, ...] = (
+    "FARNA_CONTROL_LOG_LEVEL",
+    "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+    "FARNA_CONTROL_ENV",
+    "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES",
+    "FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO",
+    "FARNA_CONTROL_WS_TOKEN_TTL_SECONDS",
+    "FARNA_CONTROL_ACCESS_TOKEN_MINUTES",
+    "FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS",
+    "FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS",
+    "FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED",
+    "FARNA_CONTROL_AUTH_MAX_ATTEMPTS",
+    "FARNA_CONTROL_AUTH_WINDOW_SECONDS",
+    "FARNA_CONTROL_TELEMETRY_ENABLED",
+    "FARNA_CONTROL_OTLP_TRACES_ENDPOINT",
+    "FARNA_CONTROL_OTEL_SERVICE_NAME",
+)
 
 
 #: A service script is any file that WRITES or READS an environment variable the
@@ -170,12 +211,12 @@ _REQUIRED_CANONICAL_PRODUCTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = 
     (
         "scripts/macos/build-native-bundle.sh",
         _pattern(C_SETENV_WRITE),
-        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV),
+        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV, env_contract.INSTALL_ROOT_ENV),
     ),
     (
         "scripts/windows/modulo-launcher.c",
         _pattern(C_APPEND_ENV_WRITE),
-        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV),
+        (env_contract.SERVE_SPA_ENV, env_contract.FRONTEND_DIST_ENV, env_contract.INSTALL_ROOT_ENV),
     ),
     ("deploy/fly/entrypoint.sh", _pattern(SHELL_EXPORT_WRITE), (env_contract.SYSTEM_DATABASE_URL_ENV,)),
     (
@@ -369,24 +410,97 @@ def test_the_sweep_covers_the_windows_producer() -> None:
     the names Python reads, and the default Alpha release path skips
     ``windows-native-artifacts`` / ``windows-installer`` unless
     ``include_windows=true``, so nothing packages or boots the Windows bundle
-    there. The anchored pattern must therefore see exactly the two SPA names
-    the launcher appends AND must not count the inherited-env allowlist
+    there. The anchored pattern must therefore see exactly the service-contract
+    names the launcher appends AND must not count the inherited-env allowlist
     (``L"SYSTEMROOT"`` and friends are names, but they are not writes).
     """
     launcher = (REPO_ROOT / "scripts" / "windows" / "modulo-launcher.c").read_text(encoding="utf-8")
     written = _matched_names(launcher, _pattern(C_APPEND_ENV_WRITE), relative_path="scripts/windows/modulo-launcher.c")
 
-    # Exactly the three service-contract appends: the inherited-env allowlist
-    # (L"SYSTEMROOT" and friends) is not a write, and the name class excludes
-    # PATH/PYTHONPATH/PYTHONHOME. The browser first-run setup flag is
-    # deliberately absent: it is composed into config.env by config_source, not
-    # forced into the child environment, so an operator's value can win
-    # (FAR-3085 review).
+    # Exactly the four fixed service-contract appends (bin dir, install root
+    # for the bundled MXC executor, and the SPA pair): the inherited-env
+    # allowlist (L"SYSTEMROOT" and friends) is not a write, and the name class
+    # excludes PATH/PYTHONPATH/PYTHONHOME. The operator_env_allowlist
+    # pass-through (FAR-3537) is optional inherited input, not a fixed append,
+    # and is pinned by test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env.
+    # The browser first-run setup flag is deliberately absent: it is composed
+    # into config.env by config_source, not forced into the child environment,
+    # so an operator's value can win (FAR-3085 review).
     assert written == {
         "FARNA_CONTROL_BUNDLED_BIN_DIR",
+        env_contract.INSTALL_ROOT_ENV,
         env_contract.SERVE_SPA_ENV,
         env_contract.FRONTEND_DIST_ENV,
     }, written
+
+
+def test_windows_launcher_forwards_operator_env_allowlist_and_drops_other_env() -> None:
+    """FAR-3537: operator-safe FARNA_CONTROL_* settings pass through, others do not.
+
+    The launcher builds the child from a fixed allowlist, so an operator's
+    FARNA_CONTROL_SLOW_CALLBACK_WARN_MS (or log/timeout knob) set in the
+    launching process was silently dropped. It forwards an explicit,
+    operator-safe list instead: never arbitrary inherited env and never
+    secrets, keeping the clean child environment intentional.
+    """
+    launcher_script = next(script for script in _SERVICE_SCRIPTS if script.relative_path.endswith("launcher.c"))
+    launcher = launcher_script.path.read_text(encoding="utf-8")
+    operator_names = _c_wide_string_array(launcher, "operator_env_allowlist")
+    inherited_names = _c_wide_string_array(launcher, "inherited_allowlist")
+
+    assert tuple(operator_names) == _EXPECTED_OPERATOR_ENV_ALLOWLIST
+    assert len(operator_names) == len(set(operator_names))
+
+    # Required operator knobs, including the reported FAR-3535 setting.
+    for name in (
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS",
+        "FARNA_CONTROL_LOG_LEVEL",
+        "FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS",
+    ):
+        assert name in operator_names
+
+    # Secret/credential and default-owned names stay out of the clean child env.
+    for forbidden in (
+        "FARNA_CONTROL_FIRST_RUN_SETUP",
+        "FARNA_CONTROL_ADMIN_PASSWORD",
+        "FARNA_CONTROL_USERS",
+        "FARNA_CONTROL_SYSTEM_DATABASE_URL",
+        "FARNA_CONTROL_E2B_API_KEY",
+        "FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN",
+        "FARNA_CONTROL_LICENSE_KEY",
+        "FARNA_CONTROL_EVIDENCE_SIGNING_KEY",
+    ):
+        assert forbidden not in operator_names
+        assert forbidden not in inherited_names
+
+    # Wired: the allowlist loops through append_inherited_env as optional
+    # inherited values (absent/empty is skipped; never required).
+    assert "append_inherited_env(block, ENVIRONMENT_BLOCK_LEN, &used, operator_env_allowlist[index], FALSE)" in launcher
+    assert "for (index = 0; index < sizeof(operator_env_allowlist) / sizeof(operator_env_allowlist[0]); index++)" in launcher
+
+    # The parent environment is never copied wholesale: no GetEnvironmentStrings
+    # and CreateProcessW receives the constructed block, not NULL.
+    assert "GetEnvironmentStrings" not in launcher
+    assert "CreateProcessW(python_exe, command_line, NULL, NULL, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NEW_PROCESS_GROUP, environment," in launcher
+
+    # Model the child environment the extracted allowlists build: the operator
+    # setting reaches the child; a secret, a non-allowlisted variable and a
+    # launcher-hostile interpreter/certificate variable are dropped.
+    parent_env = {
+        "SYSTEMROOT": r"C:\Windows",
+        "FARNA_CONTROL_SLOW_CALLBACK_WARN_MS": "250",
+        "FARNA_CONTROL_LOG_LEVEL": "DEBUG",
+        "FARNA_CONTROL_ADMIN_PASSWORD": "not-forwarded",
+        "SOME_OPERATOR_VAR": "not-allowlisted",
+        "OPENSSL_CONF": "hostile.cnf",
+    }
+    child_env = {name: parent_env[name] for name in (*inherited_names, *operator_names) if parent_env.get(name)}
+
+    assert child_env["SYSTEMROOT"] == r"C:\Windows"
+    assert child_env["FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"] == "250"
+    assert child_env["FARNA_CONTROL_LOG_LEVEL"] == "DEBUG"
+    for dropped in ("FARNA_CONTROL_ADMIN_PASSWORD", "SOME_OPERATOR_VAR", "OPENSSL_CONF"):
+        assert dropped not in child_env
 
 
 # ---------------------------------------------------------------------------
@@ -486,6 +600,7 @@ _STRIPPED_TEXT_MUST_KEEP: tuple[tuple[str, tuple[str, ...]], ...] = (
             '[[ "$target" = /* ]]',
             "symlink escapes app bundle",
             'setenv("FARNA_CONTROL_BUNDLED_BIN_DIR", bin_dir, 1);',
+            'setenv("FARNA_CONTROL_INSTALL_ROOT", bundle, 1);',
             'setenv("FARNA_CONTROL_SERVE_SPA", "1", 1);',
             'setenv("FARNA_CONTROL_FRONTEND_DIST", frontend_dist, 1);',
         ),
@@ -494,8 +609,12 @@ _STRIPPED_TEXT_MUST_KEEP: tuple[tuple[str, tuple[str, ...]], ...] = (
         "scripts/windows/modulo-launcher.c",
         (
             'L"FARNA_CONTROL_BUNDLED_BIN_DIR"',
+            'L"FARNA_CONTROL_INSTALL_ROOT"',
             'L"FARNA_CONTROL_SERVE_SPA"',
             'L"FARNA_CONTROL_FRONTEND_DIST"',
+            'L"FARNA_CONTROL_SLOW_CALLBACK_WARN_MS"',
+            'L"FARNA_CONTROL_LOG_LEVEL"',
+            "operator_env_allowlist[index]",
         ),
     ),
     (
@@ -630,30 +749,40 @@ def _bound_env_names(value: ast.expr, bindings: dict[str, set[str]]) -> set[str]
     return set()
 
 
-def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] | None = None) -> dict[str, set[str]]:
-    """Resolve ``identifier -> possible env names`` for one module.
-
-    Handles registry imports (``from ...env_contract import SERVE_SPA_ENV``),
-    imports from a project module that re-exports a registry name (``from
-    ...host_origin import LAN_ORIGINS_ENV``), literals
-    (``X = "FARNA_CONTROL_Y"``) and aliases of any of them
-    (``_SERVE_SPA_ENV = SERVE_SPA_ENV``, ``X = env_contract.Y``), so a reader
-    hiding behind a constant is still identified - the shape the pre-fix
-    LAN-origins read used. A conditional name binds both its arms.
-    """
-    bindings: dict[str, set[str]] = {}
+def _module_binding_sources(
+    tree: ast.Module,
+) -> tuple[list[tuple[str, list[tuple[str, str | None]]]], list[tuple[str, ast.expr | None]]]:
+    """Collect a module's imports and assignments in one AST walk."""
+    imports: list[tuple[str, list[tuple[str, str | None]]]] = []
+    assignments: list[tuple[str, ast.expr | None]] = []
     for node in ast.walk(tree):
-        if not isinstance(node, ast.ImportFrom) or not node.module:
-            continue
-        for alias in node.names:
-            imported = getattr(env_contract, alias.name, None) if node.module.endswith("env_contract") else None
+        if isinstance(node, ast.ImportFrom) and node.module:
+            imports.append((node.module, [(alias.name, alias.asname) for alias in node.names]))
+        elif isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments.append((target.id, node.value))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            assignments.append((node.target.id, node.value))
+    return imports, assignments
+
+
+def _resolve_module_bindings(
+    imports: list[tuple[str, list[tuple[str, str | None]]]],
+    assignments: list[tuple[str, ast.expr | None]],
+    project: dict[str, dict[str, set[str]]] | None = None,
+) -> dict[str, set[str]]:
+    """Resolve ``identifier -> possible env names`` from collected module syntax."""
+    bindings: dict[str, set[str]] = {}
+    for module, names in imports:
+        for name, alias in names:
+            imported = getattr(env_contract, name, None) if module.endswith("env_contract") else None
             if isinstance(imported, str):
-                bindings[alias.asname or alias.name] = {imported}
+                bindings[alias or name] = {imported}
                 continue
-            re_exported = (project or {}).get(node.module, {}).get(alias.name)
+            re_exported = (project or {}).get(module, {}).get(name)
             if re_exported:
-                bindings[alias.asname or alias.name] = set(re_exported)
-    assignments = _assignments(tree)
+                bindings[alias or name] = set(re_exported)
     changed = True
     while changed:
         changed = False
@@ -665,6 +794,21 @@ def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] |
                 bindings[target] = bindings.get(target, set()) | resolved
                 changed = True
     return bindings
+
+
+def _module_bindings(tree: ast.Module, project: dict[str, dict[str, set[str]]] | None = None) -> dict[str, set[str]]:
+    """Resolve ``identifier -> possible env names`` for one module.
+
+    Handles registry imports (``from ...env_contract import SERVE_SPA_ENV``),
+    imports from a project module that re-exports a registry name (``from
+    ...host_origin import LAN_ORIGINS_ENV``), literals
+    (``X = "FARNA_CONTROL_Y"``) and aliases of any of them
+    (``_SERVE_SPA_ENV = SERVE_SPA_ENV``, ``X = env_contract.Y``), so a reader
+    hiding behind a constant is still identified - the shape the pre-fix
+    LAN-origins read used. A conditional name binds both its arms.
+    """
+    imports, assignments = _module_binding_sources(tree)
+    return _resolve_module_bindings(imports, assignments, project)
 
 
 def _key_names(node: ast.expr | None, bindings: dict[str, set[str]]) -> list[str]:
@@ -733,17 +877,11 @@ def _single_name_helpers(tree: ast.Module) -> dict[str, int]:
     return helpers
 
 
-def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[str]]] | None = None) -> list[EnvRead]:
-    """Enumerate every environment read in one module's source.
-
-    Recognises a direct read (``os.environ.get`` / ``environ[...]`` /
-    ``getenv`` and the project's single-name override helpers), a registered
-    read through :func:`read_env`, a CLI option's ``envvar=``
-    (``click.option`` / ``typer.Option``), and a call to a local single-name
-    helper (whose name parameter is read one frame down).
-    """
-    tree = ast.parse(source)
-    bindings = _module_bindings(tree, project)
+def _env_reads_from_tree(
+    tree: ast.Module,
+    relative_path: str,
+    bindings: dict[str, set[str]],
+) -> list[EnvRead]:
     helpers = _single_name_helpers(tree)
     reads: list[EnvRead] = []
 
@@ -773,6 +911,19 @@ def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[
     return reads
 
 
+def env_reads(source: str, relative_path: str, project: dict[str, dict[str, set[str]]] | None = None) -> list[EnvRead]:
+    """Enumerate every environment read in one module's source.
+
+    Recognises a direct read (``os.environ.get`` / ``environ[...]`` /
+    ``getenv`` and the project's single-name override helpers), a registered
+    read through :func:`read_env`, a CLI option's ``envvar=``
+    (``click.option`` / ``typer.Option``), and a call to a local single-name
+    helper (whose name parameter is read one frame down).
+    """
+    tree = ast.parse(source)
+    return _env_reads_from_tree(tree, relative_path, _module_bindings(tree, project))
+
+
 def _python_modules() -> list[Path]:
     return sorted(PYTHON_SOURCE_ROOT.rglob("*.py"))
 
@@ -792,24 +943,20 @@ def _dotted_module_name(path: Path) -> str:
     return ".".join(parts[parts.index("farna") :])
 
 
-def _project_bindings() -> dict[str, dict[str, set[str]]]:
-    """Every module's own ``identifier -> possible env names`` map, for re-export resolution."""
-    project: dict[str, dict[str, set[str]]] = {}
+@lru_cache(maxsize=1)
+def _python_reads() -> list[EnvRead]:
+    parsed = []
     for path in _python_modules():
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        project[_dotted_module_name(path)] = _module_bindings(tree)
-    return project
-
-
-def _python_reads() -> list[EnvRead]:
-    project = _project_bindings()
+        parsed.append((path, tree, *_module_binding_sources(tree)))
+    project: dict[str, dict[str, set[str]]] = {_dotted_module_name(path): _resolve_module_bindings(imports, assignments) for path, _tree, imports, assignments in parsed}
     reads: list[EnvRead] = []
-    for path in _python_modules():
+    for path, tree, imports, assignments in parsed:
         reads.extend(
-            env_reads(
-                path.read_text(encoding="utf-8"),
+            _env_reads_from_tree(
+                tree,
                 path.relative_to(REPO_ROOT).as_posix(),
-                project,
+                _resolve_module_bindings(imports, assignments, project),
             )
         )
     # The explicitly-listed out-of-package readers. No project re-export map:

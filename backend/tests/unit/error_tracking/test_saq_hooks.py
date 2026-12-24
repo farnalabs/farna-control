@@ -141,12 +141,14 @@ class TestAfterProcess:
 
         assert mark_session.execute.await_count == 1
         stmt, params = mark_session.execute.await_args.args
-        assert "task_failure" in str(stmt)
+        assert "harness.worker_failed" in str(stmt)
         # FAR-583: the guard is the FULL terminal vocabulary + the explicit
         # 'unknown' exclusion (an unknown run is never transitioned here).
         assert "status <> 'unknown'" in str(stmt)
         assert "'complete'" in str(stmt)
+        # R1 stores the legacy status spelling inside the SQL guard.
         assert "'eval_failed'" in str(stmt)
+        assert "'check_failed'" not in str(stmt)
         assert "'stalled'" in str(stmt)
         assert params == {"rid": RUN_ID, "oid": ORG_ID, "detail": "boom"}
         # rowcount == 1 → the compensating analytics fact is recorded.
@@ -276,7 +278,7 @@ class TestAfterProcess:
             await saq_hooks.after_process(ctx)
 
         stmt, params = mark_session.execute.await_args.args
-        assert "task_failure" in str(stmt)
+        assert "harness.worker_failed" in str(stmt)
         assert params["detail"] == "boom"
 
     @pytest.mark.asyncio

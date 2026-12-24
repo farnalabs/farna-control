@@ -16,7 +16,7 @@ import type { Locator, Page } from '@playwright/test'
  *
  * Five sites are covered: the toolbar node-type Select, the empty-state
  * node-type Select, and the edge-properties edge-type / condition-type /
- * eval-operator Selects. The assertion is the invariant (overlay outside every
+ * check-operator Selects. The assertion is the invariant (overlay outside every
  * clipping ancestor + option hit-testable at its centre), not a PrimeVue click
  * that would auto-scroll and mask a covered option.
  */
@@ -233,7 +233,7 @@ test.describe('Pipeline editor Select overlays escape their clipping ancestors (
       'edge-type Select',
     )
 
-    // The condition-type / eval-operator Selects only render once the edge's
+    // The condition-type / check-operator Selects only render once the edge's
     // HITL gate is enabled, so turn it on before exercising them.
     await panel.getByRole('checkbox', { name: 'Enabled' }).check()
 
@@ -241,15 +241,15 @@ test.describe('Pipeline editor Select overlays escape their clipping ancestors (
     const conditionSelect = panel.getByRole('combobox', { name: 'Condition Type' })
     await expectOverlayEscapesClipping(page, conditionSelect, 'condition-type Select')
 
-    // Site 5 — eval operator, which only renders when condition type is `eval`.
+    // Site 5 — check operator, which only renders when condition type is `check`.
     await conditionSelect.click()
-    await page.locator('.p-select-overlay .p-select-option').filter({ hasText: 'Eval Reference' }).click()
+    await page.locator('.p-select-overlay .p-select-option').filter({ hasText: 'Check Reference' }).click()
     await expect(page.locator('.p-select-overlay')).toBeHidden()
 
     await expectOverlayEscapesClipping(
       page,
       panel.getByRole('combobox', { name: 'Operator' }),
-      'eval-operator Select',
+      'check-operator Select',
     )
   })
 })

@@ -38,7 +38,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _AGENT_ID = uuid.uuid4()
 _SCHEMA_ID = uuid.uuid4()
 _BACKEND_ID = uuid.uuid4()
-_EVAL_ID = uuid.uuid4()
+_CHECK_ID = uuid.uuid4()
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 
 _PROG = ProgrammingError("s", {}, Exception())
@@ -75,7 +75,7 @@ def _make_agent() -> MagicMock:
     a.prompt_template = "You are an assistant. Answer: {{query}}"
     a.model_backend_id = _BACKEND_ID
     a.connector_type_refs = []
-    a.evals = []
+    a.checks = []
     a.retry_policy = {}
     a.token_budget = None
     a.max_input_length = None
@@ -443,26 +443,26 @@ def test_delete_agent_returns_false_maps_404(client: tuple[TestClient, AsyncMock
 
 _OPTIMIZE_URL = f"/api/v1/agents/{_AGENT_ID}/prompts/current/optimize"
 
-_EVAL_RESULTS = [
+_CHECK_RESULTS = [
     {
         "id": str(uuid.uuid4()),
-        "eval_id": str(_EVAL_ID),
+        "check_id": str(_CHECK_ID),
         "run_id": str(uuid.uuid4()),
         "passed": False,
         "score": 0.0,
         "detail": "Too brief",
     }
 ]
-_EVAL_DEFS = {str(_EVAL_ID): {"id": str(_EVAL_ID), "name": "Brevity", "eval_type": "regex", "config_json": {}}}
+_CHECK_DEFS = {str(_CHECK_ID): {"id": str(_CHECK_ID), "name": "Brevity", "check_type": "regex", "config_json": {}}}
 
 
-def _optimize_stubs(*, agent: MagicMock | None = None, eval_results: object = None) -> dict[str, AsyncMock]:
+def _optimize_stubs(*, agent: MagicMock | None = None, check_results: object = None) -> dict[str, AsyncMock]:
     """Default stubs for the optimize happy path up to the model-backend query."""
     agent = agent if agent is not None else _make_agent()
-    eval_results = eval_results if eval_results is not None else _EVAL_RESULTS
+    check_results = check_results if check_results is not None else _CHECK_RESULTS
     return {
         "get_agent": AsyncMock(return_value=agent),
-        "get_eval_results_with_defs": AsyncMock(return_value=(eval_results, _EVAL_DEFS)),
+        "get_check_results_with_defs": AsyncMock(return_value=(check_results, _CHECK_DEFS)),
     }
 
 
@@ -474,21 +474,21 @@ def test_optimize_get_agent_assert_error_matrix(client: tuple[TestClient, AsyncM
             patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
             patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         ):
-            resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+            resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
         assert resp.status_code == expected, resp.text
 
 
-def test_optimize_eval_results_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -> None:
+def test_optimize_check_results_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     for exc, expected in [(_PROG, 501), (_SQL, 503)]:
         stubs = _optimize_stubs()
         with (
             patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-            patch(f"{_PREFIX}get_eval_results_with_defs", new=AsyncMock(side_effect=exc)),
+            patch(f"{_PREFIX}get_check_results_with_defs", new=AsyncMock(side_effect=exc)),
             patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
             patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         ):
-            resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+            resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
         assert resp.status_code == expected, resp.text
 
 
@@ -499,11 +499,11 @@ def test_optimize_model_backend_query_assert_error_matrix(client: tuple[TestClie
         stubs = _optimize_stubs()
         with (
             patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-            patch(f"{_PREFIX}get_eval_results_with_defs", stubs["get_eval_results_with_defs"]),
+            patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
             patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
             patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         ):
-            resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+            resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
         assert resp.status_code == expected, resp.text
         session.execute = _make_session().execute
 
@@ -514,11 +514,11 @@ def test_optimize_model_backend_not_found_returns_404(client: tuple[TestClient, 
     stubs = _optimize_stubs()
     with (
         patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-        patch(f"{_PREFIX}get_eval_results_with_defs", stubs["get_eval_results_with_defs"]),
+        patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
         patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
     ):
-        resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
 
     assert resp.status_code == 404, resp.text
     assert resp.json()["detail"] == "Model backend not found"
@@ -539,12 +539,12 @@ def test_optimize_credential_decrypt_failure_returns_500(client: tuple[TestClien
     sb.get_secret = AsyncMock(side_effect=KeyError("missing"))
     with (
         patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-        patch(f"{_PREFIX}get_eval_results_with_defs", stubs["get_eval_results_with_defs"]),
+        patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
         patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         patch(f"{_PREFIX}create_secrets_backend", return_value=sb),
     ):
-        resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
 
     assert resp.status_code == 500, resp.text
     assert "Failed to decrypt model backend credentials" in resp.json()["detail"]
@@ -576,14 +576,14 @@ def test_optimize_optimizer_failure_returns_500(
     optimizer.optimize = AsyncMock(side_effect=exc)
     with (
         patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-        patch(f"{_PREFIX}get_eval_results_with_defs", stubs["get_eval_results_with_defs"]),
+        patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
         patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         patch(f"{_PREFIX}create_secrets_backend", return_value=sb),
         patch("farna.core.model_backend_hub._build_backend", return_value=AsyncMock()),
         patch(f"{_PREFIX}PromptOptimizer", return_value=optimizer),
     ):
-        resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
 
     assert resp.status_code == 500, resp.text
     assert detail_fragment in resp.json()["detail"]
@@ -612,14 +612,14 @@ def test_optimize_llm_call_handles_string_and_list_content(client: tuple[TestCli
 
     with (
         patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
-        patch(f"{_PREFIX}get_eval_results_with_defs", stubs["get_eval_results_with_defs"]),
+        patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
         patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
         patch(f"{_PREFIX}create_secrets_backend", return_value=sb),
         patch("farna.core.model_backend_hub._build_backend", return_value=backend),
         patch(f"{_PREFIX}PromptOptimizer", side_effect=_capture_llm_call),
     ):
-        resp = http.post(_OPTIMIZE_URL, json={"eval_result_ids": [str(uuid.uuid4())]})
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
 
     assert resp.status_code == 200, resp.text
     llm_call = captured[0]

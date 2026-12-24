@@ -31,7 +31,7 @@ from farna.core.cost_controller.breakdown.constants import (
     TOTAL_CLAMPED_MARKER,
 )
 from farna.core.cost_controller.breakdown.formula import CostFormulaError, evaluate_formula
-from farna.core.cost_controller.breakdown.metrics import record_clamped, record_eval_error
+from farna.core.cost_controller.breakdown.metrics import record_check_error, record_clamped
 from farna.core.cost_controller.breakdown.params import (
     CALCULATED_ALLOWED_IDENTS,
     CostComponentConfig,
@@ -161,7 +161,7 @@ def _basis_within_limit(basis: dict[str, Any]) -> dict[str, Any]:
     return basis
 
 
-def _eval_calculated(
+def _check_calculated(
     component: CostComponentConfig,
     telemetry: RunCostTelemetry,
     settings: Any,
@@ -175,8 +175,8 @@ def _eval_calculated(
         "rate_usd": str(component.rate_usd) if component.rate_usd is not None else None,
     }
     if component.formula is None:
-        entry["error"] = "eval_error"
-        record_eval_error(component.name)
+        entry["error"] = "check_error"
+        record_check_error(component.name)
         return entry, Decimal(0)
     try:
         params = build_params(telemetry, component, settings=settings)
@@ -210,15 +210,15 @@ def _eval_calculated(
         return entry, amount
     except (CostFormulaError, decimal.DecimalException, ZeroDivisionError, OverflowError, KeyError) as exc:
         _log.warning(
-            "cost_breakdown.eval_error",
+            "cost_breakdown.check_error",
             extra={"component": component.name, "exc_class": type(exc).__name__},
         )
-        record_eval_error(component.name)
-        entry["error"] = "eval_error"
+        record_check_error(component.name)
+        entry["error"] = "check_error"
         return entry, Decimal(0)
 
 
-def _eval_self_reported(
+def _check_self_reported(
     component: CostComponentConfig,
     telemetry: RunCostTelemetry,
     rejected_zero_nodes: AbstractSet[str] = frozenset(),
@@ -377,8 +377,8 @@ def build_cost_breakdown(
     counted.
 
     The whole block runs under a ``decimal.localcontext()`` with ONLY
-    ``DivisionByZero`` trapped; any other eval failure surfaces as a generic
-    ``eval_error`` entry + metric, never a crash.
+    ``DivisionByZero`` trapped; any other check failure surfaces as a generic
+    ``check_error`` entry + metric, never a crash.
     """
     live = [c for c in components or [] if c.enabled]
     live.sort(key=attrgetter("sort_order", "name"))
@@ -389,9 +389,9 @@ def build_cost_breakdown(
         total = Decimal(0)
         for component in live:
             if component.kind == "self_reported":
-                entry, amount = _eval_self_reported(component, telemetry, rejected_zero_nodes, rejection_reasons)
+                entry, amount = _check_self_reported(component, telemetry, rejected_zero_nodes, rejection_reasons)
             else:
-                entry, amount = _eval_calculated(component, telemetry, settings)
+                entry, amount = _check_calculated(component, telemetry, settings)
             breakdown.append(entry)
             # FAR-1780: a non-billable entry (self_reported — the agent's own
             # declared cost, typed ``reported``) contributes ZERO to the
@@ -403,9 +403,9 @@ def build_cost_breakdown(
 
         if not total.is_finite():
             _log.warning("cost_breakdown.non_finite_total")
-            record_eval_error("total")
+            record_check_error("total")
             total = Decimal(0)
-            breakdown.insert(0, {"component": "total", "error": "eval_error", "amount_usd": "0.000000"})
+            breakdown.insert(0, {"component": "total", "error": "check_error", "amount_usd": "0.000000"})
         elif total > COST_COLUMN_CAP:
             record_clamped("total_flat_clamp")
             total = COST_COLUMN_CAP

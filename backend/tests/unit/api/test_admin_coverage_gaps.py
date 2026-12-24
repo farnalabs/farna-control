@@ -4,7 +4,7 @@ Complements test_admin.py by exercising endpoints and error branches the
 existing suite leaves uncovered: org profile, regenerate-api-key, user
 management (deactivate/reactivate/reset-password branches), team management
 error mappings, queue metrics, billing overview, the org-deletion family,
-eval regressions / OKR progress, publishers, retention/purge, sandbox/run
+check regressions / OKR progress, publishers, retention/purge, sandbox/run
 concurrency, storage info, and overdue HITL claims.
 
 Unit tier: no DB - sessions are AsyncMock doubles, CRUD functions are patched
@@ -528,6 +528,54 @@ def test_list_users_with_search_and_role_filters(api: tuple[TestClient, AsyncMoc
     assert data["page"] == 2
     assert data["items"][0]["email"] == "target@test"
     assert data["items"][0]["org_role"] == "runner"
+
+
+def _list_users_statements(session: AsyncMock) -> list[str]:
+    return [str(call.args[0]) for call in session.execute.call_args_list]
+
+
+def test_list_users_excludes_deactivated_memberships_by_default(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner")
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users")
+
+    assert resp.status_code == 200
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "org_memberships.deactivated_at IS NULL" in sql
+
+
+def test_list_users_include_deactivated_omits_membership_filter(api: tuple[TestClient, AsyncMock]) -> None:
+    client, session = api
+    account = _account()
+    membership = _membership(role="runner", deactivated_at=_NOW)
+    results = [_result(scalar=1), _result(rows=[(account, membership)])]
+
+    async def _execute(*_a: object, **_kw: object) -> MagicMock:
+        return results.pop(0) if len(results) > 1 else results[0]
+
+    session.execute = AsyncMock(side_effect=_execute)
+    resp = client.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["is_active"] is False
+    statements = _list_users_statements(session)
+    assert len(statements) == 2
+    for sql in statements:
+        assert "deactivated_at IS NULL" not in sql
+
+
+def test_list_users_remains_admin_only_with_include_deactivated(viewer: TestClient) -> None:
+    resp = viewer.get("/api/v1/admin/users", params={"include_deactivated": "true"})
+    assert resp.status_code == 403
 
 
 def test_list_users_programming_error_501(api: tuple[TestClient, AsyncMock]) -> None:
@@ -1158,26 +1206,26 @@ def test_delete_org_immediate_is_forbidden(api: tuple[TestClient, AsyncMock], mo
     request_deletion.assert_not_awaited()
 
 
-# ── Eval dashboard / regressions / OKR ──
+# ── Check dashboard / regressions / OKR ──
 
 
 @pytest.mark.parametrize(("exc", "expected"), _DB_ERROR_PARAMS)
-def test_eval_dashboard_error_mapping(
+def test_check_dashboard_error_mapping(
     api: tuple[TestClient, AsyncMock],
     monkeypatch: pytest.MonkeyPatch,
     exc: Exception,
     expected: int,
 ) -> None:
     client, _ = api
-    monkeypatch.setattr(admin, "_eval_summary", AsyncMock(side_effect=exc))
-    resp = client.get("/api/v1/admin/evals/dashboard")
+    monkeypatch.setattr(admin, "_check_summary", AsyncMock(side_effect=exc))
+    resp = client.get("/api/v1/admin/checks/dashboard")
     assert resp.status_code == expected
 
 
 def _alert() -> SimpleNamespace:
     return SimpleNamespace(
-        eval_id=uuid.UUID("00000000-0000-0000-0000-0000000000d0"),
-        eval_name="suite",
+        check_id=uuid.UUID("00000000-0000-0000-0000-0000000000d0"),
+        check_name="suite",
         prev_pass_rate=0.9,
         current_pass_rate=0.5,
         drop_pct=0.44,
@@ -1186,11 +1234,11 @@ def _alert() -> SimpleNamespace:
     )
 
 
-def test_eval_regressions_success(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_regressions_success(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "detect_regressions", AsyncMock(return_value=[_alert()]))
     resp = client.get(
-        "/api/v1/admin/evals/regressions",
+        "/api/v1/admin/checks/regressions",
         params={"days": 14, "threshold": 0.2, "recent_window_ratio": 0.5, "trend": "declining"},
     )
     assert resp.status_code == 200
@@ -1201,14 +1249,14 @@ def test_eval_regressions_success(api: tuple[TestClient, AsyncMock], monkeypatch
     assert data["alerts"][0]["affected_run_ids"] == ["00000000-0000-0000-0000-0000000000d1"]
 
 
-def test_eval_regressions_invalid_trend_422(api: tuple[TestClient, AsyncMock]) -> None:
+def test_check_regressions_invalid_trend_422(api: tuple[TestClient, AsyncMock]) -> None:
     client, _ = api
-    resp = client.get("/api/v1/admin/evals/regressions", params={"trend": "sideways"})
+    resp = client.get("/api/v1/admin/checks/regressions", params={"trend": "sideways"})
     assert resp.status_code == 422
 
 
 @pytest.mark.parametrize(("exc", "expected"), _DB_ERROR_PARAMS)
-def test_eval_regressions_error_mapping(
+def test_check_regressions_error_mapping(
     api: tuple[TestClient, AsyncMock],
     monkeypatch: pytest.MonkeyPatch,
     exc: Exception,
@@ -1216,21 +1264,21 @@ def test_eval_regressions_error_mapping(
 ) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "detect_regressions", AsyncMock(side_effect=exc))
-    resp = client.get("/api/v1/admin/evals/regressions")
+    resp = client.get("/api/v1/admin/checks/regressions")
     assert resp.status_code == expected
 
 
-def test_eval_regressions_unexpected_error_500(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_regressions_unexpected_error_500(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "detect_regressions", AsyncMock(side_effect=RuntimeError("boom")))
-    resp = client.get("/api/v1/admin/evals/regressions")
+    resp = client.get("/api/v1/admin/checks/regressions")
     assert resp.status_code == 500
 
 
-def test_eval_regressions_timeout_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_regressions_timeout_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "detect_regressions", AsyncMock(side_effect=TimeoutError()))
-    resp = client.get("/api/v1/admin/evals/regressions")
+    resp = client.get("/api/v1/admin/checks/regressions")
     assert resp.status_code == 503
 
 
@@ -1250,7 +1298,7 @@ def _progress() -> SimpleNamespace:
 def test_okr_progress_success(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "track_okr_progress", AsyncMock(return_value=_progress()))
-    resp = client.get("/api/v1/admin/evals/okr-progress/suite-1", params={"target_date": "2026-09-30"})
+    resp = client.get("/api/v1/admin/checks/okr-progress/suite-1", params={"target_date": "2026-09-30"})
     assert resp.status_code == 200
     data = resp.json()
     assert data["suite_id"] == "suite-1"
@@ -1261,7 +1309,7 @@ def test_okr_progress_success(api: tuple[TestClient, AsyncMock], monkeypatch: py
 def test_okr_progress_value_error_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "track_okr_progress", AsyncMock(side_effect=ValueError("unknown suite")))
-    resp = client.get("/api/v1/admin/evals/okr-progress/suite-1")
+    resp = client.get("/api/v1/admin/checks/okr-progress/suite-1")
     assert resp.status_code == 404
 
 
@@ -1274,14 +1322,14 @@ def test_okr_progress_error_mapping(
 ) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "track_okr_progress", AsyncMock(side_effect=exc))
-    resp = client.get("/api/v1/admin/evals/okr-progress/suite-1")
+    resp = client.get("/api/v1/admin/checks/okr-progress/suite-1")
     assert resp.status_code == expected
 
 
 def test_okr_progress_unexpected_error_500(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "track_okr_progress", AsyncMock(side_effect=RuntimeError("boom")))
-    resp = client.get("/api/v1/admin/evals/okr-progress/suite-1")
+    resp = client.get("/api/v1/admin/checks/okr-progress/suite-1")
     assert resp.status_code == 500
 
 

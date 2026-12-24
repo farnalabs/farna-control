@@ -43,14 +43,15 @@ from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import MAX_PAGE, validate_page
 from farna.api.routes._org_settings import apply_org_settings_patch_or_404
 from farna.api.routes.library import _can_access_lifecycle_map_primitives
+from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
-from farna.core.eval_engine.okr import track_okr_progress
-from farna.core.eval_engine.regression import VALID_TRENDS, detect_regressions
+from farna.core.check_engine.okr import track_okr_progress
+from farna.core.check_engine.regression import VALID_TRENDS, detect_regressions
 from farna.core.feature_flags import PlanContext, resolve_plan_context
 from farna.core.hitl_manager.overdue_warning import get_overdue_claims
 from farna.core.lifecycle_map.journeys import dismiss_journey, restore_journey
@@ -62,7 +63,7 @@ from farna.core.runtime_config import (
 )
 from farna.core.runtime_config.key_bridge import get_public_url
 from farna.db.crud.account import get_account_by_email, get_account_by_id
-from farna.db.crud.eval_run import non_guardrail_eval_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
 from farna.db.crud.invitations import (
     create_invitation,
@@ -116,9 +117,9 @@ from farna.db.crud.team_membership import list_team_memberships_for_account, rem
 from farna.db.crud.token_family import blacklist_family, list_families_for_account
 from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.api_key import OrgApiKey
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.invitation import Invitation
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
@@ -157,8 +158,8 @@ _MSG_EMAIL_ALREADY_MEMBER = "A user with this email already exists in this organ
 _MSG_INVITE_ALREADY_PENDING = "An active invitation for this email already exists in this organisation"
 
 _CODE_ADMIN_ADMIN_REASSIGN_ALL_TEAM_RESOURCES = "admin.admin_reassign_all_team_resources"
-_CODE_ADMIN_EVAL_DASHBOARD = "admin.eval_dashboard"
-_CODE_ADMIN_EVAL_REGRESSIONS = "admin.eval_regressions"
+_CODE_ADMIN_CHECK_DASHBOARD = "admin.check_dashboard"
+_CODE_ADMIN_CHECK_REGRESSIONS = "admin.check_regressions"
 _CODE_ADMIN_OKR_PROGRESS = "admin.okr_progress"
 _CODE_ADMIN_ADMIN_MANUAL_PURGE = "admin.admin_manual_purge"
 _CODE_ADMIN_ADMIN_UPDATE_RETENTION = "admin.admin_update_retention"
@@ -215,8 +216,8 @@ _DB_BACKSTOP_DECISION: dict[str, str] = {
     "admin_billing_overview": "backstop",
     "cancel_org_deletion": "backstop",
     "export_org_data": "backstop",
-    "eval_dashboard": "backstop",
-    "eval_regressions": "backstop",
+    "check_dashboard": "backstop",
+    "check_regressions": "backstop",
     "okr_progress": "backstop",
     "admin_list_publishers": "backstop",
     "admin_create_publisher": "backstop",
@@ -1251,13 +1252,14 @@ async def admin_regenerate_api_key(
 ) -> dict[str, str]:
     _require_org_admin(current_user, "regenerate API key")
 
-    from farna.auth.api_key import create_api_key
-
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
 
-            _, raw_key = await create_api_key(
+            # Rotation, not just an extra key: revoke every live default org key
+            # in the same transaction that mints the replacement, so the previous
+            # key stops working immediately.
+            _, raw_key = await rotate_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1312,6 +1314,7 @@ async def admin_list_users(
     page_size: int = Query(20, ge=1, le=1000),
     search: str | None = Query(None, min_length=1),
     role: str | None = Query(None, pattern=r"^(admin|operator|runner|viewer)$"),
+    include_deactivated: bool = Query(False),
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> UserListResponse:
@@ -1328,6 +1331,7 @@ async def admin_list_users(
                 page_size=page_size,
                 search=search,
                 role_filter=role,
+                include_deactivated=include_deactivated,
             )
 
     except ProgrammingError:
@@ -1351,12 +1355,15 @@ async def _list_org_accounts(
     page_size: int = 20,
     search: str | None = None,
     role_filter: str | None = None,
+    include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
     conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
     if search:
         conditions.append(Account.email.ilike(f"%{search}%"))
     if role_filter:
         conditions.append(OrgMembership.role == role_filter)
+    if not include_deactivated:
+        conditions.append(OrgMembership.deactivated_at.is_(None))
 
     count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
     total = (await session.execute(count_q)).scalar() or 0
@@ -1422,7 +1429,7 @@ async def _tombstone_org_membership(
             OrgApiKey.organisation_id == org_id,
             OrgApiKey.revoked_at.is_(None),
         )
-        .values(revoked_at=revoked_at)
+        .values(revoked_at=revoked_at, revocation_reason=REVOCATION_REASON_OPERATOR)
     )
 
 
@@ -2934,10 +2941,10 @@ async def delete_org_immediate(
     _reject_active_org_deletion()
 
 
-# ── Eval Dashboard ──────────────────────────────────────────────────────
+# ── Check Dashboard ──────────────────────────────────────────────────────
 
 
-class EvalDashboardSummary(BaseModel):
+class CheckDashboardSummary(BaseModel):
     total_results: int
     passed: int
     failed: int
@@ -2953,7 +2960,7 @@ class TrendBucket(BaseModel):
 
 
 class TypeBreakdown(BaseModel):
-    eval_type: str
+    check_type: str
     total: int
     passed: int
     failed: int
@@ -2965,39 +2972,39 @@ class CoverageGap(BaseModel):
     node_id: str
 
 
-class RecentEvalResult(BaseModel):
+class RecentCheckResult(BaseModel):
     id: str
-    eval_id: str
-    eval_name: str
-    eval_type: str
+    check_id: str
+    check_name: str
+    check_type: str
     passed: bool
     score: float | None
     detail: str | None
     evaluated_at: str
 
 
-class EvalDashboardResponse(BaseModel):
-    summary: EvalDashboardSummary
+class CheckDashboardResponse(BaseModel):
+    summary: CheckDashboardSummary
     trend: list[TrendBucket]
     by_type: list[TypeBreakdown]
     coverage_gaps: list[CoverageGap]
-    recent_results: list[RecentEvalResult]
+    recent_results: list[RecentCheckResult]
 
 
-async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
+async def _check_summary(session: AsyncSession) -> CheckDashboardSummary:
     summary_q = select(
-        func.count(EvalResult.id).label("total_results"),
-        func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-        func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
-    ).where(non_guardrail_eval_results_clause())
+        func.count(CheckResult.id).label("total_results"),
+        func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+        func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
+    ).where(non_guardrail_check_results_clause())
     summary_row = (await session.execute(summary_q)).one()
 
-    # FAR-1725: count ``evals`` (the current storage) — the same source the
+    # FAR-1725: count ``checks`` (the current storage) — the same source the
     # rest of this response reads (``by_type``, ``coverage_gaps``,
-    # ``recent_results``). The frozen ``eval_definitions`` snapshot stops at the
+    # ``recent_results``). The frozen ``check_definitions`` snapshot stops at the
     # cutover, so counting it here would disagree with every sibling figure in
     # the same payload. Org isolation comes from RLS (``set_rls_org``).
-    defs_q = select(func.count(Eval.id)).select_from(Eval).where(Eval.deleted_at.is_(None))
+    defs_q = select(func.count(Check.id)).select_from(Check).where(Check.deleted_at.is_(None))
     total_defs = (await session.execute(defs_q)).scalar() or 0
 
     total_results = summary_row.total_results or 0
@@ -3005,7 +3012,7 @@ async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
     failed = summary_row.failed or 0
     pass_rate = round(passed / total_results, 4) if total_results > 0 else 0.0
 
-    return EvalDashboardSummary(
+    return CheckDashboardSummary(
         total_results=total_results,
         passed=passed,
         failed=failed,
@@ -3014,23 +3021,23 @@ async def _eval_summary(session: AsyncSession) -> EvalDashboardSummary:
     )
 
 
-async def _eval_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBucket]:
+async def _check_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBucket]:
     trend_q = (
         select(
-            cast(EvalResult.evaluated_at, Date).label("bucket"),
+            cast(CheckResult.evaluated_at, Date).label("bucket"),
             func.count().label("total"),
-            func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
+            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
         )
         .where(
-            EvalResult.organisation_id == org_id,
-            non_guardrail_eval_results_clause(),
+            CheckResult.organisation_id == org_id,
+            non_guardrail_check_results_clause(),
         )
         .group_by(
-            cast(EvalResult.evaluated_at, Date),
+            cast(CheckResult.evaluated_at, Date),
         )
         .order_by(
-            cast(EvalResult.evaluated_at, Date),
+            cast(CheckResult.evaluated_at, Date),
         )
     )
     trend_rows = (await session.execute(trend_q)).all()
@@ -3046,39 +3053,39 @@ async def _eval_trend(session: AsyncSession, org_id: uuid.UUID) -> list[TrendBuc
     ]
 
 
-async def _eval_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBreakdown]:
-    # FAR-1725: sourced from ``evals`` (the current storage), not the frozen
-    # ``eval_definitions`` snapshot — otherwise post-cutover definitions never
+async def _check_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBreakdown]:
+    # FAR-1725: sourced from ``checks`` (the current storage), not the frozen
+    # ``check_definitions`` snapshot — otherwise post-cutover definitions never
     # appear in the breakdown and the guardrail exclusion matches nothing.
     by_type_q = (
         select(
-            Eval.eval_type,
-            func.count(EvalResult.id).label("total"),
-            func.sum(case((EvalResult.passed, 1), else_=0)).label("passed"),
-            func.sum(case((EvalResult.passed.is_(False), 1), else_=0)).label("failed"),
+            Check.check_type,
+            func.count(CheckResult.id).label("total"),
+            func.sum(case((CheckResult.passed, 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(False), 1), else_=0)).label("failed"),
         )
-        .outerjoin(EvalResult, EvalResult.eval_id == Eval.id)
+        .outerjoin(CheckResult, CheckResult.check_id == Check.id)
         .where(
-            Eval.organisation_id == org_id,
-            Eval.eval_type != "guardrail",
-            Eval.deleted_at.is_(None),
+            Check.organisation_id == org_id,
+            Check.check_type != "guardrail",
+            Check.deleted_at.is_(None),
             # ADR 066 D18: an instrument failure is not a failed check. Keep
             # outer-joined definitions with no results (NULL IS DISTINCT FROM
             # 'error' is TRUE) while dropping judge error rows from the counts.
-            EvalResult.outcome.is_distinct_from("error"),
+            CheckResult.outcome.is_distinct_from("error"),
         )
         .group_by(
-            Eval.eval_type,
+            Check.check_type,
         )
         .order_by(
-            Eval.eval_type,
+            Check.check_type,
         )
     )
     by_type_rows = (await session.execute(by_type_q)).all()
 
     return [
         TypeBreakdown(
-            eval_type=row.eval_type,
+            check_type=row.check_type,
             total=row.total,
             passed=row.passed,
             failed=row.failed,
@@ -3087,23 +3094,23 @@ async def _eval_by_type(session: AsyncSession, org_id: uuid.UUID) -> list[TypeBr
     ]
 
 
-async def _eval_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[CoverageGap]:
+async def _check_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[CoverageGap]:
     pipelines = (await session.execute(select(Pipeline.id, Pipeline.name, Pipeline.graph_nodes_json).where(Pipeline.organisation_id == org_id))).all()
 
     covered_pairs: set[tuple[uuid.UUID, str]] = set()
-    # FAR-1725: read live ``evals`` rows, not the frozen ``eval_definitions``
+    # FAR-1725: read live ``checks`` rows, not the frozen ``check_definitions``
     # snapshot — otherwise ``by_type`` and ``coverage_gaps`` in the SAME
-    # response disagree: a node whose only eval postdates the cutover is
+    # response disagree: a node whose only check postdates the cutover is
     # counted by ``by_type`` yet still reported here as uncovered.
-    eval_defs = (
+    check_defs = (
         await session.execute(
-            select(Eval.pipeline_id, Eval.node_id).where(
-                Eval.organisation_id == org_id,
-                Eval.deleted_at.is_(None),
+            select(Check.pipeline_id, Check.node_id).where(
+                Check.organisation_id == org_id,
+                Check.deleted_at.is_(None),
             )
         )
     ).all()
-    for ed in eval_defs:
+    for ed in check_defs:
         if ed.node_id is not None:
             covered_pairs.add((ed.pipeline_id, str(ed.node_id)))
 
@@ -3122,36 +3129,36 @@ async def _eval_coverage_gaps(session: AsyncSession, org_id: uuid.UUID) -> list[
     return coverage_gaps
 
 
-async def _eval_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list[RecentEvalResult]:
-    # FAR-1725: join ``evals`` — the source ``eval_results.eval_id`` actually
-    # references. Joining the frozen ``eval_definitions`` snapshot silently
+async def _check_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list[RecentCheckResult]:
+    # FAR-1725: join ``checks`` — the source ``check_results.check_id`` actually
+    # references. Joining the frozen ``check_definitions`` snapshot silently
     # drops every post-cutover result and makes the guardrail exclusion a no-op.
     recent_q = text("""
         SELECT
             er.id,
-            er.eval_id,
-            ed.name AS eval_name,
-            ed.eval_type,
+            er.check_id,
+            ed.name AS check_name,
+            ed.check_type,
             er.passed,
             er.score,
             er.detail,
             er.evaluated_at
-        FROM eval_results er
-        JOIN evals ed ON ed.id = er.eval_id
+        FROM check_results er
+        JOIN checks ed ON ed.id = er.check_id
         WHERE er.organisation_id = :org_id
           AND ed.organisation_id = :org_id
-          AND ed.eval_type != 'guardrail'
+          AND ed.check_type != 'guardrail'
         ORDER BY er.evaluated_at DESC
         LIMIT 50
     """)
     recent_rows = (await session.execute(recent_q, {"org_id": org_id})).all()
 
     return [
-        RecentEvalResult(
+        RecentCheckResult(
             id=str(row.id),
-            eval_id=str(row.eval_id),
-            eval_name=row.eval_name,
-            eval_type=row.eval_type,
+            check_id=str(row.check_id),
+            check_name=row.check_name,
+            check_type=row.check_type,
             passed=row.passed,
             score=row.score,
             detail=row.detail,
@@ -3161,36 +3168,36 @@ async def _eval_recent_results(session: AsyncSession, org_id: uuid.UUID) -> list
     ]
 
 
-@router.get("/evals/dashboard")
-@handle_db_errors(_CODE_ADMIN_EVAL_DASHBOARD)
-async def eval_dashboard(
+@router.get("/checks/dashboard")
+@handle_db_errors(_CODE_ADMIN_CHECK_DASHBOARD)
+async def check_dashboard(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
-) -> EvalDashboardResponse:
-    _require_org_admin(current_user, "access the eval dashboard")
+) -> CheckDashboardResponse:
+    _require_org_admin(current_user, "access the check dashboard")
 
     try:
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
-            summary = await _eval_summary(session)
-            trend = await _eval_trend(session, current_user.organisation_id)
-            by_type = await _eval_by_type(session, current_user.organisation_id)
-            coverage_gaps = await _eval_coverage_gaps(session, current_user.organisation_id)
-            recent_results = await _eval_recent_results(session, current_user.organisation_id)
+            summary = await _check_summary(session)
+            trend = await _check_trend(session, current_user.organisation_id)
+            by_type = await _check_by_type(session, current_user.organisation_id)
+            coverage_gaps = await _check_coverage_gaps(session, current_user.organisation_id)
+            recent_results = await _check_recent_results(session, current_user.organisation_id)
     except IntegrityError:
-        logger.exception(_CODE_ADMIN_EVAL_DASHBOARD)
+        logger.exception(_CODE_ADMIN_CHECK_DASHBOARD)
         _raise_conflict()
     except ProgrammingError:
-        logger.exception(_CODE_ADMIN_EVAL_DASHBOARD)
+        logger.exception(_CODE_ADMIN_CHECK_DASHBOARD)
         _raise_feature_not_available()
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, _CODE_ADMIN_EVAL_DASHBOARD)
-        logger.warning("Eval dashboard DB error", exc_info=True)
+        raise_session_contract_error(exc, _CODE_ADMIN_CHECK_DASHBOARD)
+        logger.warning("Check dashboard DB error", exc_info=True)
         _raise_db_unavailable(_MSG_DATABASE_ERROR_PLEASE_TRY)
 
-    return EvalDashboardResponse(
+    return CheckDashboardResponse(
         summary=summary,
         trend=trend,
         by_type=by_type,
@@ -3199,12 +3206,12 @@ async def eval_dashboard(
     )
 
 
-# ── Eval Regression Alerts ────────────────────────────────────────────────
+# ── Check Regression Alerts ────────────────────────────────────────────────
 
 
 class RegressionAlertResponse(BaseModel):
-    eval_id: str
-    eval_name: str
+    check_id: str
+    check_name: str
     prev_pass_rate: float
     current_pass_rate: float
     drop_pct: float
@@ -3222,9 +3229,9 @@ class RegressionAlertsResponse(BaseModel):
     trend: str | None = None
 
 
-@router.get("/evals/regressions")
-@handle_db_errors(_CODE_ADMIN_EVAL_REGRESSIONS)
-async def eval_regressions(
+@router.get("/checks/regressions")
+@handle_db_errors(_CODE_ADMIN_CHECK_REGRESSIONS)
+async def check_regressions(
     days: int = Query(default=7, ge=1, le=90, description="Lookback period in days"),
     threshold: float = Query(default=0.15, ge=0.0, le=1.0, description="Minimum drop fraction to trigger an alert"),
     recent_window_ratio: float = Query(
@@ -3235,7 +3242,7 @@ async def eval_regressions(
     ),
     pipeline_id: uuid.UUID | None = Query(
         default=None,
-        description="Scope alerts to eval results from runs of a single pipeline",
+        description="Scope alerts to check results from runs of a single pipeline",
     ),
     trend: str | None = Query(
         default=None,
@@ -3244,7 +3251,7 @@ async def eval_regressions(
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
 ) -> RegressionAlertsResponse:
-    _require_org_admin(current_user, "access eval regressions")
+    _require_org_admin(current_user, "access check regressions")
 
     if trend is not None and trend not in VALID_TRENDS:
         raise HTTPException(
@@ -3265,31 +3272,31 @@ async def eval_regressions(
                 trend=trend,
             )
     except IntegrityError:
-        logger.exception(_CODE_ADMIN_EVAL_REGRESSIONS)
+        logger.exception(_CODE_ADMIN_CHECK_REGRESSIONS)
         _raise_conflict()
     except ProgrammingError:
-        logger.exception(_CODE_ADMIN_EVAL_REGRESSIONS)
-        logger.warning("Eval regressions unavailable — DB may need migration")
+        logger.exception(_CODE_ADMIN_CHECK_REGRESSIONS)
+        logger.warning("Check regressions unavailable — DB may need migration")
         _raise_feature_not_available()
     except TimeoutError:
-        logger.exception("Eval regressions query timed out")
+        logger.exception("Check regressions query timed out")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Query timed out. Please try again or reduce the lookback period.",
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, _CODE_ADMIN_EVAL_REGRESSIONS)
-        logger.exception("Eval regressions DB error")
+        raise_session_contract_error(exc, _CODE_ADMIN_CHECK_REGRESSIONS)
+        logger.exception("Check regressions DB error")
         _raise_db_unavailable(_MSG_DATABASE_ERROR_PLEASE_TRY)
     except Exception:
-        logger.exception("Eval regressions unexpected error")
-        _raise_unexpected("An unexpected error occurred while checking eval regressions.")
+        logger.exception("Check regressions unexpected error")
+        _raise_unexpected("An unexpected error occurred while checking check regressions.")
 
     return RegressionAlertsResponse(
         alerts=[
             RegressionAlertResponse(
-                eval_id=str(a.eval_id),
-                eval_name=a.eval_name,
+                check_id=str(a.check_id),
+                check_name=a.check_name,
                 prev_pass_rate=a.prev_pass_rate,
                 current_pass_rate=a.current_pass_rate,
                 drop_pct=a.drop_pct,
@@ -3307,14 +3314,14 @@ async def eval_regressions(
     )
 
 
-# ── OKR-Aligned Eval Suite Progress ────────────────────────────────────────
+# ── OKR-Aligned Check Suite Progress ────────────────────────────────────────
 
 
 class OkrTrendPointResponse(BaseModel):
     period: str
     pass_rate: float
-    total_evals: int
-    passed_evals: int
+    total_checks: int
+    passed_checks: int
 
 
 class OkrProgressResponse(BaseModel):
@@ -3328,7 +3335,7 @@ class OkrProgressResponse(BaseModel):
     breach: bool
 
 
-@router.get("/evals/okr-progress/{suite_id}")
+@router.get("/checks/okr-progress/{suite_id}")
 @handle_db_errors(_CODE_ADMIN_OKR_PROGRESS)
 async def okr_progress(
     suite_id: str,
@@ -3381,8 +3388,8 @@ async def okr_progress(
             OkrTrendPointResponse(
                 period=t.period,
                 pass_rate=t.pass_rate,
-                total_evals=t.total_evals,
-                passed_evals=t.passed_evals,
+                total_checks=t.total_checks,
+                passed_checks=t.passed_checks,
             )
             for t in progress.trend
         ],

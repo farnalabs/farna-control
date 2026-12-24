@@ -76,7 +76,7 @@ export const i18n = createI18n({
             status: {
               complete: 'Completed', failed: 'Failed', stalled: 'Stalled', running: 'Running',
               pending: 'Pending', awaiting_human: 'Awaiting Human', cancelled: 'Cancelled',
-              eval_failed: 'Eval Failed', claimed: 'Claimed',
+              check_failed: 'Check Failed', claimed: 'Claimed',
             },
           },
         },

@@ -33,7 +33,7 @@ from farna.core.pipeline_engine.executor import (
     _checkpointer_scope,
     _connector_failure_views,
     _reclassify_after_work_intact,
-    _resolve_post_node_eval_target,
+    _resolve_post_node_check_target,
     _safe_pipeline_name,
     _script_lease_probe_ok,
     _teardown_hub,
@@ -150,7 +150,7 @@ async def test_execute_stream_phase_translates_router_no_match():
         connector_hub=None,
     )
 
-    final_status, error_code, error_detail, _node_token_usage, _retry_eligible = result
+    final_status, error_code, error_detail, _node_token_usage, _retry_eligible, _failure_class_code, _transient_retry = result
     assert final_status == "router_no_match"
     assert error_code == "router.no_match"
     assert "no matching route" in (error_detail or "")
@@ -410,14 +410,14 @@ async def test_lease_probe_reraises_cancellation():
 
 
 # ---------------------------------------------------------------------------
-# executor_parts.run_shape._resolve_post_node_eval_target
+# executor_parts.run_shape._resolve_post_node_check_target
 # ---------------------------------------------------------------------------
 
 
-def test_resolve_post_node_eval_target_returns_envelope_for_non_splittable_non_dict_output():
+def test_resolve_post_node_check_target_returns_envelope_for_non_splittable_non_dict_output():
     envelope = {"output": "just-a-string"}
     with patch.object(executor_mod, "resolve_node_contract_output", return_value=(False, {})):
-        result = _resolve_post_node_eval_target("n1", envelope, {"n1": "condition"})
+        result = _resolve_post_node_check_target("n1", envelope, {"n1": "condition"})
     assert result is envelope
 
 
@@ -801,8 +801,8 @@ def _run_row() -> SimpleNamespace:
         snapshot_id=uuid.uuid4(),
         input_payload={"sha": "abc"},
         error_detail="blocked",
-        status="eval_failed",
-        error_code="eval_blocked",
+        status="check_failed",
+        error_code="check_blocked",
     )
 
 
@@ -1052,8 +1052,8 @@ async def test_pin_gate_publishes_exactly_once_for_a_landed_mismatch() -> None:
         with _pin_boundary():
             halted = await executor.execute(run_id=run_id, org_id=org_id, input_payload={}, claim_token="tok-owner")
 
-        assert halted.status == "eval_failed"
-        assert halted.error_code == "eval_blocked"
+        assert halted.status == "check_failed"
+        assert halted.error_code == "check.blocked"
         executor._publish_terminal_verdict.assert_awaited_once()  # type: ignore[attr-defined]
         published = executor._publish_terminal_verdict.await_args.kwargs["final_run"]  # type: ignore[attr-defined]
         assert published is halted

@@ -11,7 +11,7 @@ from farna.core.crypto import generate_keypair
 from farna.core.release_evidence.build import build_release_evidence
 from farna.core.release_evidence.export import encode_release_evidence
 from farna.core.release_evidence.model import (
-    EvalOutcome,
+    CheckOutcome,
     EvidenceGap,
     RunReference,
     SignOff,
@@ -45,11 +45,11 @@ def _runs() -> list[RunReference]:
     ]
 
 
-def _evals() -> list[EvalOutcome]:
+def _checks() -> list[CheckOutcome]:
     return [
-        EvalOutcome(run_id="run-1", eval_id="eval-1", eval_type="regex", outcome="pass", passed=True, score=1.0, error_code=None),
-        EvalOutcome(run_id="run-2", eval_id="eval-2", eval_type="model_judge", outcome="fail", passed=False, score=0.2, error_code=None),
-        EvalOutcome(run_id="run-2", eval_id="eval-3", eval_type="json_schema", outcome="error", passed=False, score=None, error_code="judge.timeout"),
+        CheckOutcome(run_id="run-1", check_id="check-1", check_type="regex", outcome="pass", passed=True, score=1.0, error_code=None),
+        CheckOutcome(run_id="run-2", check_id="check-2", check_type="model_judge", outcome="fail", passed=False, score=0.2, error_code=None),
+        CheckOutcome(run_id="run-2", check_id="check-3", check_type="json_schema", outcome="error", passed=False, score=None, error_code="judge.timeout"),
     ]
 
 
@@ -90,7 +90,7 @@ def _envelope(private_pem: str, *, signoff: SignOff | None = None) -> dict[str, 
         created_at=CREATED_AT,
         range_=_range(),
         runs=_runs(),
-        eval_outcomes=_evals(),
+        check_outcomes=_checks(),
         skipped_checks=_skipped(),
         waivers=_waivers(),
         gaps=_gaps(),
@@ -265,7 +265,7 @@ class TestBuildManifestDirect:
             created_at=CREATED_AT,
             range_=_range(),
             runs=list(reversed(_runs())),
-            eval_outcomes=list(reversed(_evals())),
+            check_outcomes=list(reversed(_checks())),
             skipped_checks=_skipped(),
             waivers=_waivers(),
             gaps=_gaps(),
@@ -273,7 +273,7 @@ class TestBuildManifestDirect:
         )
 
         assert [run["run_id"] for run in manifest["runs"]] == ["run-1", "run-2"]
-        assert manifest["negative_evidence"]["evaluations"]["results"][0]["eval_id"] == "eval-1"
+        assert manifest["negative_evidence"]["evaluations"]["results"][0]["check_id"] == "check-1"
 
 
 class TestVerifyStructureBranches:

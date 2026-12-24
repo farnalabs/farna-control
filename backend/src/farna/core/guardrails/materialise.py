@@ -35,9 +35,9 @@ import uuid
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine.eval_definition_write import (
-    EvalWriteOptions,
-    create_or_update_eval,
+from farna.core.check_engine.check_definition_write import (
+    CheckWriteOptions,
+    create_or_update_check,
 )
 from farna.core.guardrails.config import (
     GuardrailConfigError,
@@ -45,9 +45,9 @@ from farna.core.guardrails.config import (
     GuardrailConfigSet,
     GuardrailPin,
     load_config_set,
-    to_eval_config,
+    to_check_config,
 )
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 
 _log = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ async def upsert_org_guardrail_rows(
     session: AsyncSession,
     *,
     pipeline_id: uuid.UUID,
-    rows_by_name: dict[str, Eval],
+    rows_by_name: dict[str, Check],
     proposed_by_id: dict[str, GuardrailConfigItem],
     config_set: GuardrailConfigSet,
     org_id: uuid.UUID,
@@ -64,13 +64,13 @@ async def upsert_org_guardrail_rows(
 ) -> int:
     """Add missing guardrail rows and upsert the ones config-as-code owns.
 
-    For **new** guardrail items: creates an ``Eval`` row via the shared helper
-    with ``eval_type='guardrail'`` and ``node_id=None``. The helper's guardrail
-    branch runs the config-vocabulary validator and persists the ``Eval`` row
+    For **new** guardrail items: creates an ``Check`` row via the shared helper
+    with ``check_type='guardrail'`` and ``node_id=None``. The helper's guardrail
+    branch runs the config-vocabulary validator and persists the ``Check`` row
     only — no ``PolicyGate``, no ``validate_binding`` call.
 
     For **existing** rows: updates ``config_json`` via the shared helper with
-    ``existing_eval_id`` set, so version-stamping is handled inside the helper
+    ``existing_check_id`` set, so version-stamping is handled inside the helper
     (bumps ``version``, snapshots ``pre_version_raw``). A row bound to a node
     (``node_id`` set) is NOT config-as-code's to own and is left untouched.
 
@@ -79,21 +79,21 @@ async def upsert_org_guardrail_rows(
     created = 0
     for gid, item in proposed_by_id.items():
         row = rows_by_name.get(gid)
-        config_json = to_eval_config(
+        config_json = to_check_config(
             item,
             max_guardrails_per_node=config_set.max_guardrails_per_node,
             guardrail_timeout_seconds=config_set.guardrail_timeout_seconds,
         )
         if row is None:
             # New guardrail — create via shared helper (W7)
-            await create_or_update_eval(
+            await create_or_update_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
                 node_id=None,
                 name=gid,
-                eval_type="guardrail",
+                check_type="guardrail",
                 config_json=config_json,
                 failure_behaviour="warn",
                 pass_threshold=None,
@@ -102,20 +102,20 @@ async def upsert_org_guardrail_rows(
             created += 1
         elif row.node_id is None:
             # Existing guardrail owned by config-as-code — update via shared
-            # helper with existing_eval_id so version-stamping is not skipped.
-            await create_or_update_eval(
+            # helper with existing_check_id so version-stamping is not skipped.
+            await create_or_update_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
                 node_id=None,
                 name=gid,
-                eval_type="guardrail",
+                check_type="guardrail",
                 config_json=config_json,
                 failure_behaviour="warn",
                 pass_threshold=None,
                 suite_id=None,
-                write_options=EvalWriteOptions(existing_eval_id=row.id),
+                write_options=CheckWriteOptions(existing_check_id=row.id),
             )
     return created
 
@@ -147,7 +147,7 @@ async def seed_org_guardrail_rows_for_pipeline(
     ``set_guardrail_pin`` — a non-dict value is reachable only by out-of-band DB
     corruption and cannot be a pin the app produced. The fail-closed error
     surfaces as HTTP 422 out of ``create_pipeline`` / ``_clone_pipeline_config``
-    — the same seam and status the adjacent ``create_or_update_eval`` →
+    — the same seam and status the adjacent ``create_or_update_check`` →
     ``validate_guardrail_request`` guardrail validation uses — and MCP's
     ``create_pipeline`` tool maps it to ``validation_failed`` with the same
     detail. The pin is never rewritten here; an admin must re-apply the config.
@@ -178,7 +178,7 @@ async def seed_org_guardrail_rows_for_pipeline(
         # the drift hash deduplicates org-level rows by name across pipelines.
         # The caller's transaction rolls back, so no unguarded pipeline is
         # ever committed. Typed as the same HTTP 422 the adjacent
-        # ``create_or_update_eval`` → ``validate_guardrail_request`` path
+        # ``create_or_update_check`` → ``validate_guardrail_request`` path
         # already raises out of ``create_pipeline`` (REST passthrough via
         # ``handle_db_errors``; MCP ``create_pipeline`` maps it to
         # ``validation_failed``).

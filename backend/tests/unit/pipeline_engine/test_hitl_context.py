@@ -1094,7 +1094,7 @@ def _compile_gate(edges: list[dict[str, Any]], config: dict[str, Any]) -> tuple[
         target_ids=set(),
         gate_node_ids=set(),
         reject_targets_by_source=graph_cache._build_reject_targets(edges),
-        eval_definitions_by_node=None,
+        check_definitions_by_node=None,
         session_factory=None,
         org_id=None,
         node_type_map={},

@@ -1,9 +1,9 @@
 """Shared model-judge resolver and sync-to-async model-backend bridge (FAR-1652).
 
 The judge resolver used to live in ``node_runner``'s private namespace even
-though two call sites need it: the executor's post-node eval path (FAR-315)
-and the node-runner HITL-gate eval path (FAR-307).  Both hand it to
-:func:`farna.core.pipeline_engine.eval_persist_order.run_evals_persist_before_decide`
+though two call sites need it: the executor's post-node check path (FAR-315)
+and the node-runner HITL-gate check path (FAR-307).  Both hand it to
+:func:`farna.core.pipeline_engine.check_persist_order.run_checks_persist_before_decide`
 as the ``resolve_model_judge`` callback, so it now lives here and both modules
 import it.
 
@@ -21,18 +21,18 @@ wedging a run:
   :func:`run_coroutine_sync` (``future.result(timeout=...)``) as a backstop
   for a coroutine that does not honour cancellation.
 
-Either timeout surfaces as a FAIL-CLOSED eval result (``passed=False``,
+Either timeout surfaces as a FAIL-CLOSED check result (``passed=False``,
 ``score=0.0`` with a clear detail): a judge decides a gate, so output that
 was never judged must not pass.
 
 Type note (FAR-1652 review): the judge callables built below annotate their
-``eval_def`` parameter as
-:class:`~farna.core.eval_engine.EvalDefinition` because that is what the
-:class:`~farna.core.eval_engine.ModelJudgeCallable` protocol declares, while
+``check_def`` parameter as
+:class:`~farna.core.check_engine.CheckDefinition` because that is what the
+:class:`~farna.core.check_engine.ModelJudgeCallable` protocol declares, while
 both call sites actually pass the duck-typed
-:class:`~farna.core.pipeline_engine.eval_persist_order.EvalDefDTO` (FAR-1100
-cutover).  Only ``eval_def.config`` is read, and ``EvalDefDTO`` mirrors the
-legacy ``EvalDefinition`` attribute names by design, so the annotation is
+:class:`~farna.core.pipeline_engine.check_persist_order.CheckDefDTO` (FAR-1100
+cutover).  Only ``check_def.config`` is read, and ``CheckDefDTO`` mirrors the
+legacy ``CheckDefinition`` attribute names by design, so the annotation is
 intentionally looser than the runtime payload rather than an inaccurate one.
 """
 
@@ -48,22 +48,22 @@ from typing import Any, cast
 
 from langchain_core.messages import HumanMessage
 
-from farna.core.eval_engine import EvalDefinition, EvalType, ModelJudgeCallable
-from farna.core.eval_engine.typed_judge import (
+from farna.core.check_engine import CheckDefinition, CheckType, ModelJudgeCallable
+from farna.core.check_engine.typed_judge import (
     TYPED_ANSWER_CONTRACT,
     JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
 )
-from farna.core.eval_engine.typed_judge.config import (
+from farna.core.check_engine.typed_judge.config import (
     timeout_seconds as judge_timeout_seconds,
 )
-from farna.core.eval_engine.typed_judge.config import (
+from farna.core.check_engine.typed_judge.config import (
     typed_config_questions,
 )
-from farna.core.eval_engine.typed_judge.transport import JudgeBackendHandle, judge_questions
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
+from farna.core.check_engine.typed_judge.transport import JudgeBackendHandle, judge_questions
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
 _log = logging.getLogger(__name__)
 
@@ -189,7 +189,7 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, Any]) -> Any:
         # bound to the loop that created it, and one hung call must never wedge
         # this pool. On an uncancellable timeout the loop is retired and the
         # next call gets a fresh one (typed_judge.bridge).
-        from farna.core.eval_engine.typed_judge.bridge import run_coroutine_on_loop
+        from farna.core.check_engine.typed_judge.bridge import run_coroutine_on_loop
 
         return run_coroutine_on_loop(coro, SYNC_BRIDGE_TIMEOUT_SECONDS)
 
@@ -223,7 +223,7 @@ def _malformed_backend_id_judge(backend_id_str: str, detail: str) -> ModelJudgeC
 
     def _config_error_judge(
         output: dict[str, Any],
-        eval_def: EvalDefinition,
+        check_def: CheckDefinition,
     ) -> dict[str, Any]:
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_CONFIGURATION,
@@ -264,7 +264,7 @@ def _backend_not_found_error(
     backend_id: uuid.UUID,
     identity: JudgeIdentity,
 ) -> JudgeExecutionError:
-    detail = f"model_judge eval's model_backend_id {backend_id} is not an active model backend for this organisation; fix the eval definition's config['model_backend_id'] (or the typed backing)"
+    detail = f"model_judge check's model_backend_id {backend_id} is not an active model backend for this organisation; fix the check definition's config['model_backend_id'] (or the typed backing)"
     _log.error(
         "model_judge.unknown_model_backend_id",
         extra={"model_backend_id": str(backend_id), "detail": detail},
@@ -370,7 +370,7 @@ def _judge_content(output: dict[str, Any], config: dict[str, Any]) -> Any:
     """Return the already-guarded content for this judge call.
 
     The engine sets ``config["_judge_content"]`` on the guarded copy
-    (:meth:`EvalEngine._build_safe_judge_input`), so in production this is the
+    (:meth:`CheckEngine._build_safe_judge_input`), so in production this is the
     delimited union of every referenced field. The ``field`` fallback exists
     only for a direct/test caller that bypasses the engine, and it resolves a
     dotted path exactly like the engine does.
@@ -384,9 +384,9 @@ def _judge_content(output: dict[str, Any], config: dict[str, Any]) -> Any:
         # than an empty string. The ENGINE still rejects a fieldless config
         # (an empty judged payload can never validate anything).
         return json.dumps(output, sort_keys=True, default=str)
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
 
-    found, value = EvalEngine._resolve_output_field(output, field)
+    found, value = CheckEngine._resolve_output_field(output, field)
     if not found:
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_CONFIGURATION,
@@ -423,10 +423,10 @@ async def _ajudge_typed(
     hub: Any,
     backend_id: uuid.UUID,
     output: dict[str, Any],
-    eval_def: EvalDefinition,
+    check_def: CheckDefinition,
 ) -> dict[str, Any]:
     """The typed async path: no bridge, no thread — the caller's own loop."""
-    config = dict(eval_def.config or {})
+    config = dict(check_def.config or {})
     content = _judge_content(output, config)
     try:
         backend = await _resolve_judge_backend(hub, backend_id)
@@ -466,15 +466,15 @@ async def _ajudge_typed(
 
 def _run_judge(
     output: dict[str, Any],
-    eval_def: EvalDefinition,
+    check_def: CheckDefinition,
     hub: Any,
     backend_id: uuid.UUID,
     identity: JudgeIdentity,
 ) -> dict[str, Any]:
     """Synchronous compatibility path (feedback manager, guardrail correction)."""
-    config = eval_def.config
+    config = check_def.config
     if config.get("answer_contract") == TYPED_ANSWER_CONTRACT:
-        return cast(dict[str, Any], run_coroutine_sync(_ajudge_typed(hub, backend_id, output, eval_def)))
+        return cast(dict[str, Any], run_coroutine_sync(_ajudge_typed(hub, backend_id, output, check_def)))
 
     content = _judge_content(output, config)
     prompt = _build_judge_prompt(config, content)
@@ -498,9 +498,9 @@ class _ModelJudgeCallable:
         self._backend_id = backend_id
         self._identity = identity
 
-    def __call__(self, output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
+    def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         try:
-            return _run_judge(output, eval_def, self._hub, self._backend_id, self._identity)
+            return _run_judge(output, check_def, self._hub, self._backend_id, self._identity)
         except JudgeExecutionError:
             raise
         except TimeoutError as exc:
@@ -515,11 +515,11 @@ class _ModelJudgeCallable:
         except Exception as exc:
             raise _backend_failure(self._backend_id, self._identity, exc) from exc
 
-    async def ajudge(self, output: dict[str, Any], eval_def: EvalDefinition) -> dict[str, Any]:
-        config = eval_def.config or {}
+    async def ajudge(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+        config = check_def.config or {}
         if config.get("answer_contract") == TYPED_ANSWER_CONTRACT:
-            return await _ajudge_typed(self._hub, self._backend_id, output, eval_def)
-        return await asyncio.to_thread(self, output, eval_def)
+            return await _ajudge_typed(self._hub, self._backend_id, output, check_def)
+        return await asyncio.to_thread(self, output, check_def)
 
 
 def build_model_judge_callable(
@@ -533,19 +533,19 @@ def build_model_judge_callable(
     for the async call sites. The sync call runs through the persistent-loop
     bridge (bounded, retire-on-wedge); the async call owns the caller's loop.
 
-    ``backend_id_str`` comes from ``eval_def.config["backing"]["model_backend_id"]``
+    ``backend_id_str`` comes from ``check_def.config["backing"]["model_backend_id"]``
     (typed) or ``config["model_backend_id"]`` (legacy) - unvalidated free-form
     JSON, so a typo or stale manual edit can put any string here. A malformed id
     does NOT raise: raising ``ValueError`` out of
-    ``run_evals_persist_before_decide``'s per-eval loop would abort every
-    sibling eval and terminalise the run via the generic error path. Instead the
-    returned judge fails THIS eval closed with a clear configuration message, so
-    the block/warn decision still fires and the remaining evals still run.
+    ``run_checks_persist_before_decide``'s per-check loop would abort every
+    sibling check and terminalise the run via the generic error path. Instead the
+    returned judge fails THIS check closed with a clear configuration message, so
+    the block/warn decision still fires and the remaining checks still run.
     """
     try:
         backend_id = uuid.UUID(backend_id_str)
     except (ValueError, TypeError) as exc:
-        detail = f"model_judge eval has a malformed model_backend_id {backend_id_str!r}: not a valid UUID ({exc}); fix the eval definition's config['model_backend_id'] or config['backing']['model_backend_id']"
+        detail = f"model_judge check has a malformed model_backend_id {backend_id_str!r}: not a valid UUID ({exc}); fix the check definition's config['model_backend_id'] or config['backing']['model_backend_id']"
         _log.error(
             "model_judge.malformed_model_backend_id",
             extra={"model_backend_id": backend_id_str, "detail": detail},
@@ -572,11 +572,11 @@ def _judge_backend_id(config: dict[str, Any]) -> Any:
     return config.get("model_backend_id")
 
 
-def resolve_model_judge_callable(eval_def: EvalDefDTO) -> ModelJudgeCallable | None:
-    """Resolve the model judge callable for an eval definition, if configured."""
-    if eval_def.eval_type != EvalType.MODEL_JUDGE:
+def resolve_model_judge_callable(check_def: CheckDefDTO) -> ModelJudgeCallable | None:
+    """Resolve the model judge callable for an check definition, if configured."""
+    if check_def.check_type != CheckType.MODEL_JUDGE:
         return None
-    backend_id = _judge_backend_id(dict(eval_def.config or {}))
+    backend_id = _judge_backend_id(dict(check_def.config or {}))
     if not backend_id:
         return None
     from farna.core.pipeline_engine.decorator import get_model_backend_hub

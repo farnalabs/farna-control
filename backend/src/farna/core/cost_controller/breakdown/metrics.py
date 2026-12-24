@@ -18,7 +18,7 @@ from typing import Any
 _log = logging.getLogger(__name__)
 
 # Module-level metric handles — initialised lazily.
-_eval_errors_total: Any = None
+_check_errors_total: Any = None
 _clamped_total: Any = None
 _out_of_band_high_total: Any = None
 _settings_warning_total: Any = None
@@ -51,7 +51,7 @@ def _get_meter() -> Any:
 
 def _ensure() -> None:
     global \
-        _eval_errors_total, \
+        _check_errors_total, \
         _clamped_total, \
         _out_of_band_high_total, \
         _settings_warning_total, \
@@ -67,13 +67,13 @@ def _ensure() -> None:
         _probe_missing_ledger_row_total, \
         _probe_last_success_ts, \
         _schema_drift_total
-    if _eval_errors_total is not None:
+    if _check_errors_total is not None:
         return
     meter = _get_meter()
     if meter is None:
         return
-    _eval_errors_total = meter.create_counter(
-        name="modulo_cost_components_eval_errors_total",
+    _check_errors_total = meter.create_counter(
+        name="modulo_cost_components_check_errors_total",
         description="Formula evaluation errors by component",
         unit="1",
     )
@@ -154,11 +154,11 @@ def _ensure() -> None:
     )
 
 
-def record_eval_error(component: str) -> None:
-    if _eval_errors_total is None:
+def record_check_error(component: str) -> None:
+    if _check_errors_total is None:
         _ensure()
-    if _eval_errors_total is not None:
-        _eval_errors_total.add(1, attributes={"component": component})
+    if _check_errors_total is not None:
+        _check_errors_total.add(1, attributes={"component": component})
 
 
 def record_clamped(kind: str) -> None:

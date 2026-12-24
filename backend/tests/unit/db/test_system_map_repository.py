@@ -764,19 +764,19 @@ class TestValidateBindings:
             )
         )
 
-    async def test_missing_eval(self, repo: SystemMapRepository) -> None:
+    async def test_missing_check(self, repo: SystemMapRepository) -> None:
         db = _session(_result(iterable=[]), _result(rows=[]))
         errors = await repo.validate_bindings(
             db,
             organisation_id=_ORG,
             account_id=_ACCOUNT,
             org_role="admin",
-            node_bindings=[{"eval_id": _NODE}],
+            node_bindings=[{"check_id": _NODE}],
             action_pipeline_ids=[],
         )
-        assert any("eval_id" in e for e in errors)
+        assert any("check_id" in e for e in errors)
 
-    async def test_eval_outside_organisation(self, repo: SystemMapRepository) -> None:
+    async def test_check_outside_organisation(self, repo: SystemMapRepository) -> None:
         db = _session(
             _result(iterable=[SimpleNamespace(id=_NODE, pipeline_id=_PIPELINE)]),
             _result(rows=[]),
@@ -786,12 +786,12 @@ class TestValidateBindings:
             organisation_id=_ORG,
             account_id=_ACCOUNT,
             org_role="admin",
-            node_bindings=[{"eval_id": _NODE}],
+            node_bindings=[{"check_id": _NODE}],
             action_pipeline_ids=[],
         )
         assert any("outside this organisation" in e for e in errors)
 
-    async def test_eval_pipeline_team_binding(self, repo: SystemMapRepository) -> None:
+    async def test_check_pipeline_team_binding(self, repo: SystemMapRepository) -> None:
         db = _session(
             _result(iterable=[SimpleNamespace(id=_NODE, pipeline_id=_PIPELINE)]),
             _result(rows=[SimpleNamespace(id=_PIPELINE, visibility="team", owner_team_id=_TEAM)]),
@@ -802,12 +802,12 @@ class TestValidateBindings:
             organisation_id=_ORG,
             account_id=_ACCOUNT,
             org_role="admin",
-            node_bindings=[{"eval_id": _NODE}],
+            node_bindings=[{"check_id": _NODE}],
             action_pipeline_ids=[],
         )
-        assert any("Eval pipeline" in e for e in errors)
+        assert any("Check pipeline" in e for e in errors)
 
-    async def test_eval_pipeline_non_team_is_accepted(self, repo: SystemMapRepository) -> None:
+    async def test_check_pipeline_non_team_is_accepted(self, repo: SystemMapRepository) -> None:
         db = _session(
             _result(iterable=[SimpleNamespace(id=_NODE, pipeline_id=_PIPELINE)]),
             _result(rows=[SimpleNamespace(id=_PIPELINE, visibility="org", owner_team_id=None)]),
@@ -818,12 +818,12 @@ class TestValidateBindings:
                 organisation_id=_ORG,
                 account_id=_ACCOUNT,
                 org_role="admin",
-                node_bindings=[{"eval_id": _NODE}],
+                node_bindings=[{"check_id": _NODE}],
                 action_pipeline_ids=[],
             )
         )
 
-    async def test_team_bound_pipeline_connector_and_eval_are_accepted(self, repo: SystemMapRepository) -> None:
+    async def test_team_bound_pipeline_connector_and_check_are_accepted(self, repo: SystemMapRepository) -> None:
         team_row = _result(first=SimpleNamespace(id=_TEAM))
         pipeline = SimpleNamespace(id=_PIPELINE, visibility="team", owner_team_id=_TEAM)
         connector = SimpleNamespace(id=_NODE, visibility="team", owner_team_id=_TEAM)
@@ -852,18 +852,18 @@ class TestValidateBindings:
             )
         )
 
-        eval_db = _session(
+        check_db = _session(
             _result(iterable=[SimpleNamespace(id=_NODE, pipeline_id=_PIPELINE)]),
             _result(rows=[SimpleNamespace(id=_PIPELINE, visibility="team", owner_team_id=_TEAM)]),
             team_row,
         )
         assert not (
             await repo.validate_bindings(
-                eval_db,
+                check_db,
                 organisation_id=_ORG,
                 account_id=_ACCOUNT,
                 org_role="admin",
-                node_bindings=[{"eval_id": _NODE}],
+                node_bindings=[{"check_id": _NODE}],
                 action_pipeline_ids=[],
             )
         )

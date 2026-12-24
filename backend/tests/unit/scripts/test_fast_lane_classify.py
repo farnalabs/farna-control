@@ -245,7 +245,7 @@ class TestMainExitCode:
     creates a named ``fast-lane-eligible`` check run: conclusion ``success``
     means class-A eligible, ``neutral`` means merely ineligible (class-B or
     unlabelled — not a failure), and ``failure`` is reserved for a genuine
-    classifier error (rc=2).  The merge-queue reads that check run and grants
+    classifier error (rc=2).  The merge pipeline reads that check run and grants
     the fast lane only on ``success``.  The script's non-zero exit for class-B
     is the signal the CI step captures — this test verifies that signal.
     """
@@ -629,6 +629,51 @@ class TestCheckCapCounts:
         eligible, detail = check_cap("farnalabs/modulo", 1, 24)
         assert eligible is True
         assert "0/1" in detail, "an out-of-window merge must not count toward the cap"
+
+    @patch("fast_lane_classify.subprocess.run")
+    def test_batch_delivered_source_pr_counts_via_landed_label(self, mock_run: MagicMock) -> None:
+        """A closed source PR with landed-via-batch counts at its close time."""
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=self._merged_prs(
+                [
+                    {
+                        "number": 200,
+                        "title": "[auto-merge: test-infra] batch landed",
+                        "mergedAt": None,
+                        "closedAt": "2999-01-01T00:00:00+00:00",
+                        "labels": [{"name": "landed-via-batch"}],
+                    }
+                ]
+            ),
+            stderr="",
+        )
+        eligible, detail = check_cap("farnalabs/farna-control", 1, 24)
+        assert eligible is False
+        assert "cap reached" in detail
+        assert "1/1" in detail
+
+    @patch("fast_lane_classify.subprocess.run")
+    def test_manually_closed_pr_without_landed_label_is_not_counted(self, mock_run: MagicMock) -> None:
+        """A closed PR that was never landed must not consume a fast-lane slot."""
+        mock_run.return_value = MagicMock(
+            returncode=0,
+            stdout=self._merged_prs(
+                [
+                    {
+                        "number": 201,
+                        "title": "[auto-merge: test-infra] abandoned",
+                        "mergedAt": None,
+                        "closedAt": "2999-01-01T00:00:00+00:00",
+                        "labels": [],
+                    }
+                ]
+            ),
+            stderr="",
+        )
+        eligible, detail = check_cap("farnalabs/farna-control", 1, 24)
+        assert eligible is True
+        assert "0/1" in detail
 
     @patch("fast_lane_classify.subprocess.run")
     def test_zero_cap_denies_even_with_no_prs(self, mock_run: MagicMock) -> None:

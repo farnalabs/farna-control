@@ -638,19 +638,19 @@ def test_conditional_edge_uses_source_node_id_fallback():
     assert issue.node_id == "a"
 
 
-def test_hitl_eval_condition_uses_source_node_id_fallback():
-    """HITL eval-condition errors fall back to 'source_node_id'."""
+def test_hitl_check_condition_uses_source_node_id_fallback():
+    """HITL check-condition errors fall back to 'source_node_id'."""
     result = ValidationResult()
-    GraphValidator._check_hitl_eval_condition(
+    GraphValidator._check_hitl_check_condition(
         {
             "source_node_id": "a",
             "target": "b",
             "type": "normal",
-            "hitl_review_config": {"eval_condition": {"threshold": 0.5, "operator": "gte"}},
+            "hitl_review_config": {"check_condition": {"threshold": 0.5, "operator": "gte"}},
         },
         result,
     )
-    issue = next(i for i in result.issues if i.code == "HITL_EVAL_CONDITION_MISSING_NAME")
+    issue = next(i for i in result.issues if i.code == "HITL_CHECK_CONDITION_MISSING_NAME")
     assert issue.node_id == "a"
 
 

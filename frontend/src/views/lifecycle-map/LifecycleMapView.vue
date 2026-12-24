@@ -624,7 +624,7 @@ function statusBadgeClass(status: string): string {
       return 'badge-context-green'
     case 'failed':
     case 'stalled':
-    case 'eval_failed':
+    case 'check_failed':
       return 'badge-context-rose'
     case 'running':
       return 'badge-context-blue'

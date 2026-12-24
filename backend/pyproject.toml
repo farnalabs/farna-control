@@ -722,11 +722,30 @@ only_mutate = [
 ]
 runner = "pytest -q --timeout=60 -m 'not integration and not e2e'"
 backup = false
+# FAR-3306/FAR-3307: the mutation-diff runner's 15-minute budget covers
+# mutmut generation, the test-selection stats pass and the clean run before any
+# mutant executes. Two overheads exhausted it on the 4 vCPU CI runner with 185
+# of graph_validator's 4,689 mutants still undecided:
+#
+# - pytest.main pays assertion-rewrite setup on EVERY mutant child; plain
+#   asserts still execute and fail identically, they just skip the expensive
+#   rewriter (measured ~0.1s of a ~0.35s child session, i.e. ~450s CPU across
+#   the module) — add `--assert=plain` for the mutmut runs only.
+# - the stats pass runs the whole test selection serially (~41s on CI). The
+#   mutmut xdist worker merges each worker's function -> tests and dependency
+#   maps, so collect on 4 workers. (The clean run only touches the module's own
+#   tests and is faster serial — collection dominates — so it stays serial.)
+#
+# The mutation gate itself is unchanged: every gated mutant runs the same
+# selected tests and must be killed.
+pytest_add_cli_args = ["--assert=plain"]
+pytest_add_cli_args_stats_run = ["-n", "4"]
 # Only the tests that can kill a mutant in this surface: mutmut runs this
 # selection once to learn which test covers which mutant, so a broader
 # selection is pure wall-clock on every run (~2 min for graph_validator alone).
 pytest_add_cli_args_test_selection = [
     "tests/unit/graph_validator",
+    "tests/unit/core/test_environment_profile_binding_p0.py",
     "tests/unit/db/test_rls.py",
     "tests/unit/db/test_rls_multibackend.py",
     "tests/unit/test_rls_property.py",

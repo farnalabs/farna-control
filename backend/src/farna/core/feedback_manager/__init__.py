@@ -1,8 +1,8 @@
-"""FeedbackManager — FeedbackRecord lifecycle, eval gap detection, correction run spawning.
+"""FeedbackManager — FeedbackRecord lifecycle, check gap detection, correction run spawning.
 
 The Feedback System (§8.20) treats every human rejection as structured signal.
-This module manages the FeedbackRecord entity, status transitions, eval gap
-detection via EvalEngine.standalone_evaluate(), and correction run mechanics.
+This module manages the FeedbackRecord entity, status transitions, check gap
+detection via CheckEngine.standalone_evaluate(), and correction run mechanics.
 
 Sub-modules:
     exceptions: FeedbackManager exception types
@@ -37,8 +37,8 @@ from uuid import UUID
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.eval_engine import EvalEngine
-from farna.core.eval_engine.typed_judge import JudgeOutcome
+from farna.core.check_engine import CheckEngine
+from farna.core.check_engine.typed_judge import JudgeOutcome
 
 # Re-export from sub-modules for backward compatibility
 from farna.core.feedback_manager.exceptions import (
@@ -98,7 +98,7 @@ from farna.core.feedback_manager.status import (  # noqa: F401
     _AI_HANDLER_TYPES,
     _DEFAULT_PAGE_SIZE,
     _MAX_PAGE_SIZE,
-    _POST_CORRECTION_EVAL_NAME,
+    _POST_CORRECTION_CHECK_NAME,
     _VALID_FEEDBACK_HANDLER_TYPES,
     CORRECTION_TERMINAL_STATUSES,
     VALID_STATUS_TRANSITIONS,
@@ -209,7 +209,7 @@ async def _dispatch_reject_correction_in_session(
 
     from farna.core.guardrails.correction import CorrectionDefinition
 
-    correction = CorrectionDefinition.from_eval_config({"correction": correction_config})
+    correction = CorrectionDefinition.from_check_config({"correction": correction_config})
 
     record = await _get_or_create_feedback_record(
         session,
@@ -244,7 +244,7 @@ async def _dispatch_reject_correction_in_session(
 
 
 class FeedbackManager:
-    """Manages the feedback lifecycle: creation, status transitions, eval gap detection."""
+    """Manages the feedback lifecycle: creation, status transitions, check gap detection."""
 
     def __init__(self, session: AsyncSession, org_id: UUID) -> None:
         self._session = session
@@ -402,62 +402,62 @@ class FeedbackManager:
         return updated
 
     @staticmethod
-    def _normalise_eval_def(eval_def: Any) -> Any:
-        """Normalise an ORM ``Eval`` row to the engine's DTO shape.
+    def _normalise_check_def(check_def: Any) -> Any:
+        """Normalise an ORM ``Check`` row to the engine's DTO shape.
 
-        The legacy ``EvalDefinition`` entity is gone; the live ``Eval`` model has
+        The legacy ``CheckDefinition`` entity is gone; the live ``Check`` model has
         no ``failure_behaviour`` column (the policy gate owns the action), so the
         DTO default is used.
         """
-        if isinstance(eval_def, dict) or hasattr(eval_def, "config"):
-            return eval_def
-        if hasattr(eval_def, "config_json"):
-            from farna.core.eval_engine import EvalDefinition as EvalDefinitionDTO
+        if isinstance(check_def, dict) or hasattr(check_def, "config"):
+            return check_def
+        if hasattr(check_def, "config_json"):
+            from farna.core.check_engine import CheckDefinition as CheckDefinitionDTO
 
-            return EvalDefinitionDTO(
-                id=eval_def.id,
-                org_id=eval_def.organisation_id,
-                pipeline_id=eval_def.pipeline_id,
-                node_id=str(eval_def.node_id) if eval_def.node_id else None,
-                name=eval_def.name,
-                eval_type=eval_def.eval_type,
-                config=eval_def.config_json,
-                failure_behaviour=getattr(eval_def, "failure_behaviour", "warn"),
-                pass_threshold=float(eval_def.pass_threshold) if eval_def.pass_threshold is not None else None,
-                suite_id=eval_def.suite_id,
+            return CheckDefinitionDTO(
+                id=check_def.id,
+                org_id=check_def.organisation_id,
+                pipeline_id=check_def.pipeline_id,
+                node_id=str(check_def.node_id) if check_def.node_id else None,
+                name=check_def.name,
+                check_type=check_def.check_type,
+                config=check_def.config_json,
+                failure_behaviour=getattr(check_def, "failure_behaviour", "warn"),
+                pass_threshold=float(check_def.pass_threshold) if check_def.pass_threshold is not None else None,
+                suite_id=check_def.suite_id,
             )
-        return eval_def
+        return check_def
 
-    def _evaluate_single_eval_def(
+    def _evaluate_single_check_def(
         self,
         record: FeedbackRecord,
-        eval_def: Any,
-        eval_engine: EvalEngine,
+        check_def: Any,
+        check_engine: CheckEngine,
     ) -> tuple[str, bool | None]:
-        """Run one eval against the rejected output.
+        """Run one check against the rejected output.
 
         Returns ``(status, passed)`` where status is:
 
         * ``"verdict"`` — a real pass/fail verdict (``passed`` is a bool);
         * ``"error"`` — the judge produced NO verdict (FAR-1496). This is an
           instrument failure, not a quality signal, and must not be read as
-          either "the eval caught it" or "the eval missed it";
+          either "the check caught it" or "the check missed it";
         * ``"skipped"`` — a malformed definition or an engine exception.
 
         A ``model_judge`` definition resolves its judge through the SAME
         resolver the pipeline and suite paths use.
         """
-        if not isinstance(eval_def, dict) and not hasattr(eval_def, "eval_type"):
-            logger.warning("Malformed eval_def in eval_suite: %s", eval_def)
+        if not isinstance(check_def, dict) and not hasattr(check_def, "check_type"):
+            logger.warning("Malformed check_def in check_suite: %s", check_def)
             return "skipped", None
         try:
-            dto = self._normalise_eval_def(eval_def)
+            dto = self._normalise_check_def(check_def)
             judge = None
-            if str(getattr(dto, "eval_type", "")) == "model_judge":
+            if str(getattr(dto, "check_type", "")) == "model_judge":
                 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
 
                 judge = resolve_model_judge_callable(dto)
-            result = eval_engine.evaluate(
+            result = check_engine.evaluate(
                 record.rejected_output,
                 dto,
                 model_judge_callable=judge,
@@ -466,14 +466,14 @@ class FeedbackManager:
             raise
         except Exception:
             logger.exception(
-                "EvalEngine.evaluate failed for FeedbackRecord %s on eval_def %s",
+                "CheckEngine.evaluate failed for FeedbackRecord %s on check_def %s",
                 record.id,
-                eval_def,
+                check_def,
             )
             return "skipped", None
         if result.outcome is JudgeOutcome.ERROR:
             logger.warning(
-                "FeedbackRecord %s eval produced no verdict (%s); it is excluded from the eval-gap decision",
+                "FeedbackRecord %s check produced no verdict (%s); it is excluded from the check-gap decision",
                 record.id,
                 result.detail,
             )
@@ -481,23 +481,23 @@ class FeedbackManager:
         return "verdict", result.passed
 
     @_rls
-    async def detect_eval_gap(
+    async def detect_check_gap(
         self,
         record: FeedbackRecord,
-        eval_engine: EvalEngine | None = None,
-        eval_suite: list[Any] | None = None,
+        check_engine: CheckEngine | None = None,
+        check_suite: list[Any] | None = None,
     ) -> bool:
-        """Run the pipeline's eval suite against the rejected output."""
-        if eval_engine is None:
-            eval_engine = EvalEngine()
-        if not eval_suite:
-            logger.warning("detect_eval_gap called with empty eval_suite for FeedbackRecord %s", record.id)
-            record.eval_gap = True
+        """Run the pipeline's check suite against the rejected output."""
+        if check_engine is None:
+            check_engine = CheckEngine()
+        if not check_suite:
+            logger.warning("detect_check_gap called with empty check_suite for FeedbackRecord %s", record.id)
+            record.check_gap = True
             return True
         processed_count = 0
         error_count = 0
-        for eval_def in eval_suite:
-            status, passed = self._evaluate_single_eval_def(record, eval_def, eval_engine)
+        for check_def in check_suite:
+            status, passed = self._evaluate_single_check_def(record, check_def, check_engine)
             if status == "skipped":
                 continue
             if status == "error":
@@ -508,24 +508,24 @@ class FeedbackManager:
                 return False
         if processed_count == 0:
             if error_count:
-                # An instrument failure is not evidence of an eval gap. Assert
-                # nothing rather than report a gap the evals never observed
+                # An instrument failure is not evidence of an check gap. Assert
+                # nothing rather than report a gap the checks never observed
                 # (ADR 066 D18: error is excluded from quality decisions).
                 logger.warning(
-                    "detect_eval_gap: %d of %d eval_defs produced no verdict for FeedbackRecord %s; not asserting an eval gap",
+                    "detect_check_gap: %d of %d check_defs produced no verdict for FeedbackRecord %s; not asserting an check gap",
                     error_count,
-                    len(eval_suite),
+                    len(check_suite),
                     record.id,
                 )
                 return False
             logger.warning(
-                "detect_eval_gap: all %d eval_defs in eval_suite were malformed for FeedbackRecord %s",
-                len(eval_suite),
+                "detect_check_gap: all %d check_defs in check_suite were malformed for FeedbackRecord %s",
+                len(check_suite),
                 record.id,
             )
-        record.eval_gap = True
+        record.check_gap = True
         await self._session.flush()
-        logger.info("Eval gap detected for FeedbackRecord %s", record.id)
+        logger.info("Check gap detected for FeedbackRecord %s", record.id)
         return True
 
     def _build_feedback_correction_block(
@@ -703,11 +703,11 @@ class FeedbackManager:
         )
 
     @_rls
-    async def run_post_correction_eval(
+    async def run_post_correction_check(
         self,
         record_id: UUID,
-        eval_engine: EvalEngine | None = None,
-        eval_config: dict[str, Any] | None = None,
+        check_engine: CheckEngine | None = None,
+        check_config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Evaluate the correction run's output and auto-resolve or flag for review."""
         record = await self.get_feedback_record(record_id)
@@ -724,7 +724,7 @@ class FeedbackManager:
         if correction_run.status != "complete":
             raise InvalidTransitionError(f"Correction run {record.correction_run_id} has status '{correction_run.status}', expected 'complete'")
 
-        engine = eval_engine or EvalEngine()
+        engine = check_engine or CheckEngine()
         # FAR-583 read-switch: the blobs reassemble from run_node_outputs
         # (new-table-only reader) in the SAME transaction that loaded the run.
         blobs = await read_run_blobs(
@@ -750,25 +750,25 @@ class FeedbackManager:
         result = await self._run_post_correction_evaluate(
             engine=engine,
             output=output,
-            eval_config=eval_config,
+            check_config=check_config,
             record_id=record_id,
             correction_run_id=record.correction_run_id,
         )
         if result is None:
             return {
                 "passed": False,
-                "detail": "Post-correction eval raised an error",
+                "detail": "Post-correction check raised an error",
                 "score": 0.0,
                 "needs_human_review": True,
             }
 
-        needs_human_review = await self._resolve_or_escalate_post_eval(
+        needs_human_review = await self._resolve_or_escalate_post_check(
             record=record,
             result=result,
             record_id=record_id,
         )
         logger.info(
-            "Post-correction eval for FeedbackRecord %s: passed=%s, needs_human_review=%s",
+            "Post-correction check for FeedbackRecord %s: passed=%s, needs_human_review=%s",
             record_id,
             result.passed,
             needs_human_review,
@@ -785,18 +785,18 @@ class FeedbackManager:
     async def _run_post_correction_evaluate(
         self,
         *,
-        engine: EvalEngine,
+        engine: CheckEngine,
         output: dict[str, Any],
-        eval_config: dict[str, Any] | None,
+        check_config: dict[str, Any] | None,
         record_id: UUID,
         correction_run_id: UUID,
     ) -> Any | None:
-        """Run the post-correction eval, escalating the record on engine failure."""
+        """Run the post-correction check, escalating the record on engine failure."""
         try:
             return engine.standalone_evaluate(
                 output,
-                name=_POST_CORRECTION_EVAL_NAME,
-                config=eval_config or {},
+                name=_POST_CORRECTION_CHECK_NAME,
+                config=check_config or {},
             )
         except asyncio.CancelledError:
             raise
@@ -808,22 +808,22 @@ class FeedbackManager:
             )
             await self._escalate_record(
                 record_id,
-                f"Post-correction eval raised an error for correction run {correction_run_id}",
+                f"Post-correction check raised an error for correction run {correction_run_id}",
             )
             return None
 
-    async def _resolve_or_escalate_post_eval(
+    async def _resolve_or_escalate_post_check(
         self,
         *,
         record: FeedbackRecord,
         result: Any,
         record_id: UUID,
     ) -> bool:
-        """Auto-resolve (or escalate) the record based on the post-correction eval outcome."""
+        """Auto-resolve (or escalate) the record based on the post-correction check outcome."""
         if not result.passed:
             await self._escalate_record(
                 record_id,
-                f"Correction eval failed for correction run {record.correction_run_id}",
+                f"Correction check failed for correction run {record.correction_run_id}",
             )
             return False
         needs_human_review = record.feedback_handler_type == "ai_correction_with_human_review"
@@ -833,7 +833,7 @@ class FeedbackManager:
             record_id=record_id,
             new_status="resolved",
             values={"needs_human_review": needs_human_review},
-            failure_message="Expected 'correcting', retry the post-correction eval.",
+            failure_message="Expected 'correcting', retry the post-correction check.",
         )
         return needs_human_review
 
@@ -862,14 +862,14 @@ class FeedbackManager:
         return _paginated_response(rows, total, page, page_size, extra={"pipeline_map": pipeline_map})
 
     @_rls
-    async def get_eval_proposals(
+    async def get_check_proposals(
         self,
         page: int = 1,
         page_size: int = _DEFAULT_PAGE_SIZE,
     ) -> dict[str, Any]:
         conditions = [
             FeedbackRecord.organisation_id == self._org_id,
-            FeedbackRecord.eval_gap.is_(True),
+            FeedbackRecord.check_gap.is_(True),
             FeedbackRecord.feedback_status.in_(["pending", "routing"]),
         ]
         rows, total = await paginate_feedback_records(self._session, conditions, page, page_size)

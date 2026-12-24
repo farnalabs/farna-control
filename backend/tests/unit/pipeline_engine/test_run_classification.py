@@ -121,8 +121,8 @@ class TestDecisionTable:
             ("complete", (_PR,), RunClassificationValue.delivered, REASON_DELIVERED),
             ("failed", (), RunClassificationValue.no_delivery, None),
             ("failed", (_PR,), RunClassificationValue.no_delivery, None),
-            ("eval_failed", (), RunClassificationValue.no_delivery, None),
-            ("eval_failed", (_PR,), RunClassificationValue.no_delivery, None),
+            ("check_failed", (), RunClassificationValue.no_delivery, None),
+            ("check_failed", (_PR,), RunClassificationValue.no_delivery, None),
             ("stalled", (), RunClassificationValue.no_delivery, None),
             ("stalled", (_PR,), RunClassificationValue.no_delivery, None),
             ("cancelled", (), RunClassificationValue.excluded, REASON_CANCELLED),
@@ -146,8 +146,8 @@ class TestDecisionTable:
             "complete-with-pr",
             "failed-no-pr",
             "failed-with-pr",
-            "eval_failed-no-pr",
-            "eval_failed-with-pr",
+            "check_failed-no-pr",
+            "check_failed-with-pr",
             "stalled-no-pr",
             "stalled-with-pr",
             "cancelled-no-pr",
@@ -2058,7 +2058,7 @@ class _MockSession:
             if "node_attempt_count" in s:
                 # FAR-1329 age-bound wedge gate (error code is a bound param).
                 ids = self.terminalizer_rows.get("no_progress", [])
-            elif "claim_cap_exhausted" in s:
+            elif "capacity.claim" in s:
                 ids = self.terminalizer_rows.get("claim_cap_exhausted", [])
             r = MagicMock()
             r.all.return_value = [(uid,) for uid in ids]
@@ -2312,6 +2312,12 @@ class TestBenignSignatures:
         assert matches_benign_signature(sigs, error_code="agent.no_op", error_detail="nothing to merge")
         assert matches_benign_signature(sigs, error_code="agent.no_op", error_detail=None)
 
+    def test_match_canonicalizes_legacy_and_raw_class_spellings(self) -> None:
+        canonical_sigs = normalize_benign_signatures([{"error_code": "sandbox.no_output_json"}])
+        assert matches_benign_signature(canonical_sigs, error_code="SandboxNodeFailedError", error_detail="no output")
+        legacy_sigs = normalize_benign_signatures([{"error_code": "executor_failed"}])
+        assert matches_benign_signature(legacy_sigs, error_code="harness.executor_failed", error_detail="boom")
+
 
 class TestBenignClassification:
     """The decision-table escape: countable failure -> ``benign``, opt-in only."""
@@ -2356,7 +2362,7 @@ class TestBenignClassification:
 
     def test_every_countable_failure_status_can_be_benign(self) -> None:
         sigs = normalize_benign_signatures([{"error_code": "agent.failed"}])
-        for status in ("failed", "eval_failed", "stalled", "compensation_failed"):
+        for status in ("failed", "check_failed", "stalled", "compensation_failed"):
             result = classify_run(status, "agent.failed", benign_signatures=sigs)
             assert result.value == RunClassificationValue.benign, status
             assert result.reason == REASON_BENIGN, status

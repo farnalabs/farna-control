@@ -22,6 +22,7 @@ import pytest
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.pipeline_engine import node_provider_seams
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
+from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
 _ORG_ID = "11111111-2222-3333-4444-555555555555"
 _RUN_ID = "run-1"
@@ -187,9 +188,9 @@ async def test_finalise_envelope_persists_over_cap_stderr() -> None:
     persist_err = MagicMock(return_value={"stream": "stderr"})
     envelope = {"telemetry": {"status": "completed"}}
     with (
-        patch.object(nr, "_finalize_artifact_writer", new=AsyncMock(return_value=None)),
-        patch.object(nr, "_persist_full_stderr_artifact", new=persist_err),
-        patch.object(nr, "_build_sandbox_node_envelope", new=MagicMock(return_value=envelope)),
+        patch.object(sandbox_interpretation, "_finalize_artifact_writer", new=AsyncMock(return_value=None)),
+        patch.object(sandbox_interpretation, "_persist_full_stderr_artifact", new=persist_err),
+        patch.object(sandbox_interpretation, "_build_sandbox_node_envelope", new=MagicMock(return_value=envelope)),
     ):
         result = await nr._sandbox_finalise_envelope(
             state,
@@ -497,3 +498,49 @@ async def test_final_drain_and_drift_audit_failure_is_swallowed() -> None:
             watchdog=watchdog,
         )
     assert state.drift_results == [drift]
+
+
+async def test_finalize_artifact_writer_cancellation_propagates() -> None:
+    """A CancelledError from writer.finalize re-raises; best-effort never swallows it."""
+    writer = SimpleNamespace(enabled=True, finalize=MagicMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await sandbox_interpretation._finalize_artifact_writer(
+            writer,
+            session_factory=None,
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            node_id="n1",
+            attempt_key="ak-1",
+        )
+
+
+async def test_derive_status_maps_agent_outcome_and_session_lost() -> None:
+    """_sandbox_derive_status surfaces the raw outcome and fails a lost session."""
+    state = _state(exit_code=0, elapsed=1.0, cost_estimate_usd=0.0, pr_url="")
+    watchdog = SimpleNamespace(budget_killed=False)
+    with patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", lambda _out: False):
+        outcome = await sandbox_interpretation._sandbox_derive_status(
+            state,
+            output_json={"summary": "ok", "status": "completed", "outcome": "error"},
+            command_error="",
+            watchdog=watchdog,
+            sandbox_mode="llm",
+            node_id="n1",
+        )
+    assert outcome.agent_outcome == "error"
+    assert outcome.status == "completed"
+
+    lost_state = _state(exit_code=0, elapsed=1.0, cost_estimate_usd=0.0, pr_url="")
+    with patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", lambda _out: True):
+        lost = await sandbox_interpretation._sandbox_derive_status(
+            lost_state,
+            output_json={"summary": "ok", "status": "completed", "outcome": "error"},
+            command_error="",
+            watchdog=watchdog,
+            sandbox_mode="llm",
+            node_id="n1",
+        )
+    assert lost.status == "failed"
+    assert lost.sandbox_session_lost
+    assert lost.agent_status is None
+    assert lost.agent_outcome is None

@@ -1,7 +1,7 @@
 """Unit tests for conditional transition logic in graph_cache.
 
 Tests here focus on pure functions (routers, truthiness) and graph compilation
-scenarios (parallel branches, eval-before-interrupt flow) that are complementary
+scenarios (parallel branches, check-before-interrupt flow) that are complementary
 to the integration-level tests in test_graph_cache.py.
 """
 
@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from langgraph.errors import GraphInterrupt
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.pipeline_engine.graph_cache import (
     NoMatchingConditionError,
     _make_conditional_router,
@@ -19,7 +19,7 @@ from farna.core.pipeline_engine.graph_cache import (
     build_graph_from_json,
 )
 from farna.core.pipeline_engine.node_runner import (
-    _evaluate_eval_condition,
+    _evaluate_check_condition,
     _is_truthy,
     make_hitl_review_fn,
 )
@@ -59,33 +59,33 @@ def test_is_truthy_string():
 
 
 # ---------------------------------------------------------------------------
-# _evaluate_eval_condition — operator comparison
+# _evaluate_check_condition — operator comparison
 # ---------------------------------------------------------------------------
 
 
-def test_eval_condition_lt():
-    assert _evaluate_eval_condition(0.3, 0.8, "lt") is True
-    assert _evaluate_eval_condition(0.9, 0.8, "lt") is False
+def test_check_condition_lt():
+    assert _evaluate_check_condition(0.3, 0.8, "lt") is True
+    assert _evaluate_check_condition(0.9, 0.8, "lt") is False
 
 
-def test_eval_condition_gt():
-    assert _evaluate_eval_condition(0.9, 0.8, "gt") is True
-    assert _evaluate_eval_condition(0.3, 0.8, "gt") is False
+def test_check_condition_gt():
+    assert _evaluate_check_condition(0.9, 0.8, "gt") is True
+    assert _evaluate_check_condition(0.3, 0.8, "gt") is False
 
 
-def test_eval_condition_eq():
-    assert _evaluate_eval_condition(0.5, 0.5, "eq") is True
-    assert _evaluate_eval_condition(0.5, 0.6, "eq") is False
+def test_check_condition_eq():
+    assert _evaluate_check_condition(0.5, 0.5, "eq") is True
+    assert _evaluate_check_condition(0.5, 0.6, "eq") is False
 
 
-def test_eval_condition_neq():
-    assert _evaluate_eval_condition(0.5, 0.6, "neq") is True
-    assert _evaluate_eval_condition(0.5, 0.5, "neq") is False
+def test_check_condition_neq():
+    assert _evaluate_check_condition(0.5, 0.6, "neq") is True
+    assert _evaluate_check_condition(0.5, 0.5, "neq") is False
 
 
-def test_eval_condition_unknown_operator_returns_false():
+def test_check_condition_unknown_operator_returns_false():
     """Unknown operator returns False (gate is skipped) and logs a warning."""
-    assert _evaluate_eval_condition(0.5, 0.8, "gtt") is False
+    assert _evaluate_check_condition(0.5, 0.8, "gtt") is False
 
 
 # ---------------------------------------------------------------------------
@@ -452,7 +452,7 @@ async def test_conditional_graph_accepts_mixed_naming():
 
 
 # ---------------------------------------------------------------------------
-# Conditional HITL — failure semantics (eval-system.md coverage, 2026-08-15)
+# Conditional HITL — failure semantics (check-system.md coverage, 2026-08-15)
 # ---------------------------------------------------------------------------
 
 
@@ -477,27 +477,27 @@ async def test_condition_syntax_error_fails_closed():
 
 
 @pytest.mark.usefixtures("_interrupt_without_graph_runtime")
-async def test_eval_condition_nonexistent_eval_name_is_graceful():
-    """A condition referencing a nonexistent eval_name does NOT crash.
+async def test_check_condition_nonexistent_check_name_is_graceful():
+    """A condition referencing a nonexistent check_name does NOT crash.
 
-    With eval definitions present but the referenced ``eval_name`` absent from
-    the captured results, the eval-reference condition check is skipped and the
+    With check definitions present but the referenced ``check_name`` absent from
+    the captured results, the check-reference condition check is skipped and the
     gate proceeds to the normal autonomy path (interrupt) — no KeyError, no
     mis-evaluation of the condition.
     """
     gate_config = {
-        "review_id": "eval-cond-missing",
-        "eval_condition": {"eval_name": "not-defined", "threshold": 0.8, "operator": "lt"},
+        "review_id": "check-cond-missing",
+        "check_condition": {"check_name": "not-defined", "threshold": 0.8, "operator": "lt"},
     }
-    eval_def = EvalDefinition(
+    check_def = CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name="quality-check",
-        eval_type=EvalType.REGEX,
+        check_type=CheckType.REGEX,
         config={"pattern": "pass", "field": "level"},
         failure_behaviour="warn",
     )
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=[eval_def])
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=[check_def])
 
     with pytest.raises(GraphInterrupt) as exc_info:
         await node_fn(
@@ -509,4 +509,4 @@ async def test_eval_condition_nonexistent_eval_name_is_graceful():
         )
 
     interrupt_list = exc_info.value.args[0]
-    assert interrupt_list[0].value["review_id"] == "eval-cond-missing"
+    assert interrupt_list[0].value["review_id"] == "check-cond-missing"

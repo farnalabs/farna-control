@@ -13,7 +13,7 @@ code:
   - backend/src/farna/cli/evidence.py
   - backend/src/farna/core/audit_coverage.py
   - backend/src/farna/core/cron_helpers.py
-  - backend/src/farna/core/eval_engine/execute_suite_run.py
+  - backend/src/farna/core/check_engine/execute_suite_run.py
   - backend/src/farna/core/run_admission.py
   - backend/src/farna/core/run_terminal_advance.py
   - backend/src/farna/core/runner_capacity.py
@@ -43,7 +43,7 @@ unit-tests:
   - backend/tests/unit/api/test_webhooks_endpoint.py
   - backend/tests/unit/api/test_admin_system_audit.py
   - backend/tests/unit/core/test_background_audit_wiring.py
-  - backend/tests/unit/core/eval_engine/test_execute_suite_run.py
+  - backend/tests/unit/core/check_engine/test_execute_check_suite_run.py
   - backend/tests/unit/db/crud/test_pipeline_graph_updated_audit.py
   - backend/tests/unit/db/test_seed_users.py
   - backend/tests/unit/cli/test_users_cli.py
@@ -275,11 +275,11 @@ guarded against tampering at both the ORM and the database layer.
       `core/cron_helpers.py`, `core/run_admission.py`,
       `core/run_terminal_advance.py`, `core/runner_capacity.py`,
       `core/saq_worker.py`, `db/seed.py`, `cli/users.py`,
-      `core/eval_engine/execute_suite_run.py`, `test_background_audit.py`,
+      `core/check_engine/execute_suite_run.py`, `test_background_audit.py`,
       `test_background_audit_wiring.py`, `test_background_audit_coverage.py`,
-      `test_seed_users.py`, `test_execute_suite_run.py`,
+      `test_seed_users.py`, `test_execute_check_suite_run.py`,
       `test_users_cli.py`)
-      <!-- behaviour: audit-trail-15 | tests: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/eval_engine/test_execute_suite_run.py, backend/tests/unit/cli/test_users_cli.py -->
+      <!-- behaviour: audit-trail-15 | tests: backend/tests/architecture/test_background_audit_coverage.py, backend/tests/unit/audit_logger/test_background_audit.py, backend/tests/unit/core/test_background_audit_wiring.py, backend/tests/unit/db/test_seed_users.py, backend/tests/unit/core/check_engine/test_execute_check_suite_run.py, backend/tests/unit/cli/test_users_cli.py -->
 - [x] The durable org-lifecycle ledger has a system-admin read surface
       (FAR-1538): `GET /api/v1/admin/system-audit` lists the org-independent
       `system_audit_events` records read-only with offset pagination and
@@ -325,7 +325,7 @@ guarded against tampering at both the ORM and the database layer.
   `_ORPHANED_BDD_FEATURES` stays empty.
 - 2026-10-08: **Audit-cleanup reconciliation (FAR-1561)** - three cleanups out
   of the FAR-1472/1549/1561/1574 audit work. (1) Deleted `run_scheduled_suite`
-  from `core/eval_engine/execute_suite_run.py`: an unwired public
+  from `core/check_engine/execute_suite_run.py`: an unwired public
   `build_suite_run` caller whose docstring falsely claimed the SAQ job called
   it - zero callers repo-wide (definition + `__all__` + the ratchet's
   inventory entry were the only references, re-verified before deleting) -

@@ -79,3 +79,71 @@ Redis is running inside the chart.
 Redis is EXTERNAL. Ensure REDIS_URL is set in backend.env or
 the redis.existingSecret secret contains a valid connection string.
 {{- end }}
+
+{{- $engineEnvMaps := list (.Values.backend.env | default dict) (.Values.saqRunner.env | default dict) (.Values.saqSystem.env | default dict) -}}
+{{- $e2bKey := "" -}}
+{{- $dockerHost := "" -}}
+{{- $k8sEnabled := false -}}
+{{- range $engineEnv := $engineEnvMaps -}}
+  {{- $e2bKey = or $e2bKey (($engineEnv.FARNA_CONTROL_E2B_API_KEY | default "") | toString) -}}
+  {{- $dockerHost = or $dockerHost (($engineEnv.FARNA_CONTROL_DOCKER_HOST | default "") | toString) (($engineEnv.DOCKER_HOST | default "") | toString) -}}
+  {{- $k8sFlag := ($engineEnv.FARNA_CONTROL_KUBERNETES_ENABLED | default "" | toString | lower) -}}
+  {{- if and $k8sFlag (not (has $k8sFlag (list "0" "false" "no" "off"))) -}}
+    {{- $k8sEnabled = true -}}
+  {{- end -}}
+{{- end -}}
+{{- if and (not $e2bKey) (not $dockerHost) (not $k8sEnabled) }}
+
+=== Execution engine ===
+
+No execution engine is configured on this install, so runs that need one are
+refused with 409. Configure one before creating a run (set the same variables on
+backend, saqRunner and saqSystem env maps):
+
+  - Kubernetes runtime provider (recommended on Kubernetes):
+      serviceAccount.automountServiceAccountToken=true
+      FARNA_CONTROL_KUBERNETES_ENABLED=1
+      FARNA_CONTROL_KUBERNETES_NAMESPACE={{ include "farna-control.namespace" . }}
+    plus the namespaced Role/RoleBinding in that namespace from the Kubernetes
+    guide. The boot seed then creates the "Kubernetes Runner" environment profile.
+  - Bundled Runner (Docker):
+      FARNA_CONTROL_DOCKER_HOST=<docker endpoint> (remote endpoints require TLS)
+    The boot seed then creates the "Bundled Runner (Docker)" environment profile
+    once the endpoint passes the TLS gate.
+  - E2B:
+      FARNA_CONTROL_E2B_API_KEY=<key>
+
+Bind the seeded environment profile to the pipeline (or use a profile-less
+pipeline once the default E2B route is configured), then trigger the run.
+See the chart README, "First Run: Configure an Execution Engine".
+{{- end }}
+{{- if and .Values.migration.enabled .Values.migration.snapshot.enabled }}
+
+=== Pre-upgrade database snapshots (FAR-2675) ===
+
+The migration Job takes a verified pre-upgrade snapshot before it runs
+`alembic upgrade heads` on each install and upgrade, and skips the dump when the
+database is pristine or already at head. Snapshots are written to
+{{ include "farna-control.snapshotClaimName" . }} at
+{{ .Values.migration.snapshot.mountPath }} (a separate claim from the database
+volume). Retention keeps the two newest verified snapshots plus the one matching
+the database's current schema; the Job refuses before migrating when the claim
+has too little free space.
+
+{{- if .Values.migration.snapshot.existingClaim }}
+This release mounts the operator-managed claim
+{{ .Values.migration.snapshot.existingClaim }} on every install and upgrade;
+ensure it exists and is writable by uid/fsGroup 1000.
+{{- else }}
+The chart-created claim is created before the migration Job (as a pre-install /
+pre-upgrade hook only while it does not exist, then managed as a normal
+resource with helm.sh/resource-policy: keep). The migration Job mounts it on
+install and upgrade alike: a pristine fresh install takes no dump
+(`--skip-if-pristine`), while an install against an already-populated database
+still gets a pre-migration snapshot. Every path snapshots only when a migration
+is pending.
+{{- end }}
+
+Recovery procedure: see the chart README, "Recovering from a failed migration
+(Kubernetes)".
+{{- end }}

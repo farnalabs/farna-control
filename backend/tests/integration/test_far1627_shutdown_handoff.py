@@ -556,7 +556,7 @@ async def test_handoff_terminalises_node_started_run_when_retry_policy_forbids_r
     async with db_engine.begin() as conn:
         await conn.execute(
             text("UPDATE pipelines SET retry_policy = CAST(:p AS json) WHERE id = :pid"),
-            {"p": json.dumps({"on": ["eval_failed"], "max_retries": 3}), "pid": str(far1627_env.pipeline_id)},
+            {"p": json.dumps({"on": ["check_failed"], "max_retries": 3}), "pid": str(far1627_env.pipeline_id)},
         )
     await _register_abandoned(clean_registry, run_id, far1627_env.org_id, "tok-policy")
 

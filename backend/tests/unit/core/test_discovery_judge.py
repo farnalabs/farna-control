@@ -11,14 +11,14 @@ from unittest.mock import patch
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalType
-from farna.core.eval_engine.discovery_judge import build_discovery_model_judge_callable
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
+from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine.discovery_judge import build_discovery_model_judge_callable
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError
 from farna.core.pipeline_engine import llm_judge
 
 _BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
-_EVAL_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
+_CHECK_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 
 
 class _Backend:
@@ -58,12 +58,12 @@ class _Verdict:
         return self._payload
 
 
-def _eval_definition(config: dict[str, Any] | None = None) -> EvalDefinition:
-    return EvalDefinition(
-        id=_EVAL_ID,
+def _check_definition(config: dict[str, Any] | None = None) -> CheckDefinition:
+    return CheckDefinition(
+        id=_CHECK_ID,
         org_id=_ORG_ID,
         name="judge",
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config=config
         or {
             "answer_contract": "typed_questions",
@@ -89,7 +89,7 @@ async def test_ajudge_returns_transport_json_and_supports_both_invocation_shapes
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
         result = await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
-            _eval_definition(),
+            _check_definition(),
         )
 
     assert result == {"outcome": "pass"}
@@ -115,7 +115,7 @@ async def test_ajudge_reports_no_native_structured_output() -> None:
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
         result = await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
-            _eval_definition(),
+            _check_definition(),
         )
 
     assert result == {"outcome": "fail"}
@@ -131,7 +131,7 @@ async def test_ajudge_bounds_the_backend_resolve() -> None:
     ):
         await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(
             {"candidate": {"nodes": [], "relationships": []}},
-            _eval_definition(),
+            _check_definition(),
         )
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
@@ -152,6 +152,6 @@ async def test_ajudge_falls_back_to_the_engine_json_dump_content() -> None:
         "questions": [{"id": "grounded", "type": "noul", "weight": 1.0}],
     }
     with patch.object(llm_judge, "judge_questions", new=_judge_questions):
-        await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(output, _eval_definition(config))
+        await build_discovery_model_judge_callable(hub, _BACKEND_ID).ajudge(output, _check_definition(config))
 
     assert captured["content"] == json.dumps(output, sort_keys=True, default=str)

@@ -278,10 +278,10 @@ async def test_compensate_blocked_run_no_hub_writes_summary(audit_patch: Any):
             session,
             run,
             guardrail_block="Guardrail 'secret' blocked: matched credential pattern",
-            blocking_eval_name="secret",
+            blocking_check_name="secret",
         )
     assert summary["blocked"] is True
-    assert summary["blocking_eval_name"] == "secret"
+    assert summary["blocking_check_name"] == "secret"
     assert not summary["executed_nodes"]
     assert not summary["nodes"]
     assert run.blocked_partial_summary == summary
@@ -570,7 +570,7 @@ def test_build_summary_shape():
     summary = comp._build_summary(run, "blocked: pattern", "secret", executed, per_node)
     assert summary == {
         "blocked": True,
-        "blocking_eval_name": "secret",
+        "blocking_check_name": "secret",
         "block_message": "blocked: pattern",
         "run_id": str(run.id),
         "executed_nodes": ["node_a"],
@@ -623,7 +623,7 @@ async def test_is_guardrail_blocked_run_true(session: AsyncSession):
     from farna.core.trigger_engine import is_guardrail_blocked_run
 
     blocked_id = uuid.uuid4()
-    await _seed_run(session, run_id=blocked_id, status="eval_failed", error_code="eval_blocked", run_number=1)
+    await _seed_run(session, run_id=blocked_id, status="check_failed", error_code="check_blocked", run_number=1)
     assert await is_guardrail_blocked_run(session, blocked_id) is True
 
 

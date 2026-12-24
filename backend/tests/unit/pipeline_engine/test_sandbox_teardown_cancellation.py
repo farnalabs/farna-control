@@ -95,7 +95,7 @@ def _spy_marker_clear(monkeypatch: pytest.MonkeyPatch, *, raise_exc: BaseExcepti
             raise raise_exc
         await original(ctx)
 
-    monkeypatch.setattr(nr, "_exec_clear_dispatch_marker", _spy)
+    monkeypatch.setattr("farna.core.pipeline_engine.sandbox_agent.entrypoint._exec_clear_dispatch_marker", _spy)
     return cleared
 
 

@@ -66,6 +66,16 @@ class _Request:
         return False
 
 
+class _FullCapabilityPlan:
+    """Explicit full-tier plan for direct stream-call tests."""
+
+    def feature_enabled(self, _name: str) -> bool:
+        return True
+
+    def assistant_capability_tier(self) -> str:
+        return "full"
+
+
 class _Backend:
     supports_tools = True
 
@@ -175,6 +185,7 @@ async def _run_stream(
             session=request_session,  # type: ignore[arg-type]
             principal=principal,
             settings=settings,  # type: ignore[arg-type]
+            plan_ctx=_FullCapabilityPlan(),  # type: ignore[arg-type]
         )
         events = await _read_sse(response)
     return events, call_mcp_tool

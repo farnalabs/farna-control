@@ -90,7 +90,7 @@ _TABLE_NAMES = {
     "audit_events",
     "audit_chain_heads",
     "connector_instances",
-    "evals",
+    "checks",
     "organisations",
     "org_memberships",
     "pipeline_edges",

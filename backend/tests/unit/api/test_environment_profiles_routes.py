@@ -884,6 +884,7 @@ class TestDeleteProfile:
 
     def test_delete_profile_returns_204(self, client: TestClient) -> None:
         with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile(visibility="team", owner_team_id=_TEAM_A))),
             patch(f"{_ROUTES}.soft_delete_environment_profile") as mock_delete,
             patch(f"{_ROUTES}.set_rls_org"),
         ):
@@ -893,6 +894,7 @@ class TestDeleteProfile:
 
     def test_delete_profile_not_found(self, client: TestClient) -> None:
         with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
             patch(f"{_ROUTES}.soft_delete_environment_profile") as mock_delete,
             patch(f"{_ROUTES}.set_rls_org"),
         ):
@@ -900,6 +902,44 @@ class TestDeleteProfile:
             resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Environment profile not found"
+
+    def test_delete_hidden_cross_team_profile_returns_404_without_reference_scan(self, client: TestClient) -> None:
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=None)),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock()) as find_refs,
+            patch(f"{_ROUTES}.soft_delete_environment_profile", new=AsyncMock()) as delete,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Environment profile not found"
+        find_refs.assert_not_awaited()
+        delete.assert_not_awaited()
+
+    def test_delete_referenced_profile_returns_generic_409_and_logs_full_labels(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        labels = ["pipeline:hidden-pipeline", "composite_template:hidden-template:leaf"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=labels)),
+            patch(f"{_ROUTES}.soft_delete_environment_profile", new=AsyncMock()) as delete,
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-template" not in detail
+        assert "hidden-pipeline" in caplog.text
+        assert "hidden-template" in caplog.text
+        delete.assert_not_awaited()
 
 
 class TestRestoreProfile:
@@ -990,6 +1030,26 @@ class TestProfileTestEndpoint:
         assert "workspace.exec" in body
         assert '"event": "provisioned"' not in body
         provider.create_workspace.assert_not_called()
+
+    def test_profile_test_unbound_required_slot_refuses_before_provisioning(self, client: TestClient) -> None:
+        fake = _fake_profile()
+        hub = RuntimeProviderHub()  # real hub: the profile's provider is unbound
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        body = resp.text
+        assert '"event": "failed"' in body
+        assert "required slot 'execution_environment' is unbound" in body
+        assert "workspace.create" in body
+        assert "FARNA_CONTROL_DOCKER_HOST" in body
+        assert "binding.unbound_slot" not in body
+        assert '"event": "provisioned"' not in body
 
     def test_profile_test_unconfigured_provider_streams_failed_event(self, client: TestClient) -> None:
         """No silent local fallback: an unresolvable profile surfaces the typed error (FAR-587)."""
@@ -1500,6 +1560,30 @@ def test_get_hub_builds_fresh_hub() -> None:
     assert isinstance(hub, RuntimeProviderHub)
 
 
+def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.runtime_config.key_bridge as key_bridge
+    import farna.settings as settings_module
+    from farna.api.routes import environment_profiles as routes
+
+    captured: list[int] = []
+
+    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
+        captured.append(max_local_concurrency)
+        return SimpleNamespace()
+
+    monkeypatch.setattr(routes, "build_hub", fake_build_hub)
+    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+    routes._get_hub()
+    monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "0")
+    routes._get_hub()
+
+    assert captured == [1, 2]
+
+
 def test_egress_tier_for_provider_type_sources_aliases_and_fails_closed() -> None:
     """FAR-1085: the egress tier is sourced from the provider registry.
 
@@ -1759,6 +1843,8 @@ def _team_scope_session(
             return _team_scope_result(first=(queried,) if queried in existing_teams else None)
         if "FROM pipelines" in sql:
             return _team_scope_result(all_rows=bound_pipelines)
+        if "composite_templates" in sql:
+            return _team_scope_result(all_rows=[])
         if "pipeline_snapshots" in sql:
             result = MagicMock()
             result.all.return_value = list(bound_pipelines or [])

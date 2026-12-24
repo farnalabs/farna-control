@@ -31,10 +31,22 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.environment_profile_pinning import (
+    RESOLVED_ENVIRONMENT_PROFILE_FIELD,
+    NodeProfileBindingContext,
+    get_run_environment_profile_pins,
+    leaf_pin_for_node,
+    reset_node_profile_binding_context,
+    set_node_profile_binding_context,
+)
+from farna.core.graph_validator._types import (
+    _GRAPH_EDGE_FIELDS,
+    _GRAPH_NODE_FIELDS,
+    _GRAPH_TOP_LEVEL_FIELDS,
+)
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.errors import RouterNoMatchError
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
-from farna.core.pipeline_engine.graph_node_fields import _GRAPH_NODE_FIELDS
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
 from farna.core.pipeline_engine.node_runner import (
@@ -46,6 +58,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_router_node_fn,
     make_sandbox_agent_fn,
 )
+from farna.core.pipeline_engine.node_runner_common import _conformance_ctx_cv
 from farna.core.pipeline_engine.port_resolver import (
     synthesize_node_ports,
 )
@@ -66,8 +79,8 @@ from farna.db.crud.hitl_review_config import human_only_effective
 # the graph's port topology: it forces a recompile when ports or
 # node types change, even though the (pipeline_id, snapshot_id, timeout) triple
 # is unchanged. The executor further folds content hashes into that fourth
-# element via ``struct_hash_with_eval_defs`` — the pipeline retry policy
-# and the node-scoped eval definitions are baked into
+# element via ``struct_hash_with_check_defs`` — the pipeline retry policy
+# and the node-scoped check definitions are baked into
 # node/gate closures at compile time, so a change to either must miss the cache
 # and recompile rather than serve a stale graph to a replay/resume.
 CacheKey = tuple[uuid.UUID, uuid.UUID, int, str]
@@ -83,35 +96,12 @@ _MAX_SIZE = 256
 _CACHE_LOCK = threading.RLock()
 _MISSING = object()
 
-# Canonical graph payload fields (FAR-2457).  The API validates these fields at
-# write time, but snapshots and imported graphs can bypass that boundary.  The
-# compiler therefore rejects unknown keys instead of silently ignoring typos.
-_GRAPH_TOP_LEVEL_FIELDS = frozenset({"nodes", "edges"})
-_GRAPH_EDGE_FIELDS = frozenset(
-    {
-        "id",
-        "source_node_id",
-        "target_node_id",
-        "source",
-        "target",
-        "edge_type",
-        "type",
-        "hitl_review_config",
-        "condition_expression",
-        "source_port",
-        "target_port",
-        # Routing/loop metadata is persisted on edges and consumed by the
-        # compiler. Keep the legacy aliases too: imported snapshots may still
-        # use source/target/type while current writes use *_node_id/edge_type.
-        "default_target",
-        "max_iterations",
-        "routing_label",
-        # Per-edge retry policy and compensation target are validated by
-        # graph_validator and consumed by the retry/compensation wrapper.
-        "retry",
-        "on_failure_target",
-    }
-)
+# Canonical graph payload field sets live in the shared graph types module
+# (``farna.core.graph_validator._types``) so the graph validator can reuse the
+# compiler's contract without importing this module (which pulls in LangGraph).
+# See that module for the field-by-field rationale. The API validates these
+# fields at write time, but snapshots and imported graphs can bypass that
+# boundary, so the compiler rejects unknown keys here instead of ignoring typos.
 
 
 def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
@@ -128,8 +118,9 @@ def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
     unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
     if unknown_top:
         raise ValueError(f"graph_json contains unknown fields: {sorted(unknown_top)}")
+    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
     for kind, entries, allowed in (
-        ("node", graph_json.get("nodes", []), _GRAPH_NODE_FIELDS),
+        ("node", graph_json.get("nodes", []), node_fields),
         ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS),
     ):
         if not isinstance(entries, list):
@@ -238,54 +229,54 @@ def get_or_compile(
             _discard_invalidation_generation_if_idle(scope)
 
 
-def compute_eval_defs_hash(eval_defs_by_node: dict[str, list[EvalDefDTO]] | None) -> str:
-    """Deterministic content hash of the node-scoped eval definitions.
+def compute_check_defs_hash(check_defs_by_node: dict[str, list[CheckDefDTO]] | None) -> str:
+    """Deterministic content hash of the node-scoped check definitions.
 
-    ``build_graph_from_json`` bakes ``eval_definitions_by_node`` into the HITL
-    gate closures (eval-before-interrupt). Replays / variant runs / resumes
+    ``build_graph_from_json`` bakes ``check_definitions_by_node`` into the HITL
+    gate closures (check-before-interrupt). Replays / variant runs / resumes
     reuse a snapshot_id, so on those paths the compiled graph is served from
-    this cache even though the executor loads eval definitions FRESH per run —
+    this cache even though the executor loads check definitions FRESH per run —
     the closures would silently keep the FIRST run's definitions. The executor
-    folds this hash into ``graph_struct_hash`` so changed eval definitions miss
+    folds this hash into ``graph_struct_hash`` so changed check definitions miss
     the cache and force a recompile with the fresh definitions.
 
-    Canonicalisation: per-node lists are sorted by eval id (DB result order is
+    Canonicalisation: per-node lists are sorted by check id (DB result order is
     not guaranteed) and serialised with sorted JSON keys.  UUIDs and Decimals
     are serialised via ``json.dumps(default=str)``.
 
-    NOTE: the prior Pydantic ``EvalDefinition`` path used
+    NOTE: the prior Pydantic ``CheckDefinition`` path used
     ``model_dump(mode="json")`` which converts Decimals to floats (e.g.
-    ``0.5``).  The new ``EvalDefDTO`` dataclass path uses
+    ``0.5``).  The new ``CheckDefDTO`` dataclass path uses
     ``dataclasses.asdict`` + ``json.dumps(default=str)`` which converts
-    Decimals to strings (e.g. ``"0.5"``).  This means every existing eval
+    Decimals to strings (e.g. ``"0.5"``).  This means every existing check
     definition hash changes on deploy — a one-time compiled-graph cache miss
     that is harmless (the graph is recompiled on the next run with the fresh
     definitions).  Field names and sets are identical between the two paths.
     """
-    if not eval_defs_by_node:
+    if not check_defs_by_node:
         return ""
     canonical: dict[str, list[dict[str, Any]]] = {
         node: sorted(
             (dataclasses.asdict(d) for d in defs),
             key=lambda d: json.dumps(d, sort_keys=True, default=str),
         )
-        for node, defs in eval_defs_by_node.items()
+        for node, defs in check_defs_by_node.items()
     }
     payload = json.dumps(canonical, sort_keys=True, default=str).encode("utf-8")
     return hashlib.sha256(payload).hexdigest()[:16]
 
 
-def struct_hash_with_eval_defs(
+def struct_hash_with_check_defs(
     struct_hash: str,
-    eval_defs_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_defs_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> str:
-    """Fold :func:`compute_eval_defs_hash` into a compile-cache struct hash.
+    """Fold :func:`compute_check_defs_hash` into a compile-cache struct hash.
 
-    Empty / None eval defs leave *struct_hash* unchanged so graphs compiled
-    without eval defs keep sharing one cache entry.
+    Empty / None check defs leave *struct_hash* unchanged so graphs compiled
+    without check defs keep sharing one cache entry.
     """
-    evals_hash = compute_eval_defs_hash(eval_defs_by_node)
-    return f"{struct_hash}:{evals_hash}" if evals_hash else struct_hash
+    checks_hash = compute_check_defs_hash(check_defs_by_node)
+    return f"{struct_hash}:{checks_hash}" if checks_hash else struct_hash
 
 
 def _get_edge_val(edge: dict[str, Any], canonical: str, persisted: str) -> str:
@@ -383,7 +374,7 @@ def _make_gate_kickback_router(
     Gate-identity check: this router sits on the gate's outgoing edge,
     so it normally runs immediately after the gate node consumed and validated
     a decision stamped for THIS gate. But the edge is ALSO reachable when the
-    gate completed WITHOUT consuming a decision (condition / eval-condition /
+    gate completed WITHOUT consuming a decision (condition / check-condition /
     autonomy skip), and ``_hitl_decision`` is never cleared from state — a
     stale ``rejected`` from an EARLIER gate would misroute this edge to the
     reject target. The decision's stamp must therefore match ``review_id``; a
@@ -831,6 +822,45 @@ def _compute_dag_ancestor_ids(
     return ancestry
 
 
+def _wrap_environment_profile_context(  # NOSONAR S3776 - per-node profile context wrapper contract
+    node_def: dict[str, Any],
+    node_fn: Any,
+) -> Any:
+    if node_def.get("node_type") != "sandbox_agent" or RESOLVED_ENVIRONMENT_PROFILE_FIELD not in node_def:
+        return node_fn
+    node_id = str(node_def.get("id"))
+
+    async def _scoped_node(state: dict[str, Any]) -> Any:
+        effective_raw = node_def.get(RESOLVED_ENVIRONMENT_PROFILE_FIELD)
+        effective_id = str(effective_raw) if effective_raw is not None else None
+        pins = get_run_environment_profile_pins()
+        entry = leaf_pin_for_node(pins, node_id) if pins is not None else None
+        scope_source = entry.get("scope_source") if isinstance(entry, dict) else None
+        pinned_digest = entry.get("profile_runtime_digest") if isinstance(entry, dict) else None
+        binding = NodeProfileBindingContext(
+            node_id=node_id,
+            effective_profile_id=effective_id,
+            scope_source=scope_source,
+            pinned_digest=pinned_digest,
+            has_pin=isinstance(entry, dict),
+        )
+        binding_token = set_node_profile_binding_context(binding)
+        conformance_token = None
+        current_ctx = _conformance_ctx_cv.get()
+        if current_ctx is not None and len(current_ctx) >= 3:
+            updated = list(current_ctx)
+            updated[2] = uuid.UUID(effective_id) if effective_id is not None else None
+            conformance_token = _conformance_ctx_cv.set(tuple(updated))
+        try:
+            return await node_fn(state)
+        finally:
+            if conformance_token is not None:
+                _conformance_ctx_cv.reset(conformance_token)
+            reset_node_profile_binding_context(binding_token)
+
+    return _scoped_node
+
+
 def _make_node_fn(
     node_def: dict[str, Any],
     *,
@@ -875,12 +905,13 @@ def _make_node_fn(
         raise ValueError(f"{node_type.capitalize()} node {node_id!r} has no connector_binding")
 
     if node_type == "sandbox_agent":
-        return make_sandbox_agent_fn(
+        sandbox_fn = make_sandbox_agent_fn(
             node_def,
             timeout=timeout,
             session_factory=session_factory,
             pipeline_stdout_retention_config=pipeline_stdout_retention_config,
         )
+        return _wrap_environment_profile_context(node_def, sandbox_fn)
     if node_type == "licence_gate":
         # FAR-2935: a deterministic, model-free policy gate. It reads the run's
         # manifest snapshot, evaluates the versioned policy + baseline waivers
@@ -1249,7 +1280,7 @@ def _add_hitl_review_edge(
     target_ids: set[str],
     gate_node_ids: set[str],
     reject_targets_by_source: dict[str, str],
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
@@ -1270,12 +1301,12 @@ def _add_hitl_review_edge(
     # the gate fn is built, so the gate node's rejected artifact carries it
     # (the executor finalize keys its ``rejected`` downgrade on it).
     hitl_config["reject_disposition"] = resolve_reject_disposition(hitl_config, has_reject_route=bool(reject_target))
-    node_evals = eval_definitions_by_node.get(source) if eval_definitions_by_node is not None else None
+    node_checks = check_definitions_by_node.get(source) if check_definitions_by_node is not None else None
     graph.add_node(
         review_id,
         make_hitl_review_fn(
             hitl_config,
-            eval_definitions=node_evals,
+            check_definitions=node_checks,
             session_factory=session_factory,
             org_id=org_id,
             node_type_map=node_type_map,
@@ -1314,7 +1345,7 @@ def _add_normal_edges(
     target_ids: set[str],
     gate_node_ids: set[str],
     reject_targets_by_source: dict[str, str],
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
@@ -1332,7 +1363,7 @@ def _add_normal_edges(
                 target_ids=target_ids,
                 gate_node_ids=gate_node_ids,
                 reject_targets_by_source=reject_targets_by_source,
-                eval_definitions_by_node=eval_definitions_by_node,
+                check_definitions_by_node=check_definitions_by_node,
                 session_factory=session_factory,
                 org_id=org_id,
                 node_type_map=node_type_map,
@@ -1573,7 +1604,7 @@ def _link_sources(
     target_ids: set[str],
     gate_node_ids: set[str],
     reject_targets_by_source: dict[str, str],
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
@@ -1609,7 +1640,7 @@ def _link_sources(
             target_ids=target_ids,
             gate_node_ids=gate_node_ids,
             reject_targets_by_source=reject_targets_by_source,
-            eval_definitions_by_node=eval_definitions_by_node,
+            check_definitions_by_node=check_definitions_by_node,
             session_factory=session_factory,
             org_id=org_id,
             node_type_map=node_type_map,
@@ -1628,7 +1659,7 @@ def _link_sources(
             target_ids=target_ids,
             gate_node_ids=gate_node_ids,
             reject_targets_by_source=reject_targets_by_source,
-            eval_definitions_by_node=eval_definitions_by_node,
+            check_definitions_by_node=check_definitions_by_node,
             session_factory=session_factory,
             org_id=org_id,
             node_type_map=node_type_map,
@@ -1641,7 +1672,7 @@ def _assemble_edges(
     edges: list[dict[str, Any]],
     *,
     node_type_map: dict[str, str],
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
 ) -> set[str]:
@@ -1672,7 +1703,7 @@ def _assemble_edges(
             target_ids=target_ids,
             gate_node_ids=gate_node_ids,
             reject_targets_by_source=reject_targets_by_source,
-            eval_definitions_by_node=eval_definitions_by_node,
+            check_definitions_by_node=check_definitions_by_node,
             session_factory=session_factory,
             org_id=org_id,
             node_type_map=node_type_map,
@@ -1701,26 +1732,26 @@ def _effective_gate_edges_for_source(
 def _validate_human_mode_pause_edges(
     nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> None:
     """Fail-closed graph-build validation.
 
-    A node whose eval list contains a HUMAN-mode-governed DTO must be the
+    A node whose check list contains a HUMAN-mode-governed DTO must be the
     source of EXACTLY ONE edge that compiles an HITL review gate, and that
     gate's config must not carry a FALSY ``human_only`` (``false``, ``0``,
     ``""`` — any value the runtime's ``human_only_effective`` resolves to
     False; a node-level ``hitl_config`` bypasses the Pydantic model, so
     the identity check against ``False`` alone was bypassable). Without
-    a pause edge the human-governed eval would be skipped with nothing to
+    a pause edge the human-governed check would be skipped with nothing to
     decide it (a silent no-decision hole); with two, one gate would raise
     two interrupts for a single evaluation; and a human-decided gate is
     definitionally human-only, so an explicit opt-out is
     rejected. Violations raise ``ValueError`` — run start fails loudly, the
     run never begins.
     """
-    if not eval_definitions_by_node:
+    if not check_definitions_by_node:
         return
-    human_nodes = {str(node_id) for node_id, dtos in eval_definitions_by_node.items() if any(getattr(dto, "policy_gate_evaluation_mode", None) == "human" for dto in dtos)}
+    human_nodes = {str(node_id) for node_id, dtos in check_definitions_by_node.items() if any(getattr(dto, "policy_gate_evaluation_mode", None) == "human" for dto in dtos)}
     if not human_nodes:
         return
 
@@ -1731,7 +1762,7 @@ def _validate_human_mode_pause_edges(
         source_node_def = nodes_by_id.get(node_id, {})
         gate_edges = _effective_gate_edges_for_source(source_edges.get(node_id, []), source_node_def)
         if len(gate_edges) != 1:
-            raise ValueError(f"human-mode policy-gate eval on node {node_id} requires EXACTLY ONE outgoing edge that compiles an HITL review gate; found {len(gate_edges)}. A human-governed eval with no pause edge would never be decided (chunk 12 §3.3).")
+            raise ValueError(f"human-mode policy-gate check on node {node_id} requires EXACTLY ONE outgoing edge that compiles an HITL review gate; found {len(gate_edges)}. A human-governed check with no pause edge would never be decided (chunk 12 §3.3).")
         hitl_config = gate_edges[0].get("hitl_review_config")
         if hitl_config is None and source_node_def.get("node_type") == "hitl":
             # The edge-level config is stamped at compile time from the
@@ -1743,13 +1774,13 @@ def _validate_human_mode_pause_edges(
         # the literal ``False``. ``human_only_effective`` is the
         # single source the runtime resolution reads through.
         if isinstance(hitl_config, dict) and human_only_effective(hitl_config) is False:
-            raise ValueError(f"human-mode policy-gate eval on node {node_id}: the HITL review config sets human_only={hitl_config.get('human_only')!r} (falsy) — a human-decided gate is definitionally human-only (chunk 12 §3.3).")
+            raise ValueError(f"human-mode policy-gate check on node {node_id}: the HITL review config sets human_only={hitl_config.get('human_only')!r} (falsy) — a human-decided gate is definitionally human-only (chunk 12 §3.3).")
 
 
 def build_graph_from_json(
     graph_json: dict[str, Any],
     *,
-    eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None = None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
     session_factory: Callable[..., Any] | None = None,
     org_id: uuid.UUID | None = None,
     pipeline_node_timeout_seconds: int = 300,
@@ -1773,7 +1804,7 @@ def build_graph_from_json(
     supports:
       - Conditional gating via ``condition`` JMESPath expression on the gate
         config (evaluated against state before autonomy checks).
-      - Eval-before-interrupt via ``eval_definitions_by_node`` keyed by the
+      - Check-before-interrupt via ``check_definitions_by_node`` keyed by the
         source node id.
 
     Conditional edges (``type: "conditional"``) are compiled via
@@ -1808,17 +1839,17 @@ def build_graph_from_json(
     if not nodes:
         raise ValueError("graph_json has no nodes")
 
-    # Node type map for the HITL gate eval path — the gate validates
+    # Node type map for the HITL gate check path — the gate validates
     # the source node's CONTRACT output (not the merged state), so it needs the
     # source node's type to split the envelope. Derived from the immutable
     # graph_json, so it is identical for every compiled snapshot.
     node_type_map = {str(n["id"]): (n.get("node_type") or DEFAULT_NODE_TYPE) for n in nodes if n.get("id")}
 
     # Fail closed BEFORE compiling: a human-mode
-    # governed eval without exactly one HITL pause edge (or with an explicit
+    # governed check without exactly one HITL pause edge (or with an explicit
     # human_only=false opt-out) must refuse to start rather than silently
     # decide nothing at runtime.
-    _validate_human_mode_pause_edges(nodes, edges, eval_definitions_by_node)
+    _validate_human_mode_pause_edges(nodes, edges, check_definitions_by_node)
 
     _assemble_nodes(
         graph,
@@ -1836,7 +1867,7 @@ def build_graph_from_json(
         nodes,
         edges,
         node_type_map=node_type_map,
-        eval_definitions_by_node=eval_definitions_by_node,
+        check_definitions_by_node=check_definitions_by_node,
         session_factory=session_factory,
         org_id=org_id,
     )

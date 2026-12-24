@@ -13,7 +13,7 @@ const i18n = createI18n({
           modulo_badge: 'modulo',
           preview_badge: 'preview',
            collection_badge: 'Collection',
-           no_quality_eval_badge: 'Check, not gate',
+           no_quality_check_badge: 'Check, not gate',
            prerequisites: 'Prerequisites',
            create_pipeline: 'Create Pipeline',
           view_details: 'View Details',
@@ -106,7 +106,7 @@ describe('LibraryPrimitiveCard', () => {
         primitive_type: 'library_collection',
         name: 'Risky Release',
         description: null,
-        tags: ['no-quality-eval', 'release'],
+        tags: ['no-quality-check', 'release'],
         forked_from: null,
         auto_update: false,
       },
@@ -116,7 +116,7 @@ describe('LibraryPrimitiveCard', () => {
     expect(label.text()).toBe('Check, not gate')
   })
 
-  it('does not render the posture label on a collection without the no-quality-eval tag (FAR-2972)', () => {
+  it('does not render the posture label on a collection without the no-quality-check tag (FAR-2972)', () => {
     const wrapper = mountCard({
       badge: 'collection',
       showTags: false,
@@ -144,7 +144,7 @@ describe('LibraryPrimitiveCard', () => {
         primitive_type: 'library_collection',
         name: 'Many Tags',
         description: null,
-        tags: ['no-quality-eval', 'a', 'b', 'c', 'd'],
+        tags: ['no-quality-check', 'a', 'b', 'c', 'd'],
         forked_from: null,
         auto_update: false,
       },
@@ -582,7 +582,7 @@ describe('LibraryPrimitiveCard', () => {
         primitive_type: 'library_collection',
         name: 'Review Every Pull Request',
         description: null,
-        tags: ['no-quality-eval', 'review'],
+        tags: ['no-quality-check', 'review'],
         forked_from: null,
         auto_update: false,
         content_json: {

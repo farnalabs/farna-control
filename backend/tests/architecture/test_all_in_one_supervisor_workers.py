@@ -1,4 +1,4 @@
-"""Architecture test: the all-in-one image runs BOTH SAQ queue workers.
+"""Architecture test: the all-in-one image runs ALL THREE SAQ worker processes.
 
 FAR-1509. ``deploy/compose/docker-compose.prod.yml`` runs a single image, and
 that image's supervisord used to start only ``backend`` (uvicorn) and
@@ -10,7 +10,7 @@ probe reported
 and therefore **no pipeline run, cron trigger or polling trigger could ever
 execute** in the production compose deployment - the product's core function
 was inert while the API reported healthy. The root ``docker-compose.yml``
-carried the two worker services all along; the all-in-one artifact did not.
+carried the worker services all along; the all-in-one artifact did not.
 
 This test pins the fix structurally. It fails on the pre-fix file three ways:
 
@@ -48,6 +48,7 @@ _ALL_IN_ONE_DOCKERFILE = _REPO_ROOT / "deploy" / "docker" / "Dockerfile.all-in-o
 #: "how Modulo's workers run"; the all-in-one image must run the same thing.
 _WORKER_PROGRAMS: dict[str, str] = {
     "program:saq-runs": "saq-runner",
+    "program:saq-runs-2": "saq-runner",
     "program:saq-system": "saq-system",
 }
 
@@ -150,8 +151,9 @@ def test_the_compose_wires_the_system_database_url_the_system_worker_requires():
     from ``FARNA_CONTROL_SYSTEM_DATABASE_URL`` and FAILS CLOSED when it is unset
     (``core/cron_helpers.py::_get_system_engine`` raises ``RuntimeError``), so
     the cron never runs. ``/healthz/ready`` reports that cron ``unavailable``
-    and **gates** on it (FAR-199): the backend never becomes ready, even
-    though the API and both workers are up.
+    after the post-start warm-up grace and **gates** on it (FAR-199): the
+    backend is not ready once the grace ends, even though the API and both
+    workers are up.
 
     The prod compose never needed this before FAR-1509 because it never ran
     the system worker at all - observed on a live bring-up, not inferred: the
@@ -171,8 +173,8 @@ def test_the_compose_wires_the_system_database_url_the_system_worker_requires():
     assert value, (
         f"deploy/compose/docker-compose.prod.yml does not pass FARNA_CONTROL_SYSTEM_DATABASE_URL to "
         f"{_APP_SERVICE}: the system worker's dispatcher_reconcile cron fails closed without it, "
-        "so /healthz/ready never reports ready (the API + workers can all be up and the deployment is "
-        "still permanently 503) - see core/cron_helpers.py::_get_system_engine"
+        "so /healthz/ready stops reporting ready after the post-start warm-up grace (the API + workers "
+        "can all be up and the deployment stays 503) - see core/cron_helpers.py::_get_system_engine"
     )
     assert value.startswith("postgresql+asyncpg://"), f"FARNA_CONTROL_SYSTEM_DATABASE_URL must use the asyncpg dialect the app's engine builder expects, got {value!r}"
     assert "farna_control_system:" in value, f"FARNA_CONTROL_SYSTEM_DATABASE_URL must authenticate as the farna_control_system (BYPASSRLS) role, got {value!r} - the app role is NOBYPASSRLS and the cron refuses to fall back to it"

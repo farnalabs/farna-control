@@ -9,6 +9,10 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+# Repository root captured at load time (this script is dot-sourced by CI and
+# tests), used to locate the ONE shared MXC verifier.
+$script:FarnaRepoRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+
 # The canonical Redis-compatible executable the Windows bundle must expose.
 # farna.launcher.entry.WINDOWS_REQUIRED_BUNDLED_BINARIES resolves ``GarnetServer``
 # out of the bundle's single bin directory (FAR-2323: Garnet replaced the
@@ -93,6 +97,65 @@ function Import-GarnetPayload {
         if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Garnet publish source missing: $sourcePath (the self-contained publish output must contain $canonicalName)" }
         if (-not (Test-Path -LiteralPath (Join-Path $stagedBin $canonicalName) -PathType Leaf)) { throw "Bundle staging output missing: $(Join-Path $stagedBin $canonicalName)" }
     }
+}
+
+function Invoke-MxcStageVerifier {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$Directory
+    )
+
+    # The ONE MXC verifier: scripts/mxc_bundle_stage.py verify delegates to
+    # mxc_gates.verify_platform_directory against deploy/mxc/PIN.json, so the
+    # asset list, executor name, licence text, SHA256SUMS paths/digests, symlink
+    # rejection and unlisted-file rule are owned there and never repeated here.
+    $scriptPath = Join-Path $script:FarnaRepoRoot 'scripts/mxc_bundle_stage.py'
+    $pinPath = Join-Path $script:FarnaRepoRoot 'deploy/mxc/PIN.json'
+    if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+        throw "MXC verifier script is missing: $scriptPath"
+    }
+    if (-not (Test-Path -LiteralPath $pinPath -PathType Leaf)) {
+        throw "MXC pin is missing: $pinPath"
+    }
+    $python = $null
+    foreach ($candidate in @('python', 'python3')) {
+        $command = Get-Command -Name $candidate -ErrorAction SilentlyContinue
+        if ($command) {
+            $python = $command.Source
+            break
+        }
+    }
+    if (-not $python) {
+        throw 'MXC payload verification requires a Python interpreter (python or python3) on PATH'
+    }
+    $output = & $python $scriptPath verify --pin $pinPath --platform windows-x64 --directory $Directory 2>&1
+    $exitCode = [int]$LASTEXITCODE
+    if ($exitCode -ne 0) {
+        $detail = ($output | ForEach-Object { "$_" }) -join "`n"
+        throw "MXC payload verification FAILED for ${Directory} (mxc_bundle_stage.py verify exit ${exitCode}): ${detail}"
+    }
+}
+
+function Import-MxcPayload {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)] [string]$MxcSource,
+        [Parameter(Mandatory)] [string]$StagePath
+    )
+
+    # FAR-3318: stage the pinned MXC Windows executor payload into
+    # <bundle>\mxc, the path the launcher exports as FARNA_CONTROL_INSTALL_ROOT
+    # and the resolver reads (<install_root>\mxc\wxc-exec.exe). Verification is
+    # delegated to the ONE shared verifier before and after the copy, so a
+    # tampered or incomplete payload fails staging, not the operator's first
+    # dispatch.
+    if (-not (Test-Path -LiteralPath $MxcSource -PathType Container)) {
+        throw "MXC payload source directory is missing: $MxcSource"
+    }
+    Invoke-MxcStageVerifier -Directory $MxcSource
+    $destination = Join-Path $StagePath 'mxc'
+    Copy-DirectoryContents -Source $MxcSource -Destination $destination
+    Invoke-MxcStageVerifier -Directory $destination
 }
 
 function Copy-RuntimeDlls {
@@ -187,6 +250,9 @@ function Invoke-WindowsBundleStaging {
         # assemblies) are merged into <bundle>\bin, where the launcher resolves
         # GarnetServer.exe and Windows resolves the adjacent DLLs.
         [string]$GarnetSource,
+        # FAR-3318: the verified pinned MXC Windows executor payload (mxc-windows-x64
+        # artefact staged by scripts/mxc_bundle_stage.py). Copied to <bundle>\mxc.
+        [string]$MxcSource,
         [switch]$PreserveExisting
     )
 
@@ -230,6 +296,9 @@ function Invoke-WindowsBundleStaging {
     }
     if ($GarnetSource) {
         Import-GarnetPayload -GarnetSource $GarnetSource -StagePath $StagePath
+    }
+    if ($MxcSource) {
+        Import-MxcPayload -MxcSource $MxcSource -StagePath $StagePath
     }
     Copy-Item -LiteralPath $LauncherPath -Destination (Join-Path $StagePath 'bin/modulo.exe') -Force
     # The launcher invokes runtime\bin\python3.exe; provide both interpreter entry points.

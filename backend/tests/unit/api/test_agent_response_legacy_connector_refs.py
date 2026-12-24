@@ -24,7 +24,7 @@ def _row(connector_type_refs: object) -> SimpleNamespace:
         prompt_version_history=[],
         model_backend_id=None,
         connector_type_refs=connector_type_refs,
-        evals=None,
+        checks=None,
         retry_policy={},
         token_budget=None,
         max_input_length=None,

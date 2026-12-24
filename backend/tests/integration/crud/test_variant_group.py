@@ -39,14 +39,14 @@ def _make_variants() -> list[dict[str, Any]]:
             "name": "control",
             "weight": 1.0,
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             "snapshot_id": str(uuid.uuid4()),
             "name": "variant_a",
             "weight": 0.5,
             "run_context_overrides": {"model": "gpt-4"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 
@@ -59,19 +59,25 @@ async def _insert_test_snapshot(
 ) -> uuid.UUID:
     snapshot_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
+        profile_id = (await conn.execute(text("SELECT environment_profile_id FROM pipelines WHERE id = :pid"), {"pid": str(pipeline_id)})).scalar_one_or_none()
+        if profile_id is None:
+            from tests.helpers.run_binding import insert_local_profile
+
+            profile_id = await insert_local_profile(conn, org_id=org_id, account_id=org_id)
         await conn.execute(
             text(
                 "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, "
                 "snapshot_version, graph_json, connector_bindings_json, schema_pins_json, "
-                "prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json) "
+                "prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json, environment_profile_id) "
                 "VALUES (:id, :pid, :oid, :ver, '{}'::json, '[]'::json, "
-                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",
+                "'[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json, :profile)",
             ),
             {
                 "id": str(snapshot_id),
                 "pid": str(pipeline_id),
                 "oid": str(org_id),
                 "ver": snapshot_version,
+                "profile": str(profile_id),
             },
         )
     return snapshot_id
@@ -145,11 +151,14 @@ async def _create_test_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, test_
     # (the raw-SQL insert here commits; rls_session rollbacks don't cover it).
     pipeline_name = f"variant-test-pipeline-{uuid.uuid4().hex[:10]}"
     async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json)",
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile)",
             ),
-            {"id": str(pipeline_id), "org_id": str(org_id), "name": pipeline_name, "uid": str(test_user)},
+            {"id": str(pipeline_id), "org_id": str(org_id), "name": pipeline_name, "uid": str(test_user), "profile": str(profile_id)},
         )
     return pipeline_id
 
@@ -311,24 +320,24 @@ async def test_check_pipeline_run_quota_allows_within_limit(
     assert await check_pipeline_run_quota(rls_session, group) is True
 
 
-async def test_coverage_gaps_detects_missing_evals(
+async def test_coverage_gaps_detects_missing_checks(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     db_engine: AsyncEngine,
 ) -> None:
     pipeline_id = await _create_test_pipeline(db_engine, test_org, test_user)
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
             ),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "org_id": str(test_org),
                 "pipeline_id": str(pipeline_id),
-                "name": "test-eval",
+                "name": "test-check",
                 "uid": str(test_user),
             },
         )
@@ -336,9 +345,9 @@ async def test_coverage_gaps_detects_missing_evals(
     variants_with_gap = [
         {
             "snapshot_id": str(uuid.uuid4()),
-            "name": "no-evals",
+            "name": "no-checks",
             "weight": 1.0,
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
     group = await create_variant_group(
@@ -351,28 +360,28 @@ async def test_coverage_gaps_detects_missing_evals(
 
     gaps = await get_coverage_gaps(rls_session, group)
     assert len(gaps) == 1
-    assert gaps[0]["variant"]["name"] == "no-evals"
-    assert gaps[0]["missing_evals"]
+    assert gaps[0]["variant"]["name"] == "no-checks"
+    assert gaps[0]["missing_checks"]
 
 
-async def test_no_coverage_gaps_when_all_evals_present(
+async def test_no_coverage_gaps_when_all_checks_present(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
     db_engine: AsyncEngine,
 ) -> None:
     pipeline_id = await _create_test_pipeline(db_engine, test_org, test_user)
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO evals (id, organisation_id, pipeline_id, name, eval_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
+                "INSERT INTO checks (id, organisation_id, pipeline_id, name, check_type, config_json, account_id) VALUES (:id, :org_id, :pipeline_id, :name, 'model_judge', '{}'::json, :uid)",
             ),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "org_id": str(test_org),
                 "pipeline_id": str(pipeline_id),
-                "name": "test-eval",
+                "name": "test-check",
                 "uid": str(test_user),
             },
         )
@@ -382,7 +391,7 @@ async def test_no_coverage_gaps_when_all_evals_present(
             "snapshot_id": str(uuid.uuid4()),
             "name": "covered",
             "weight": 1.0,
-            "eval_definition_ids": [str(eval_id)],
+            "check_definition_ids": [str(check_id)],
         },
     ]
     group = await create_variant_group(
@@ -635,7 +644,7 @@ async def test_create_group_persists_minted_variant_ids(
             "name": "control",
             "weight": 1.0,
             "run_context_overrides": {},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
         {
             # No id -> route mints one before persisting.
@@ -643,7 +652,7 @@ async def test_create_group_persists_minted_variant_ids(
             "name": "variant_a",
             "weight": 0.5,
             "run_context_overrides": {"model": "gpt-4"},
-            "eval_definition_ids": [],
+            "check_definition_ids": [],
         },
     ]
 

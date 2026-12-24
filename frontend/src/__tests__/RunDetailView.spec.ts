@@ -864,7 +864,7 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
-  it.each(['complete', 'failed', 'cancelled', 'eval_failed', 'stalled', 'budget_exceeded'])('hides the cancel button for %s runs', async (status) => {
+  it.each(['complete', 'failed', 'cancelled', 'check_failed', 'stalled', 'budget_exceeded'])('hides the cancel button for %s runs', async (status) => {
     const wrapper = await mountWithDetail({ ...baseDetail(), status })
     expect(wrapper.find('[data-testid="run-detail-cancel"]').exists()).toBe(false)
     wrapper.unmount()
@@ -2363,8 +2363,8 @@ describe('RunDetailView', () => {
   it('shows a warnings strip entry for a guardrail-blocked run', async () => {
     const wrapper = await mountWithDetail({
       ...baseDetail(),
-      status: 'eval_failed',
-      error_code: 'eval_blocked',
+      status: 'check_failed',
+      error_code: 'check_blocked',
     })
 
     expect(wrapper.find('[data-testid="run-detail-warnings-strip"]').exists()).toBe(true)
@@ -2982,8 +2982,8 @@ describe('RunDetailView guardrail override access', () => {
         return Promise.resolve({
           data: {
             ...baseDetail(),
-            status: 'eval_failed',
-            error_code: 'eval_blocked',
+            status: 'check_failed',
+            error_code: 'check_blocked',
             guardrail_summary: { evaluated: 4, passed: 3, violated: 1 },
           },
           error: undefined,
@@ -3170,11 +3170,11 @@ describe('RunDetailView rendering extras', () => {
             basis: { reported: '1.2', node_count: 3 },
           },
           {
-            component: 'eval_cost',
-            display_name: 'Eval cost',
+            component: 'check_cost',
+            display_name: 'Check cost',
             source: 'estimated',
             amount_usd: '0.000000',
-            error: 'eval_pricing_unavailable',
+            error: 'check_pricing_unavailable',
           },
         ],
       },
@@ -3184,11 +3184,11 @@ describe('RunDetailView rendering extras', () => {
     const rows = wrapper.findAll('tbody tr')
     const modelRow = rows.find((r) => r.text().includes('Model cost'))!
     expect(modelRow.text()).toContain('reported=1.2, node_count=3')
-    const evalRow = rows.find((r) => r.text().includes('Eval cost'))!
-    // zero-amount row with an error stays visible with the eval error badge
-    expect(evalRow.exists()).toBe(true)
-    expect(evalRow.text()).toContain('eval error')
-    expect(evalRow.text()).toContain('—')
+    const checkRow = rows.find((r) => r.text().includes('Check cost'))!
+    // zero-amount row with an error stays visible with the check error badge
+    expect(checkRow.exists()).toBe(true)
+    expect(checkRow.text()).toContain('check error')
+    expect(checkRow.text()).toContain('—')
     wrapper.unmount()
   })
 

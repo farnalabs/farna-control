@@ -1,7 +1,7 @@
 """Application-specific handler tests for route success paths.
 
 Kept tests verify handler integration (create_pipeline, create_schema work),
-valid eval types pass schema validation, valid import bundle shapes pass,
+valid check types pass schema validation, valid import bundle shapes pass,
 and custom duplicate-node-ID validation rejects duplicates.
 """
 
@@ -141,13 +141,13 @@ def test_schema_create_valid(client: TestClient) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Eval definition validation
+# Check definition validation
 # ---------------------------------------------------------------------------
 
 
-def _valid_config_for(eval_type: str) -> dict:
-    """A minimal config valid for each eval type (model_judge needs the typed dialect)."""
-    if eval_type == "model_judge":
+def _valid_config_for(check_type: str) -> dict:
+    """A minimal config valid for each check type (model_judge needs the typed dialect)."""
+    if check_type == "model_judge":
         return {
             "field": "output",
             "answer_contract": "typed_questions",
@@ -166,28 +166,28 @@ def _valid_config_for(eval_type: str) -> dict:
             "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
             "verdict_kind": "assessment",
         }
-    if eval_type == "regex":
+    if check_type == "regex":
         return {"field": "output", "pattern": ".+"}
-    if eval_type == "json_schema":
+    if check_type == "json_schema":
         return {"field": "output", "schema": {"type": "object"}}
     return {"field": "output", "function": "noop"}
 
 
-def test_eval_create_valid_eval_types(client: TestClient) -> None:
-    for eval_type in ("model_judge", "regex", "json_schema", "custom_function"):
-        with patch("farna.api.routes.evals.set_rls_org"):
+def test_check_create_valid_check_types(client: TestClient) -> None:
+    for check_type in ("model_judge", "regex", "json_schema", "custom_function"):
+        with patch("farna.api.routes.checks.set_rls_org"):
             resp = client.post(
-                "/api/v1/evals",
+                "/api/v1/checks",
                 json={
                     "pipeline_id": str(uuid.uuid4()),
-                    "name": "Test Eval",
-                    "eval_type": eval_type,
-                    "config_json": _valid_config_for(eval_type),
+                    "name": "Test Check",
+                    "check_type": check_type,
+                    "config_json": _valid_config_for(check_type),
                 },
             )
         # Should pass Pydantic validation (not 422). May fail handler
         # with 403 (admin check) but that's fine -- test is about validation.
-        assert resp.status_code != 422, f"eval_type={eval_type} got 422: {resp.json()}"
+        assert resp.status_code != 422, f"check_type={check_type} got 422: {resp.json()}"
 
 
 # ---------------------------------------------------------------------------

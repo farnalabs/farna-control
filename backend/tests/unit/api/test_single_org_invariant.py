@@ -485,7 +485,7 @@ async def test_seed_demo_proceeds_when_multi_org_enabled() -> None:
                 new_callable=AsyncMock,
             ),
             patch(
-                "farna.db.seed_demo._seed_demo_evals",
+                "farna.db.seed_demo._seed_demo_checks",
                 new_callable=AsyncMock,
             ),
             patch(

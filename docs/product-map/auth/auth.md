@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/api/routes/auth.py
   - backend/src/farna/api/routes/sso.py
+  - backend/src/farna/auth/login_lockout.py
   - frontend/src/views/LoginView.vue
   - frontend/src/views/AcceptInviteView.vue
   - frontend/src/views/ForceChangePasswordView.vue
@@ -15,6 +16,8 @@ unit-tests:
   - backend/tests/unit/auth/test_login_endpoint.py
   - backend/tests/unit/api/test_auth_rate_limiter.py
   - backend/tests/unit/rate_limiter/test_auth_rate_limiter.py
+  - backend/tests/unit/auth/test_login_lockout.py
+  - backend/tests/unit/api/test_login_lockout_route.py
 bdd:
   - backend/tests/bdd/features/auth/login.feature
   - backend/tests/bdd/features/auth/jwt_security.feature
@@ -103,6 +106,8 @@ clients.
       membership management, and feature gating by role
       (`backend/tests/bdd/features/auth/rbac.feature`)
       <!-- behaviour: auth-13 | tests: backend/tests/bdd/features/auth/rbac.feature -->
+- [x] User-scoped API-key lifecycle management is owner-bound: the key owner may update or revoke their own key only when they also satisfy the endpoint's normal permission checks (the runner permission floor for `api_key.update` / `api_key.revoke`; a viewer owner is still denied), an admin holding `api_key.manage_any` may manage any user-scoped key, and a different non-admin caller is denied before mutation (HTTP 403 on REST, `insufficient_scope` on MCP); missing or partial actor context fails closed; org-scoped and service-account key behaviour remains unchanged (`backend/src/farna/auth/api_key.py`, `backend/src/farna/api/routes/api_keys.py`)
+      <!-- behaviour: auth-15 | tests: backend/tests/unit/auth/test_api_key.py::test_enforce_api_key_owner_authorization_matrix, backend/tests/unit/auth/test_api_key_scope.py::test_owner_guard_matrix, backend/tests/unit/auth/test_api_key.py::test_absent_actor_context_fails_closed_for_user_scoped_key, backend/tests/unit/api/test_api_keys_endpoint.py::test_update_user_scoped_key_denies_different_non_admin_owner, backend/tests/unit/api/test_api_keys_endpoint.py::test_api_key_owner_authorization_matrix, backend/tests/unit/mcp/test_api_key_mgmt_tools.py::test_revoke_denies_non_owner_user_scoped_key, backend/tests/unit/mcp/test_api_key_mgmt_tools.py::test_revoke_allows_owner_user_scoped_key, backend/tests/unit/mcp/test_api_key_mgmt_tools.py::test_revoke_allows_admin_override_for_non_owner_user_scoped_key, backend/tests/integration/auth/test_oidc_callback_http_flow.py::test_oidc_sign_in_issued_jwt_enforces_user_key_owner_gate -->
 - [x] Access revocation is immediate (ADR 047): every tenant-scoped request
       re-reads the account's LIVE org role from `org_memberships` (deactivated
       rows excluded; INNER JOIN requires `accounts.active IS TRUE`) on each
@@ -114,6 +119,41 @@ clients.
       `get_current_tenant_user`, `backend/src/farna/api/routes/auth.py`
       `_advance_refresh_sequence`, `backend/src/farna/db/crud/org_membership.py`)
       <!-- behaviour: auth-14 | tests: backend/tests/bdd/features/personas/marcus-ciso.feature, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_inactive_account_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_refresh_missing_membership_returns_401, backend/tests/unit/api/test_auth_routes_coverage.py::test_ws_token_removed_member_denied -->
+- [x] Key rotation and revocation take effect immediately without altering
+      historical snapshots: rotating the default org key revokes the previous
+      key in the same transaction that mints its replacement (the old key is
+      rejected at once), and the token-mint gate denies a security-revoked key,
+      a revoked owner state or a revoked grant before any broker token or run
+      credential is issued (while the run-teardown seal's revocation still
+      allows a recovered run to rotate); a rotated or revoked key leaves every
+      historical run binding snapshot untouched
+      <!-- behaviour: auth-16 | tests: backend/tests/unit/auth/test_api_key.py::test_rotate_api_key_revokes_previous_named_key_and_mints_replacement, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_key, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_owner_state, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_when_any_linked_key_is_revoked, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_allows_rotation_after_teardown_revocation, backend/tests/unit/auth/test_api_key.py::test_async_run_token_mint_denial_fails_closed_on_read_error, backend/tests/integration/test_key_lifecycle_snapshot.py::test_key_rotation_revokes_previous_key_immediately, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_teardown_revoked_run_key_allows_recovery_rotation -->
+
+## Brute-force protection (FAR-3496)
+
+Password login has two independent failed-login dimensions. The per-IP
+dimension (`AuthRateLimitMiddleware`, Redis) applies exponential backoff to
+auth POST/PUT/PATCH requests. The per-account dimension
+(`backend/src/farna/auth/login_lockout.py`, table `login_lockouts`, migration
+`0393_login_lockouts`) is durable in PostgreSQL: each attempt is counted
+atomically under a row lock before password verification, and after
+`FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS` failed attempts (default 5) inside
+`FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS` (default 900s), further attempts
+answer `429` with `Retry-After` for a cool-down of
+`FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS` (default 900s), doubling per repeat
+lockout up to `FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS` (default 3600s).
+The key is a SHA-256 hash of the normalised email address, so an existing and a
+non-existing address receive the same response (no enumeration leak); a
+successful login resets the counter and strike, and the cool-down expires on
+its own. Live break-glass accounts are exempt from the per-account dimension
+(still subject to the per-IP backoff) so emergency recovery is not blocked.
+Each lockout trigger emits a `login_account_locked` audit event under the
+account's organisation (the earliest active membership) or the system org when
+no account resolves with an active membership, with the email hash, strike
+count and cool-down (never the raw email). Proven by
+`backend/tests/unit/auth/test_login_lockout.py`,
+`backend/tests/unit/api/test_login_lockout_route.py` and
+`backend/tests/integration/test_login_lockout_persistence.py`.
 
 ## Token-claim contract (FAR-3097)
 
@@ -132,6 +172,7 @@ they control and asserts the system admin's email
 (`backend/src/farna/auth/sso.py` `_upsert_sso_identity`).
 
 ## QA History
+- 2026-12-22: **KEYS-04 key lifecycle**: added immediate key rotation (`rotate_api_key`, wired into the default org key regeneration so the previous key is revoked in the same transaction that mints the replacement), the `revocation_reason` column (migration `0390_org_api_keys_revocation_reason`) that separates security revocations from the run-teardown seal, and the key token-mint gate that denies a security-revoked key, a revoked owner state or a revoked grant before any broker token or run credential is issued — without touching any historical run binding snapshot. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs. Added unit and real-Postgres integration proofs, including the denied token-minting negative case and teardown-recovery rotation.
 - 2026-12-10: **FAR-3097 token-mint sweep** - documented the access/refresh
   `is_system_admin` contract; password change and SSO now mint from the live
   account row, and refresh tokens carry no privilege. Added the SSO

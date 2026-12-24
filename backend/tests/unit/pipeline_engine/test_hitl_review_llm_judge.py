@@ -1,6 +1,6 @@
-"""Unit tests for model_judge evals inside a HITL gate (FAR-307).
+"""Unit tests for model_judge checks inside a HITL gate (FAR-307).
 
-The judge callable is resolved from ``eval_def.config["model_backend_id"]`` via
+The judge callable is resolved from ``check_def.config["model_backend_id"]`` via
 the ModelBackendHub and passed to ``engine.evaluate``, so the gate fires only
 when the judge actually scores low.
 
@@ -22,8 +22,8 @@ from langgraph.errors import GraphInterrupt
 from langgraph.types import Interrupt
 
 import farna.core.pipeline_engine.llm_judge as llm_judge
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.typed_judge import JudgeErrorCode, JudgeExecutionError, JudgeOutcome
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeExecutionError, JudgeOutcome
 
 
 class _FakeBackend:
@@ -56,17 +56,17 @@ def _judge_payload(score: float, passed: bool = True) -> str:
     )
 
 
-def _make_eval_def(
+def _make_check_def(
     name: str,
     *,
     config: dict[str, Any] | None = None,
-) -> EvalDefinition:
-    return EvalDefinition(
+) -> CheckDefinition:
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         node_id="n1",
         name=name,
-        eval_type=EvalType.MODEL_JUDGE,
+        check_type=CheckType.MODEL_JUDGE,
         config=config or {"field": "content"},
         failure_behaviour="warn",
     )
@@ -75,12 +75,12 @@ def _make_eval_def(
 def _run_gate_fn(
     gate_config: dict[str, Any],
     state: dict[str, Any],
-    eval_defs: list[EvalDefinition] | None,
+    check_defs: list[CheckDefinition] | None,
 ) -> bool:
     """Run the HITL gate node fn synchronously; return True if it interrupts."""
     from farna.core.pipeline_engine.node_runner import make_hitl_review_fn
 
-    node_fn = make_hitl_review_fn(gate_config, eval_definitions=eval_defs)
+    node_fn = make_hitl_review_fn(gate_config, check_definitions=check_defs)
 
     async def _run() -> Any:
         return await node_fn(state)
@@ -102,19 +102,19 @@ def _run_gate_fn(
 def _run_gate_fn_capturing_results(
     gate_config: dict[str, Any],
     state: dict[str, Any],
-    eval_defs: list[EvalDefinition] | None,
+    check_defs: list[CheckDefinition] | None,
 ) -> tuple[bool, list[Any]]:
     """Run the gate fn and capture every engine result it computed."""
     captured: list[Any] = []
-    real = EvalEngine.evaluate_result
-    real_async = EvalEngine.evaluate_result_async
+    real = CheckEngine.evaluate_result
+    real_async = CheckEngine.evaluate_result_async
 
-    def _spy(self: EvalEngine, *args: Any, **kwargs: Any) -> Any:
+    def _spy(self: CheckEngine, *args: Any, **kwargs: Any) -> Any:
         result = real(self, *args, **kwargs)
         captured.append(result)
         return result
 
-    async def _async_spy(self: EvalEngine, *args: Any, **kwargs: Any) -> Any:
+    async def _async_spy(self: CheckEngine, *args: Any, **kwargs: Any) -> Any:
         result = await real_async(self, *args, **kwargs)
         captured.append(result)
         return result
@@ -122,21 +122,21 @@ def _run_gate_fn_capturing_results(
     # The judge path is async on this call site (ADR 066 D10), so instrument
     # BOTH entry points; the assertions below stay identical.
     with (
-        patch.object(EvalEngine, "evaluate_result", _spy),
-        patch.object(EvalEngine, "evaluate_result_async", _async_spy),
+        patch.object(CheckEngine, "evaluate_result", _spy),
+        patch.object(CheckEngine, "evaluate_result_async", _async_spy),
     ):
-        interrupted = _run_gate_fn(gate_config, state, eval_defs)
+        interrupted = _run_gate_fn(gate_config, state, check_defs)
     return interrupted, captured
 
 
-def _gate_config(eval_name: str) -> dict[str, Any]:
+def _gate_config(check_name: str) -> dict[str, Any]:
     return {
         "review_id": "gate-llm",
         "label": "Model judge Gate",
         "description": "Gate that fires when the Model judge scores low",
         "human_only": False,
-        "eval_condition": {
-            "eval_name": eval_name,
+        "check_condition": {
+            "check_name": check_name,
             "threshold": 0.5,
             "operator": "lt",
         },
@@ -154,7 +154,7 @@ def _base_state() -> dict[str, Any]:
 
 def test_high_score_does_not_fire_gate() -> None:
     """A judge score of 0.9 against threshold 0.5 (lt) skips the gate."""
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
@@ -167,7 +167,7 @@ def test_high_score_does_not_fire_gate() -> None:
         interrupted = _run_gate_fn(
             _gate_config("judge-quality"),
             _base_state(),
-            [eval_def],
+            [check_def],
         )
 
     assert interrupted is False
@@ -175,7 +175,7 @@ def test_high_score_does_not_fire_gate() -> None:
 
 def test_low_score_fires_gate() -> None:
     """A judge score of 0.2 against threshold 0.5 (lt) fires the gate."""
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
@@ -188,7 +188,7 @@ def test_low_score_fires_gate() -> None:
         interrupted = _run_gate_fn(
             _gate_config("judge-quality"),
             _base_state(),
-            [eval_def],
+            [check_def],
         )
 
     assert interrupted is True
@@ -200,7 +200,7 @@ def test_no_model_backend_id_records_error_outcome_and_fires_gate() -> None:
     The gate still fails closed and fires, but the result is
     ``outcome=error``/NULL score — not a 0.0 verdict (FAR-1496).
     """
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content"},  # no model_backend_id
     )
@@ -208,7 +208,7 @@ def test_no_model_backend_id_records_error_outcome_and_fires_gate() -> None:
     interrupted, captured = _run_gate_fn_capturing_results(
         _gate_config("judge-quality"),
         _base_state(),
-        [eval_def],
+        [check_def],
     )
 
     assert interrupted is True
@@ -280,14 +280,14 @@ def test_hung_judge_times_out_fail_closed(monkeypatch: pytest.MonkeyPatch) -> No
     pytest-timeout guard kills the test.
     """
     _shrink_timeout_bounds(monkeypatch)
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
     judge = llm_judge.build_model_judge_callable(_HangingHub(), str(uuid.uuid4()))
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        judge({"content": "some agent output"}, eval_def)
+        judge({"content": "some agent output"}, check_def)
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
     assert "timed out" in exc_info.value.detail
@@ -303,7 +303,7 @@ def test_hung_judge_releases_the_bridge_for_the_next_call(monkeypatch: pytest.Mo
     judging successfully with a healthy backend straight after a timeout.
     """
     _shrink_timeout_bounds(monkeypatch)
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
@@ -314,8 +314,8 @@ def test_hung_judge_releases_the_bridge_for_the_next_call(monkeypatch: pytest.Mo
     )
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        hung_judge({"content": "some agent output"}, eval_def)
-    second = healthy_judge({"content": "some agent output"}, eval_def)
+        hung_judge({"content": "some agent output"}, check_def)
+    second = healthy_judge({"content": "some agent output"}, check_def)
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
     assert second["passed"] is True
@@ -342,7 +342,7 @@ def test_hung_hub_get_is_bounded_and_releases_the_bridge_for_the_next_call(
     ``second["passed"] is True`` fails.
     """
     _shrink_timeout_bounds(monkeypatch)
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
@@ -356,8 +356,8 @@ def test_hung_hub_get_is_bounded_and_releases_the_bridge_for_the_next_call(
     )
 
     with pytest.raises(JudgeExecutionError) as exc_info:
-        hung_resolve_judge({"content": "some agent output"}, eval_def)
-    second = healthy_judge({"content": "some agent output"}, eval_def)
+        hung_resolve_judge({"content": "some agent output"}, check_def)
+    second = healthy_judge({"content": "some agent output"}, check_def)
 
     # Coded timeout — no verdict was produced (an unjudged output must not
     # pass a gate).
@@ -374,7 +374,7 @@ def test_hung_judge_records_error_outcome_and_fires_gate(monkeypatch: pytest.Mon
     verdict (``outcome=error``, NULL score) and the ``lt`` gate fires, instead
     of the run hanging on the judge call."""
     _shrink_timeout_bounds(monkeypatch)
-    eval_def = _make_eval_def(
+    check_def = _make_check_def(
         "judge-quality",
         config={"field": "content", "model_backend_id": str(uuid.uuid4())},
     )
@@ -387,7 +387,7 @@ def test_hung_judge_records_error_outcome_and_fires_gate(monkeypatch: pytest.Mon
         interrupted, captured = _run_gate_fn_capturing_results(
             _gate_config("judge-quality"),
             _base_state(),
-            [eval_def],
+            [check_def],
         )
 
     assert interrupted is True

@@ -7,26 +7,37 @@ end-to-end proof lives in the integration suite.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 import pytest_asyncio
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import farna.db.models  # noqa: F401  (registers every mapper on Base.metadata)
+from farna.binding_snapshot.build import build_slot_snapshots
+from farna.binding_snapshot.historical import binding_snapshot_payload, load_run_binding_snapshots_in_session
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
+from farna.core.evidence_pack.manifest import sha256_hex
+from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.release_evidence.collect import collect_release_records
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.licence_gate import LicenceGateWaiver
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,8 +50,8 @@ _RUN_1 = uuid.UUID("dddddddd-0000-0000-0000-000000000001")
 _RUN_2 = uuid.UUID("dddddddd-0000-0000-0000-000000000002")
 _RUN_3 = uuid.UUID("dddddddd-0000-0000-0000-000000000003")
 _RUN_OTHER_ORG = uuid.UUID("dddddddd-0000-0000-0000-000000000009")
-_EVAL_1 = uuid.UUID("eeeeeeee-0000-0000-0000-000000000001")
-_EVAL_2 = uuid.UUID("eeeeeeee-0000-0000-0000-000000000002")
+_CHECK_1 = uuid.UUID("eeeeeeee-0000-0000-0000-000000000001")
+_CHECK_2 = uuid.UUID("eeeeeeee-0000-0000-0000-000000000002")
 _INSTALL_ID = uuid.UUID("ffffffff-0000-0000-0000-000000000001")
 _NOW = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
 
@@ -50,8 +61,9 @@ _TABLES = [
     Pipeline.__table__,
     PipelineSnapshot.__table__,
     Run.__table__,
-    Eval.__table__,
-    EvalResult.__table__,
+    RunBindingSnapshot.__table__,
+    Check.__table__,
+    CheckResult.__table__,
     CollectionInstall.__table__,
     LicenceGateWaiver.__table__,
 ]
@@ -89,6 +101,32 @@ def _run(*, run_id: uuid.UUID, org_id: uuid.UUID, number: int, refs: list[dict[s
 _ENFORCED = {"seam": "ingestion_edge", "state": "enforced", "provenance": "attested", "reason": "1 ingestion-edge guardrail evaluated"}
 _DEGRADED = {"seam": "node_output_edge", "state": "degraded", "provenance": "derived", "reason": "1 node-output guardrail bound but none evaluated"}
 _NOT_APPLICABLE = {"seam": "runtime_loop", "state": "not_applicable", "provenance": "derived", "reason": "runtime does not expose a tool-event contract"}
+_RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+_RAW_API_KEY = "sk-live-raw-binding-secret"
+
+
+def _credential_snapshots() -> tuple[Any, ...]:
+    snapshots = build_slot_snapshots()
+    return tuple(
+        replace(
+            snapshot,
+            binding_config={
+                **snapshot.binding_config,
+                "model_backends": [
+                    {
+                        "model_backend_id": "backend-1",
+                        "default_params": {
+                            "headers": {"Authorization": _RAW_AUTHORIZATION},
+                            "api_key": _RAW_API_KEY,
+                        },
+                    }
+                ],
+            },
+        )
+        if snapshot.slot == "model_endpoint"
+        else snapshot
+        for snapshot in snapshots
+    )
 
 
 async def _seed(engine: AsyncEngine) -> None:
@@ -123,10 +161,10 @@ async def _seed(engine: AsyncEngine) -> None:
         )
         session.add_all(
             [
-                Eval(id=_EVAL_1, organisation_id=_ORG_ID, pipeline_id=_PIPELINE_ID, account_id=_ACCOUNT_ID, eval_type="regex", config_json={}, version=1),
-                Eval(id=_EVAL_2, organisation_id=_ORG_ID, pipeline_id=_PIPELINE_ID, account_id=_ACCOUNT_ID, eval_type="model_judge", config_json={}, version=1),
-                EvalResult(id=uuid.uuid4(), organisation_id=_ORG_ID, run_id=_RUN_1, eval_id=_EVAL_1, passed=True, outcome="pass", score=1.0),
-                EvalResult(id=uuid.uuid4(), organisation_id=_ORG_ID, run_id=_RUN_3, eval_id=_EVAL_2, passed=False, outcome="fail", score=0.1),
+                Check(id=_CHECK_1, organisation_id=_ORG_ID, pipeline_id=_PIPELINE_ID, account_id=_ACCOUNT_ID, check_type="regex", config_json={}, version=1),
+                Check(id=_CHECK_2, organisation_id=_ORG_ID, pipeline_id=_PIPELINE_ID, account_id=_ACCOUNT_ID, check_type="model_judge", config_json={}, version=1),
+                CheckResult(id=uuid.uuid4(), organisation_id=_ORG_ID, run_id=_RUN_1, check_id=_CHECK_1, passed=True, outcome="pass", score=1.0),
+                CheckResult(id=uuid.uuid4(), organisation_id=_ORG_ID, run_id=_RUN_3, check_id=_CHECK_2, passed=False, outcome="fail", score=0.1),
             ]
         )
         session.add(
@@ -225,26 +263,26 @@ class TestSelectRuns:
         assert not explicit.unmatched_tickets
 
 
-class TestEvalOutcomes:
-    async def test_eval_outcomes_carry_type_and_outcome(self, engine: AsyncEngine) -> None:
+class TestCheckOutcomes:
+    async def test_check_outcomes_carry_type_and_outcome(self, engine: AsyncEngine) -> None:
         await _seed(engine)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101", "FAR-102"], now=_NOW)
 
-        outcomes = {(outcome.run_id, outcome.eval_id): outcome for outcome in records.eval_outcomes}
-        passed = outcomes[(str(_RUN_1), str(_EVAL_1))]
-        failed = outcomes[(str(_RUN_3), str(_EVAL_2))]
+        outcomes = {(outcome.run_id, outcome.check_id): outcome for outcome in records.check_outcomes}
+        passed = outcomes[(str(_RUN_1), str(_CHECK_1))]
+        failed = outcomes[(str(_RUN_3), str(_CHECK_2))]
         assert passed.outcome == "pass"
-        assert passed.eval_type == "regex"
+        assert passed.check_type == "regex"
         assert failed.outcome == "fail"
-        assert failed.eval_type == "model_judge"
+        assert failed.check_type == "model_judge"
 
-    async def test_no_runs_yields_no_eval_outcomes(self, engine: AsyncEngine) -> None:
+    async def test_no_runs_yields_no_check_outcomes(self, engine: AsyncEngine) -> None:
         await _seed(engine)
         async with AsyncSession(engine, expire_on_commit=False) as session:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-none"], now=_NOW)
 
-        assert not records.eval_outcomes
+        assert not records.check_outcomes
 
 
 class TestSkippedChecks:
@@ -270,7 +308,7 @@ class TestSkippedChecks:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
 
         signals = {gap.signal for gap in records.gaps}
-        assert "eval_coverage" in signals
+        assert "check_coverage" in signals
         assert "ci_checks" in signals
 
 
@@ -294,3 +332,72 @@ class TestWaivers:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=[], now=_NOW)
 
         assert not records.waivers
+
+
+class TestReleaseEvidenceSnapshotMasking:
+    async def test_release_digest_hashes_the_masked_binding_snapshot_and_keeps_stored_row_raw(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        snapshots = _credential_snapshots()
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            session.add_all([RunBindingSnapshot(run_id=_RUN_1, **snapshot.to_record()) for snapshot in snapshots])
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
+            run = await session.get(Run, _RUN_1)
+            loaded_by_run = await load_run_binding_snapshots_in_session(session, org_id=_ORG_ID, run_ids=[_RUN_1])
+            loaded_snapshots = loaded_by_run[_RUN_1]
+            stored_row = (
+                await session.execute(
+                    select(RunBindingSnapshot).where(
+                        RunBindingSnapshot.run_id == _RUN_1,
+                        RunBindingSnapshot.slot == "model_endpoint",
+                    )
+                )
+            ).scalar_one()
+            stored_config = stored_row.binding_config
+
+        assert run is not None
+        assert loaded_snapshots is not None
+        run_ref = next(ref for ref in records.runs if ref.run_id == str(_RUN_1))
+        rendered_payload = render_binding_snapshot_payload(loaded_snapshots)
+        assert rendered_payload is not None
+        model_slot = next(slot for slot in rendered_payload["slots"] if slot["slot"] == "model_endpoint")
+        backend = model_slot["binding_config"]["model_backends"][0]
+        assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        assert backend["default_params"]["api_key"] == SENSITIVE_VALUE_MASK
+        serialized = json.dumps(rendered_payload)
+        assert _RAW_AUTHORIZATION not in serialized
+        assert _RAW_API_KEY not in serialized
+        assert rendered_payload["snapshot_identity"]["run_id"] == str(_RUN_1)
+        assert rendered_payload["snapshot_identity"]["snapshot_digest"].startswith("sha256:")
+        raw_payload = binding_snapshot_payload(loaded_snapshots)
+        assert raw_payload is not None
+        expected_digest = sha256_hex(encode_run_record(run, binding_snapshot=rendered_payload))
+        raw_digest = sha256_hex(encode_run_record(run, binding_snapshot=raw_payload))
+        assert run_ref.record_sha256 == expected_digest
+        assert run_ref.record_sha256 != raw_digest
+        stored_backend = stored_config["model_backends"][0]
+        assert stored_backend["default_params"]["headers"]["Authorization"] == _RAW_AUTHORIZATION
+        assert stored_backend["default_params"]["api_key"] == _RAW_API_KEY
+
+    async def test_binding_snapshots_are_batch_loaded_in_one_query(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        snapshots = build_slot_snapshots()
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            for run_id in (_RUN_1, _RUN_3):
+                session.add_all([RunBindingSnapshot(run_id=run_id, **snapshot.to_record()) for snapshot in snapshots])
+        statements: list[str] = []
+
+        def _record(_conn: Any, _cursor: Any, statement: str, _parameters: Any, _context: Any, _executemany: bool) -> None:
+            statements.append(statement)
+
+        event.listen(engine.sync_engine, "before_cursor_execute", _record)
+        try:
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101", "FAR-102"], now=_NOW)
+        finally:
+            event.remove(engine.sync_engine, "before_cursor_execute", _record)
+
+        assert len(records.runs) == 2
+        snapshot_queries = [statement for statement in statements if "run_binding_snapshots" in statement.lower()]
+        assert len(snapshot_queries) == 1

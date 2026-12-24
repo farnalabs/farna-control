@@ -9,3 +9,8 @@ The native runtime bundle is built separately. The installer intentionally refus
 After installation, the final installer page offers to start Farna Control; you can also start it later from the Start Menu shortcut. A console window stays open while Farna Control runs, so keep it open. On a new installation, create the first administrator in your browser at http://127.0.0.1:18000/setup once it is running. The local URL defaults to http://127.0.0.1:18000 and can be changed at compile time with /D FARNA_CONTROL_URL="http://127.0.0.1:18000".
 
 For setup and operating guidance, see the project documentation at https://farna.dev/control/docs/. The license page in the installer displays the repository's authoritative LICENSE file.
+
+The installer bundles the pinned MXC execution-container executor in the app's mxc folder for the OS-sandboxed local runner (Windows 11 24H2 or newer). MXC is licensed under the MIT License; its licence text ships at mxc\LICENSE. On some hosts the Windows process-container backend needs a one-time, host-wide elevated preparation step. The installer never runs an elevated command automatically. If the app's runner status or probe recommends host preparation, open an elevated Command Prompt and run, from the app's mxc folder:
+  wxc-host-prep.exe prepare-system-drive
+  wxc-host-prep.exe prepare-null-device
+Review the probe recommendation first; skip these commands when it reports no preparation is needed.

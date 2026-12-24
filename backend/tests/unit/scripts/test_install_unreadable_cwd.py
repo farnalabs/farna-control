@@ -116,7 +116,16 @@ def _signed_tarball(artifacts: Path, trust_key: Ed25519PrivateKey) -> Path:
     artifacts.mkdir(parents=True, exist_ok=True)
     tarball = artifacts / f"farna-control-{_VERSION_NUM}-linux-{_host_arch()}.tar.gz"
     top = tarball.name.removesuffix(".tar.gz")
+    mxc_files = {
+        "lxc-exec": (b"#!/bin/sh\nexit 0\n", 0o755),
+        "LICENSE": (b"MIT License\nCopyright (c) Microsoft Corporation.\n", 0o644),
+        "build-info.json": (b'{"platform": "linux-x64", "executor": "lxc-exec"}\n', 0o644),
+    }
+    mxc_sums = "".join(f"{hashlib.sha256(payload).hexdigest()}  {name}\n" for name, (payload, _mode) in mxc_files.items())
     files = {"VERSION": (f"{_RELEASE_TAG}\n".encode(), 0o644), "launcher": (b"#!/bin/sh\nexit 0\n", 0o755)}
+    for name, (payload, mode) in mxc_files.items():
+        files[f"mxc/{name}"] = (payload, mode)
+    files["mxc/SHA256SUMS"] = (mxc_sums.encode(), 0o644)
     sums = "".join(f"{hashlib.sha256(payload).hexdigest()}  ./{name}\n" for name, (payload, _mode) in files.items())
     files["SHA256SUMS"] = (sums.encode(), 0o644)
     with tarfile.open(tarball, "w:gz") as archive:

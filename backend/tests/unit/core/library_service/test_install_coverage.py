@@ -471,7 +471,7 @@ def _make_agent_pin(
         "input_schema": input_schema,
         "output_schema": output_schema,
         "connector_type_refs": connector_refs or [],
-        "evals": {"foo": "bar"},
+        "checks": {"foo": "bar"},
         "retry_policy": {"max": 1},
         "token_budget": 100,
     }
@@ -1175,7 +1175,7 @@ class TestTemplateGraphFieldPreservation:
 
     async def test_declared_policy_gate_is_stripped_with_a_warning(self) -> None:
         pin = _live_field_template()
-        pin.content_json["graph_nodes"][0]["policy_gate"] = {"eval_id": str(uuid.uuid4()), "action": "block"}
+        pin.content_json["graph_nodes"][0]["policy_gate"] = {"check_id": str(uuid.uuid4()), "action": "block"}
         created, _edges, install, _instance_id = await _install_live_field_template(pin)
 
         assert all("policy_gate" not in node for node in created.graph_nodes_json)

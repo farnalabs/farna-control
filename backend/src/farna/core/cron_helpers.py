@@ -34,7 +34,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from typing import Any, Literal, cast
 from zoneinfo import ZoneInfo
 
 import sqlalchemy as sa
@@ -59,6 +59,7 @@ from farna.connectors.base import ConnectorPermissionError
 from farna.core.agent_event_evidence import heartbeat_liveness_seconds as _shared_heartbeat_liveness_seconds
 from farna.core.dispatch import SAQ_QUEUED_JOB_TTL, SAQ_RUN_TIMEOUT, _apply_queued_ttl
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
 
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
@@ -249,19 +250,21 @@ CAPACITY_REDISPATCH_SECONDS = 120
 # exhausted (_fail_nodeless_run). A
 # never-re-claimable zombie is ultimately bounded by the B4 mid-graph-wedge age
 # backstop.
-_NODELESS_ZOMBIE_ERROR_CODE = "executor_stalled"
+# canonical spelling written to ``runs.error_code`` (legacy executor_stalled
+# aliases the same registered code).
+_NODELESS_ZOMBIE_ERROR_CODE = "agent.stall"
 
 # FAR-1999: the durable node-deadline reaper's error code. A run whose first
 # node STARTED (``dispatch_phase='first_node_dispatched'``) but produced no node
 # envelope (no checkpoint, no finalised output, no token usage) is a
 # node-deadline kill, exactly like the in-process FAR-369 watchdog's
-# ``node_deadline_exceeded`` — so it writes the SAME registered code (aliased
-# ``node.deadline_exceeded``) and increments the same durable firing counter.
+# ``node.deadline_exceeded`` — so it writes the SAME canonical registered code
+# and increments the same durable firing counter.
 # Before this reaper the class was only collected by the mid-graph age gate
 # (~135 min, ``run.no_progress``), holding a concurrency slot for over two hours
 # for a run that had provably made no progress (FAR-1999 measurement: 70 such
 # runs averaged 135 minutes).
-_NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node_deadline_exceeded"
+_NODE_DEADLINE_EXCEEDED_ERROR_CODE = "node.deadline_exceeded"
 _NODE_DEADLINE_REAP_STABLE_MESSAGE = "dispatcher_reconcile: node-deadline reaped (a node started but no node envelope — checkpoint/output/token usage — arrived by its durable deadline)"
 
 # FAR-714 root-cause note — how a run reaches this repair at all. The
@@ -370,7 +373,7 @@ _TERMINALIZE_UNLIMITED_ROWS = 2**31 - 1
 # reachable (lightweight ping). Redis down -> keep pending.
 ENQUEUE_FAILED_TTL_BACKSTOP_MINUTES = 60
 
-_DISPATCH_FAILED_ERROR_CODE = "dispatch_failed"
+_DISPATCH_FAILED_ERROR_CODE = "harness.dispatch_failed"
 
 # FAR-2076: the distinct, grep-able code the reconcile re-enqueue backstop
 # writes when it finds a pending run ALREADY beyond its pipeline's retry
@@ -472,9 +475,11 @@ def _saq_zero_progress_max_age_minutes(settings: Any | None = None) -> int:
     return _MID_GRAPH_WEDGE_MAX_AGE_MINUTES
 
 
-# Raw spelling written into ``runs.error_code``; registered (and aliased) in
-# ``pipeline_engine.error_codes`` as ``run.no_progress`` in the same change.
-_NO_PROGRESS_ERROR_CODE = "no_progress"
+# Canonical spelling written into ``runs.error_code`` (registered in
+# ``pipeline_engine.error_codes`` as ``run.no_progress``). ``_LEGACY_NO_PROGRESS_ERROR_CODE``
+# remains accepted when reading pre-canonicalisation rows for derived cost.
+_NO_PROGRESS_ERROR_CODE = "run.no_progress"
+_LEGACY_NO_PROGRESS_ERROR_CODE = "no_progress"
 # Constant prefix; the per-row ``node_attempts=`` / ``claims=`` /
 # ``dispatch_phase=`` values are concatenated onto it by the UPDATE itself
 # (one bind param for the prefix, N row shapes).
@@ -647,7 +652,7 @@ _MID_GRAPH_WEDGE_SQL = (
 # ``operator_or_hitl_cancelled`` for any other cancel) — excluded from delivery
 # streaks either way.
 # ---------------------------------------------------------------------------
-_HITL_REVIEW_EXPIRED_ERROR_CODE = "hitl_review_expired"
+_HITL_REVIEW_EXPIRED_ERROR_CODE = "hitl.review_expired"
 _HITL_REVIEW_EXPIRED_ERROR_DETAIL = "HITL review expired unanswered; run cancelled to release its concurrency slot."
 
 # ---------------------------------------------------------------------------
@@ -665,7 +670,7 @@ _HITL_REVIEW_EXPIRED_ERROR_DETAIL = "HITL review expired unanswered; run cancell
 # analytics buckets the class as operator_or_hitl_cancelled — the same
 # convention the FAR-648 terminalizer uses.
 # ---------------------------------------------------------------------------
-_HITL_REVIEW_MISSING_ERROR_CODE = "hitl_review_missing"
+_HITL_REVIEW_MISSING_ERROR_CODE = "hitl.review_missing"
 _HITL_REVIEW_MISSING_ERROR_DETAIL = "Run orphaned awaiting_human with no HITL gate/claim row; cancelled to release its concurrency slot."
 
 # Exported reconciliation stats for /healthz/ready (PR D — hitl-health-obs).
@@ -2100,6 +2105,14 @@ async def _fire_cron_trigger_in_session(
     except PipelineNotRunnableError as exc:
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: a mint-time node environment-profile refusal is a typed,
+        # audited skip (never a raw job failure); the nested savepoint rolled back
+        # the snapshot so no snapshot/run row persists.
+        _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
@@ -2255,6 +2268,11 @@ async def _fire_cron_work_selector(
         except PipelineNotRunnableError as exc:
             _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
             return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("cron work-selector trigger %s refused — environment profile binding invalid: %s", trigger.id, exc.error_code)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
@@ -2397,7 +2415,7 @@ async def _run_poll_fire(
 
     condition_met, condition_error = await _evaluate_poll_condition(session, query_result, trigger, org_id, trigger_id, condition_expression)
     if condition_error is not None:
-        return {"status": "error", "reason": "condition_eval_failed", "error": condition_error}
+        return {"status": "error", "reason": "condition_check_failed", "error": condition_error}
 
     if not condition_met:
         await _log_poll_event(
@@ -2788,7 +2806,19 @@ async def _ongoing_topup(
     # no_pipeline event + skip, NEVER silent auto-create) > latest_snapshot_id
     # (pre-resolved by the scan) > auto-create once.
     config = trigger.config_json or {}
-    snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    try:
+        snapshot_id, snapshot_skip = await _resolve_ongoing_snapshot(session, trigger, org_id, pipeline_id, config, latest_snapshot_id, redis_client)
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: mint-time node environment-profile refusal is an audited,
+        # typed skip — no snapshot/run row (mint raised before insert), and the
+        # ongoing failure counter still applies so a persistent bad binding
+        # eventually deactivates the trigger.
+        _log.warning("ongoing trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
+        if outcome is not None:
+            outcome.update({"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code})
+        return []
     if snapshot_skip is not None:
         if outcome is not None:
             outcome.update(snapshot_skip)
@@ -3164,6 +3194,8 @@ async def fire_ongoing_trigger(
                 "in_flight": outcome.get("in_flight"),
                 "target": outcome.get("target"),
             }
+            if outcome.get("error_code"):
+                summary["error_code"] = outcome["error_code"]
         # Per-item outcome persistence (debug-only — NOT wired to /healthz/ready;
         # self-expiring TTL, see _ONGOING_STATS_TTL_SECONDS). Best-effort: a
         # stats write failure must never fail the fire job.
@@ -3216,7 +3248,7 @@ async def _acquire_suite_run_trigger(
     ).scalar_one_or_none()
     if trigger is None or not trigger.active:
         return None, {"status": "skipped", "reason": "trigger_inactive_or_missing"}
-    if trigger.run_kind != "suite_run" or trigger.eval_suite_id is None:
+    if trigger.run_kind != "suite_run" or trigger.check_suite_id is None:
         return None, {"status": "skipped", "reason": "not_suite_run_trigger"}
 
     # Org-wide pause (kill-switch) — race backstop before building the run.
@@ -3252,29 +3284,29 @@ async def _suite_run_fire_gates(
 ) -> dict[str, Any] | None:
     """Enforce the suite-run concurrency + daily-spend pools; ``skip`` when gated.
 
-    Uses the SUITE-RUN pools (never ``runs``): non-terminal ``suite_runs`` for
+    Uses the SUITE-RUN pools (never ``runs``): non-terminal ``check_suite_runs`` for
     the trigger's suite + dataset, and the per-trigger daily spend over
-    ``suite_runs.extra``. Skip-not-defer (PR #982): a gated fire stamps
+    ``check_suite_runs.extra``. Skip-not-defer (PR #982): a gated fire stamps
     ``last_fired_at`` so a serviced low-cadence trigger does not trip the
     hourly missed-fire alert on a stale ``last_fired_at``.
     """
     from sqlalchemy import func, update
 
-    from farna.core.eval_engine.execute_suite_run import (
+    from farna.core.check_engine.execute_suite_run import (
         suite_run_daily_spend_exceeded,
         suite_run_daily_spend_used_for_trigger,
     )
-    from farna.db.models.eval_suite_run import SuiteRun, SuiteRunState
+    from farna.db.models.check_suite_run import CheckSuiteRun, CheckSuiteRunState
     from farna.db.models.trigger import Trigger
 
-    # Separate concurrency pool: non-terminal SuiteRuns for this suite+dataset.
+    # Separate concurrency pool: non-terminal CheckSuiteRuns for this suite+dataset.
     active_count = (
         await session.execute(
             select(func.count()).where(
-                SuiteRun.organisation_id == org_id,
-                SuiteRun.suite_id == trigger.eval_suite_id,
-                SuiteRun.dataset_id == dataset_id,
-                SuiteRun.state.in_([SuiteRunState.PENDING.value, SuiteRunState.RUNNING.value]),
+                CheckSuiteRun.organisation_id == org_id,
+                CheckSuiteRun.suite_id == trigger.check_suite_id,
+                CheckSuiteRun.dataset_id == dataset_id,
+                CheckSuiteRun.state.in_([CheckSuiteRunState.PENDING.value, CheckSuiteRunState.RUNNING.value]),
             )
         )
     ).scalar_one() or 0
@@ -3286,10 +3318,10 @@ async def _suite_run_fire_gates(
             "active_suite_runs": int(active_count),
         }
 
-    # Separate daily spend pool: sum TODAY's suite_runs cost for THIS trigger
+    # Separate daily spend pool: sum TODAY's check_suite_runs cost for THIS trigger
     # only (never the org, never runs). ``daily_spend_limit`` is a per-trigger
     # knob, so the pool must be scoped to the trigger that owns the run (id
-    # stamped onto ``suite_runs.extra`` at fire time).
+    # stamped onto ``check_suite_runs.extra`` at fire time).
     if trigger.daily_spend_limit is not None:
         used = await suite_run_daily_spend_used_for_trigger(session, org_id, trigger_id)
         if suite_run_daily_spend_exceeded(used, trigger.daily_spend_limit):
@@ -3306,7 +3338,7 @@ async def _suite_run_fire_gates(
 async def _suite_run_model_judge_guard(
     session: AsyncSession,
     org_id: uuid.UUID,
-    eval_suite_id: uuid.UUID,
+    check_suite_id: uuid.UUID,
 ) -> dict[str, Any] | None:
     """Skip a judge suite fire only when the org has NO ACTIVE model backend (FAR-1742).
 
@@ -3328,11 +3360,11 @@ async def _suite_run_model_judge_guard(
     """
     from sqlalchemy import select
 
-    from farna.core.eval_engine.execute_suite_run import load_suite_definitions
+    from farna.core.check_engine.execute_suite_run import load_suite_definitions
     from farna.db.models.model_backend import ModelBackend
 
-    suite_defs = await load_suite_definitions(session, org_id, eval_suite_id)
-    if not any(str(getattr(d, "eval_type", "")) == "model_judge" for d in suite_defs):
+    suite_defs = await load_suite_definitions(session, org_id, check_suite_id)
+    if not any(str(getattr(d, "check_type", "")) == "model_judge" for d in suite_defs):
         return None
     active_backend_id = (
         await session.execute(
@@ -3348,13 +3380,13 @@ async def _suite_run_model_judge_guard(
         return None
     _log.warning(
         "fire_suite_run_trigger: suite %s contains model_judge definitions but org %s has no ACTIVE model backend; skipping fire (the run would hard-fail at execution)",
-        eval_suite_id,
+        check_suite_id,
         org_id,
     )
     return {
         "status": "skipped",
         "reason": "model_judge_backend_unavailable",
-        "suite_id": str(eval_suite_id),
+        "suite_id": str(check_suite_id),
     }
 
 
@@ -3367,16 +3399,16 @@ async def _build_suite_run_or_skip(
     config: dict[str, Any],
     pipeline_id: uuid.UUID,
 ) -> tuple[Any, dict[str, Any] | None]:
-    """Build the SuiteRun; ``(run, None)`` on success, ``(None, skip)`` otherwise.
+    """Build the CheckSuiteRun; ``(run, None)`` on success, ``(None, skip)`` otherwise.
 
     A non-skip failure class is deliberately NOT swallowed: ``build_suite_run``
     is expected to raise only the two typed errors, which map to explicit skips
     (``empty_dataset`` / ``suite_run_config_error``) — a genuinely unexpected
     error still propagates so the SAQ job fails and retries.
     """
-    from farna.core.eval_engine.execute_suite_run import (
-        SuiteRunEmptyDatasetError,
-        SuiteRunExecutionError,
+    from farna.core.check_engine.execute_suite_run import (
+        CheckSuiteRunEmptyDatasetError,
+        CheckSuiteRunExecutionError,
         build_suite_run,
     )
 
@@ -3393,17 +3425,17 @@ async def _build_suite_run_or_skip(
         run = await build_suite_run(
             session,
             org_id=org_id,
-            suite_id=trigger.eval_suite_id,
+            suite_id=trigger.check_suite_id,
             dataset_id=dataset_id,
             model_backend_id=model_backend_id,
             scenario_inputs=scenario_inputs,
             pipeline_id=pipeline_id,
             owner_team_id=owner_team_id,
         )
-    except SuiteRunEmptyDatasetError as exc:
+    except CheckSuiteRunEmptyDatasetError as exc:
         # Never a silent pass — surface the empty dataset as a missed run.
         return None, {"status": "skipped", "reason": "empty_dataset", "detail": str(exc)}
-    except SuiteRunExecutionError as exc:
+    except CheckSuiteRunExecutionError as exc:
         return None, {"status": "skipped", "reason": "suite_run_config_error", "detail": str(exc)}
     return run, None
 
@@ -3418,14 +3450,14 @@ def _stamp_suite_run_extra(
 ) -> None:
     """Stamp the config-derived execution context + the owning trigger id onto the run.
 
-    The id stamps let the SAQ job run the suite and ensure a finished eval never
+    The id stamps let the SAQ job run the suite and ensure a finished check never
     touches the production pool. ``str(None)`` would render as the literal
     ``'None'`` and crash ``Decimal``, so a config key explicitly set to
     ``null`` falls back to the default.
     """
     from decimal import Decimal
 
-    from farna.core.eval_engine.execute_suite_run import _DEFAULT_COST_PER_LLM_CASE
+    from farna.core.check_engine.execute_suite_run import _DEFAULT_COST_PER_LLM_CASE
 
     scenario_inputs = config.get("scenario_inputs") or {}
     cost_raw = config.get("cost_per_llm_case")
@@ -3445,7 +3477,7 @@ def _stamp_suite_run_extra(
         # ``Decimal`` here raises ``TypeError`` at flush (json.dumps), which
         # kills every fire inside ``session.begin()``.
         "suite_ceiling": str(suite_ceiling_raw) if suite_ceiling_raw is not None else None,
-        "eval_definition_version": int(config.get("eval_definition_version", 1)),
+        "check_definition_version": int(config.get("check_definition_version", 1)),
         "cost_per_llm_case": str(cost_per_case),
     }
 
@@ -3458,12 +3490,12 @@ async def fire_suite_run_trigger(
 ) -> dict[str, Any]:
     """Per-item fire job for a ``run_kind='suite_run'`` cron/event trigger (FAR-377).
 
-    Builds a ``pending`` SuiteRun instead of a pipeline ``Run``. Uses the
-    SUITE-RUN spend pool (over ``suite_runs``, never ``runs``) and its own
-    concurrency pool (non-terminal ``suite_runs`` for the trigger's suite +
-    dataset). It writes NO ``TriggerEvent`` and NO ``Run`` — a SuiteRun is the
+    Builds a ``pending`` CheckSuiteRun instead of a pipeline ``Run``. Uses the
+    SUITE-RUN spend pool (over ``check_suite_runs``, never ``runs``) and its own
+    concurrency pool (non-terminal ``check_suite_runs`` for the trigger's suite +
+    dataset). It writes NO ``TriggerEvent`` and NO ``Run`` — a CheckSuiteRun is the
     audit record, and writing into the trigger-watch/dedup event set would
-    violate the loop guard (a finished eval must never re-fire an eval).
+    violate the loop guard (a finished check must never re-fire an check).
 
     Returns ``{'status': 'fired', 'suite_run_id': <id>}`` on success, or a skip
     dict. The caller (SAQ wrapper) enqueues the ``execute_suite_run`` job after
@@ -3493,7 +3525,7 @@ async def fire_suite_run_trigger(
         if skip is not None:
             return skip
 
-        skip = await _suite_run_model_judge_guard(session, org_id, trigger.eval_suite_id)
+        skip = await _suite_run_model_judge_guard(session, org_id, trigger.check_suite_id)
         if skip is not None:
             return skip
 
@@ -3627,12 +3659,13 @@ async def _enqueue_fire_job_async(
     *,
     repairable: bool = True,
     **kwargs: Any,
-) -> str | None:
+) -> str:
     """Enqueue a per-item fire job with bounded knobs and a per-epoch dedupe key.
 
-    Returns the job id, or ``None`` when SAQ deduped it (a concurrent machine
+    Returns the job id. When SAQ dedupes the enqueue (a concurrent machine
     already enqueued the same epoch — the atomic next_fire_at advance makes this
-    the exceptional path).
+    the exceptional path) the existing job record is returned, or a
+    ``RuntimeError`` is raised if that record is missing.
 
     FAR-2002: a job hash may only take the status-gated queued TTL where a lost
     hash is RECOVERABLE — otherwise the TTL silently drops work that nothing
@@ -3669,10 +3702,20 @@ async def _enqueue_fire_job_async(
         ttl=FIRE_JOB_TTL,
         **kwargs,
     )
+    if job is None:
+        # SAQ returns None both for a legitimate concurrent dedupe and for an
+        # enqueue result whose job hash has already disappeared. The latter is
+        # the dangerous case: treating it as handled lets the scheduler commit
+        # its next_fire_at advance with no worker job to create the run/event.
+        # Confirm the deduped job still exists before allowing the caller to
+        # consume the epoch. A missing hash is an enqueue failure, so the cron
+        # caller rolls the advance back and records the scheduler error.
+        job = await q.job(key)
+        if job is None:
+            raise RuntimeError(f"SAQ deduplicated fire job {key}, but its job record is missing")
     if repairable:
-        job_id = job.id if job is not None else q.job_id(key)
-        await _apply_queued_ttl(q.redis, job_id)
-    return job.id if job is not None else None
+        await _apply_queued_ttl(q.redis, job.id)
+    return job.id
 
 
 def _atomic_advance_stmt() -> Any:
@@ -4295,7 +4338,7 @@ async def _process_due_cron_scan(
                     Trigger.cron_timezone,
                     Trigger.next_fire_at,
                     Trigger.run_kind,
-                    Trigger.eval_suite_id,
+                    Trigger.check_suite_id,
                 ).where(
                     Trigger.trigger_type == "cron",
                     Trigger.active.is_(True),
@@ -4679,8 +4722,8 @@ async def _enqueue_polling_fire(
     tick — the caller ingests the error event. Extracted unchanged from
     ``_process_due_polling_rows`` (complexity bound).
 
-    FAR-377: a ``run_kind == 'suite_run'`` polling row routes to the SuiteRun
-    fire job (mirroring the cron scan) — it builds a SuiteRun, never a pipeline
+    FAR-377: a ``run_kind == 'suite_run'`` polling row routes to the CheckSuiteRun
+    fire job (mirroring the cron scan) — it builds a CheckSuiteRun, never a pipeline
     ``Run``. The write-surface loop guard depends on this discriminator.
     """
     if getattr(row, "run_kind", "run") == "suite_run":
@@ -4721,7 +4764,7 @@ async def _enqueue_suite_run_fire(
     """Enqueue the ``fire_suite_run_trigger`` job for a ``run_kind='suite_run'`` row.
 
     Shared by the coupling that routes a suite_run row surfaced by the ongoing or
-    polling dispatch scans (FAR-377). Mirrors the cron scan: builds a SuiteRun,
+    polling dispatch scans (FAR-377). Mirrors the cron scan: builds a CheckSuiteRun,
     never a pipeline ``Run``, and passes NO snapshot/connector args (the suite run
     resolves its own dataset/backend from the trigger config). Returns ``False``
     only when the enqueue raised (the caller then ingests the error event).
@@ -7205,7 +7248,7 @@ def _build_re_dispatch_predicate(
             Run.heartbeat_at < func_now_minus(stale_window),
         ),
         # FAR-1728 — guardrail-override resume self-heal (the F6a leg's
-        # RUNNING counterpart). FAR-1711 flips a node-started eval-blocked run
+        # RUNNING counterpart). FAR-1711 flips a node-started check-blocked run
         # to ``running`` (phase ``first_node_dispatched`` preserved, the
         # dedicated ``guardrail_override_resume_pending`` marker set, heartbeat
         # stamped one claim-stale window into the past) and re-dispatches
@@ -8077,7 +8120,7 @@ async def _terminalize_claim_cap_exhausted(
     ``AND claim_count < :claim_cap``, so a ``pending`` row at the cap can never
     be claimed again: every enqueue is a silent no-op that leaves it
     ``pending`` forever. A ``running``-only predicate left exactly that shape
-    unterminalisable (observed on prod: two eval runs wedged ``pending`` at
+    unterminalisable (observed on prod: two check runs wedged ``pending`` at
     ``claim_count = cap``, outside every sibling leg). At the cap the row is
     provably unrecoverable, so terminalising it is safe by the same argument as
     the ``running`` leg.
@@ -8096,7 +8139,7 @@ async def _terminalize_claim_cap_exhausted(
     """
     result = await session.execute(
         text(
-            "UPDATE runs SET status='failed', error_code='claim_cap_exhausted', "
+            "UPDATE runs SET status='failed', error_code='capacity.claim', "
             "error_detail=:detail, completed_at=now() "
             "WHERE ctid IN ("
             "  SELECT ctid FROM runs "
@@ -8631,7 +8674,7 @@ _TERMINALIZERS: tuple[ReconcileTerminalizer, ...] = (
         blob_keys=("mid_graph_wedge_terminalized", "age_terminalized"),
         # FAR-1329: the stall reason tracks the truthful code this gate writes
         # (``no_progress``), never the supersede vocabulary.
-        stall_reason=_NO_PROGRESS_ERROR_CODE,
+        stall_reason="no_progress",
         coroutine_name="_terminalize_mid_graph_wedges",
         alias_key="age_terminalized",
         # FAR-1803: ``stale_seconds`` is the live-marker shield's liveness
@@ -8665,7 +8708,7 @@ _TERMINALIZERS: tuple[ReconcileTerminalizer, ...] = (
         blob_keys=("stranded_pending_terminalized",),
         # The truthful age-gate code (same registry entry the mid-graph wedge
         # gate writes): the run made no node progress within the bound.
-        stall_reason=_NO_PROGRESS_ERROR_CODE,
+        stall_reason="no_progress",
         coroutine_name="_terminalize_stranded_pending_runs",
         tuning_kwargs={"max_age_minutes": "max_age_minutes"},
     ),
@@ -8889,7 +8932,7 @@ async def _attribute_age_gate_derived_cost(run_id: uuid.UUID, org_id: uuid.UUID)
                 _log.info("cron_helpers.age_gate_derived_cost_run_missing run=%s", run_id)
                 return
             started_at, heartbeat_at, completed_at, stored_code, stored_detail = row
-            if stored_code != _NO_PROGRESS_ERROR_CODE or not stored_detail:
+            if stored_code not in {_NO_PROGRESS_ERROR_CODE, _LEGACY_NO_PROGRESS_ERROR_CODE} or not stored_detail:
                 # A later writer relabelled the run, or a manual/legacy row —
                 # never overwrite a run this gate did not label.
                 _log.info(
@@ -9136,8 +9179,8 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         branch matches a marker row (before this leg only the age gate's
         ``no_progress`` collected it). Re-enqueued as
         ``resume_run`` (checkpoint resume, never ``execute_run`` — FAR-1649)
-        after BOTH per-row guards: the shared ``q.job()`` job-absent reads and
-        the resumable-checkpoint precondition (FAR-1711 M1 — a thread with no
+        after the per-row ``q.job()`` job-absent gate and the
+        resumable-checkpoint precondition (FAR-1711 M1 — a thread with no
         root checkpoint is refused and left to the age gate, because a resume
         there would re-execute the run). ``resume_data`` stays unset — this
         path has no HITL decision. Bounded: a successful claim stamps
@@ -9188,9 +9231,8 @@ async def dispatcher_reconcile() -> dict[str, Any]:
         terminalized ``cancelled`` (``hitl_review_expired``) — a zombie
         holding an org-level concurrency slot that no human will ever release.
 
-    On match: verify the Redis read, RE-CHECK ``q.job()`` AFTER the decision
-    and immediately before enqueue (skip if a job now exists — a concurrent
-    worker may have re-enqueued), then a normal ``queue.enqueue()`` with a
+    On match: verify the Redis read once via the shared ``q.job()`` job-absent
+    gate (a live job skips the row), then a normal ``queue.enqueue()`` with a
     FRESH ``key_suffix`` so SAQ's key-based dedupe never suppresses the
     recovery enqueue. NO SAQ-internal structures (``saq:abort:*``, incomplete
     zset, queued/active lists) are read or written — the atomic claim UPDATE
@@ -10363,12 +10405,13 @@ async def _fetch_reconcile_org_rows(
         text("runs.admission_deferred_at AS admission_deferred_at"),
         Pipeline.retry_policy,
         Pipeline.id.label("pipeline_row_id"),
+        Pipeline.max_concurrent_runs.label("pipeline_max_concurrent_runs"),
         PipelineSnapshot.graph_json.label("snapshot_graph_json"),
         Pipeline.graph_nodes_json.label("pipeline_graph_json"),
         Pipeline.node_timeout_seconds.label("pipeline_node_timeout_seconds"),
     )
     row_select = row_select.join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
-    row_select = include_soft_deleted(row_select)
+    row_select = include_soft_deleted(cast(Any, row_select))
     row_select = row_select.join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
     row_select = row_select.where(
         Run.organisation_id == org_id,
@@ -10380,6 +10423,53 @@ async def _fetch_reconcile_org_rows(
         row_select = row_select.limit(row_budget + 1)
     mark_stage("row_select")
     return (await session.execute(row_select)).all()
+
+
+def _row_is_capacity_defer_candidate(row: Any) -> bool:
+    return getattr(row, "status", None) == "pending" and getattr(row, "dispatched_at", None) is None and getattr(row, "admission_deferred_at", None) is None
+
+
+class _ReconcileCapacityCache:
+    def __init__(self, session: AsyncSession, rows: Sequence[Any]) -> None:
+        self._session = session
+        pipeline_ids: set[uuid.UUID] = set()
+        for row in rows:
+            if _row_is_capacity_defer_candidate(row):
+                pipeline_ids.add(row.pipeline_id)
+        self._pipeline_ids: tuple[uuid.UUID, ...] = tuple(sorted(pipeline_ids))
+        self._counts: dict[uuid.UUID, int] | None = None
+        self._stale: set[uuid.UUID] = set()
+
+    def invalidate(self, pipeline_id: uuid.UUID) -> None:
+        if self._counts is not None:
+            self._stale.add(pipeline_id)
+
+    async def active_for(self, pipeline_id: uuid.UUID) -> int:
+        if self._counts is None:
+            self._counts = await self._load_counts()
+        elif pipeline_id in self._stale:
+            self._counts[pipeline_id] = await self._count_pipeline(pipeline_id)
+            self._stale.discard(pipeline_id)
+        return self._counts.get(pipeline_id, 0)
+
+    async def _count_pipeline(self, pipeline_id: uuid.UUID) -> int:
+        from farna.db.crud.run import count_active_runs_for_pipeline
+
+        return await count_active_runs_for_pipeline(
+            self._session,
+            pipeline_id,
+            include_pending=False,
+        )
+
+    async def _load_counts(self) -> dict[uuid.UUID, int]:
+        if not self._pipeline_ids:
+            return {}
+        if len(self._pipeline_ids) == 1:
+            pipeline_id = self._pipeline_ids[0]
+            return {pipeline_id: await self._count_pipeline(pipeline_id)}
+        from farna.db.crud.run import count_active_runs_by_pipeline
+
+        return await count_active_runs_by_pipeline(self._session, self._pipeline_ids)
 
 
 async def _execute_reconcile_org_row_loop(
@@ -10405,6 +10495,7 @@ async def _execute_reconcile_org_row_loop(
     row_defer_margin_seconds = limits.row_defer_margin_seconds
     early_detect_minutes = limits.early_detect_minutes
     org_slice_seconds = limits.org_slice_seconds
+    capacity_cache = _ReconcileCapacityCache(session, rows)
 
     for row_index, row in enumerate(rows):
         if row_budget is not None and row_index >= row_budget:
@@ -10426,6 +10517,7 @@ async def _execute_reconcile_org_row_loop(
             floor_minutes=tuning.nodeless_window,
             row_window_minutes=row_nodeless_window,
         )
+        terminalized_before_row = len(terminalized_run_ids)
         enqueue_failed_redispatched = await _reconcile_one_row(
             session,
             q,
@@ -10439,7 +10531,10 @@ async def _execute_reconcile_org_row_loop(
             early_detect_minutes=row_early_detect_minutes,
             floor_nodeless_window=tuning.nodeless_window,
             stale_window=tuning.stale_window,
+            capacity_cache=capacity_cache,
         )
+        if len(terminalized_run_ids) > terminalized_before_row:
+            capacity_cache.invalidate(row.pipeline_id)
         slowest_row_seconds = max(slowest_row_seconds, time.monotonic() - row_started)
 
     summary["row_loop_slowest_row_ms"] = max(
@@ -11166,10 +11261,10 @@ async def _read_reconcile_job(
 ) -> tuple[Any, bool]:
     """Read the run's SAQ job; ``(job, True)`` when the read succeeded.
 
-    ``description`` is "read"/"re-check" and only tags the log/error text. On a
-    Redis failure the error is ingested and ``(None, False)`` returned —
-    fail-safe: NEVER act on an unreadable Redis. Extracted unchanged from
-    ``_reconcile_one_row`` (complexity bound).
+    ``description`` only tags the log/error text. On a Redis failure the error
+    is ingested and ``(None, False)`` returned — fail-safe: NEVER act on an
+    unreadable Redis. Extracted unchanged from ``_reconcile_one_row``
+    (complexity bound).
     """
     try:
         return await q.job(job_key), True
@@ -11924,7 +12019,7 @@ async def _reconcile_resume_identity_arm(
     # FAR-1728 — guardrail-override resume self-heal (mirror of the F6a leg).
 
     # Reached ONLY for a row the SQL leg selected AND whose SAQ job is absent
-    # (both ``q.job()`` reads above), before the node-started belt would hold
+    # (the ``q.job()`` read above), before the node-started belt would hold
     # it back: a ``running`` + ``first_node_dispatched`` row carrying the
     # flip's dedicated ``guardrail_override_resume_pending`` marker
     # IS the guardrail-override flip (FAR-1711) — the marker has exactly one
@@ -11936,7 +12031,7 @@ async def _reconcile_resume_identity_arm(
     # override route's own dispatch passes (this path has no HITL decision to
     # reconstruct).
     #
-    # No double-dispatch: the job-absent gate above (+ its re-check) skips a
+    # No double-dispatch: the job-absent gate above skips a
     # live job under the deterministic key, and the atomic resume CLAIM is the
     # real at-most-once fence — a duplicate job a later tick may enqueue finds
     # the row already claimed (fresh heartbeat + ``dispatch_phase='claimed'``)
@@ -12162,13 +12257,14 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     early_detect_minutes: int | None = None,
     floor_nodeless_window: int | None = None,
     stale_window: int,
+    capacity_cache: _ReconcileCapacityCache | None = None,
 ) -> int:
     """Reconcile ONE matched run row; returns the updated enqueue-failed counter.
 
     Handles the nodeless zombie (via ``_reconcile_nodeless_repair``), FAR-873
     early-detect, B3 enqueue-failed branch, F6a resume guard, the FAR-1728
-    guardrail-override resume self-heal, capacity check, the job re-check, and
-    the re-dispatch decision for a single row.
+    guardrail-override resume self-heal, the job-absent check, the capacity
+    check, and the re-dispatch decision for a single row.
     ``summary`` and ``terminalized_run_ids`` are mutated in place.
 
     FAR-1740: *nodeless_window* is the row's PER-PIPELINE window (derived by the
@@ -12296,24 +12392,20 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     # dispatch_run below, which holds it while the drain is active and clears
     # the marker + dispatches it once the drain releases; capacity is then
     # re-checked by dispatch_run itself.
-    if row.status == "pending" and row.dispatched_at is None and getattr(row, "admission_deferred_at", None) is None:
-        deferred = await _capacity_defer_pending_run(session, row, summary)
-        if deferred:
+    if _row_is_capacity_defer_candidate(row):
+        outcome = await _capacity_defer_pending_run(
+            session,
+            row,
+            summary,
+            capacity_cache=capacity_cache,
+        )
+        if outcome != "continue":
             return enqueue_failed_redispatched
 
     # NO SAQ-internal eviction (B2): a version-pinned DEL/ZREM/LREM of
     # saq:abort:*/incomplete/queued/active is TOCTOU-unsafe across machines
     # and can permanently strand a job. The atomic claim UPDATE is the real
-    # dedupe — a second worker claiming the same run loses. Re-check
-    # q.job() AFTER the decision and immediately before enqueue: if a job now
-    # exists under the original key, a concurrent worker already re-enqueued
-    # it — skip.
-    job, ok = await _read_reconcile_job(session, q, org_id, row, job_key, "re-check", summary)
-    if not ok:
-        return enqueue_failed_redispatched
-    if job is not None:
-        summary["skipped"] += 1
-        return enqueue_failed_redispatched
+    # dedupe — a second worker claiming the same run loses.
 
     resume_identity_result = await _reconcile_resume_identity_arm(
         session,
@@ -12410,13 +12502,10 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
     )
 
 
-async def _capacity_defer_pending_run(
-    session: AsyncSession,
-    row: Any,
-    summary: dict[str, Any],
-) -> bool:
-    """Mark a capacity-blocked pending run (FAR-225); True when deferred."""
-    from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
+_CapacityDeferOutcome = Literal["deferred", "continue", "skipped"]
+
+
+async def _resolve_pipeline_max_concurrent(session: AsyncSession, row: Any) -> int:
     from farna.db.models.pipeline import Pipeline
     from farna.db.soft_delete import include_soft_deleted
 
@@ -12424,14 +12513,35 @@ async def _capacity_defer_pending_run(
     # run's pipeline may have been soft-deleted.  Without this, the pipeline
     # lookup returns None and max_concurrent defaults to 0, which skips the
     # capacity check entirely (allows the run through unchecked).
-    pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
-    pipeline = pipeline_result.scalar_one_or_none()
-    max_concurrent = pipeline.max_concurrent_runs if pipeline is not None else 0
+    missing = object()
+    raw_max_concurrent: Any = getattr(row, "pipeline_max_concurrent_runs", missing)
+    if raw_max_concurrent is missing:
+        pipeline_result = await session.execute(include_soft_deleted(select(Pipeline).where(Pipeline.id == row.pipeline_id)))
+        pipeline = pipeline_result.scalar_one_or_none()
+        return pipeline.max_concurrent_runs if pipeline is not None else 0
+    return int(raw_max_concurrent) if raw_max_concurrent is not None else 0
+
+
+async def _capacity_defer_pending_run(
+    session: AsyncSession,
+    row: Any,
+    summary: dict[str, Any],
+    *,
+    capacity_cache: _ReconcileCapacityCache | None = None,
+) -> _CapacityDeferOutcome:
+    from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, count_active_runs_for_pipeline
+
+    max_concurrent = await _resolve_pipeline_max_concurrent(session, row)
     if max_concurrent <= 0:
-        return False
-    active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
+        return "continue"
+    if capacity_cache is not None:
+        active = await capacity_cache.active_for(row.pipeline_id)
+        if active >= max_concurrent:
+            active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
+    else:
+        active = await count_active_runs_for_pipeline(session, row.pipeline_id, include_pending=False, exclude_run_id=row.id)
     if active < max_concurrent:
-        return False
+        return "continue"
     # FAR-225: mark the skipped run so it is rescued,
     # not killed. Stamping error_code='pipeline_capacity'
     # (a) excludes the run from the never_dispatched
@@ -12441,9 +12551,14 @@ async def _capacity_defer_pending_run(
     # a webhook-burst orphan is recovered instead of
     # terminal-failed at the 300s window. Idempotent —
     # an already-marked run is not re-marked each tick.
-    await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    result = await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    if int(getattr(result, "rowcount", 0) or 0) <= 0:
+        status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL").bindparams(rid=row.id))
+        if status_result.scalar_one_or_none() is None:
+            summary["skipped"] += 1
+            return "skipped"
     summary["capacity_deferred"] += 1
-    return True
+    return "deferred"
 
 
 async def _re_enqueue_run(

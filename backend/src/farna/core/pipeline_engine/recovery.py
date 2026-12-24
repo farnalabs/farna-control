@@ -3,7 +3,7 @@
 Provides the core logic to replay or skip a manual node that failed or
 is awaiting human input (``POST /recover``), plus the guardrail-override
 remediation for guardrail-blocked terminal runs (``POST /guardrail-override``).
-A guardrail-blocked run (``eval_failed``/``eval_blocked``) is REFUSED by the
+A guardrail-blocked run (``check_failed``/``check_blocked``) is REFUSED by the
 generic recovery path — the override endpoint is the only remediation.
 """
 
@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES, is_check_blocked_code
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.crud.run import POLICY_GATE_PIN_MISMATCH_MARKER, _input_hash, _scrub_run_input_payload, get_run
 from farna.db.crud.run_node_outputs import read_run_blobs
@@ -79,7 +80,7 @@ class GuardrailOverrideRejectedError(GuardrailOverrideError):
 
     The override re-runs the guardrail pass on the operator-supplied input
     (re-block safe default) — a still-violating input never flips the run back
-    to pending. The run stays terminal ``eval_failed``.
+    to pending. The run stays terminal ``check_failed``.
     """
 
     def __init__(self, run_id: uuid.UUID, guardrail_name: str, detail: str) -> None:
@@ -91,7 +92,7 @@ class GuardrailOverrideRejectedError(GuardrailOverrideError):
 class GuardrailOverrideNoCheckpointError(GuardrailOverrideError):
     """Raised when a node-started blocked run has no checkpoint to resume from.
 
-    FAR-1711 (M1) fail-closed: a node-STARTED eval-blocked run can only be
+    FAR-1711 (M1) fail-closed: a node-STARTED check-blocked run can only be
     remediated by RESUMING it from its LangGraph checkpoint (FAR-1649: never
     re-execute a node-started run). When the run's thread carries no root
     checkpoint — the reachable case is a NON-interactive pipeline, where the
@@ -100,7 +101,7 @@ class GuardrailOverrideNoCheckpointError(GuardrailOverrideError):
     such a run to ``resume_run`` would silently RE-EXECUTE it from the start
     (LangGraph seeds a fresh checkpoint and streams every node again —
     the exact FAR-1649/FAR-1711 sin), so the override is refused instead and
-    the run stays terminal ``eval_failed``/``eval_blocked`` — visible as the
+    the run stays terminal ``check_failed``/``check_blocked`` — visible as the
     block it is. The missing checkpoint never appears later (a
     ``first_node_dispatched`` thread with no root checkpoint stays that way),
     so re-calling the override returns the same 409: the true remediation is a
@@ -112,7 +113,7 @@ class GuardrailOverrideNoCheckpointError(GuardrailOverrideError):
     def __init__(self, run_id: uuid.UUID) -> None:
         super().__init__(
             run_id,
-            "run started a node but has no resumable checkpoint — resuming would re-execute the node-started run (FAR-1649), so the override is refused; the run stays eval_blocked",
+            "run started a node but has no resumable checkpoint — resuming would re-execute the node-started run (FAR-1649), so the override is refused; the run stays check_blocked",
         )
         self.run_id = run_id
 
@@ -120,8 +121,8 @@ class GuardrailOverrideNoCheckpointError(GuardrailOverrideError):
 class GuardrailOverrideRequiredError(RuntimeError):
     """Raised when a guardrail-blocked run is routed through the generic recovery path.
 
-    A guardrail-blocked run (terminal ``eval_failed`` / ``error_code``
-    ``eval_blocked``) must NEVER be resurrected through :func:`recover_node`:
+    A guardrail-blocked run (terminal ``check_failed`` / ``error_code``
+    ``check_blocked``) must NEVER be resurrected through :func:`recover_node`:
     the generic path does NOT re-run the guardrail pass on the supplied input,
     does not set ``is_replay=True``, and would resume execution on the blocked
     payload. The ONLY remediation is the guardrail-override endpoint
@@ -130,7 +131,7 @@ class GuardrailOverrideRequiredError(RuntimeError):
     """
 
     def __init__(self, run_id: uuid.UUID) -> None:
-        super().__init__(f"Run {run_id} is blocked by a guardrail (eval_blocked) — the generic recovery path would not re-run the guardrail pass on the supplied input. Use the guardrail-override endpoint instead (it is re-block safe).")
+        super().__init__(f"Run {run_id} is blocked by a guardrail (check_blocked) — the generic recovery path would not re-run the guardrail pass on the supplied input. Use the guardrail-override endpoint instead (it is re-block safe).")
         self.run_id = run_id
 
 
@@ -214,7 +215,7 @@ async def _resolve_override_node_started(
     """Resolve the override's node-progress discriminator, enforcing FAR-1711 M1.
 
     Returns ``True`` for a node-STARTED run (the durable ``first_node_dispatched``
-    phase a node-scoped ``block`` eval leaves behind when it terminalizes the run
+    phase a node-scoped ``block`` check leaves behind when it terminalizes the run
     from a completed node) and ``False`` for the genuine zero-node block
     (run-level interception at creation, NULL / pre-node phase).
 
@@ -223,7 +224,7 @@ async def _resolve_override_node_started(
     thread carries no root checkpoint cannot be remediated by
     :func:`guardrail_override` at all. Fail CLOSED here — before the guardrail
     pass and before any state write — so the run stays terminal
-    ``eval_failed``/``eval_blocked`` (re-calling the override returns the same
+    ``check_failed``/``check_blocked`` (re-calling the override returns the same
     409 — the checkpoint never appears, so the remediation is a NEW run)
     rather than being flipped and then silently re-executed by a
     ``resume_run`` that finds nothing to resume.
@@ -364,7 +365,7 @@ async def recover_node(
 
     Raises:
         RecoveryNotAllowedError — run is not in a recoverable state.
-        GuardrailOverrideRequiredError — run is guardrail-blocked (eval_blocked)
+        GuardrailOverrideRequiredError — run is guardrail-blocked (check_blocked)
             and must be remediated via the guardrail-override endpoint instead.
         NodeNotFoundInGraphError — node_id does not exist in the graph.
         NodeAlreadyCompletedError — node has already been completed.
@@ -433,8 +434,8 @@ async def _fetch_locked_run(session: AsyncSession, run_id: uuid.UUID) -> Run:
 def _require_recoverable_status(run: Run, run_id: uuid.UUID) -> None:
     """Raise unless the run is in a generic-recoverable status.
 
-    A guardrail-blocked run (terminal ``eval_failed`` with ``error_code``
-    ``eval_blocked``) must never be resurrected through the generic recovery
+    A guardrail-blocked run (terminal ``check_failed`` with ``error_code``
+    ``check_blocked``) must never be resurrected through the generic recovery
     path — it does not re-run the guardrail pass and would resume execution on
     the blocked payload. Point the caller at the re-block-safe override
     endpoint instead.
@@ -442,7 +443,7 @@ def _require_recoverable_status(run: Run, run_id: uuid.UUID) -> None:
     if run.status in _RECOVERABLE_STATUSES:
         return
 
-    if run.status == "eval_failed" and run.error_code == "eval_blocked":
+    if run.status == "check_failed" and is_check_blocked_code(run.error_code):
         raise GuardrailOverrideRequiredError(run_id)
 
     raise RecoveryNotAllowedError(run_id, run.status)
@@ -635,7 +636,7 @@ async def guardrail_override(
     Guardrail remediation is the DEDICATED counterpart of :func:`recover_node`
     (FAR-208 item 6). :func:`recover_node` refuses guardrail-blocked runs
     (:class:`GuardrailOverrideRequiredError`); a guardrail block is TERMINAL
-    ``eval_failed`` with NO HITL gate (deliver_manual is 404 on such runs — see
+    ``check_failed`` with NO HITL gate (deliver_manual is 404 on such runs — see
     the guardrails spike tests), so the ONLY remediation is this override:
 
     1. Pipeline ``FOR UPDATE`` lock + optimistic status UPDATE (single-flight
@@ -643,7 +644,7 @@ async def guardrail_override(
     2. The override RE-RUNS the guardrail pass on the operator-supplied input
        (re-block safe default): a still-violating input raises
        :class:`GuardrailOverrideRejectedError` and the run STAYS terminal.
-    3. On clean input the run flips off ``eval_failed`` with the POST-redaction
+    3. On clean input the run flips off ``check_failed`` with the POST-redaction
        payload persisted, ``is_replay=True`` (so lifecycle-map
        journeys increment EXACTLY ONCE on the re-dispatch), the dedicated
        ``guardrail_override_resume_pending`` marker (FAR-1728: the reconcile
@@ -653,7 +654,7 @@ async def guardrail_override(
        ``guardrail.override`` audit event. The flip target branches on node
        progress (FAR-1711): a node-STARTED run — the durable
        ``first_node_dispatched`` phase (FAR-1422) that a node-scoped ``block``
-       eval leaves behind when it terminalizes the run from a completed node —
+       check leaves behind when it terminalizes the run from a completed node —
        flips to ``running`` (the recover-node lock status, whose stale-running
        arm the resume claim matches) WITH its ``heartbeat_at`` stamped one
        claim-stale window into the past, so the resume claim is IMMEDIATELY
@@ -675,7 +676,7 @@ async def guardrail_override(
     checkpoint to resume from, and a resume would silently re-execute the
     run from the start. Such a run is refused with
     :class:`GuardrailOverrideNoCheckpointError` BEFORE any state is touched —
-    it stays terminal ``eval_failed``/``eval_blocked`` rather than being
+    it stays terminal ``check_failed``/``check_blocked`` rather than being
     burned into an unrecoverable re-execution. The missing checkpoint never
     appears later, so re-calling the override returns the same 409: the true
     remediation is a NEW run against the pipeline, not another override
@@ -706,8 +707,8 @@ async def guardrail_override(
     run = await get_run(session, run_id)
     if run is None:
         raise GuardrailOverrideError(run_id, "run not found")
-    if run.status != "eval_failed" or run.error_code != "eval_blocked":
-        raise GuardrailOverrideError(run_id, f"status={run.status!r} error_code={run.error_code!r} (expected eval_failed/eval_blocked)")
+    if run.status != "check_failed" or not is_check_blocked_code(run.error_code):
+        raise GuardrailOverrideError(run_id, f"status={run.status!r} error_code={run.error_code!r} (expected check_failed/check_blocked)")
 
     # FAR-967 F1: a pin-fingerprint mismatch is a MECHANISM failure (the
     # snapshot's pinned gate set and its stored digest disagree), not a
@@ -736,7 +737,7 @@ async def guardrail_override(
     # the run (re-block safe default). Persisted state is post-redaction.
     # The bounded async pass applies the same per-guardrail hard timeout +
     # bounded-payload budget as the run-creation seam (FAR-223 item 7).
-    from farna.core.eval_engine import EvalEngine
+    from farna.core.check_engine import CheckEngine
     from farna.core.guardrails import (
         GuardrailInterceptionOutcome,
         GuardrailRedactionMechanismError,
@@ -753,7 +754,7 @@ async def guardrail_override(
     guardrail_defs = [to_engine_definition(row) for row in guardrail_rows]
     try:
         outcome: GuardrailInterceptionOutcome = await run_interception_pass_async(
-            EvalEngine(),
+            CheckEngine(),
             guardrail_defs,
             input_data,
             detection_only=False,
@@ -772,11 +773,11 @@ async def guardrail_override(
     if outcome.blocked:
         raise GuardrailOverrideRejectedError(
             run_id,
-            outcome.blocking_eval_name or "<guardrail>",
+            outcome.blocking_check_name or "<guardrail>",
             outcome.block_message,
         )
 
-    # FAR-1711: node-progress gate. A node-SCOPED ``block`` eval terminalizes
+    # FAR-1711: node-progress gate. A node-SCOPED ``block`` check terminalizes
     # the run from a COMPLETED node, so the "blocked run never executed" premise
     # is FALSE for that class: such a row carries the durable
     # ``first_node_dispatched`` phase (FAR-1422). FAR-1649: a node-started run
@@ -796,8 +797,8 @@ async def guardrail_override(
         update(Run)
         .where(
             Run.id == run_id,
-            Run.status == "eval_failed",
-            Run.error_code == "eval_blocked",
+            Run.status == "check_failed",
+            Run.error_code.in_(sorted(CHECK_BLOCKED_RAW_CODES)),
         )
         .values(**flip_values)
         .returning(Run.id)

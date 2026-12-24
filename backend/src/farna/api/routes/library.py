@@ -2312,7 +2312,7 @@ def _build_pipeline_from_template(
     content = primitive.content_json
     raw_graph_nodes, agents, edges = _template_graph_parts(content)
     # FAR-1666: a template install cannot carry the template's declared policy
-    # gates (evals/gates are not cloned), so strip the blocks before they can be
+    # gates (checks/gates are not cloned), so strip the blocks before they can be
     # persisted as INERT declarations — with a loud, recorded warning.
     graph_nodes, dropped_policy_gates = strip_declared_policy_gates(raw_graph_nodes)
     if dropped_policy_gates:
@@ -2632,7 +2632,7 @@ async def _materialise_template_agent(
     # Map the primitive to Agent fields through the SAME shared mapper the
     # collection install / upgrade path uses (``_agent_bundle_entry``) instead
     # of re-implementing it, so the fields it covers — name, prompt,
-    # description, evals, connector refs, retry policy, token budget and any
+    # description, checks, connector refs, retry policy, token budget and any
     # explicit ``*_schema_id`` — materialise identically whichever entry point
     # created the agent. The entry is built with an empty slug → id map: this
     # create path installs no sibling schema primitives, so a slug-shaped
@@ -2689,7 +2689,7 @@ async def _materialise_template_agent(
         required_environment_capabilities=_template_agent_capabilities(content.get("required_environment_capabilities")),
         retry_policy=entry["retry_policy"] if isinstance(entry.get("retry_policy"), dict) else {},
         token_budget=_template_agent_token_budget(entry.get("token_budget")),
-        evals=entry.get("evals"),
+        checks=entry.get("checks"),
         library_id=primitive.id if persisted_primitive is not None else None,
     )
     # Provenance: the agent was created as a side effect of installing a
@@ -2982,6 +2982,18 @@ async def create_pipeline_from_template_endpoint(
             # a foreign/unresolvable binding is never persisted.
             await materialise_connector_bindings(session, principal.organisation_id, graph_nodes, item_name=primitive.name)
 
+            # FAR-3512: the template materialiser persists graph_nodes_json
+            # directly, so it runs the same node environment-profile validation
+            # (flag, type, same-org existence, team visibility) BEFORE creating
+            # the pipeline row.
+            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+            await _validate_node_environment_profile_bindings(
+                session,
+                graph_nodes,
+                principal.organisation_id,
+                None,
+            )
             pipeline = await create_pipeline(
                 session,
                 org_id=principal.organisation_id,
@@ -3469,12 +3481,12 @@ class CollectionDeltaEntry(BaseModel):
 
 
 class CollectionUpdateDelta(BaseModel):
-    # FAR-2971: evals are a pinnable entity type; the service returns an
-    # ``evals`` bucket and it must survive the Pydantic dto (an undeclared
+    # FAR-2971: checks are a pinnable entity type; the service returns an
+    # ``checks`` bucket and it must survive the Pydantic dto (an undeclared
     # field is silently dropped from the update-preview API).
     schemas: list[CollectionDeltaEntry] = Field(default_factory=list)
     agents: list[CollectionDeltaEntry] = Field(default_factory=list)
-    evals: list[CollectionDeltaEntry] = Field(default_factory=list)
+    checks: list[CollectionDeltaEntry] = Field(default_factory=list)
     pipelines: list[CollectionDeltaEntry] = Field(default_factory=list)
 
 
@@ -4603,7 +4615,7 @@ async def get_collection_update_endpoint(
 ) -> CollectionUpdateResponse:
     """Surface the update-available state and per-entity delta for an install.
 
-    The delta is grouped per entity type (schemas / agents / evals / pipelines)
+    The delta is grouped per entity type (schemas / agents / checks / pipelines)
     and classifies every manifest pin as added / changed / unchanged / removed,
     with the installed entities each pin maps to and whether each entity was
     operator-modified (preserved on upgrade).

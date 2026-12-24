@@ -1,6 +1,6 @@
 // Unit coverage for the typed-judge authoring helpers (ADR 066 D4/D19).
 // The wire contract under test is
-// backend/src/modulo/core/eval_engine/typed_judge/config.py.
+// backend/src/modulo/core/check_engine/typed_judge/config.py.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'fs'
 import { join, relative } from 'path'
@@ -15,7 +15,7 @@ import {
   draftFromConfig,
   validateTypedJudgeDraft,
   type TypedJudgeDraft,
-} from '../components/eval/typedJudge'
+} from '../components/check/typedJudge'
 
 import fixtures from './fixtures/typed-judge-payload.json'
 
@@ -24,7 +24,7 @@ const SRC_ROOT = join(__dirname, '..')
 /**
  * The exact payload the builder must emit. It is ONE shared artefact: this
  * suite proves the builder round-trips it byte-for-byte, and the backend test
- * `tests/unit/core/eval_engine/test_typed_judge_wire_contract.py` proves the
+ * `tests/unit/core/check_engine/test_typed_judge_wire_contract.py` proves the
  * real `validate_typed_judge_config` accepts it.
  */
 const WIRE_FIXTURE = fixtures.modelBackendJudge as Record<string, unknown>

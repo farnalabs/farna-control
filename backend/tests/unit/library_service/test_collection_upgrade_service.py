@@ -228,6 +228,21 @@ class TestSnapshotPins:
         out = _snapshot_pins(install, collection)
         assert out == [{"slug": "s4", "version": "4.0", "primitive_type": ""}]
 
+    def test_normalises_legacy_eval_pin_type_to_check(self) -> None:
+        install = _install(
+            manifest={
+                "pins": [
+                    {"slug": "c1", "version": "1.0", "primitive_type": "eval"},
+                    {"slug": "s1", "version": "1.0", "primitive_type": "schema"},
+                ]
+            }
+        )
+        out = _snapshot_pins(install, _prim())
+        assert out == [
+            {"slug": "c1", "version": "1.0", "primitive_type": "check"},
+            {"slug": "s1", "version": "1.0", "primitive_type": "schema"},
+        ]
+
 
 class TestPinEntityMap:
     def test_non_dict_returns_empty(self) -> None:
@@ -243,6 +258,16 @@ class TestPinEntityMap:
             }
         )
         assert _pin_entity_map(install) == {"s1": {"schema": ["e1", "e2"]}}
+
+    def test_normalises_legacy_eval_entity_type_and_merges_check(self) -> None:
+        install = _install(
+            manifest={
+                "pin_entity_ids": {
+                    "c1": {"eval": ["e1"], "check": ["e2"], "schema": []},
+                }
+            }
+        )
+        assert _pin_entity_map(install) == {"c1": {"check": ["e1", "e2"], "schema": []}}
 
 
 class TestSchemaSlugMap:
@@ -632,7 +657,7 @@ class TestContentHelpers:
                 "prompt_template": "p",
                 "description": "d",
                 "connector_type_refs": ["c"],
-                "evals": ["e"],
+                "checks": ["e"],
                 "retry_policy": {"x": 1},
                 "token_budget": 5,
                 "input_schema": "in",
@@ -774,7 +799,7 @@ class TestReconcileAgentEntity:
             prompt_template="old",
             description="old",
             connector_type_refs=[],
-            evals=None,
+            checks=None,
             retry_policy={},
             token_budget=None,
             input_schema_id=None,
@@ -786,7 +811,7 @@ class TestReconcileAgentEntity:
             "prompt_template": "new-prompt",
             "description": "new-desc",
             "connector_type_refs": ["github"],
-            "evals": ["e"],
+            "checks": ["e"],
             "retry_policy": {"max": 3},
             "token_budget": 10,
             "input_schema": "in",
@@ -809,7 +834,7 @@ class TestReconcileAgentEntity:
             prompt_template="",
             description=None,
             connector_type_refs=[],
-            evals=None,
+            checks=None,
             retry_policy={},
             token_budget=None,
             input_schema_id="keep-in",

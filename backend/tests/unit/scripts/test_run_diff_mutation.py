@@ -258,6 +258,24 @@ def test_module_wildcards_match_own_functions_and_methods():
     assert any(fnmatch.fnmatch(f"farna.core.graph_validator.x{mod.CLASS_NAME_SEPARATOR}C{mod.CLASS_NAME_SEPARATOR}m__mutmut_1", pattern) for pattern in patterns)
 
 
+def test_scope_wildcard_factory_limits_each_module_to_its_gated_functions():
+    scopes = (
+        _scope("find_rules", 1, 2, module="farna.core.graph_validator.rules"),
+        _scope("Validator.check", 3, 4, module="farna.core.graph_validator"),
+        _scope("Validator.other", 5, 6, module="farna.core.graph_validator"),
+    )
+    factory = mod.scope_wildcard_factory(scopes)
+
+    assert factory("farna.core.graph_validator.rules") == [f"{MODULE}.x_find_rules__mutmut_*"]
+    assert factory("farna.core.graph_validator") == sorted(
+        [
+            f"farna.core.graph_validator.x{mod.CLASS_NAME_SEPARATOR}Validator{mod.CLASS_NAME_SEPARATOR}check__mutmut_*",
+            f"farna.core.graph_validator.x{mod.CLASS_NAME_SEPARATOR}Validator{mod.CLASS_NAME_SEPARATOR}other__mutmut_*",
+        ]
+    )
+    assert not factory("farna.db.rls")
+
+
 # --- pinned against the real mutmut 3 installation -------------------------
 #
 # mutmut is not installed for every pure-logic run (it is absent on native
@@ -810,6 +828,25 @@ FREE_PREFIX = f"{MODULE}.x_"
 FREE_SURVIVOR = f"{MODULE}.x_free__mutmut_1"
 
 
+def test_run_diff_requests_mutmut_only_for_the_gated_functions(monkeypatch, tmp_path):
+    repo = _synthetic_repo(tmp_path)
+    monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
+    captured: dict[str, object] = {}
+
+    def fake_run(modules, *, backend_dir, deadline, emit, wildcard_factory):
+        captured["modules"] = modules
+        captured["wildcards"] = [wildcard for module in modules for wildcard in wildcard_factory(module)]
+        return [mod.MutmutRun(modules=modules, returncode=0, matched_nothing=False, seconds=0.1)], None
+
+    monkeypatch.setattr(mod, "_run_modules", fake_run)
+    monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {FREE_SURVIVOR: "killed"})
+    _lines, emit = _collect()
+
+    assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_CLEAN
+    assert captured["modules"] == (MODULE,)
+    assert captured["wildcards"] == [f"{MODULE}.x_free__mutmut_*"]
+
+
 def test_run_diff_rejects_a_budget_outside_the_pinned_range():
     lines, emit = _collect()
 
@@ -1131,7 +1168,7 @@ def test_run_diff_fails_when_a_registered_equivalent_is_now_killed(monkeypatch, 
 def test_run_diff_treats_an_exhausted_budget_as_inconclusive(monkeypatch, tmp_path):
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
-    monkeypatch.setattr(mod, "_run_modules", lambda modules, *, backend_dir, deadline, emit: ([], "budget exhausted while running 'x'"))
+    monkeypatch.setattr(mod, "_run_modules", lambda modules, *, backend_dir, deadline, emit, **_: ([], "budget exhausted while running 'x'"))
     lines, emit = _collect()
 
     assert mod.run_diff(_Args(repo_root=str(repo)), emit=emit) == mod.EXIT_BUDGET
@@ -1141,7 +1178,7 @@ def test_run_diff_treats_an_exhausted_budget_as_inconclusive(monkeypatch, tmp_pa
 def test_run_diff_fails_closed_when_mutmut_records_nothing(monkeypatch, tmp_path):
     repo = _synthetic_repo(tmp_path)
     monkeypatch.setattr(mod, "_git_diff", lambda base, *, repo_root: _diff("@@ -5,0 +5,1 @@"))
-    monkeypatch.setattr(mod, "_run_modules", lambda modules, *, backend_dir, deadline, emit: ([mod.MutmutRun(modules=modules, returncode=0, matched_nothing=True, seconds=0.1)], None))
+    monkeypatch.setattr(mod, "_run_modules", lambda modules, *, backend_dir, deadline, emit, **_: ([mod.MutmutRun(modules=modules, returncode=0, matched_nothing=True, seconds=0.1)], None))
     monkeypatch.setattr(mod, "read_mutant_statuses", lambda mutants_dir: {})
     lines, emit = _collect()
 

@@ -37,13 +37,16 @@ from farna.db.crud.run import _floor_work_item_id, create_run
 from farna.db.crud.variant_group import run_variant_weighted
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.base import Base
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
+from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.variant_group import VariantGroup
@@ -62,12 +65,15 @@ _TABLES: list[Table] = cast(
         Pipeline.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
+        EnvironmentProfile.__table__,
         Journey.__table__,
         VariantGroup.__table__,
-        Eval.__table__,
+        Check.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -90,7 +96,29 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed_org(session: AsyncSession, org_id: uuid.UUID = _ORG) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=org_id, name="test org", slug=f"test-{org_id}"))
+    await session.flush()
+    if org_id != _ORG or await session.get(PipelineSnapshot, _SNAPSHOT) is not None:
+        return
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
+    session.add(
+        PipelineSnapshot(
+            id=_SNAPSHOT,
+            organisation_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_version=1,
+            graph_json={"nodes": [], "edges": []},
+            connector_bindings_json=[],
+            schema_pins_json=[],
+            prompt_pins_json=[],
+            model_backend_pins_json=[],
+            config_json={},
+            run_context_defaults={},
+            environment_profile_id=profile_id,
+        )
+    )
     await session.flush()
 
 
@@ -100,6 +128,14 @@ async def _seed_team(session: AsyncSession, team_id: uuid.UUID = _TEAM) -> None:
 
 
 async def _seed_snapshot_graph(session: AsyncSession, graph: dict[str, Any]) -> None:
+    existing = await session.get(PipelineSnapshot, _SNAPSHOT)
+    if existing is not None:
+        existing.graph_json = graph
+        await session.flush()
+        return
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ORG)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -113,6 +149,7 @@ async def _seed_snapshot_graph(session: AsyncSession, graph: dict[str, Any]) -> 
             model_backend_pins_json=[],
             config_json={},
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -200,6 +237,24 @@ class TestDeploymentDrainAdmission:
 
         with pytest.raises(SQLAlchemyError):
             await _create(session)
+
+
+async def test_create_run_records_control_plane_policy_decision(session: AsyncSession) -> None:
+    from farna.core.policy_bundle import CONTROL_PLANE_DISPATCH_ACTION, CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    from farna.core.policy_decision import control_plane_policy_bundle
+
+    await _seed_org(session)
+    await _seed_pipeline(session, owner_team_id=None)
+    await _seed_snapshot_graph(session, {"nodes": [], "edges": []})
+    run = await _create(session)
+    row = (await session.execute(select(PolicyDecisionRecord).where(PolicyDecisionRecord.subject == f"run:{run.id}"))).scalar_one_or_none()
+    assert row is not None
+    assert row.organisation_id == _ORG
+    assert row.decision_point == "control_plane"
+    assert row.action == CONTROL_PLANE_DISPATCH_ACTION
+    assert row.outcome == "allow"
+    assert row.policy_bundle_version == CONTROL_PLANE_POLICY_BUNDLE_VERSION
+    assert row.policy_bundle_digest == control_plane_policy_bundle().digest
 
 
 class TestReservedKeyStripBeforeHash:

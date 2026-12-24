@@ -14,7 +14,7 @@
               { value: RUN_STATUS.COMPLETE, label: $t('views.RunsListView.status_complete') },
               { value: RUN_STATUS.FAILED, label: $t('views.RunsListView.status_failed') },
               { value: RUN_STATUS.CANCELLED, label: $t('views.RunsListView.status_cancelled') },
-              { value: RUN_STATUS.EVAL_FAILED, label: $t('views.RunsListView.status_eval_failed') },
+              { value: RUN_STATUS.CHECK_FAILED, label: $t('views.RunsListView.status_check_failed') },
               { value: RUN_STATUS.STALLED, label: $t('views.RunsListView.status_stalled') },
               { value: RUN_STATUS.REJECTED, label: $t('views.RunsListView.status_rejected') },
             ]},

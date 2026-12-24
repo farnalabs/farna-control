@@ -11,7 +11,7 @@ and the subscribable webhook subset in ``api/routes.admin_notifications.py``
   - Pipeline health:  pipeline_decay, pipeline_decay_recovered (FAR-2116)
   - Triggers:         trigger_deactivated, trigger_streak_alert,
                       org_triggers_auto_paused
-  - Evals:            eval_regression, eval_blocked
+  - Checks:            check_regression, check_blocked
   - Guardrails:       guardrail_enforcement_gap, guardrail_kill_switch,
                       guardrail_unexpected_skip
   - Capacity:         queue_pressure_notice, queue_pressure_warning,
@@ -64,10 +64,10 @@ __all__ = [
     "EVENT_CAPACITY_RECOVERED",
     "EVENT_CAPACITY_REDIS_PRESSURE",
     "EVENT_CAPACITY_SATURATION",
+    "EVENT_CHECK_BLOCKED",
+    "EVENT_CHECK_REGRESSION",
     "EVENT_CIRCUIT_BREAKER_TRIPPED",
     "EVENT_CLAIM_EXPIRED",
-    "EVENT_EVAL_BLOCKED",
-    "EVENT_EVAL_REGRESSION",
     "EVENT_GUARDRAIL_ENFORCEMENT_GAP",
     "EVENT_GUARDRAIL_KILL_SWITCH",
     "EVENT_GUARDRAIL_UNEXPECTED_SKIP",
@@ -248,8 +248,8 @@ EVENT_HITL_DEADLINE_WARNING = "hitl_deadline_warning"
 # sweep window (bulk-approve anomaly, e.g. the 2026-09-05 22-gate/80-second
 # sweep). Emitted at most once per actor per hour by the sweep alarm.
 EVENT_HITL_APPROVE_SWEEP = "hitl_approve_sweep_suspected"
-EVENT_EVAL_REGRESSION = "eval_regression"
-EVENT_EVAL_BLOCKED = "eval_blocked"
+EVENT_CHECK_REGRESSION = "check_regression"
+EVENT_CHECK_BLOCKED = "check_blocked"
 # FAR-190 — a trigger auto-deactivated after N consecutive no-delivery runs
 # (an ongoing trigger, or a cron that opted in via
 # ``no_delivery_auto_deactivate``). Payload is sanitised (identifiers/titles +
@@ -630,6 +630,9 @@ class Notifier:
         retain_payload: bool,
         team_id: uuid.UUID | None = None,
     ) -> list[DispatchResult]:
+        from farna.core.notifier.event_mapper import canonicalize_error_payload
+
+        payload = canonicalize_error_payload(payload)
         # Post-terminal emission guard (hitl.awaiting). ``hitl_awaiting`` is
         # dispatched from the run lifecycle (executor._dispatch_hitl_awaiting)
         # — the sole EVENT_HITL_AWAITING call site — and re-enters it on every

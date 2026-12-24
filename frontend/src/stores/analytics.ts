@@ -159,7 +159,7 @@ export const RUN_STATUSES = [
   "complete",
   "failed",
   "cancelled",
-  "eval_failed",
+  "check_failed",
   "stalled",
   "budget_exceeded",
   "cost_ceiling_exceeded",

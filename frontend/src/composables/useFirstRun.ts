@@ -34,7 +34,7 @@ type RunRecord = components['schemas']['RunResponse']
 type Readiness = components['schemas']['LibraryReadinessResponse']
 type RunIo = components['schemas']['RunIOResponse']
 type RunAuditEntry = components['schemas']['RunLogEntryModel']
-type RunEvalResult = components['schemas']['RunEvalResultResponse']
+type RunCheckResult = components['schemas']['RunCheckResultResponse']
 
 /** The shipped no-connector bundle the fast path pre-selects. */
 export const SIMPLEST_WORKFLOW_SLUG = 'simplest-workflow'
@@ -82,14 +82,14 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   const runResult = ref<RunIo | null>(null)
   // FAR-2885: the first-run surface ends on the same evidence as the public
   // walkthrough. The audit line is the run's own audit events (the attested
-  // rows of GET /runs/{id}/logs); the eval result is the run's eval rows from
-  // GET /runs/{id}/evals. Both are real reads: a failed read sets its error
+  // rows of GET /runs/{id}/logs); the check result is the run's check rows from
+  // GET /runs/{id}/checks. Both are real reads: a failed read sets its error
   // flag so the surface can say so rather than fabricate a pass or a clean
   // audit line.
   const runAudit = ref<RunAuditEntry[] | null>(null)
   const runAuditError = ref(false)
-  const runEvals = ref<RunEvalResult[] | null>(null)
-  const runEvalsError = ref(false)
+  const runChecks = ref<RunCheckResult[] | null>(null)
+  const runChecksError = ref(false)
 
   const starting = computed(
     () => phase.value === 'creating' || phase.value === 'running',
@@ -198,25 +198,25 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   }
 
   /**
-   * Read the run's real eval results.
+   * Read the run's real check results.
    *
-   * ``GET /runs/{id}/evals`` returns the run's eval rows. An empty list is a
-   * genuine "no eval attached"; a failed read is recorded so it is never shown
+   * ``GET /runs/{id}/checks`` returns the run's check rows. An empty list is a
+   * genuine "no check attached"; a failed read is recorded so it is never shown
    * as a pass.
    */
-  async function loadRunEvals(id: string): Promise<void> {
+  async function loadRunChecks(id: string): Promise<void> {
     try {
-      const { data, error: err } = await api.GET('/api/v1/runs/{run_id}/evals', {
+      const { data, error: err } = await api.GET('/api/v1/runs/{run_id}/checks', {
         params: { path: { run_id: id }, query: { page_size: 20 } },
       })
       if (err || !data) {
-        runEvalsError.value = true
+        runChecksError.value = true
         return
       }
-      runEvals.value = data.items ?? []
-      runEvalsError.value = false
+      runChecks.value = data.items ?? []
+      runChecksError.value = false
     } catch {
-      runEvalsError.value = true
+      runChecksError.value = true
     }
   }
 
@@ -234,10 +234,10 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     runRecord.value = data
     if (isTerminalStatus(data.status)) {
       // Load the evidence set BEFORE flipping to ``done`` so the terminal card
-      // never flashes an empty audit/eval line while the reads are in flight.
+      // never flashes an empty audit/check line while the reads are in flight.
       await loadRunResult(id)
       await loadRunAudit(id)
-      await loadRunEvals(id)
+      await loadRunChecks(id)
       phase.value = 'done'
       return
     }
@@ -270,8 +270,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     runResult.value = null
     runAudit.value = null
     runAuditError.value = false
-    runEvals.value = null
-    runEvalsError.value = false
+    runChecks.value = null
+    runChecksError.value = false
     runId.value = null
     readiness.value = null
     pipelineId.value = null
@@ -345,8 +345,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     runResult.value = null
     runAudit.value = null
     runAuditError.value = false
-    runEvals.value = null
-    runEvalsError.value = false
+    runChecks.value = null
+    runChecksError.value = false
     runId.value = null
     readiness.value = null
     pipelineId.value = null
@@ -374,13 +374,13 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     runResult,
     runAudit,
     runAuditError,
-    runEvals,
-    runEvalsError,
+    runChecks,
+    runChecksError,
     starting,
     checkModelBackend,
     startFirstRun,
     loadRunAudit,
-    loadRunEvals,
+    loadRunChecks,
     reset,
     dispose,
   }

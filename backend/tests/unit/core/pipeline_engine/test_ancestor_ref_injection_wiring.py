@@ -192,7 +192,7 @@ async def _invoke_node(
     fn = make_node_fn(node_def, dag_ancestor_ids=ancestor_ids)
     state = _declaring_state(create_refs=create_refs, artifacts=artifacts)
     with (
-        patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
         patch("farna.core.pipeline_engine.node_runner.work_item_refs_cap", lambda: cap),
         patch("farna.core.pipeline_engine.node_runner._invoke_node_model", new=AsyncMock(return_value="out")),
         patch("farna.core.pipeline_engine.node_runner._render_agent_prompt", new=_recording_render),
@@ -308,7 +308,7 @@ class TestAssemblyFailOpen:
         snapshot = repr(state)
         fn = make_node_fn(_declaring_node_def(), dag_ancestor_ids=_D_ANC)
         with (
-            patch("farna.core.pipeline_engine.node_runner._run_conformance_gate", new=AsyncMock(return_value=None)),
+            patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._run_conformance_gate", new=AsyncMock(return_value=None)),
             patch("farna.core.pipeline_engine.node_runner._invoke_node_model", new=AsyncMock(return_value="out")),
         ):
             result = await fn(state)

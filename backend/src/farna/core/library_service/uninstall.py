@@ -5,15 +5,15 @@ modified-entity protection rule: if an entity was modified after install
 (i.e. its ``collection_install_id`` was already cleared by the user), it
 is detached from provenance rather than deleted.
 
-In reverse topological order (evals → pipelines → agents → schemas): unmodified
+In reverse topological order (checks → pipelines → agents → schemas): unmodified
 entities are deleted; modified entities have their provenance detached.
-A pinned ``eval`` (FAR-2971) has no provenance column, so it is unmodified while
+A pinned ``check`` (FAR-2971) has no provenance column, so it is unmodified while
 it is still scoped to the installed pipeline and its content still matches the
 install-time fingerprint; it is retired with the entry via the model's
-soft-delete column. An eval-bearing install also RETIRES its pipeline
+soft-delete column. An check-bearing install also RETIRES its pipeline
 (soft-delete) instead of hard-deleting it, because a hard pipeline delete
-cascades through ``evals`` into ``eval_results`` and would destroy the evidence
-the eval produced.
+cascades through ``checks`` into ``check_results`` and would destroy the evidence
+the check produced.
 Per-item savepoints: a blocked deletion (e.g. governance decision records
 present) is reported and the batch continues.
 
@@ -35,7 +35,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.library_service.install import compute_entity_fingerprint
-from farna.db.models import Agent, CollectionInstall, CollectionInstallEntity, Eval, Pipeline, Schema
+from farna.db.models import Agent, Check, CollectionInstall, CollectionInstallEntity, Pipeline, Schema
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.soft_delete import include_soft_deleted
@@ -90,7 +90,7 @@ async def _load_entity_rows(
     return list(result.scalars())
 
 
-async def _eval_is_unmodified(
+async def _check_is_unmodified(
     session: AsyncSession,
     entity_id: uuid.UUID,
     *,
@@ -98,22 +98,22 @@ async def _eval_is_unmodified(
     org_id: uuid.UUID | None,
     fingerprints: Mapping[str, str] | None,
 ) -> bool:
-    """Return True if a pinned eval still matches its install (FAR-2971).
+    """Return True if a pinned check still matches its install (FAR-2971).
 
-    An ``eval`` row has no ``collection_install_id`` column. Its provenance is
+    An ``check`` row has no ``collection_install_id`` column. Its provenance is
     the installed pipeline the pin bound it to, so it is unmodified only while
     it is still scoped there. Content is checked against the install-time
     fingerprint too: an operator edit to type/config/threshold/name is
     preserved, not deleted.
     """
-    entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+    entity = await session.scalar(select(Check).where(Check.id == entity_id))
     if entity is None:
         return False
     if not pipeline_id or str(entity.pipeline_id) != pipeline_id:
         return False
     stored = (fingerprints or {}).get(str(entity_id))
     if org_id is not None and stored:
-        current = await compute_entity_fingerprint(session, org_id, "eval", entity_id)
+        current = await compute_entity_fingerprint(session, org_id, "check", entity_id)
         if current is not None and current != stored:
             return False
     return True
@@ -132,8 +132,8 @@ async def _check_unmodified(
     """Check if an entity still carries the install's provenance stamp.
 
     Returns True if the entity is unmodified (collection_install_id still
-    matches); False if the user already detached it. An ``eval`` has no
-    provenance column; :func:`_eval_is_unmodified` owns that decision.
+    matches); False if the user already detached it. An ``check`` has no
+    provenance column; :func:`_check_is_unmodified` owns that decision.
     """
     if entity_type == "schema":
         entity = await session.scalar(select(Schema).where(Schema.id == entity_id))
@@ -150,8 +150,8 @@ async def _check_unmodified(
         if entity is None:
             return False
         return bool(entity.collection_install_id == install_id)
-    if entity_type == "eval":
-        return await _eval_is_unmodified(
+    if entity_type == "check":
+        return await _check_is_unmodified(
             session,
             entity_id,
             pipeline_id=pipeline_id,
@@ -161,14 +161,14 @@ async def _check_unmodified(
     return False
 
 
-async def _retire_eval(session: AsyncSession, entity_id: uuid.UUID) -> None:
-    """Soft-delete a pinned eval, preserving its ``eval_results`` evidence.
+async def _retire_check(session: AsyncSession, entity_id: uuid.UUID) -> None:
+    """Soft-delete a pinned check, preserving its ``check_results`` evidence.
 
-    FAR-2971: ``Eval`` inherits ``SoftDeleteMixin`` and owns the governance
-    ``eval_results`` rows through an ON DELETE CASCADE FK, so hard-deleting it
+    FAR-2971: ``Check`` inherits ``SoftDeleteMixin`` and owns the governance
+    ``check_results`` rows through an ON DELETE CASCADE FK, so hard-deleting it
     would destroy evidence; stamp the model's own soft-delete column instead.
     """
-    entity = await session.scalar(select(Eval).where(Eval.id == entity_id))
+    entity = await session.scalar(select(Check).where(Check.id == entity_id))
     if entity is not None:
         entity.deleted_at = func.now()
 
@@ -183,9 +183,9 @@ async def _delete_entity(
     """Delete an unmodified entity.
 
     ``retire_pipeline`` soft-deletes an unmodified pipeline instead of hard
-    deleting it. The eval-bearing uninstall path sets it: ``evals.pipeline_id``
-    and ``eval_results.eval_id`` both cascade from a hard pipeline delete, so
-    retiring the pipeline is what lets the pinned eval and its scored evidence
+    deleting it. The check-bearing uninstall path sets it: ``checks.pipeline_id``
+    and ``check_results.check_id`` both cascade from a hard pipeline delete, so
+    retiring the pipeline is what lets the pinned check and its scored evidence
     survive the uninstall (FAR-2971).
     """
     if entity_type == "schema":
@@ -203,10 +203,10 @@ async def _delete_entity(
                 entity.deleted_at = func.now()
             else:
                 await session.delete(entity)
-    elif entity_type == "eval":
-        # FAR-2971: a pinned eval is retired with its entry (soft-delete,
+    elif entity_type == "check":
+        # FAR-2971: a pinned check is retired with its entry (soft-delete,
         # preserving its scored evidence) rather than hard-deleted.
-        await _retire_eval(session, entity_id)
+        await _retire_check(session, entity_id)
 
 
 async def _detach_entity(
@@ -227,8 +227,8 @@ async def _detach_entity(
         entity = await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id)))
         if entity is not None:
             entity.collection_install_id = None
-    elif entity_type == "eval":
-        # FAR-2971: an eval has no ``collection_install_id`` stamp to clear. It
+    elif entity_type == "check":
+        # FAR-2971: an check has no ``collection_install_id`` stamp to clear. It
         # is already "detached" from this install when its pipeline_id no longer
         # matches (that is what made it modified), so preserve it untouched.
         return
@@ -250,19 +250,19 @@ async def _entity_exists(
         return await session.scalar(select(Agent).where(Agent.id == entity_id)) is not None
     if entity_type == "pipeline":
         return await session.scalar(include_soft_deleted(select(Pipeline).where(Pipeline.id == entity_id))) is not None
-    if entity_type == "eval":
-        # Soft-delete filtered on purpose: an eval already retired is gone, so a
+    if entity_type == "check":
+        # Soft-delete filtered on purpose: an check already retired is gone, so a
         # repeat/partial uninstall is idempotent for it.
-        return await session.scalar(select(Eval).where(Eval.id == entity_id)) is not None
+        return await session.scalar(select(Check).where(Check.id == entity_id)) is not None
     return False
 
 
-# Reverse topological order: triggers → evals → pipelines → agents → schemas.
+# Reverse topological order: triggers → checks → pipelines → agents → schemas.
 # Triggers go FIRST so each can be disabled/deleted deliberately (and its
 # disable-vs-delete decision recorded) before a pipeline cascade could remove it.
-# Evals precede pipelines so a pinned eval is retired deliberately (soft-deleted,
-# preserving its eval results) before a pipeline hard delete would cascade it.
-_UNINSTALL_ORDER: list[str] = ["trigger", "eval", "pipeline", "agent", "schema"]
+# Checks precede pipelines so a pinned check is retired deliberately (soft-deleted,
+# preserving its check results) before a pipeline hard delete would cascade it.
+_UNINSTALL_ORDER: list[str] = ["trigger", "check", "pipeline", "agent", "schema"]
 
 
 async def uninstall_collection(
@@ -291,13 +291,13 @@ async def uninstall_collection(
         raise InstallNotFoundError(f"Install {install_id} does not belong to collection {collection_id}")
     entity_rows = await _load_entity_rows(session, install_id)
     sorted_entities = sorted(entity_rows, key=_uninstall_sort_key)
-    # FAR-2971: an eval has no collection_install_id stamp; provenance is the
+    # FAR-2971: an check has no collection_install_id stamp; provenance is the
     # installed pipeline recorded in the install snapshot.
     pipeline_id = str((install.resolved_manifest or {}).get("pipeline_id") or "") or None
-    # FAR-2971: an eval-bearing install retires its pipeline instead of hard
-    # deleting it. A hard delete cascades through evals -> eval_results; the
-    # eval row and its scored evidence must survive the entry's removal.
-    retire_pipeline = any(row.entity_type == "eval" for row in entity_rows)
+    # FAR-2971: an check-bearing install retires its pipeline instead of hard
+    # deleting it. A hard delete cascades through checks -> check_results; the
+    # check row and its scored evidence must survive the entry's removal.
+    retire_pipeline = any(row.entity_type == "check" for row in entity_rows)
     fingerprints = (install.resolved_manifest or {}).get("entity_fingerprints") or {}
 
     deleted: list[dict[str, str]] = []

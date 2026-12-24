@@ -9,12 +9,14 @@ installed release carries the classifier without the repository scripts.
 
 from __future__ import annotations
 
+from .checkpointer import CHECKPOINTER_MIGRATION_VERSION
 from .classifier import (
     _find_contraction,
     _run_upgrade,
     _sql_text,
     classify_file,
     classify_ops,
+    classify_raw_sql,
 )
 from .gitrefs import (
     _BUNDLE_TAG_RE,
@@ -41,6 +43,7 @@ from .stops import (
 )
 
 __all__ = [
+    "CHECKPOINTER_MIGRATION_VERSION",
     "MIGRATIONS_DIR",
     "REPO_ROOT",
     "_BUNDLE_TAG_RE",
@@ -60,6 +63,7 @@ __all__ = [
     "added_migration_files",
     "classify_file",
     "classify_ops",
+    "classify_raw_sql",
     "classify_stop",
     "classify_stop_from_ops",
     "materialise_from_ref",

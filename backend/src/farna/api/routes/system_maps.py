@@ -74,9 +74,9 @@ from farna.auth.jwt import TenantPrincipal
 from farna.auth.permissions import SYSTEM_MAPS_ACCESS_PERMISSION, SYSTEM_MAPS_READ_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
-from farna.core.eval_engine.discovery_judge import build_discovery_model_judge_callable
-from farna.core.eval_engine.typed_judge import JudgeOutcome
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
+from farna.core.check_engine.discovery_judge import build_discovery_model_judge_callable
+from farna.core.check_engine.typed_judge import JudgeOutcome
 from farna.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError, ModelBackendHub
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.system_map_persistence import SystemMapDiscoveryRepository, SystemMapNameConflictError
@@ -91,8 +91,8 @@ from farna.core.system_maps_discovery import (
     cap_discovery_sources,
     discover_draft,
 )
+from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
-from farna.db.models.eval import Eval
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_folder import PipelineFolder
@@ -887,7 +887,7 @@ async def create_system_map_revision_endpoint(
     # any_credential: the `farna-control apply` CLI writes a declared map's
     # create-only draft revision with its documented `mk_` org key (FAR-2748).
     # Same operator floor; `repository.validate_bindings` is the request-time
-    # visibility guard on the referenced pipeline / connector / eval rows.
+    # visibility guard on the referenced pipeline / connector / check rows.
     principal: TenantPrincipal = require_permission_any_credential(_CODE_SYSTEM_MAP_REVISION_CREATE),
     repository: SystemMapRepository = Depends(get_repo),
 ) -> SystemMapRevisionResponse:
@@ -913,7 +913,7 @@ async def create_system_map_revision_endpoint(
                         "pipeline_id": node.pipeline_id,
                         "connector_instance_id": node.connector_instance_id,
                         "owner_team_id": node.owner_team_id,
-                        "eval_id": node.eval_id,
+                        "check_id": node.check_id,
                     }
                     for node in req.nodes
                 ],
@@ -962,7 +962,7 @@ async def create_system_map_revision_endpoint(
                     pipeline_id=node_req.pipeline_id,
                     connector_instance_id=node_req.connector_instance_id,
                     owner_team_id=node_req.owner_team_id,
-                    eval_id=node_req.eval_id,
+                    check_id=node_req.check_id,
                     position_x=node_req.position_x,
                     position_y=node_req.position_y,
                 )
@@ -2143,42 +2143,42 @@ def _stage_type(node: dict[str, Any]) -> str:
     return "placeholder"
 
 
-async def _resolve_discovery_eval(
+async def _resolve_discovery_check(
     session: AsyncSession,
     *,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     org_id: uuid.UUID,
-) -> EvalDefinition:
+) -> CheckDefinition:
     row = (
         await session.execute(
-            select(Eval).where(
-                Eval.id == eval_id,
-                Eval.organisation_id == org_id,
-                Eval.deleted_at.is_(None),
+            select(Check).where(
+                Check.id == check_id,
+                Check.organisation_id == org_id,
+                Check.deleted_at.is_(None),
             )
         )
     ).scalar_one_or_none()
-    if row is None or row.eval_type != EvalType.MODEL_JUDGE.value:
+    if row is None or row.check_type != CheckType.MODEL_JUDGE.value:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
-                "code": "invalid_eval_definition",
-                "message": "Eval gate must be an active org-owned model_judge definition",
+                "code": "invalid_check_definition",
+                "message": "Check gate must be an active org-owned model_judge definition",
             },
         )
     config = dict(row.config_json or {})
     if config.get("answer_contract") != "typed_questions":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"code": "invalid_eval_definition", "message": "Eval gate must use the typed judge contract"},
+            detail={"code": "invalid_check_definition", "message": "Check gate must use the typed judge contract"},
         )
-    return EvalDefinition(
+    return CheckDefinition(
         id=row.id,
         org_id=row.organisation_id,
         pipeline_id=row.pipeline_id,
         node_id=None,
-        name=row.name or "System Map discovery eval",
-        eval_type=EvalType.MODEL_JUDGE,
+        name=row.name or "System Map discovery check",
+        check_type=CheckType.MODEL_JUDGE,
         config=config,
         failure_behaviour="block",
         pass_threshold=float(row.pass_threshold) if row.pass_threshold is not None else None,
@@ -2291,24 +2291,24 @@ async def _evaluate_discovery_gate(
     hub: ModelBackendHub,
     draft: Any,
     model_backend_id: uuid.UUID,
-    eval_definition_id: uuid.UUID,
+    check_definition_id: uuid.UUID,
 ) -> tuple[bool, str]:
-    """Run the configured model-judge eval gate over the enhanced draft."""
-    eval_def = await _resolve_discovery_eval(
+    """Run the configured model-judge check gate over the enhanced draft."""
+    check_def = await _resolve_discovery_check(
         session,
-        eval_id=eval_definition_id,
+        check_id=check_definition_id,
         org_id=principal.organisation_id,
     )
     judge = build_discovery_model_judge_callable(hub, model_backend_id)
-    eval_result = await EvalEngine().evaluate_result_async(
+    check_result = await CheckEngine().evaluate_result_async(
         {"candidate": {"nodes": list(draft.nodes), "relationships": list(draft.relationships)}},
-        eval_def,
+        check_def,
         model_judge_callable=judge,
     )
-    passed = eval_result.outcome is JudgeOutcome.PASS
+    passed = check_result.outcome is JudgeOutcome.PASS
     if passed:
         verdict = "pass"
-    elif eval_result.outcome is JudgeOutcome.ERROR:
+    elif check_result.outcome is JudgeOutcome.ERROR:
         verdict = "error"
     else:
         verdict = "fail"
@@ -2316,7 +2316,7 @@ async def _evaluate_discovery_gate(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
-                "code": "eval_gate_failed",
+                "code": "check_gate_failed",
                 "message": "AI-assisted discovery did not pass its evaluation gate",
                 "verdict": verdict,
             },
@@ -2329,11 +2329,11 @@ async def _run_ai_discovery(
     *,
     principal: TenantPrincipal,
     model_backend_id: uuid.UUID,
-    eval_definition_id: uuid.UUID | None,
+    check_definition_id: uuid.UUID | None,
     draft: Any,
     provenance: dict[str, Any],
 ) -> tuple[Any, bool, bool | None, str]:
-    """Apply an authorised AI enhancement and optional eval gate to the draft.
+    """Apply an authorised AI enhancement and optional check gate to the draft.
 
     An explicit AI request never silently degrades to a deterministic draft: a
     provider that answers outside the AI contract is a refusal, not a success.
@@ -2395,19 +2395,19 @@ async def _run_ai_discovery(
                 "output_hash": _fingerprint(candidate),
             }
         )
-        eval_gate_passed: bool | None = None
-        eval_gate_verdict = "not_requested"
-        if eval_definition_id is not None:
-            eval_gate_passed, eval_gate_verdict = await _evaluate_discovery_gate(
+        check_gate_passed: bool | None = None
+        check_gate_verdict = "not_requested"
+        if check_definition_id is not None:
+            check_gate_passed, check_gate_verdict = await _evaluate_discovery_gate(
                 session,
                 principal=principal,
                 hub=hub,
                 draft=candidate,
                 model_backend_id=model_backend_id,
-                eval_definition_id=eval_definition_id,
+                check_definition_id=check_definition_id,
             )
             provenance["evaluator_version"] = _DISCOVERY_EVALUATOR_VERSION
-        return candidate, True, eval_gate_passed, eval_gate_verdict
+        return candidate, True, check_gate_passed, check_gate_verdict
     finally:
         await hub.__aexit__(None, None, None)
 
@@ -2432,10 +2432,10 @@ async def discover_system_map(
     principal: TenantPrincipal = require_permission("system_maps_access"),
 ) -> SystemMapDiscoveryReport:
     """Inspect the organisation and persist an unpublished draft."""
-    if request.eval_definition_id is not None and request.model_backend_id is None:
+    if request.check_definition_id is not None and request.model_backend_id is None:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={"code": "invalid_request", "message": "eval_definition_id requires model_backend_id"},
+            detail={"code": "invalid_request", "message": "check_definition_id requires model_backend_id"},
         )
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -2524,8 +2524,8 @@ async def discover_system_map(
         draft = discover_draft(sources)
         deterministic_fingerprint = _fingerprint(draft)
         ai_assisted = False
-        eval_gate_passed: bool | None = None
-        eval_gate_verdict = "not_requested"
+        check_gate_passed: bool | None = None
+        check_gate_verdict = "not_requested"
         provenance: dict[str, Any] = {
             "mode": "deterministic",
             "prompt_version": None,
@@ -2537,11 +2537,11 @@ async def discover_system_map(
         }
         model_backend_id = request.model_backend_id
         if model_backend_id is not None:
-            draft, ai_assisted, eval_gate_passed, eval_gate_verdict = await _run_ai_discovery(
+            draft, ai_assisted, check_gate_passed, check_gate_verdict = await _run_ai_discovery(
                 session,
                 principal=principal,
                 model_backend_id=model_backend_id,
-                eval_definition_id=request.eval_definition_id,
+                check_definition_id=request.check_definition_id,
                 draft=draft,
                 provenance=provenance,
             )
@@ -2574,8 +2574,8 @@ async def discover_system_map(
                 "warnings": list(draft.warnings),
                 "skipped": list(draft.skipped),
                 "ai_assisted": ai_assisted,
-                "eval_gate_passed": eval_gate_passed,
-                "eval_gate_verdict": eval_gate_verdict,
+                "check_gate_passed": check_gate_passed,
+                "check_gate_verdict": check_gate_verdict,
                 "provenance": provenance,
             },
         }
@@ -2600,7 +2600,7 @@ async def discover_system_map(
         draft_revision_number=revision_number,
         published=False,
         ai_assisted=ai_assisted,
-        eval_gate_passed=eval_gate_passed,
-        eval_gate_verdict=eval_gate_verdict,
+        check_gate_passed=check_gate_passed,
+        check_gate_verdict=check_gate_verdict,
         provenance=provenance,
     )

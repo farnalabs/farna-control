@@ -39,13 +39,22 @@
           {{ userInitial }}
         </div>
       </router-link>
-      <router-link
-        to="/admin/my-profile"
-        class="text-sm text-muted-foreground truncate hover:text-foreground transition-colors flex-1 min-w-0"
-        :aria-label="$t('components.AppLayout.user_profile_link', { label: userEmail })"
-      >
-        {{ userEmail }}
-      </router-link>
+      <div class="min-w-0 flex-1">
+        <router-link
+          to="/admin/my-profile"
+          class="flex min-h-6 min-w-6 items-center text-sm text-muted-foreground hover:text-foreground transition-colors"
+          :aria-label="$t('components.AppLayout.user_profile_link', { label: userEmail })"
+        >
+          <span class="min-w-0 truncate">{{ userEmail }}</span>
+        </router-link>
+        <router-link
+          to="/settings/features"
+          class="mt-2 flex min-h-6 min-w-6 items-center text-xs text-muted-foreground hover:text-foreground transition-colors"
+          data-testid="sidebar-full-features-link"
+        >
+          {{ $t('components.AppLayout.features') }}
+        </router-link>
+      </div>
     </div>
 
     <div class="flex items-center justify-between pb-2 mb-1 gap-2">

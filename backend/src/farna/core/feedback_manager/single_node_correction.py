@@ -29,7 +29,7 @@ class CorrectionRunContext:
     """Immutable parameters describing one single-node correction run.
 
     Bundles the correction definition, its guardrail, the restricted backend,
-    the violating node input, and the bound guardrails / eval config so the
+    the violating node input, and the bound guardrails / check config so the
     retry loop and resume path do not thread a long argument list between
     helpers.
     """

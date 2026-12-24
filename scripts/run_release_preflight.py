@@ -20,6 +20,9 @@ Checks included:
  10. Helm chart artefact validation (files always required; ``helm lint`` only when
      a local ``helm`` binary is available, otherwise deferred to CI).
  11. Branch merge-conflict check against main.
+ 12. Signing canary precondition: the latest ``signing-canary.yml`` run on main
+     must be successful before a real signed release; ``dry-run`` is exempt
+     (contract-only rehearsal, publishes nothing).
 
 Windows native packaging is Beta scope: every Windows-only check is skipped with an
 explicit result unless ``include_windows`` is enabled (``--include-windows`` /
@@ -30,18 +33,33 @@ a fallback so existing callers keep working).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import zipfile
+import zlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 _GITHUB_DIR = ".github"
 _WINDOWS_ARTIFACTS_ZIP = "windows-native-artifacts.zip"
+_WINDOWS_ARTIFACTS_WORKFLOW = "windows-artifacts.yml"
+_WINDOWS_ARTIFACTS_ARTIFACT = "windows-native-artifacts"
+_WINDOWS_PAYLOAD_SHA256_ENV = "WINDOWS_PAYLOAD_SHA256"
+_WINDOWS_ARTIFACT_DOWNLOAD_TIMEOUT_SECONDS = 300
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _normalise_sha256(value: str) -> str:
+    """Return a bare lowercase SHA-256 hex digest from ``<hex>`` or ``sha256:<hex>``."""
+    digest = value.strip().lower()
+    return digest.removeprefix("sha256:")
 
 
 @dataclass
@@ -83,6 +101,45 @@ def default_run_cmd(
         return 1, "", f"OS error running command {cmd}: {exc}"
 
 
+def default_download_artifact(
+    gh_repo: str,
+    artifact_id: str,
+    dest: Path,
+    cwd: Path | str | None = None,
+    timeout: int = _WINDOWS_ARTIFACT_DOWNLOAD_TIMEOUT_SECONDS,
+    env: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
+    """Download an Actions artifact archive to *dest* with ``gh api``.
+
+    The Actions artifacts endpoint streams the wrapper zip archive uploaded by
+    ``actions/upload-artifact``. Its bytes are written straight to *dest* (never
+    decoded as text) and the download is bounded by *timeout*, so the caller can
+    hash the inner payload zip it contains.
+    """
+    cmd = ["gh", "api", f"repos/{gh_repo}/actions/artifacts/{artifact_id}/zip"]
+    try:
+        with dest.open("wb") as handle:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(cwd) if cwd else None,
+                stdout=handle,
+                stderr=subprocess.PIPE,
+                timeout=timeout,
+                check=False,
+                env=env,
+            )
+    except FileNotFoundError:
+        return 127, "", f"Command not found: {cmd[0]}"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"Command timed out after {timeout}s: {' '.join(cmd)}"
+    except OSError as exc:
+        return 1, "", f"OS error running command {cmd}: {exc}"
+    if proc.returncode != 0:
+        stderr_text = proc.stderr.decode("utf-8", errors="replace").strip()
+        return proc.returncode, "", stderr_text or f"exit code {proc.returncode}"
+    return 0, "", ""
+
+
 class ReleasePreflightChecker:
     """Evaluates all release preconditions and formats summary reports."""
 
@@ -95,6 +152,7 @@ class ReleasePreflightChecker:
         repo_root: Path | str | None = None,
         env: dict[str, str] | None = None,
         run_cmd: Callable[..., tuple[int, str, str]] | None = None,
+        download_artifact: Callable[..., tuple[int, str, str]] | None = None,
     ) -> None:
         self.mode = mode.strip()
         self.version = version.strip()
@@ -102,6 +160,7 @@ class ReleasePreflightChecker:
         self.include_windows = include_windows
         self.env = env if env is not None else dict(os.environ)
         self.run_cmd = run_cmd if run_cmd is not None else default_run_cmd
+        self.download_artifact = download_artifact if download_artifact is not None else default_download_artifact
 
         if repo_root is not None:
             self.repo_root = Path(repo_root).resolve()
@@ -218,9 +277,7 @@ class ReleasePreflightChecker:
             return None
         return self._first_green_schema_verdict(runs, gh_repo, target_sha, name)
 
-    def _first_green_schema_verdict(
-        self, runs: list[object], gh_repo: str, target_sha: str, name: str
-    ) -> PreflightCheckResult:
+    def _first_green_schema_verdict(self, runs: list[object], gh_repo: str, target_sha: str, name: str) -> PreflightCheckResult:
         """Scan every CI run for a green schema-freshness verdict.
 
         A commit can have more than one CI run (re-runs, docs-only pushes),
@@ -251,9 +308,7 @@ class ReleasePreflightChecker:
             f"Schema freshness job not found in any CI run on commit {target_sha[:7]}",
         )
 
-    def _schema_freshness_job_verdict(
-        self, run_id: str, gh_repo: str, target_sha: str, name: str
-    ) -> PreflightCheckResult | None:
+    def _schema_freshness_job_verdict(self, run_id: str, gh_repo: str, target_sha: str, name: str) -> PreflightCheckResult | None:
         """Return the schema-freshness verdict for one run, or ``None`` if absent."""
         rc_jobs, stdout_jobs, stderr_jobs = self.run_cmd(
             [
@@ -362,8 +417,7 @@ class ReleasePreflightChecker:
             return PreflightCheckResult(
                 name,
                 True,
-                "Skipped: the Windows native installer is Beta scope and include_windows=false, "
-                "so no Inno Setup inputs are required",
+                "Skipped: the Windows native installer is Beta scope and include_windows=false, so no Inno Setup inputs are required",
             )
         iss_path = self.repo_root / "deploy" / "windows" / "modulo.iss"
         if not iss_path.exists():
@@ -719,11 +773,7 @@ class ReleasePreflightChecker:
 
         freeze_note = ""
         if self.mode in ("cut", "recut"):
-            freeze_note = (
-                " release-freeze will be established after the cut."
-                if self.freeze
-                else " freeze=false: the merge queue will NOT be paused by this release."
-            )
+            freeze_note = " release-freeze will be established after the cut." if self.freeze else " freeze=false: the merge queue will NOT be paused by this release."
 
         return PreflightCheckResult(
             name,
@@ -740,8 +790,7 @@ class ReleasePreflightChecker:
             return PreflightCheckResult(
                 name,
                 True,
-                "Skipped: the Windows native installer is Beta scope and include_windows=false, "
-                "so no windows-artifacts payload is required",
+                "Skipped: the Windows native installer is Beta scope and include_windows=false, so no windows-artifacts payload is required",
             )
         if self.mode == "dry-run":
             return PreflightCheckResult(
@@ -750,21 +799,52 @@ class ReleasePreflightChecker:
                 "Dry-run mode: native Windows packaging skipped by contract",
             )
 
-        payload = self._find_local_windows_payload()
-        if payload is not None:
+        # FAR-3126: prove the payload for the EXACT release target, and compare
+        # its digest. Any successful run, or any loose zip on disk, is not
+        # evidence: both previously passed without naming a commit or digest.
+        target_sha = self._resolve_target_sha().strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{7,40}", target_sha):
             return PreflightCheckResult(
                 name,
-                True,
-                f"Windows native artifacts payload present locally ({payload.name}, {payload.stat().st_size} bytes)",
+                False,
+                "Windows native artifacts payload cannot be verified: no exact target commit SHA could be resolved (CUT_SHA / GITHUB_SHA / git HEAD)",
             )
 
-        run_id = self._find_successful_windows_artifact_run()
-        if run_id is not None:
+        raw_expected = self.env.get(_WINDOWS_PAYLOAD_SHA256_ENV, "").strip()
+        expected_digest: str | None = None
+        if raw_expected:
+            expected_digest = _normalise_sha256(raw_expected)
+            if not _SHA256_RE.fullmatch(expected_digest):
+                return PreflightCheckResult(
+                    name,
+                    False,
+                    f"{_WINDOWS_PAYLOAD_SHA256_ENV} is not a valid SHA-256 digest: {raw_expected!r}",
+                )
+
+        payload = self._find_local_windows_payload()
+        if payload is not None:
+            if expected_digest is None:
+                return PreflightCheckResult(
+                    name,
+                    False,
+                    f"Windows native artifacts payload '{payload.name}' found locally but no expected digest was supplied (set {_WINDOWS_PAYLOAD_SHA256_ENV}); a loose zip on disk is not provenance and cannot be accepted",
+                )
+            actual_digest = self._sha256_file(payload)
+            if actual_digest != expected_digest:
+                return PreflightCheckResult(
+                    name,
+                    False,
+                    f"Windows native artifacts payload '{payload.name}' digest mismatch: expected {expected_digest}, got {actual_digest}",
+                )
             return PreflightCheckResult(
                 name,
                 True,
-                f"Windows native artifacts available from successful windows-artifacts.yml run ({run_id})",
+                f"Windows native artifacts payload present locally ({payload.name}, {payload.stat().st_size} bytes) and matches expected sha256 {expected_digest}",
             )
+
+        api_verdict = self._windows_payload_from_actions_api(target_sha, expected_digest, name)
+        if api_verdict is not None:
+            return api_verdict
 
         # Windows native packaging is Beta scope and is included only on opt-in:
         # the packaging job (FAR-2338) consumes this zip and real-host validation
@@ -773,11 +853,265 @@ class ReleasePreflightChecker:
         return PreflightCheckResult(
             name,
             False,
-            f"Windows native artifacts payload '{_WINDOWS_ARTIFACTS_ZIP}' is missing: no local zip and no "
-            f"successful windows-artifacts.yml run found. The Windows package (FAR-2338) is Beta scope and "
-            f"requires it when include_windows=true for mode '{self.mode}'; real-host validation (FAR-2250) "
-            f"runs the installer it produces",
+            f"Windows native artifacts payload '{_WINDOWS_ARTIFACTS_ZIP}' is missing: no verified local zip and no "
+            f"completed successful {_WINDOWS_ARTIFACTS_WORKFLOW} run with a matching artifact for target commit "
+            f"{target_sha[:7]}. The Windows package (FAR-2338) is Beta scope and requires it when include_windows=true "
+            f"for mode '{self.mode}'; real-host validation (FAR-2250) runs the installer it produces",
         )
+
+    def _windows_payload_from_actions_api(self, target_sha: str, expected_digest: str | None, name: str) -> PreflightCheckResult | None:
+        """Look up the windows-native-artifacts artifact for *target_sha*'s runs.
+
+        Returns ``None`` only when CI context is absent or no matching successful
+        run exists (the caller reports the fail-closed message). A failed query
+        is a hard failure, never evidence of absence.
+        """
+        gh_token = self.env.get("GH_TOKEN") or self.env.get("GITHUB_TOKEN")
+        gh_repo = self.env.get("GITHUB_REPOSITORY")
+        if not (gh_token and gh_repo):
+            return None
+
+        runs, query_error = self._query_windows_artifact_runs(target_sha, name)
+        if query_error is not None:
+            return query_error
+        matched_runs = [run for run in runs if self._is_matching_windows_run(run, target_sha)]
+        if not matched_runs:
+            return None
+
+        return self._matched_windows_run_verdict(matched_runs, target_sha, expected_digest, name, gh_repo)
+
+    @staticmethod
+    def _is_matching_windows_run(run: dict[str, object], target_sha: str) -> bool:
+        if not str(run.get("headSha", "")).lower().startswith(target_sha):
+            return False
+        return run.get("status") == "completed" and run.get("conclusion") == "success"
+
+    def _query_windows_artifact_runs(self, target_sha: str, name: str) -> tuple[list[dict[str, object]], PreflightCheckResult | None]:
+        rc, stdout, stderr = self.run_cmd(
+            [
+                "gh",
+                "run",
+                "list",
+                "--workflow",
+                _WINDOWS_ARTIFACTS_WORKFLOW,
+                "--commit",
+                target_sha,
+                "--limit",
+                "20",
+                "--json",
+                "databaseId,headSha,status,conclusion",
+            ],
+            cwd=self.repo_root,
+            env=self.env,
+        )
+        if rc != 0:
+            reason = (stderr or stdout).strip() or f"exit code {rc}"
+            return [], PreflightCheckResult(
+                name,
+                False,
+                f"Could not query {_WINDOWS_ARTIFACTS_WORKFLOW} runs for target commit {target_sha[:7]}: {reason}",
+            )
+        try:
+            parsed = json.loads(stdout) if stdout.strip() else []
+        except json.JSONDecodeError:
+            return [], PreflightCheckResult(
+                name,
+                False,
+                f"Could not parse the {_WINDOWS_ARTIFACTS_WORKFLOW} run list for target commit {target_sha[:7]}",
+            )
+        if not isinstance(parsed, list):
+            return [], None
+        return [run for run in parsed if isinstance(run, dict)], None
+
+    def _matched_windows_run_verdict(
+        self,
+        matched_runs: list[dict[str, object]],
+        target_sha: str,
+        expected_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> PreflightCheckResult | None:
+        last_mismatch = ""
+        for run in matched_runs:
+            run_id = str(run.get("databaseId", "") or "")
+            if not run_id:
+                continue
+            verdict, mismatch = self._windows_run_verdict(run_id, target_sha, expected_digest, name, gh_repo)
+            if verdict is not None:
+                return verdict
+            if mismatch:
+                last_mismatch = mismatch
+        if last_mismatch:
+            return PreflightCheckResult(
+                name,
+                False,
+                f"Windows native artifacts payload for target commit {target_sha[:7]} could not be matched: {last_mismatch}",
+            )
+        return None
+
+    def _windows_run_verdict(
+        self,
+        run_id: str,
+        target_sha: str,
+        expected_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> tuple[PreflightCheckResult | None, str]:
+        """Return ``(verdict, mismatch)`` for one matched Actions run.
+
+        A non-None verdict is terminal (pass or hard failure); otherwise the
+        returned mismatch text lets the caller try the next matched run.
+        """
+        artifact, error = self._windows_artifact(run_id, gh_repo)
+        if error is not None:
+            return PreflightCheckResult(name, False, error), ""
+        if artifact is None:
+            return None, f"run {run_id} has no live '{_WINDOWS_ARTIFACTS_ARTIFACT}' artifact"
+        wrapper_digest, digest_error = self._windows_artifact_archive_digest(artifact, run_id)
+        if digest_error is not None:
+            return PreflightCheckResult(name, False, digest_error), ""
+        if expected_digest is None:
+            details = (
+                f"Windows native artifacts available for target commit {target_sha[:7]} from successful "
+                f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
+                f"wrapper artifact archive sha256:{wrapper_digest}; inner '{_WINDOWS_ARTIFACTS_ZIP}' digest not compared "
+                f"because {_WINDOWS_PAYLOAD_SHA256_ENV} was not supplied)"
+            )
+            return PreflightCheckResult(name, True, details), ""
+        return self._windows_payload_match_verdict(artifact, run_id, target_sha, expected_digest, wrapper_digest, name, gh_repo)
+
+    def _windows_payload_match_verdict(
+        self,
+        artifact: dict[str, object],
+        run_id: str,
+        target_sha: str,
+        expected_digest: str,
+        wrapper_digest: str | None,
+        name: str,
+        gh_repo: str,
+    ) -> tuple[PreflightCheckResult | None, str]:
+        # The Actions artifacts API ``digest`` is the SHA-256 of the WRAPPER
+        # archive uploaded by actions/upload-artifact, not of the inner
+        # windows-native-artifacts.zip that windows-artifacts.yml exports as
+        # payload_sha256. Compare like for like by hashing the inner zip.
+        payload_digest, payload_error = self._windows_payload_digest(artifact, run_id, gh_repo)
+        if payload_error is not None:
+            return PreflightCheckResult(name, False, payload_error), ""
+        if payload_digest is None:
+            return None, f"run {run_id} artifact has no readable inner '{_WINDOWS_ARTIFACTS_ZIP}' payload"
+        if payload_digest != expected_digest:
+            return (
+                None,
+                f"run {run_id} inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256 {payload_digest} does not match expected {expected_digest} (wrapper artifact archive sha256 {wrapper_digest})",
+            )
+        details = (
+            f"Windows native artifacts payload verified for target commit {target_sha[:7]} from successful "
+            f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} (artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' "
+            f"inner '{_WINDOWS_ARTIFACTS_ZIP}' sha256:{payload_digest} matches expected {_WINDOWS_PAYLOAD_SHA256_ENV}; "
+            f"wrapper artifact archive sha256:{wrapper_digest})"
+        )
+        return PreflightCheckResult(name, True, details), ""
+
+    def _parse_windows_artifacts(self, stdout: str, run_id: str) -> tuple[list[object], str | None]:
+        try:
+            data = json.loads(stdout) if stdout.strip() else {}
+        except json.JSONDecodeError:
+            return [], f"Could not parse the artifacts of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
+        artifacts = data.get("artifacts") if isinstance(data, dict) else None
+        if not isinstance(artifacts, list):
+            return [], f"Could not read the artifacts list of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}"
+        return artifacts, None
+
+    def _windows_artifact(self, run_id: str, gh_repo: str) -> tuple[dict[str, object] | None, str | None]:
+        """Return ``(artifact, error)`` for the live payload artifact of one Actions run."""
+        rc, stdout, stderr = self.run_cmd(
+            ["gh", "api", f"repos/{gh_repo}/actions/runs/{run_id}/artifacts"],
+            cwd=self.repo_root,
+            env=self.env,
+        )
+        if rc != 0:
+            reason = (stderr or stdout).strip() or f"exit code {rc}"
+            return None, f"Could not read the artifacts of {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id}: {reason}"
+        artifacts, parse_error = self._parse_windows_artifacts(stdout, run_id)
+        if parse_error is not None:
+            return None, parse_error
+        artifact = next(
+            (candidate for candidate in artifacts if isinstance(candidate, dict) and candidate.get("name") == _WINDOWS_ARTIFACTS_ARTIFACT and candidate.get("expired") is not True),
+            None,
+        )
+        return artifact, None
+
+    def _windows_artifact_archive_digest(self, artifact: dict[str, object], run_id: str) -> tuple[str | None, str | None]:
+        """Return the wrapper artifact archive digest reported by the Actions API."""
+        raw_digest = str(artifact.get("digest") or "").strip()
+        digest = _normalise_sha256(raw_digest)
+        if not _SHA256_RE.fullmatch(digest):
+            return None, (f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' has no valid digest (got {raw_digest!r})")
+        return digest, None
+
+    def _windows_payload_digest(self, artifact: dict[str, object], run_id: str, gh_repo: str) -> tuple[str | None, str | None]:
+        """Download the artifact and hash the inner ``windows-native-artifacts.zip``.
+
+        The API ``digest`` is the SHA-256 of the wrapper archive uploaded by
+        ``actions/upload-artifact``, not of the inner payload zip whose digest
+        windows-artifacts.yml exports as ``payload_sha256``. The expected
+        ``WINDOWS_PAYLOAD_SHA256`` is that inner payload digest, so the wrapper
+        must be downloaded and the inner zip hashed for a like-for-like check.
+        Any download, extract or layout error fails closed.
+        """
+        artifact_id = str(artifact.get("id") or "").strip()
+        if not artifact_id:
+            return None, (f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' has no artifact id; cannot download the payload archive to verify {_WINDOWS_PAYLOAD_SHA256_ENV}")
+        with tempfile.TemporaryDirectory(prefix="release-preflight-windows-artifact-") as tmpdir:
+            archive_path = Path(tmpdir) / f"artifact-{artifact_id}.zip"
+            rc, stdout, stderr = self.download_artifact(
+                gh_repo,
+                artifact_id,
+                archive_path,
+                cwd=self.repo_root,
+                env=self.env,
+                timeout=_WINDOWS_ARTIFACT_DOWNLOAD_TIMEOUT_SECONDS,
+            )
+            if rc != 0:
+                reason = (stderr or stdout).strip() or f"exit code {rc}"
+                return None, (f"Could not download {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact '{_WINDOWS_ARTIFACTS_ARTIFACT}' (id {artifact_id}): {reason}")
+            return self._inner_windows_payload_digest(archive_path, run_id)
+
+    @staticmethod
+    def _inner_windows_payload_digest(archive_path: Path, run_id: str) -> tuple[str | None, str | None]:
+        """Return the SHA-256 of the single inner payload zip in a wrapper archive."""
+        try:
+            with zipfile.ZipFile(archive_path) as archive:
+                files = [info for info in archive.infolist() if not info.is_dir()]
+                if len(files) != 1:
+                    return None, (f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact archive layout is unexpected: expected a single inner '{_WINDOWS_ARTIFACTS_ZIP}', found {len(files)} file(s)")
+                inner = files[0]
+                inner_name = PurePosixPath(inner.filename.replace("\\", "/")).name
+                if inner_name != _WINDOWS_ARTIFACTS_ZIP:
+                    return None, (f"{_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact archive layout is unexpected: expected inner '{_WINDOWS_ARTIFACTS_ZIP}', found '{inner.filename}'")
+                digest = hashlib.sha256()
+                with archive.open(inner) as handle:
+                    for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                return digest.hexdigest(), None
+        except (
+            zipfile.BadZipFile,
+            zipfile.LargeZipFile,
+            OSError,
+            EOFError,
+            RuntimeError,
+            ValueError,
+            zlib.error,
+        ) as exc:
+            return None, (f"Could not read the downloaded {_WINDOWS_ARTIFACTS_WORKFLOW} run {run_id} artifact archive: {exc}")
+
+    @staticmethod
+    def _sha256_file(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     def _find_local_windows_payload(self) -> Path | None:
         """Return the first non-empty local Windows artifacts zip, if any."""
@@ -789,39 +1123,6 @@ class ReleasePreflightChecker:
         for payload in local_payloads:
             if payload.exists() and payload.stat().st_size > 0:
                 return payload
-        return None
-
-    def _find_successful_windows_artifact_run(self) -> object:
-        """Return the databaseId of a successful windows-artifacts run, if any."""
-        gh_token = self.env.get("GH_TOKEN") or self.env.get("GITHUB_TOKEN")
-        gh_repo = self.env.get("GITHUB_REPOSITORY")
-        if not (gh_token and gh_repo):
-            return None
-
-        rc, stdout, _ = self.run_cmd(
-            [
-                "gh",
-                "run",
-                "list",
-                "--workflow",
-                "windows-artifacts.yml",
-                "--limit",
-                "5",
-                "--json",
-                "databaseId,status,conclusion",
-            ],
-            cwd=self.repo_root,
-            env=self.env,
-        )
-        if rc != 0 or not stdout.strip():
-            return None
-        try:
-            runs = json.loads(stdout)
-        except json.JSONDecodeError:
-            return None
-        for run in runs:
-            if run.get("status") == "completed" and run.get("conclusion") == "success":
-                return run.get("databaseId")
         return None
 
     # -------------------------------------------------------------------------
@@ -846,23 +1147,15 @@ class ReleasePreflightChecker:
         }
 
         release_secrets = list(release_secret_sources)
-        resolved_release_secrets = {
-            canonical: next((self.env.get(source) for source in sources if self.env.get(source)), None)
-            for canonical, sources in release_secret_sources.items()
-        }
+        resolved_release_secrets = {canonical: next((self.env.get(source) for source in sources if self.env.get(source)), None) for canonical, sources in release_secret_sources.items()}
 
         if self.mode == "dry-run":
-            all_missing = [
-                secret
-                for secret in windows_signing_secrets + release_secrets
-                if not self.env.get(secret) and resolved_release_secrets.get(secret) is None
-            ]
+            all_missing = [secret for secret in windows_signing_secrets + release_secrets if not self.env.get(secret) and resolved_release_secrets.get(secret) is None]
             if all_missing:
                 return PreflightCheckResult(
                     name,
                     True,
-                    "Dry-run mode: signing secrets not required "
-                    f"(unconfigured: {', '.join(all_missing)}; values redacted)",
+                    f"Dry-run mode: signing secrets not required (unconfigured: {', '.join(all_missing)}; values redacted)",
                 )
             return PreflightCheckResult(
                 name,
@@ -878,9 +1171,7 @@ class ReleasePreflightChecker:
         windows_packaging_required = self.include_windows and self.mode in ("cut", "recut")
 
         missing_release = [s for s in release_secrets if resolved_release_secrets[s] is None]
-        missing_windows = (
-            [s for s in windows_signing_secrets if not self.env.get(s)] if windows_packaging_required else []
-        )
+        missing_windows = [s for s in windows_signing_secrets if not self.env.get(s)] if windows_packaging_required else []
         if missing_windows or missing_release:
             # The check name is historical (it began as the Azure signing gate),
             # so the failure text has to say WHICH kind of secret is missing:
@@ -898,11 +1189,7 @@ class ReleasePreflightChecker:
             )
 
         if not windows_packaging_required:
-            reason = (
-                "Windows native signing is Beta scope and include_windows=false"
-                if not self.include_windows
-                else f"mode '{self.mode}' does not build or sign a Windows installer"
-            )
+            reason = "Windows native signing is Beta scope and include_windows=false" if not self.include_windows else f"mode '{self.mode}' does not build or sign a Windows installer"
             return PreflightCheckResult(
                 name,
                 True,
@@ -1062,10 +1349,123 @@ class ReleasePreflightChecker:
         return conflicts
 
     # -------------------------------------------------------------------------
+    # 12. Signing canary green on main (FAR-3125)
+    # -------------------------------------------------------------------------
+    def check_signing_canary(self) -> PreflightCheckResult:
+        """Refuse a real signed release unless the latest canary on main is green.
+
+        The signing canary is the nightly proof that Azure Artifact Signing works
+        from CI. A real signed release (cut/recut/promote) requires the latest
+        ``signing-canary.yml`` run on ``main`` to have completed successfully.
+        Fails closed on every unknown state: a missing token/repo, a failed
+        query, unparseable output, no run, an incomplete run or a non-success
+        conclusion all refuse the release. Dry-run/contract-only rehearsal is
+        exempt because it publishes and signs nothing.
+        """
+        name = "Signing canary green on main"
+        if self.mode == "dry-run":
+            return PreflightCheckResult(
+                name,
+                True,
+                "Dry-run mode: signing canary precondition exempt (contract-only rehearsal publishes and signs nothing)",
+            )
+
+        gh_token = self.env.get("GH_TOKEN") or self.env.get("GITHUB_TOKEN")
+        gh_repo = self.env.get("GITHUB_REPOSITORY")
+        if not (gh_token and gh_repo):
+            return PreflightCheckResult(
+                name,
+                False,
+                "Cannot verify the signing canary: GH_TOKEN/GITHUB_TOKEN and GITHUB_REPOSITORY are required to read the latest signing-canary.yml run on main; refusing a real signed release without a green signing self-test",
+            )
+
+        rc, stdout, stderr = self.run_cmd(
+            [
+                "gh",
+                "run",
+                "list",
+                "--repo",
+                gh_repo,
+                "--workflow",
+                "signing-canary.yml",
+                "--branch",
+                "main",
+                "--limit",
+                "1",
+                "--json",
+                "databaseId,status,conclusion",
+            ],
+            cwd=self.repo_root,
+            env=self.env,
+        )
+        if rc != 0:
+            reason = (stderr or stdout).strip() or f"exit code {rc}"
+            return PreflightCheckResult(
+                name,
+                False,
+                f"Could not query the latest signing-canary.yml run on main: {reason}; refusing a real signed release",
+            )
+
+        latest = self._parse_latest_canary_run(name, stdout)
+        if isinstance(latest, PreflightCheckResult):
+            return latest
+        return self._evaluate_canary_run(name, latest)
+
+    @staticmethod
+    def _parse_latest_canary_run(name: str, stdout: str) -> PreflightCheckResult | dict[str, object]:
+        try:
+            runs = json.loads(stdout) if stdout.strip() else []
+        except json.JSONDecodeError:
+            return PreflightCheckResult(
+                name,
+                False,
+                "Could not parse the latest signing-canary.yml run on main; refusing a real signed release",
+            )
+        if not isinstance(runs, list) or not runs:
+            return PreflightCheckResult(
+                name,
+                False,
+                "No signing-canary.yml run was found on main; refusing a real signed release without a green signing self-test",
+            )
+
+        latest = runs[0]
+        if not isinstance(latest, dict):
+            return PreflightCheckResult(
+                name,
+                False,
+                "Could not read the latest signing-canary.yml run on main; refusing a real signed release",
+            )
+        return latest
+
+    @staticmethod
+    def _evaluate_canary_run(name: str, latest: dict[str, object]) -> PreflightCheckResult:
+        run_id = str(latest.get("databaseId", "") or "")
+        status = str(latest.get("status") or "").lower()
+        conclusion = latest.get("conclusion")
+        label = f"run {run_id}" if run_id else "latest run"
+        if status == "completed" and conclusion == "success":
+            return PreflightCheckResult(
+                name,
+                True,
+                f"Latest signing-canary.yml run on main succeeded ({label})",
+            )
+        if status != "completed":
+            return PreflightCheckResult(
+                name,
+                False,
+                f"Latest signing-canary.yml run on main is not completed ({label}, status: {status or 'unknown'}, conclusion: {conclusion}); refusing a real signed release",
+            )
+        return PreflightCheckResult(
+            name,
+            False,
+            f"Latest signing-canary.yml run on main is not successful ({label}, conclusion: {conclusion}); refusing a real signed release",
+        )
+
+    # -------------------------------------------------------------------------
     # Orchestration & Summary
     # -------------------------------------------------------------------------
     def run_all_checks(self) -> list[PreflightCheckResult]:
-        """Execute all 11 preflight checks and report every result."""
+        """Execute all 12 preflight checks and report every result."""
         checks: list[Callable[[], PreflightCheckResult]] = [
             self.check_schema_freshness,
             self.check_macos_installer_inputs,
@@ -1078,6 +1478,7 @@ class ReleasePreflightChecker:
             self.check_azure_signing_secrets,
             self.check_helm_chart,
             self.check_merge_conflicts,
+            self.check_signing_canary,
         ]
 
         results: list[PreflightCheckResult] = []
@@ -1191,10 +1592,7 @@ def main(argv: list[str] | None = None) -> int:
         "--include-windows",
         action="store_true",
         default=_env_include_windows(),
-        help=(
-            "Require the Beta-scope Windows native installer inputs "
-            "(default: $INCLUDE_WINDOWS == true, falling back to $RELEASE_INCLUDE_WINDOWS)"
-        ),
+        help=("Require the Beta-scope Windows native installer inputs (default: $INCLUDE_WINDOWS == true, falling back to $RELEASE_INCLUDE_WINDOWS)"),
     )
     parser.add_argument(
         "--repo-root",
@@ -1218,8 +1616,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     print(
-        f"--- Starting Release Preflight Gate (mode={checker.mode}, version={checker.version or 'unset'}, "
-        f"include_windows={str(checker.include_windows).lower()}) ---",
+        f"--- Starting Release Preflight Gate (mode={checker.mode}, version={checker.version or 'unset'}, include_windows={str(checker.include_windows).lower()}) ---",
         file=sys.stderr,
     )
 

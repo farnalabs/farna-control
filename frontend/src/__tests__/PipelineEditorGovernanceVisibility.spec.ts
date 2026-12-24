@@ -115,11 +115,11 @@ describe('PipelineEditorView - governance visibility', () => {
       node_type: 'hitl',
       label: 'Escalation',
       hitl_config: { human_only: true, claim_expiry_minutes: 240, required_team_id: 'team-1' },
-      policy_gate: { action: 'block', eval_id: 'eval-1' },
+      policy_gate: { action: 'block', check_id: 'check-1' },
     })
 
     expect(converted.data.hitl_config).toEqual({ human_only: true, claim_expiry_minutes: 240, required_team_id: 'team-1' })
-    expect(converted.data.policy_gate).toEqual({ action: 'block', eval_id: 'eval-1' })
+    expect(converted.data.policy_gate).toEqual({ action: 'block', check_id: 'check-1' })
     wrapper.unmount()
   })
 })
@@ -134,7 +134,7 @@ describe('PipelineEditorView - governance on the extracted node cards', () => {
           label: 'Escalation',
           node_type: 'hitl',
           hitl_config: { human_only: true, required_team_id: 'team-1', claim_expiry_minutes: 240 },
-          policy_gate: { action: 'block', eval_id: 'eval-1' },
+          policy_gate: { action: 'block', check_id: 'check-1' },
         },
       },
       global: {

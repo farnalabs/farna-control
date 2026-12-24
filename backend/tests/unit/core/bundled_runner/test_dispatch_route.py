@@ -47,6 +47,7 @@ from farna.core.bundled_runner.runner_dispatch import (
 )
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.util import WorkspaceNetworkValidationError
@@ -145,31 +146,54 @@ def disable_air_gap() -> Generator[None, None, None]:
     RuntimeConfigStore.reset()
 
 
+@pytest.fixture(autouse=True)
+def _default_e2b_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bound e2b profile routes are now selected at dispatch; register a fake key."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "unit-e2b-api-key")
+
+
 # ---------------------------------------------------------------------------
 # Route resolution
 # ---------------------------------------------------------------------------
 
 
 async def test_no_bound_profile_resolves_none_route() -> None:
-    route = await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, _PROFILE_ID)
+    route = await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, None)
     assert isinstance(route, RunnerDispatchRoute)
     assert route.provider_type == "none"
     assert route.profile is None
     assert route.provider is None
 
 
-async def test_missing_session_factory_resolves_none_route() -> None:
-    route = await resolve_sandbox_dispatch_route(None, _ORG, _PROFILE_ID)
+async def test_declared_missing_profile_fails_closed() -> None:
+    with pytest.raises(SandboxDispatchUnboundError, match="pipeline_environment_profile_invalid"):
+        await resolve_sandbox_dispatch_route(_session_factory_returning(None), _ORG, _PROFILE_ID)
+
+
+async def test_missing_session_factory_resolves_none_route_for_null_binding() -> None:
+    route = await resolve_sandbox_dispatch_route(None, _ORG, None)
     assert route.provider_type == "none"
+
+
+async def test_missing_session_factory_fails_closed_for_declared_binding() -> None:
+    with pytest.raises(SandboxDispatchUnboundError, match="pipeline_environment_profile_invalid"):
+        await resolve_sandbox_dispatch_route(None, _ORG, _PROFILE_ID)
 
 
 async def test_e2b_profile_resolves_e2b_route() -> None:
     route = await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("e2b")), _ORG, _PROFILE_ID)
-    assert route.provider_type == "e2b"
-    assert route.profile is not None
-    assert route.provider is None
-    # The e2b route keeps the node's own template_id; no image override.
-    assert route.image_ref_override is None
+    try:
+        assert route.provider_type == "e2b"
+        assert route.profile is not None
+        # Selection happens in the composition root at route resolution; the
+        # selected provider is carried so node_runner reuses it.
+        assert route.provider is not None
+        assert route.hub is not None
+        # The e2b route keeps the node's own template_id; no image override.
+        assert route.image_ref_override is None
+    finally:
+        if route.hub is not None:
+            await route.hub.aclose()
 
 
 async def test_local_without_sandbox_setting_is_dispatch_unbound() -> None:
@@ -357,6 +381,49 @@ async def test_runner_docker_without_endpoint_env_is_dispatch_unbound(monkeypatc
 async def test_unknown_provider_type_is_dispatch_unbound() -> None:
     with pytest.raises(SandboxDispatchUnboundError, match="not dispatchable"):
         await resolve_sandbox_dispatch_route(_session_factory_returning(_profile("warp_drive")), _ORG, _PROFILE_ID)
+
+
+async def test_build_dispatch_hub_provider_splits_local_concurrency_across_runs_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import farna.core.runtime_config.key_bridge as key_bridge
+    import farna.settings as settings_module
+    from farna.composition_root import selection
+    from farna.core.bundled_runner import runner_dispatch
+
+    captured: list[int] = []
+
+    def fake_build_hub(*, max_local_concurrency: int) -> Any:
+        captured.append(max_local_concurrency)
+        return SimpleNamespace(aclose=AsyncMock())
+
+    monkeypatch.setattr(runner_dispatch, "build_hub", fake_build_hub)
+    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: fallback)
+    monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=4))
+    monkeypatch.setattr(
+        selection,
+        "select_execution_environment_provider",
+        lambda profile, *, hub, unbound_error_types: SimpleNamespace(
+            provider_type="local",
+            create_workspace=AsyncMock(),
+            exec_command=AsyncMock(),
+            destroy_workspace=AsyncMock(),
+            read_file=AsyncMock(),
+            write_file=AsyncMock(),
+            list_files=AsyncMock(),
+            get_info=AsyncMock(),
+        ),
+    )
+    monkeypatch.delenv("SAQ_RUNS_WORKER_COUNT", raising=False)
+    monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
+
+    await runner_dispatch._build_dispatch_hub_provider(SimpleNamespace())
+
+    monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
+    monkeypatch.setenv("SAQ_RUNS_WORKER_INDEX", "1")
+    await runner_dispatch._build_dispatch_hub_provider(SimpleNamespace())
+
+    assert captured == [4, 2]
 
 
 # ---------------------------------------------------------------------------
@@ -881,6 +948,7 @@ async def test_run_dispatch_uses_the_profile_frozen_onto_the_snapshot() -> None:
     snapshot_session.execute.side_effect = [
         _scalar_result(pipeline),
         _scalars_result([edge]),
+        _scalars_result([_profile("e2b", id=bound_profile_id, organisation_id=org_id)]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),
         _scalars_result([]),
@@ -1012,6 +1080,7 @@ async def _freeze_snapshot_with_bound_profile(
     snapshot_session.execute.side_effect = [
         _scalar_result(pipeline),
         _scalars_result([edge]),
+        _scalars_result([_profile("e2b", id=bound_profile_id, organisation_id=org_id)]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),
         _scalars_result([]),
@@ -1236,8 +1305,8 @@ async def test_sandbox_impl_runner_docker_validates_profile_timeout_cap(monkeypa
     fake_hub = MagicMock()
     fake_hub.resolve.return_value = MagicMock()
     monkeypatch.setattr("farna.core.bundled_runner.runner_dispatch.build_hub", lambda **_: fake_hub)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
 
     try:
         with pytest.raises(SandboxDispatchTimeoutValidationError, match="301"):
@@ -1375,10 +1444,10 @@ async def test_air_gap_on_refuses_legacy_e2b_sandbox_impl_without_bound_profile(
     profile -> the historical "none" default route) must be refused by the node
     guard before any provider or sandbox is created."""
     node_runner._conformance_ctx_cv.set(None)
-    monkeypatch.setattr(node_runner, "_run_conformance_gate", AsyncMock())
-    monkeypatch.setattr(node_runner, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock())
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
     provision = AsyncMock()
-    monkeypatch.setattr(node_runner, "_sandbox_provision_and_materialise", provision)
+    monkeypatch.setattr(sandbox_entrypoint, "_sandbox_provision_and_materialise", provision)
 
     config = _bare_sandbox_config(_session_factory_returning(None))
 

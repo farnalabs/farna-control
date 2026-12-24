@@ -49,7 +49,7 @@ def _pin(snapshot: str | None) -> dict:
     ).to_json()
 
 
-def _eval_row(*, name: str, node_id: uuid.UUID | None) -> MagicMock:
+def _check_row(*, name: str, node_id: uuid.UUID | None) -> MagicMock:
     row = MagicMock()
     row.id = uuid.uuid4()
     row.name = name
@@ -64,7 +64,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
         with (
             patch("farna.db.crud.guardrail_config.get_guardrail_pin", new_callable=AsyncMock, return_value=None),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -96,7 +96,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=_pin("not: [valid: yaml"),
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
             pytest.raises(HTTPException) as exc_info,
@@ -127,7 +127,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value={},
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -156,7 +156,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=_pin(None),
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -179,7 +179,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=_pin(_EMPTY_YAML),
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -206,7 +206,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=[],
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -220,7 +220,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
         mock_create.assert_awaited_once()
         kwargs = mock_create.call_args.kwargs
         assert kwargs["name"] == "no-aws-keys"
-        assert kwargs["eval_type"] == "guardrail"
+        assert kwargs["check_type"] == "guardrail"
         assert kwargs["node_id"] is None
         assert kwargs["pipeline_id"] == _PIPELINE_ID
         assert kwargs["config_json"]["action"] == "block"
@@ -228,7 +228,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
 
     async def test_existing_org_level_row_is_updated_not_duplicated(self) -> None:
         session = AsyncMock()
-        existing = _eval_row(name="no-aws-keys", node_id=None)
+        existing = _check_row(name="no-aws-keys", node_id=None)
         with (
             patch(
                 "farna.db.crud.guardrail_config.get_guardrail_pin",
@@ -241,7 +241,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=[existing],
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):
@@ -253,13 +253,13 @@ class TestSeedOrgGuardrailRowsForPipeline:
             )
         assert created == 0
         mock_create.assert_awaited_once()
-        assert mock_create.call_args.kwargs["write_options"].existing_eval_id == existing.id
+        assert mock_create.call_args.kwargs["write_options"].existing_check_id == existing.id
 
     async def test_node_bound_name_collision_is_left_alone(self) -> None:
         """A node-bound row owns its name — the seed must neither overwrite
         nor count it as materialised."""
         session = AsyncMock()
-        node_bound = _eval_row(name="no-aws-keys", node_id=uuid.uuid4())
+        node_bound = _check_row(name="no-aws-keys", node_id=uuid.uuid4())
         with (
             patch(
                 "farna.db.crud.guardrail_config.get_guardrail_pin",
@@ -272,7 +272,7 @@ class TestSeedOrgGuardrailRowsForPipeline:
                 return_value=[node_bound],
             ),
             patch(
-                "farna.core.guardrails.materialise.create_or_update_eval",
+                "farna.core.guardrails.materialise.create_or_update_check",
                 new_callable=AsyncMock,
             ) as mock_create,
         ):

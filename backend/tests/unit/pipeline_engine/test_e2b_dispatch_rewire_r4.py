@@ -57,6 +57,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
 )
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
+from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 from farna.core.runtime_provider import (
     ExecProcess,
     ExecResult,
@@ -669,7 +670,7 @@ async def test_cost_estimate_stamps_through_the_sanctioned_helper(monkeypatch: p
     fixture = {"status": "completed", "summary": "done", "cost_estimate_usd": 1.25}
     encoded = json.dumps(fixture).encode()
 
-    monkeypatch.setattr(nr, "_compute_sandbox_cost", _pinned)
+    monkeypatch.setattr(sandbox_interpretation, "_compute_sandbox_cost", _pinned)
     _install_log_tail(monkeypatch)
     fake_file_io.files["/home/user/output.json"] = encoded
     install_fake_dispatch(monkeypatch, ref="sbx-cost-on", exit_code=0)

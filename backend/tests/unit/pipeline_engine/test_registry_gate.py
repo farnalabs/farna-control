@@ -29,6 +29,7 @@ import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 
 pytestmark = pytest.mark.filterwarnings("ignore::DeprecationWarning")
 
@@ -104,7 +105,7 @@ async def test_make_sandbox_agent_fn_blocks_gated_agent():
     agent_id = uuid.uuid4()
     fn = nr.make_sandbox_agent_fn(_sandbox_node_def(agent_id))
     impl = AsyncMock(return_value={"output": {"status": "completed"}})
-    with patch.object(nr, "_sandbox_agent_impl", impl):
+    with patch.object(sandbox_entrypoint, "_sandbox_agent_impl", new=impl):
         result = await fn(_node_state({str(agent_id)}))
     artifact = result["artifacts"][0]
     assert artifact["status"] == "blocked"
@@ -119,7 +120,7 @@ async def test_make_sandbox_agent_fn_blocks_noncanonical_agent_id():
     node_def["agent_id"] = str(agent_id).upper()
     fn = nr.make_sandbox_agent_fn(node_def)
     impl = AsyncMock(return_value={"output": {"status": "completed"}})
-    with patch.object(nr, "_sandbox_agent_impl", impl):
+    with patch.object(sandbox_entrypoint, "_sandbox_agent_impl", new=impl):
         result = await fn(_node_state({str(agent_id)}))
     assert result["artifacts"][0]["status"] == "blocked"
     impl.assert_not_awaited()
@@ -130,7 +131,7 @@ async def test_make_sandbox_agent_fn_allows_ungated_agent():
     agent_id = uuid.uuid4()
     fn = nr.make_sandbox_agent_fn(_sandbox_node_def(agent_id))
     impl = AsyncMock(return_value={"output": {"status": "completed"}})
-    with patch.object(nr, "_sandbox_agent_impl", impl):
+    with patch.object(sandbox_entrypoint, "_sandbox_agent_impl", new=impl):
         result = await fn(_node_state(set()))
     impl.assert_awaited_once()
     assert result["output"]["status"] == "completed"

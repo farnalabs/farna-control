@@ -12,7 +12,7 @@ from typing import Any, ClassVar
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.guardrails import (
     DEFAULT_GUARDRAIL_TIMEOUT_SECONDS,
     DEFAULT_MAX_GUARDRAILS_PER_NODE,
@@ -41,7 +41,7 @@ def _def(
     timeout: float | None = None,
     cap: int | None = None,
     is_muted: bool = False,
-) -> EvalDefinition:
+) -> CheckDefinition:
     cfg: dict[str, Any] = {
         "action": action,
         "interception_point": "input",
@@ -55,32 +55,32 @@ def _def(
         cfg["guardrail_timeout_seconds"] = timeout
     if cap is not None:
         cfg["max_guardrails_per_node"] = cap
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=node_id,
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=cfg,
         failure_behaviour="warn",
         is_muted=is_muted,
     )
 
 
-class _SleepingEngine(EvalEngine):
+class _SleepingEngine(CheckEngine):
     """Engine whose evaluate() blocks for a fixed duration."""
 
     def __init__(self, delay: float) -> None:
         super().__init__()
         self._delay = delay
 
-    def evaluate(self, output: dict[str, Any], eval_def: EvalDefinition, **kwargs: Any) -> Any:
+    def evaluate(self, output: dict[str, Any], check_def: CheckDefinition, **kwargs: Any) -> Any:
         time.sleep(self._delay)
         raise AssertionError("should never reach real evaluation in timeout tests")
 
 
-class _SplitSleepEngine(EvalEngine):
+class _SplitSleepEngine(CheckEngine):
     """Engine that sleeps only for the named guardrails, real detection otherwise.
 
     Lets a single pass carry BOTH a fast guardrail (real regex detection, which
@@ -93,11 +93,11 @@ class _SplitSleepEngine(EvalEngine):
         self._sleeping = sleeping
         self._delay = delay
 
-    def evaluate(self, output: dict[str, Any], eval_def: EvalDefinition, **kwargs: Any) -> Any:
-        if eval_def.name in self._sleeping:
+    def evaluate(self, output: dict[str, Any], check_def: CheckDefinition, **kwargs: Any) -> Any:
+        if check_def.name in self._sleeping:
             time.sleep(self._delay)
             raise AssertionError("should never reach real evaluation for sleeping guardrails")
-        return super().evaluate(output, eval_def, **kwargs)
+        return super().evaluate(output, check_def, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -115,7 +115,7 @@ async def test_timeout_fails_closed_for_block_guardrail():
     )
     assert outcome.blocked is True
     assert "mechanism error" in outcome.block_message
-    assert outcome.blocking_eval_name == "slow-block"
+    assert outcome.blocking_check_name == "slow-block"
     assert not outcome.results
 
 
@@ -130,7 +130,7 @@ async def test_timeout_fails_closed_for_redact_guardrail():
         timeout_seconds=0.05,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "slow-redact"
+    assert outcome.blocking_check_name == "slow-redact"
     assert "mechanism error" in outcome.block_message
 
 
@@ -140,13 +140,13 @@ async def test_detection_error_fails_closed_for_block_guardrail():
     broken detector."""
     bad = _def("bad-pattern", "block", config={"pattern": "", "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "bad-pattern"
+    assert outcome.blocking_check_name == "bad-pattern"
     assert "mechanism error" in outcome.block_message
 
 
@@ -160,20 +160,20 @@ _MALFORMED_PATTERN = "SECRET_[A-Z0-9{"  # unterminated character set → re.erro
 async def test_malformed_regex_fails_closed_for_block_guardrail():
     """FAR-1700: a BLOCK guardrail whose pattern does not compile BLOCKS.
 
-    The eval engine swallows ``re.error`` into a FAILED result; under regex
+    The check engine swallows ``re.error`` into a FAILED result; under regex
     violation semantics (match = violation) that reads as "no match", so the
     broken detector used to let the payload straight through. A compile
     failure is a detection MECHANISM error and must fail closed.
     """
     bad = _def("uncompilable", "block", config={"pattern": _MALFORMED_PATTERN, "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "uncompilable"
+    assert outcome.blocking_check_name == "uncompilable"
     assert "mechanism error" in outcome.block_message
 
 
@@ -181,13 +181,13 @@ async def test_malformed_regex_fails_closed_for_redact_guardrail():
     """REDACT is a guarding action too: a broken pattern must fail closed."""
     bad = _def("uncompilable-redact", "redact", config={"pattern": _MALFORMED_PATTERN, "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "uncompilable-redact"
+    assert outcome.blocking_check_name == "uncompilable-redact"
     assert "mechanism error" in outcome.block_message
 
 
@@ -197,7 +197,7 @@ async def test_malformed_regex_unchanged_for_observe_guardrail():
     failed result carrying the engine's invalid-pattern detail."""
     bad = _def("uncompilable-observe", "observe", config={"pattern": _MALFORMED_PATTERN, "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
@@ -214,13 +214,13 @@ async def test_non_string_regex_fails_closed_for_block_guardrail():
     error rather than a bare TypeError outside the mechanism-error path."""
     bad = _def("non-string-pattern", "block", config={"pattern": 123, "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "non-string-pattern"
+    assert outcome.blocking_check_name == "non-string-pattern"
     assert "mechanism error" in outcome.block_message
 
 
@@ -230,7 +230,7 @@ def test_malformed_regex_surfaces_as_config_error_on_sync_pass():
     block. It must never return a silent non-blocked outcome."""
     bad = _def("uncompilable", "block", config={"pattern": _MALFORMED_PATTERN, "field": "body"})
     with pytest.raises(GuardrailConfigError, match="does not compile"):
-        run_interception_pass(EvalEngine(), [bad], {"body": "clean"})
+        run_interception_pass(CheckEngine(), [bad], {"body": "clean"})
 
 
 async def test_valid_regex_pattern_still_behaves_correctly():
@@ -238,15 +238,15 @@ async def test_valid_regex_pattern_still_behaves_correctly():
     and stays silent on a clean payload (both directions, same seam)."""
     good = _def("valid-pattern", "block")
     hit = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [good],
         {"body": "leak SECRET_ABC12345"},
         timeout_seconds=5.0,
     )
     assert hit.blocked is True
-    assert hit.blocking_eval_name == "valid-pattern"
+    assert hit.blocking_check_name == "valid-pattern"
     miss = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [good],
         {"body": "clean"},
         timeout_seconds=5.0,
@@ -266,7 +266,7 @@ async def test_malformed_shape_guardrail_skipped_not_aborting_pass():
     bad = _def("bad-action", "observe", config={"action": "not-an-action"})
     ok = _def("ok", "redact", config={"redaction": [{"path": "credentials.api_key", "mode": "transform"}]})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [ok, bad],
         {"credentials": {"api_key": "sk-live-123"}, "body": "clean"},
         timeout_seconds=5.0,
@@ -285,13 +285,13 @@ async def test_malformed_shape_block_guardrail_fails_closed():
     never re-raising and killing the pass."""
     bad = _def("bad-timeout", "block", config={"guardrail_timeout_seconds": 0})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "bad-timeout"
+    assert outcome.blocking_check_name == "bad-timeout"
     assert "mechanism error" in outcome.block_message
 
 
@@ -354,10 +354,10 @@ async def test_timeout_applies_per_guardrail_not_pass_wide():
     # evaluated cleanly (no timeout, no violation), which is what proves the
     # budget is PER-GUARDRAIL, not pass-wide.
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "slow"
+    assert outcome.blocking_check_name == "slow"
     # The fast guardrail COMPLETED: a real result (clean payload → passed
     # False), never a mechanism-error timeout result.
-    fast_results = [r for r in outcome.results if r.eval_id == fast.id]
+    fast_results = [r for r in outcome.results if r.check_id == fast.id]
     assert len(fast_results) == 1
     assert fast_results[0].passed is False
     assert "mechanism error" not in fast_results[0].detail
@@ -378,19 +378,19 @@ def test_payload_budget_check():
 async def test_over_budget_fails_closed_for_block_guardrail():
     big_payload = {"body": "x" * 5000}
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("big", "block")],
         big_payload,
         max_payload_bytes=100,
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "<payload-budget>"
+    assert outcome.blocking_check_name == "<payload-budget>"
 
 
 async def test_over_budget_log_and_continue_for_observe_guardrail():
     big_payload = {"body": "x" * 5000}
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("big", "observe")],
         big_payload,
         max_payload_bytes=100,
@@ -406,13 +406,13 @@ async def test_over_budget_active_block_preserves_muted_evidence():
     active = _def("active-big", "block")
     muted = _def("muted-big", "redact", is_muted=True)
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [active, muted],
         {"body": "x" * 5000},
         max_payload_bytes=100,
     )
     assert outcome.blocked is True
-    assert [result.eval_id for result in outcome.results] == [muted.id]
+    assert [result.check_id for result in outcome.results] == [muted.id]
     assert outcome.results[0].passed is False
     assert "budget" in outcome.results[0].detail
 
@@ -421,7 +421,7 @@ async def test_over_budget_active_block_preserves_muted_evidence():
 async def test_over_budget_muted_guardrail_records_evidence_without_blocking(action: str):
     """FAR-2028: muted enforcement actions never interrupt oversized payloads."""
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("muted-big", action, config={"redaction": [{"path": "body"}]}, is_muted=True)],
         {"body": "x" * 5000},
         max_payload_bytes=100,
@@ -438,10 +438,10 @@ async def test_over_budget_detection_only_replay_never_blocks():
 
     The over-budget early return must consult ``detection_only`` the same way the
     in-loop mechanism-error path does — a replay must never re-ingest as a block
-    (run creation would otherwise fail the run as ``eval_failed``)."""
+    (run creation would otherwise fail the run as ``check_failed``)."""
     big_payload = {"body": "x" * 5000}
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("big", "block")],
         big_payload,
         max_payload_bytes=100,
@@ -460,7 +460,7 @@ async def test_over_budget_detection_only_records_error_per_bound_def():
     big_payload = {"body": "x" * 5000}
     defs = [_def("b1", "block"), _def("r1", "redact"), _def("o1", "observe"), _def("w1", "warn")]
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         defs,
         big_payload,
         max_payload_bytes=100,
@@ -531,7 +531,7 @@ def test_cap_violation_with_raised_cap():
 async def test_async_pass_carries_skipped_entries():
     skip = GuardrailSkip(name="ghost", reason="soft_deleted")
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("ok", "observe")],
         {"body": "clean"},
         skipped=[skip],
@@ -542,7 +542,7 @@ async def test_async_pass_carries_skipped_entries():
 
 async def test_async_pass_zero_definitions_returns_empty_with_skipped():
     skip = GuardrailSkip(name="ghost", reason="soft_deleted")
-    outcome = await run_interception_pass_async(EvalEngine(), [], {"body": "x"}, skipped=[skip])
+    outcome = await run_interception_pass_async(CheckEngine(), [], {"body": "x"}, skipped=[skip])
     assert outcome.skipped == [skip]
     assert not outcome.results
 
@@ -550,7 +550,7 @@ async def test_async_pass_zero_definitions_returns_empty_with_skipped():
 async def test_async_pass_replay_is_detection_only():
     """A replay (detection_only) never blocks and never redacts — item 10."""
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("no-secrets", "block")],
         {"body": "leak SECRET_ABC12345", "credentials": {"api_key": "sk-live-123"}},
         detection_only=True,
@@ -571,7 +571,7 @@ async def test_detection_only_records_mechanism_error_for_guarding_guardrail():
     pass never blocks."""
     bad = _def("bad-pattern", "block", config={"pattern": "", "field": "body"})
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [bad],
         {"body": "clean"},
         timeout_seconds=5.0,
@@ -594,7 +594,7 @@ class _FakeRow:
     pipeline_id = _PIPELINE
     node_id = None
     name = "pin-guard"
-    eval_type = "guardrail"
+    check_type = "guardrail"
     config_json: ClassVar[dict[str, Any]] = {
         "action": "block",
         "type": "regex",
@@ -612,7 +612,7 @@ def test_serialize_and_rebuild_pin_round_trip():
     rebuilt = to_engine_definition_from_pin(pin)
     assert rebuilt.id == _FakeRow.id
     assert rebuilt.name == "pin-guard"
-    assert rebuilt.eval_type == EvalType.GUARDRAIL
+    assert rebuilt.check_type == CheckType.GUARDRAIL
     assert rebuilt.config["action"] == "block"
     assert rebuilt.config["pattern"] == r"TOKEN_[A-Z0-9]{6}"
     assert rebuilt.pipeline_id == _PIPELINE
@@ -628,9 +628,9 @@ def test_malformed_pin_entry_is_skippable_not_crashy():
 async def test_timeout_wraps_real_detection_in_thread():
     """The fast path still detects correctly through the async pass."""
     outcome = await run_interception_pass_async(
-        EvalEngine(),
+        CheckEngine(),
         [_def("no-secrets", "block")],
         {"body": "leak SECRET_ABC12345"},
     )
     assert outcome.blocked is True
-    assert outcome.blocking_eval_name == "no-secrets"
+    assert outcome.blocking_check_name == "no-secrets"

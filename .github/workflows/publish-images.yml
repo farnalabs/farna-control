@@ -31,22 +31,17 @@ permissions:
   contents: read
 
 jobs:
-  # ---------------------------------------------------------------------------
-  # All-in-one image — the artifact the self-hosted compose stack pulls as
-  # `ghcr.io/farnalabs/farna-control:${TAG:-latest}`.
-  # ---------------------------------------------------------------------------
-  all-in-one:
-    name: Build & publish all-in-one
+  release_gate:
+    name: Check release freeze marker
     runs-on: ubicloud-standard-2
-    timeout-minutes: 45
+    timeout-minutes: 5
     permissions:
       contents: read
-      packages: write
+    outputs:
+      allow_latest: ${{ steps.gate.outputs.allow_latest }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
       - name: Check release freeze marker
-        id: release_gate
+        id: gate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -99,6 +94,90 @@ jobs:
               ;;
           esac
 
+  build:
+    name: Build ${{ matrix.image }} (${{ matrix.arch }})
+    needs: [release_gate]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout_minutes }}
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: all-in-one
+            image_suffix: ""
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: .
+            dockerfile: deploy/docker/Dockerfile.all-in-one
+            timeout_minutes: 45
+          - image: all-in-one
+            image_suffix: ""
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: .
+            dockerfile: deploy/docker/Dockerfile.all-in-one
+            timeout_minutes: 45
+          - image: backend
+            image_suffix: /backend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: backend
+            dockerfile: backend/Dockerfile
+            timeout_minutes: 30
+          - image: backend
+            image_suffix: /backend
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: backend
+            dockerfile: backend/Dockerfile
+            timeout_minutes: 30
+          - image: frontend
+            image_suffix: /frontend
+            arch: amd64
+            platform: linux/amd64
+            runner: ubicloud-standard-2
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            timeout_minutes: 30
+          - image: frontend
+            image_suffix: /frontend
+            arch: arm64
+            platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            context: frontend
+            dockerfile: frontend/Dockerfile.prod
+            timeout_minutes: 30
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify native build runner architecture
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          ACTUAL="$(uname -m)"
+          case "${EXPECTED_ARCH}:${ACTUAL}" in
+            amd64:x86_64) ;;
+            arm64:aarch64|arm64:arm64) ;;
+            *)
+              echo "::error::expected a native ${EXPECTED_ARCH} build runner, got ${ACTUAL}; refusing to build under emulation."
+              exit 1
+              ;;
+          esac
+          echo "Building ${IMAGE_REF} natively on ${ACTUAL} for ${{ matrix.platform }}"
+
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -110,271 +189,329 @@ jobs:
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/farnalabs/farna-control
+          images: ${{ env.IMAGE_REF }}
           tags: |
-            # Always tag with the short git SHA for traceability.
             type=sha,prefix=
-            # Tag :latest on main branch pushes so :latest always means the
-            # newest main build. Versioned tags are published by
-            # release-unified.yml (cut/recut), not here.
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && steps.release_gate.outputs.allow_latest == 'true' }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && needs.release_gate.outputs.allow_latest == 'true' }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Build and push all-in-one image
+      - name: Resolve previous frontend image
+        if: matrix.image == 'frontend'
+        id: previous
+        shell: bash
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+          PREVIOUS_REF: ghcr.io/${{ github.repository }}/frontend:latest
+        run: |
+          set -euo pipefail
+          RAW="$(docker buildx imagetools inspect "$PREVIOUS_REF" --raw 2>/dev/null || true)"
+          if [ -z "$RAW" ]; then
+            echo "No previous frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
+            echo "previous_image=" >> "$GITHUB_OUTPUT"
+            echo "build_arg=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if printf '%s' "$RAW" | jq -e 'has("manifests")' >/dev/null 2>&1; then
+            DIGEST="$(printf '%s' "$RAW" | jq -r --arg arch "$TARGET_ARCH" '.manifests[]? | select(.platform.os == "linux" and .platform.architecture == $arch) | .digest' | head -n1)"
+          elif [ "$TARGET_ARCH" = "amd64" ]; then
+            DIGEST="$(docker buildx imagetools inspect "$PREVIOUS_REF" --format '{{.Manifest.Digest}}' 2>/dev/null || true)"
+          else
+            DIGEST=""
+          fi
+          if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            PREVIOUS_IMAGE="${PREVIOUS_REF%:latest}@${DIGEST}"
+            echo "previous_image=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "build_arg=PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_IMAGE}" >> "$GITHUB_OUTPUT"
+            echo "Previous frontend image resolved for linux/${TARGET_ARCH}: ${PREVIOUS_IMAGE}"
+          else
+            echo "No previous linux/${TARGET_ARCH} frontend image at ${PREVIOUS_REF}; building standalone (no retained assets)"
+            echo "previous_image=" >> "$GITHUB_OUTPUT"
+            echo "build_arg=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push ${{ matrix.image }} (${{ matrix.arch }}) by digest
+        id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
-          context: .
-          file: deploy/docker/Dockerfile.all-in-one
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=all-in-one
-          cache-to: type=gha,mode=max,scope=all-in-one
+          build-args: ${{ matrix.image == 'frontend' && steps.previous.outputs.build_arg || '' }}
+          outputs: type=image,name=${{ env.IMAGE_REF }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ matrix.image }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
 
-      # -----------------------------------------------------------------
-      # Smoke checks: the all-in-one image must (a) contain the `farna`
-      # Python package and (b) have a valid nginx config. The 2026-07-06
-      # :latest shipped without the package, causing crash-loops on every
-      # cluster. These checks must never be removed — they are the
-      # regression gate for that specific failure.
-      # -----------------------------------------------------------------
-      - name: Smoke check — import farna
+      - name: Pull built image for smoke checks
         shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          IMAGE="$(echo "${{ steps.meta.outputs.tags }}" | head -n1)"
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action produced an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          docker pull "${IMAGE_REF}@${DIGEST}"
+
+      - name: Smoke check — import farna
+        if: matrix.image != 'frontend'
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IMAGE="${IMAGE_REF}@${DIGEST}"
           echo "Checking image: $IMAGE"
           docker run --rm --entrypoint python "$IMAGE" -c "import farna; print(farna.__file__)"
 
-      - name: Smoke check — nginx -t
+      - name: Smoke check — nginx -t (all-in-one)
+        if: matrix.image == 'all-in-one'
         shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          IMAGE="$(echo "${{ steps.meta.outputs.tags }}" | head -n1)"
+          set -euo pipefail
+          IMAGE="${IMAGE_REF}@${DIGEST}"
           echo "Checking image: $IMAGE"
           docker run --rm --entrypoint nginx "$IMAGE" -t
 
-  # ---------------------------------------------------------------------------
-  # Backend image — consumed by the Helm chart (FAR-1052, stacked PR).
-  # ---------------------------------------------------------------------------
-  backend:
-    name: Build & publish backend
-    runs-on: ubicloud-standard-2
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check release freeze marker
-        id: release_gate
+      - name: Smoke check — boot all-in-one stack
+        if: matrix.image == 'all-in-one'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          SMOKE_ARCH: ${{ matrix.arch }}
         run: |
           set -euo pipefail
-          STATUS="$(curl -sS -o /tmp/release-freeze.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${{ github.repository }}/git/ref/heads/release-freeze")"
-          case "$STATUS" in
-            200)
-              FREEZE_SHA="$(jq -r '.object.sha // empty' /tmp/release-freeze.json)"
-              if [ -z "$FREEZE_SHA" ]; then
-                echo "::error::release-freeze lookup returned no SHA; refusing stable publication."
-                exit 1
-              fi
-              echo "allow_latest=false" >> "$GITHUB_OUTPUT"
-              echo "Release freeze is active at ${FREEZE_SHA}; this main push may publish only its immutable SHA tag, never stable latest."
-              ;;
-            404)
-              HOLD_STATUS="$(curl -sS -o /tmp/release-publication-hold.json -w '%{http_code}' \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H 'Accept: application/vnd.github+json' \
-                "https://api.github.com/repos/${{ github.repository }}/git/ref/heads/release-publication-hold")"
-              case "$HOLD_STATUS" in
-                200)
-                  HOLD_SHA="$(jq -r '.object.sha // empty' /tmp/release-publication-hold.json)"
-                  if [ -z "$HOLD_SHA" ]; then
-                    echo "::error::release-publication-hold lookup returned no SHA; refusing stable publication."
-                    exit 1
-                  fi
-                  echo "allow_latest=false" >> "$GITHUB_OUTPUT"
-                  echo "Release publication hold is active at ${HOLD_SHA}; this main push may publish only its immutable SHA tag, never stable latest."
-                  ;;
-                404)
-                  echo "allow_latest=true" >> "$GITHUB_OUTPUT"
-                  echo "No release freeze or publication hold marker; ordinary main publication may update latest."
-                  ;;
-                *)
-                  echo "::error::release-publication-hold lookup failed with HTTP ${HOLD_STATUS}; refusing stable publication rather than guessing."
-                  cat /tmp/release-publication-hold.json
-                  exit 1
-                  ;;
-              esac
-              ;;
-            *)
-              echo "::error::release-freeze lookup failed with HTTP ${STATUS}; refusing stable publication rather than guessing."
-              cat /tmp/release-freeze.json
+          IMAGE="${IMAGE_REF}@${DIGEST}"
+          SUFFIX="${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${SMOKE_ARCH}"
+          NETWORK="farna-smoke-net-${SUFFIX}"
+          PG="farna-smoke-pg-${SUFFIX}"
+          REDIS="farna-smoke-redis-${SUFFIX}"
+          APP="farna-smoke-app-${SUFFIX}"
+          HOST_PORT=18080
+          DB_PASSWORD="ci-only-smoke-db-password"
+          LOGS="$(mktemp)"
+          cleanup() {
+            docker rm -f "$APP" "$PG" "$REDIS" >/dev/null 2>&1 || true
+            docker network rm "$NETWORK" >/dev/null 2>&1 || true
+            rm -f "$LOGS"
+          }
+          trap cleanup EXIT
+
+          timeout 300 docker pull postgres:16-alpine >/dev/null
+          timeout 300 docker pull redis:8-alpine >/dev/null
+          timeout 30 docker network create "$NETWORK" >/dev/null
+          timeout 120 docker run -d --name "$PG" --network "$NETWORK" --network-alias postgres \
+            -e POSTGRES_DB=farna_control \
+            -e POSTGRES_USER=farna_control \
+            -e POSTGRES_PASSWORD="$DB_PASSWORD" \
+            postgres:16-alpine >/dev/null
+          timeout 120 docker run -d --name "$REDIS" --network "$NETWORK" --network-alias redis \
+            redis:8-alpine >/dev/null
+
+          echo "Waiting for disposable Postgres and Redis..."
+          for attempt in $(seq 1 60); do
+            if timeout 15 docker exec "$PG" pg_isready -h 127.0.0.1 -p 5432 -U farna_control -d farna_control >/dev/null 2>&1 \
+              && [ "$(timeout 15 docker exec "$REDIS" redis-cli ping 2>/dev/null || true)" = "PONG" ]; then
+              echo "Dependencies ready after ${attempt} attempt(s)"
+              break
+            fi
+            if [ "$attempt" -eq 60 ]; then
+              echo "::error::disposable Postgres/Redis did not become ready within the bounded window"
+              timeout 30 docker logs "$PG" || true
+              timeout 30 docker logs "$REDIS" || true
               exit 1
-              ;;
-          esac
+            fi
+            sleep 2
+          done
 
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          timeout 120 docker run -d --name "$APP" --network "$NETWORK" \
+            -p "127.0.0.1:${HOST_PORT}:80" \
+            -e DATABASE_URL="postgresql+asyncpg://farna_control_app:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e DATABASE_ADMIN_URL="postgresql+asyncpg://farna_control:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e FARNA_CONTROL_SYSTEM_DATABASE_URL="postgresql+asyncpg://farna_control_system:${DB_PASSWORD}@postgres:5432/farna_control" \
+            -e REDIS_URL="redis://redis:6379/0" \
+            -e FARNA_CONTROL_PUBLIC_URL="http://127.0.0.1:${HOST_PORT}" \
+            -e FARNA_CONTROL_ENV=production \
+            -e FARNA_CONTROL_FIRST_RUN_SETUP=1 \
+            -e SECRET_KEY="ci-only-placeholder-secret-key-not-for-production" \
+            -e FERNET_KEY="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=" \
+            -e SAQ_AUTH_USERNAME=admin \
+            -e SAQ_AUTH_PASSWORD="ci-only-saq-auth-password" \
+            -e SAQ_WORKER_DB_POOL_SIZE=20 \
+            "$IMAGE" >/dev/null
 
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}/backend
-          tags: |
-            type=sha,prefix=
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && steps.release_gate.outputs.allow_latest == 'true' }}
+          echo "Polling http://127.0.0.1:${HOST_PORT}/healthz through the bundled nginx..."
+          HEALTHY=0
+          for attempt in $(seq 1 120); do
+            if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP" 2>/dev/null || true)" != "true" ]; then
+              echo "::error::all-in-one container exited before serving /healthz"
+              break
+            fi
+            if BODY="$(curl -fsS -m 5 "http://127.0.0.1:${HOST_PORT}/healthz" 2>/dev/null)" \
+              && printf '%s' "$BODY" | grep -q '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+              echo "All-in-one /healthz returned OK after ${attempt} attempt(s): ${BODY}"
+              HEALTHY=1
+              break
+            fi
+            sleep 2
+          done
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+          if [ "$HEALTHY" -ne 1 ]; then
+            echo "::error::all-in-one image did not reach a serving /healthz state within the bounded window"
+            timeout 30 docker ps -a --filter "name=${APP}" || true
+            timeout 30 docker logs "$APP" 2>&1 || true
+            exit 1
+          fi
 
-      - name: Build and push backend image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: backend
-          file: backend/Dockerfile
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=backend
-          cache-to: type=gha,mode=max,scope=backend
+          timeout 30 docker logs "$APP" > "$LOGS" 2>&1 || true
+          if ! grep -q "Migrations complete." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not complete database migrations"
+            cat "$LOGS"
+            exit 1
+          fi
+          if ! grep -q "Starting supervisord..." "$LOGS"; then
+            echo "::error::all-in-one entrypoint did not start supervisord"
+            cat "$LOGS"
+            exit 1
+          fi
+          if [ "$(timeout 15 docker inspect -f '{{.State.Running}}' "$APP")" != "true" ]; then
+            echo "::error::all-in-one container exited after the health probe"
+            cat "$LOGS"
+            exit 1
+          fi
+          echo "All-in-one boot smoke passed for ${SMOKE_ARCH}."
 
-      # -----------------------------------------------------------------
-      # Smoke check: verify the published image actually contains the
-      # `modulo` Python package. The 2026-07-06 :latest shipped without it,
-      # causing crash-loops on every cluster. This check must never be
-      # removed — it is the regression gate for that specific failure.
-      # -----------------------------------------------------------------
-      - name: Smoke check — import farna
-        shell: bash
-        run: |
-          IMAGE="$(echo "${{ steps.meta.outputs.tags }}" | head -n1)"
-          echo "Checking image: $IMAGE"
-          docker run --rm --entrypoint python "$IMAGE" -c "import farna; print(farna.__file__)"
-
-  # ---------------------------------------------------------------------------
-  # Frontend image — consumed by the Helm chart (FAR-1052, stacked PR).
-  # ---------------------------------------------------------------------------
-  frontend:
-    name: Build & publish frontend
-    runs-on: ubicloud-standard-2
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Check release freeze marker
-        id: release_gate
+      - name: Smoke check — nginx -t (frontend)
+        if: matrix.image == 'frontend'
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          STATUS="$(curl -sS -o /tmp/release-freeze.json -w '%{http_code}' \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -H 'Accept: application/vnd.github+json' \
-            "https://api.github.com/repos/${{ github.repository }}/git/ref/heads/release-freeze")"
-          case "$STATUS" in
-            200)
-              FREEZE_SHA="$(jq -r '.object.sha // empty' /tmp/release-freeze.json)"
-              if [ -z "$FREEZE_SHA" ]; then
-                echo "::error::release-freeze lookup returned no SHA; refusing stable publication."
-                exit 1
-              fi
-              echo "allow_latest=false" >> "$GITHUB_OUTPUT"
-              echo "Release freeze is active at ${FREEZE_SHA}; this main push may publish only its immutable SHA tag, never stable latest."
-              ;;
-            404)
-              HOLD_STATUS="$(curl -sS -o /tmp/release-publication-hold.json -w '%{http_code}' \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                -H 'Accept: application/vnd.github+json' \
-                "https://api.github.com/repos/${{ github.repository }}/git/ref/heads/release-publication-hold")"
-              case "$HOLD_STATUS" in
-                200)
-                  HOLD_SHA="$(jq -r '.object.sha // empty' /tmp/release-publication-hold.json)"
-                  if [ -z "$HOLD_SHA" ]; then
-                    echo "::error::release-publication-hold lookup returned no SHA; refusing stable publication."
-                    exit 1
-                  fi
-                  echo "allow_latest=false" >> "$GITHUB_OUTPUT"
-                  echo "Release publication hold is active at ${HOLD_SHA}; this main push may publish only its immutable SHA tag, never stable latest."
-                  ;;
-                404)
-                  echo "allow_latest=true" >> "$GITHUB_OUTPUT"
-                  echo "No release freeze or publication hold marker; ordinary main publication may update latest."
-                  ;;
-                *)
-                  echo "::error::release-publication-hold lookup failed with HTTP ${HOLD_STATUS}; refusing stable publication rather than guessing."
-                  cat /tmp/release-publication-hold.json
-                  exit 1
-                  ;;
-              esac
-              ;;
-            *)
-              echo "::error::release-freeze lookup failed with HTTP ${STATUS}; refusing stable publication rather than guessing."
-              cat /tmp/release-freeze.json
-              exit 1
-              ;;
-          esac
-
-      - name: Log in to GHCR
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Extract metadata
-        id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository }}/frontend
-          tags: |
-            type=sha,prefix=
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && steps.release_gate.outputs.allow_latest == 'true' }}
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      - name: Build and push frontend image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: frontend
-          file: frontend/Dockerfile.prod
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=frontend
-          cache-to: type=gha,mode=max,scope=frontend
-
-      # -----------------------------------------------------------------
-      # Smoke check: verify the frontend image starts and nginx config is
-      # valid. Complements the backend import check above.
-      #
-      # The baked-in config proxies to http://backend:8000 (see
-      # frontend/Dockerfile.prod). nginx resolves upstream hostnames at
-      # config-test time, so running `nginx -t` with no compose network
-      # fails with `host not found in upstream "backend"` even though the
-      # config itself is valid. --add-host gives the name a resolvable
-      # address so the syntax/config test can run standalone.
-      # -----------------------------------------------------------------
-      - name: Smoke check — nginx -t
-        shell: bash
-        run: |
-          IMAGE="$(echo "${{ steps.meta.outputs.tags }}" | head -n1)"
+          IMAGE="${IMAGE_REF}@${DIGEST}"
           echo "Checking image: $IMAGE"
           docker run --rm --add-host backend:127.0.0.1 --entrypoint nginx "$IMAGE" -t
+
+      - name: Export digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::refusing to export an invalid digest for ${IMAGE_REF}: '${DIGEST}'"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/digests"
+          printf '%s\n' "$DIGEST" > "${RUNNER_TEMP}/digests/${{ matrix.arch }}.digest"
+
+      - name: Upload digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digests-${{ matrix.image }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/${{ matrix.arch }}.digest
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  assemble:
+    name: Publish ${{ matrix.image }} multi-arch manifest
+    needs: [release_gate, build]
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: all-in-one
+            image_suffix: ""
+          - image: backend
+            image_suffix: /backend
+          - image: frontend
+            image_suffix: /frontend
+    env:
+      IMAGE_REF: ghcr.io/${{ github.repository }}${{ matrix.image_suffix }}
+    steps:
+      - name: Download architecture digests
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: digests-${{ matrix.image }}-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE_REF }}
+          tags: |
+            type=sha,prefix=
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' && needs.release_gate.outputs.allow_latest == 'true' }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Create and verify multi-arch manifest index
+        shell: bash
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST_DIR: ${{ runner.temp }}/digests
+        run: |
+          set -euo pipefail
+          SOURCES=()
+          for ARCH in amd64 arm64; do
+            DIGEST_FILE="${DIGEST_DIR}/${ARCH}.digest"
+            if [ ! -f "$DIGEST_FILE" ]; then
+              echo "::error::missing ${ARCH} digest for ${IMAGE_REF}; refusing to publish a partial manifest index."
+              exit 1
+            fi
+            DIGEST="$(tr -d '[:space:]' < "$DIGEST_FILE")"
+            if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::invalid ${ARCH} digest for ${IMAGE_REF}: '${DIGEST}'"
+              exit 1
+            fi
+            SOURCES+=("${IMAGE_REF}@${DIGEST}")
+          done
+
+          TAG_ARGS=()
+          TAG_NAMES=()
+          while IFS= read -r TAG; do
+            if [ -n "$TAG" ]; then
+              TAG_ARGS+=(--tag "$TAG")
+              TAG_NAMES+=("$TAG")
+            fi
+          done <<< "$TAGS"
+          if [ "${#TAG_ARGS[@]}" -eq 0 ]; then
+            echo "::error::metadata-action produced no tags for ${IMAGE_REF}; refusing to publish an untagged manifest index."
+            exit 1
+          fi
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${SOURCES[@]}"
+
+          for TAG in "${TAG_NAMES[@]}"; do
+            RAW="$(docker buildx imagetools inspect "$TAG" --raw)"
+            if ! printf '%s' "$RAW" | jq -e '
+              [.manifests[]? | select(.platform.os == "linux") | .platform.architecture] as $archs
+              | (($archs | index("amd64")) != null) and (($archs | index("arm64")) != null)
+            ' >/dev/null; then
+              echo "::error::published manifest ${TAG} does not contain both linux/amd64 and linux/arm64"
+              printf '%s\n' "$RAW"
+              exit 1
+            fi
+            echo "Published multi-arch manifest: ${TAG}"
+          done

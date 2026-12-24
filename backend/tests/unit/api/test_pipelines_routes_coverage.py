@@ -1512,7 +1512,7 @@ _REPORT = {
     "summary": {"pass_rate": 0.9},
     "week_over_week": {"delta": 0.1},
     "trend": [{"week": "1", "pass_rate": 0.9}],
-    "eval_breakdown": {"by_eval": {}},
+    "check_breakdown": {"by_check": {}},
 }
 
 
@@ -2971,3 +2971,66 @@ def test_restore_manual_node_falls_back_to_generated_label() -> None:
     _restore_manual_node(target, snapshot_node, node_id)
 
     assert target["label"] == f"Manual {node_id}"
+
+
+def test_rollback_snapshot_environment_profile_binding_error_maps_422(client: tuple[TestClient, AsyncMock]) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    http, _session = client
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(f"{_PREFIX}rollback_to_snapshot", new=AsyncMock(side_effect=error)),
+        patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/snapshots/{_SNAP_ID}/rollback")
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+
+
+def test_save_edit_snapshot_environment_profile_binding_error_maps_422(client: tuple[TestClient, AsyncMock]) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    http, _session = client
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with (
+        patch(f"{_PREFIX}get_pipeline", new=AsyncMock(return_value=_make_pipeline())),
+        patch(f"{_PREFIX}create_snapshot_edit", new=AsyncMock(side_effect=error)),
+    ):
+        _rls_started = _start_rls()
+        try:
+            resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/snapshots", json={"draft": True})
+        finally:
+            _stop_all(_rls_started)
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+
+
+def test_replace_graph_environment_profile_binding_error_maps_422(client: tuple[TestClient, AsyncMock]) -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    http, _session = client
+    node = {
+        "id": str(uuid.uuid4()),
+        "node_type": "manual",
+        "label": "n",
+        "position": {"x": 0.0, "y": 0.0},
+    }
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with patch(f"{_PREFIX}_replace_graph_under_lock", new=AsyncMock(side_effect=error)):
+        resp = http.put(f"/api/v1/pipelines/{_PIPELINE_ID}/graph", json={"nodes": [node], "edges": []})
+    assert resp.status_code == 422, resp.text
+    assert "node_environment_profile_invalid" in resp.json()["detail"]
+
+
+async def test_finalize_locked_graph_save_maps_environment_profile_binding_error_to_422() -> None:
+    from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+    principal = MagicMock()
+    principal.organisation_id = _ORG_ID
+    principal.account_id = _USER_ID
+    error = EnvironmentProfileBindingError("node profile missing", error_code="node_environment_profile_invalid")
+    with pytest.raises(HTTPException) as exc_info:
+        await _finalize_locked_graph_save(error, AsyncMock(), principal=principal, pipeline_id=_PIPELINE_ID)
+    assert exc_info.value.status_code == 422
+    assert "node_environment_profile_invalid" in exc_info.value.detail

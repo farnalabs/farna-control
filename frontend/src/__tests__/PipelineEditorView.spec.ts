@@ -1011,11 +1011,11 @@ describe('PipelineEditorView', () => {
     await nextTick()
 
     // Only the events the backend allowlist accepts are offered in the UI.
-    // eval_failed became backend-supported in FAR-503: the API allowlist
+    // check_failed became backend-supported in FAR-503: the API allowlist
     // (_RETRY_POLICY_EVENTS in api/routes/pipelines.py), the graph validator and
     // the executor's retry matching all accept it in lockstep, so the editor
     // offers it as a selectable event.
-    const supportedEvents = ['stall', 'timeout', 'failure', 'eval_failed']
+    const supportedEvents = ['stall', 'timeout', 'failure', 'check_failed']
     for (const event of supportedEvents) {
       const checkbox = wrapper.find(`[data-testid="pipeline-editor-retry-event-${event}"]`)
       expect(checkbox.exists(), `retry event checkbox for ${event}`).toBe(true)
@@ -1023,14 +1023,14 @@ describe('PipelineEditorView', () => {
 
     // round-trip: a persisted policy is loaded safely — the allowlist is derived
     // from retryPolicyOptions, so every backend-supported event (including
-    // eval_failed) survives a reload while genuinely unknown values are dropped
+    // check_failed) survives a reload while genuinely unknown values are dropped
     // and the editor never crashes on stale payloads.
     ;editorVm(wrapper).pipeline = {
-      retry_policy: { on: ['eval_failed', 'stall', 'bogus_event'], max_retries: 2 },
+      retry_policy: { on: ['check_failed', 'stall', 'bogus_event'], max_retries: 2 },
     }
     ;editorVm(wrapper).syncRetryPolicyFromPipeline()
     await nextTick()
-    expect(editorVm(wrapper).retryPolicyEvents).toEqual(['eval_failed', 'stall'])
+    expect(editorVm(wrapper).retryPolicyEvents).toEqual(['check_failed', 'stall'])
     expect(editorVm(wrapper).retryPolicyMode).toBe('specific')
     const stallCheckbox = wrapper.find('[data-testid="pipeline-editor-retry-event-stall"]')
     expect((stallCheckbox.element as HTMLInputElement).checked).toBe(true)
@@ -2645,16 +2645,16 @@ describe('PipelineEditorView — edge properties panel', () => {
     wrapper.unmount()
   })
 
-  it('shows the eval condition fields for an eval-condition gate', async () => {
+  it('shows the check condition fields for an check-condition gate', async () => {
     const wrapper = await mountWithEdge(edgeFixture({
       hitl_review_config: {
-        eval_condition: { eval_name: 'quality', threshold: 0.9, operator: 'gte' },
+        check_condition: { check_name: 'quality', threshold: 0.9, operator: 'gte' },
       },
     }))
 
     const panel = wrapper.findAll('aside').find((a) => a.text().includes('Edge Properties'))
-    const evalName = panel!.findAll('input').find((i) => (i.element as HTMLInputElement).value === 'quality')
-    expect(evalName).toBeTruthy()
+    const checkName = panel!.findAll('input').find((i) => (i.element as HTMLInputElement).value === 'quality')
+    expect(checkName).toBeTruthy()
     const threshold = panel!.findAll('input[type="number"]').find((i) => Number((i.element as HTMLInputElement).value) === 0.9)
     expect(threshold).toBeTruthy()
     wrapper.unmount()
@@ -3503,11 +3503,11 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
     expect(savedEdge.hitl_review_config?.condition).toBe('status == "approved"')
-    expect(savedEdge.hitl_review_config?.eval_condition).toBeUndefined()
+    expect(savedEdge.hitl_review_config?.check_condition).toBeUndefined()
     wrapper.unmount()
   })
 
-  it('saveEdgeConfig with eval condition type builds eval_condition in gate config', async () => {
+  it('saveEdgeConfig with check condition type builds check_condition in gate config', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -3533,18 +3533,18 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     vm.onEdgeClick({ edge: { id: 'edge-1' } })
     await nextTick()
 
-    vm.edgeForm.condition_type = 'eval'
-    vm.edgeForm.eval_name = 'quality_check'
-    vm.edgeForm.eval_threshold = 0.9
-    vm.edgeForm.eval_operator = 'gte'
+    vm.edgeForm.condition_type = 'check'
+    vm.edgeForm.check_name = 'quality_check'
+    vm.edgeForm.check_threshold = 0.9
+    vm.edgeForm.check_operator = 'gte'
     await vm.saveEdgeConfig()
     await flushPromises()
     await nextTick()
 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
-    expect(savedEdge.hitl_review_config?.eval_condition).toEqual({
-      eval_name: 'quality_check',
+    expect(savedEdge.hitl_review_config?.check_condition).toEqual({
+      check_name: 'quality_check',
       threshold: 0.9,
       operator: 'gte',
     })
@@ -3552,7 +3552,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     wrapper.unmount()
   })
 
-  it('saveEdgeConfig with condition_type none omits condition and eval_condition', async () => {
+  it('saveEdgeConfig with condition_type none omits condition and check_condition', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -3586,7 +3586,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
     const patch = vi.mocked(api.PUT).mock.calls[0]
     const savedEdge = graphBody(patch[1]).edges[0]
     expect(savedEdge.hitl_review_config?.condition).toBeUndefined()
-    expect(savedEdge.hitl_review_config?.eval_condition).toBeUndefined()
+    expect(savedEdge.hitl_review_config?.check_condition).toBeUndefined()
     wrapper.unmount()
   })
 

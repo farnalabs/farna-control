@@ -1,5 +1,6 @@
 """Unit tests for POST/GET /api/v1/runs endpoints."""
 
+import json
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager
@@ -23,6 +24,7 @@ from farna.api.routes.runs import RunNotFoundError
 from farna.api.services.run_application import _validate_run_input_basics
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -490,6 +492,41 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
     assert state in resp.json()["detail"]
 
 
+@pytest.mark.parametrize(
+    ("code", "message"),
+    [
+        ("node_environment_profile_invalid", "node_environment_profile_invalid: node 'n1' environment_profile_id 'x' does not resolve"),
+        ("environment_profile_team_mismatch", "environment_profile_team_mismatch: environment profile 'x' for sandbox node 'n1' is team-private"),
+        ("node_environment_profile_binding_disabled", "node_environment_profile_binding_disabled: feature flag required"),
+    ],
+)
+def test_trigger_run_environment_profile_binding_error_returns_typed_422(
+    client: TestClient,
+    code: str,
+    message: str,
+) -> None:
+    """FAR-3512 review MAJOR 2: a mint-time EnvironmentProfileBindingError is a
+    typed 422 validation response carrying the code, never a generic 500, and
+    no run row is created."""
+    pipeline = _make_pipeline()
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=EnvironmentProfileBindingError(message, error_code=code),
+        ),
+        patch("farna.api.services.run_application.create_run") as create_run_mock,
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+    assert resp.status_code == 422
+    assert code in resp.json()["detail"]
+    create_run_mock.assert_not_called()
+
+
 def test_trigger_run_deployment_drain_returns_typed_409(client: TestClient) -> None:
     """A deployment-drain refusal from create_run is a 409 naming the drain,
     not the generic 500 the route's backstop would otherwise return."""
@@ -558,6 +595,33 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     assert resp.json()["detail"] == "Rate limit exceeded for this pipeline"
 
 
+def test_trigger_run_model_class_not_served_surfaces_named_problem_code(client: TestClient) -> None:
+    """A mint-time unserved model-class refusal reaches REST with its named code."""
+    from farna.core.model_class_registry import ModelClassNotServedError
+    from farna.model_class_resolution import MODEL_CLASS_NOT_SERVED_ERROR_CODE
+
+    pipeline = _make_pipeline()
+    refusal = ModelClassNotServedError("sandbox_agent node 'n1': model endpoint gateway 'registry' does not serve model class 'builder' and the class declares no 'fallback' — run refused pre-dispatch with no substitution (model_endpoint.model_class_not_served)")
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            side_effect=refusal,
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 422
+    body = resp.json()
+    assert body["code"] == MODEL_CLASS_NOT_SERVED_ERROR_CODE
+    assert "builder" in body["detail"]
+    assert "model endpoint gateway" in body["detail"]
+
+
 # ---------------------------------------------------------------------------
 # POST /api/v1/runs — unauthenticated
 # ---------------------------------------------------------------------------
@@ -613,12 +677,149 @@ def test_get_run_returns_current_status(client: TestClient) -> None:
     assert resp.json()["status"] == "complete"
 
 
+def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:
+    """SNAP-02: the run record renders the snapshot values the loader resolved."""
+    run = _make_run(status="complete")
+    binding_snapshot = {
+        "schema_version": "1",
+        "snapshot_identity": {
+            "run_id": str(_RUN_ID),
+            "minted_at": "2026-12-21T10:00:00+00:00",
+            "snapshot_digest": "sha256:" + "c" * 64,
+        },
+        "snapshot_identity_provenance": {
+            "run_id": {"provenance_class": "observed"},
+            "minted_at": {"provenance_class": "observed"},
+            "snapshot_digest": {"provenance_class": "derived", "method": "binding_snapshot.canonical_digest"},
+        },
+        "slots": [
+            {
+                "slot": "agent_runtime",
+                "contract_version": "1.0",
+                "adapter_identifier": "unbound:agent_runtime",
+                "adapter_version": "0",
+                "adapter_digest": "sha256:" + "a" * 64,
+                "manifest_digest": "sha256:" + "b" * 64,
+                "resolved_capabilities": [],
+                "capability_deltas": [],
+                "model_requested_classes": [],
+                "model_requested_identities": [],
+                "model_served_identities": [],
+                "model_identity_origins": [],
+                "model_identity_provenance": {},
+                "binding_config": {},
+            }
+        ],
+    }
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_binding_snapshot", new_callable=AsyncMock, return_value=binding_snapshot),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["binding_snapshot"]["schema_version"] == "1"
+    assert body["binding_snapshot"]["slots"][0]["adapter_identifier"] == "unbound:agent_runtime"
+    assert body["binding_snapshot"]["snapshot_identity"] == binding_snapshot["snapshot_identity"]
+    assert body["binding_snapshot"]["snapshot_identity_provenance"] == binding_snapshot["snapshot_identity_provenance"]
+
+
+async def test_get_binding_snapshot_masks_credential_binding_config_and_leaves_rows_raw() -> None:
+    """The run-detail historical loader masks credential-shaped binding_config values."""
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from farna.binding_snapshot import build_slot_snapshots
+    from farna.binding_snapshot_identity import compute_binding_snapshot_digest
+
+    raw_authorization = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+    raw_api_key = "sk-live-raw-binding-secret"
+    minted_at = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
+    snapshots = tuple(
+        replace(
+            snapshot,
+            snapshot_run_id=str(_RUN_ID),
+            snapshot_minted_at=minted_at.isoformat(),
+            binding_config={
+                **snapshot.binding_config,
+                "model_backends": [
+                    {
+                        "model_backend_id": "backend-1",
+                        "default_params": {
+                            "headers": {"Authorization": raw_authorization},
+                            "api_key": raw_api_key,
+                        },
+                    }
+                ],
+            },
+        )
+        if snapshot.slot == "model_endpoint"
+        else replace(snapshot, snapshot_run_id=str(_RUN_ID), snapshot_minted_at=minted_at.isoformat())
+        for snapshot in build_slot_snapshots()
+    )
+
+    class _FakeBegin:
+        async def __aenter__(self) -> None:
+            return None
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            return False
+
+    class _FakeSession:
+        def begin(self):
+            return _FakeBegin()
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *_exc: object) -> bool:
+            return False
+
+    class _FakeFactory:
+        def __call__(self):
+            return _FakeSession()
+
+    principal = TenantPrincipal(
+        username="snapshot-reader",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="admin",
+    )
+    with (
+        patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.load_run_binding_snapshot_in_session", new=AsyncMock(return_value=snapshots)),
+    ):
+        payload = await runs_module._do_get_binding_snapshot(_FakeFactory(), principal, _RUN_ID)
+
+    assert payload is not None
+    assert payload["snapshot_identity"]["run_id"] == str(_RUN_ID)
+    assert payload["snapshot_identity"]["minted_at"] == minted_at.isoformat()
+    assert payload["snapshot_identity"]["snapshot_digest"] == compute_binding_snapshot_digest(payload)
+    assert payload["snapshot_identity_provenance"]["run_id"] == {"provenance_class": "observed"}
+    assert payload["snapshot_identity_provenance"]["minted_at"] == {"provenance_class": "observed"}
+    assert payload["snapshot_identity_provenance"]["snapshot_digest"]["provenance_class"] == "derived"
+    model_slot = next(slot for slot in payload["slots"] if slot["slot"] == "model_endpoint")
+    backend = model_slot["binding_config"]["model_backends"][0]
+    assert backend["default_params"]["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+    assert backend["default_params"]["api_key"] == SENSITIVE_VALUE_MASK
+    serialized = json.dumps(payload)
+    assert raw_authorization not in serialized
+    assert raw_api_key not in serialized
+    # The stored snapshot rows still hold the original credential-bearing config.
+    stored_backend = next(snapshot for snapshot in snapshots if snapshot.slot == "model_endpoint").binding_config["model_backends"][0]
+    assert stored_backend["default_params"]["headers"]["Authorization"] == raw_authorization
+    assert stored_backend["default_params"]["api_key"] == raw_api_key
+
+
 def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
     """FAR-213: a guardrail-blocked run's blocked_partial summary is surfaced on
     the run-detail response (executed nodes + per-node publish status)."""
     summary = {
         "blocked": True,
-        "blocking_eval_name": "no-secrets",
+        "blocking_check_name": "no-secrets",
         "executed_nodes": ["node_a"],
         "nodes": [
             {
@@ -629,7 +830,7 @@ def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
             }
         ],
     }
-    run = _make_run(status="eval_failed", error_code="eval_blocked")
+    run = _make_run(status="check_failed", error_code="check_blocked")
     run.blocked_partial_summary = summary
 
     with (
@@ -647,7 +848,7 @@ def test_get_run_exposes_blocked_partial_summary(client: TestClient) -> None:
 def test_get_run_blocked_partial_summary_non_dict_returns_null(client: TestClient) -> None:
     """FAR-213 defensive coercion: a corrupt (non-dict) column value is surfaced
     as null, never a 500."""
-    run = _make_run(status="eval_failed", error_code="eval_blocked")
+    run = _make_run(status="check_failed", error_code="check_blocked")
     run.blocked_partial_summary = "not-a-dict"
 
     with (
@@ -833,6 +1034,32 @@ def test_run_response_serializes_error_detail(client: TestClient) -> None:
     body = resp.json()
     assert body["error_detail"] == "LLM provider returned 429 Too Many Requests"
     assert body["error_code"] == "harness.unknown"
+
+
+def test_run_response_exposes_binding_capability_deltas(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    deltas = [
+        {
+            "port": "tracker",
+            "contract_version": "1.0",
+            "adapter_identifier": "linear",
+            "adapter_version": "1",
+            "capability": "work_item.list",
+            "requirement": "optional",
+            "reason": "not_declared",
+            "effect": "run proceeds without work-item listing",
+            "reference": "binding_snapshot.tracker:linear",
+        },
+    ]
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capability_deltas", AsyncMock(return_value=deltas)),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    assert resp.json()["capability_deltas"] == deltas
 
 
 def test_run_response_error_detail_none_when_run_succeeded(client: TestClient) -> None:
@@ -1116,7 +1343,7 @@ async def test_run_detail_with_gate_derives_flag_in_one_transaction(monkeypatch:
 
 def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
     """FAR-223 item 11: the guardrail_summary snapshot is surfaced on run detail."""
-    run = _make_run(status="eval_failed")
+    run = _make_run(status="check_failed")
     run.guardrail_summary_json = {
         "bound": 1,
         "evaluated": 1,
@@ -1290,6 +1517,89 @@ def test_run_response_seam_coverage_runtime_loop_cannot_be_enforced(client: Test
     assert runtime_loop["state"] == "not_applicable"
     assert runtime_loop["provenance"] == "derived"
     assert runtime_loop["reason"] == "runtime does not expose a tool-event contract Farna Control can verify"
+
+
+def test_run_detail_not_proven_lists_uncovered_items_and_keeps_existing_fields(client: TestClient) -> None:
+    """FAR-2812: run detail exposes NOT PROVEN alongside unchanged fields."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("1.25"))
+    run.seam_coverage_json = [
+        {
+            "seam": "ingestion_edge",
+            "state": "enforced",
+            "provenance": "attested",
+            "reason": "2 ingestion-edge guardrail(s) evaluated at run creation",
+        },
+        {
+            "seam": "node_output_edge",
+            "state": "degraded",
+            "provenance": "attested",
+            "reason": "1 node-output guardrail bound but none evaluated",
+        },
+        {
+            "seam": "runtime_loop",
+            "state": "not_applicable",
+            "provenance": "derived",
+            "reason": "runtime does not expose a tool-event contract Farna Control can verify",
+        },
+    ]
+    run.run_classification = {
+        "value": "delivered",
+        "delivered_pr_urls": ["https://github.com/farnalabs/farna-control/pull/1"],
+    }
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["not_proven"] == [
+        "node_output_edge: 1 node-output guardrail bound but none evaluated",
+        "runtime_loop: runtime does not expose a tool-event contract Farna Control can verify",
+        "run_classification.delivered_pr_urls: reported by agent; not independently verified by Farna Control",
+    ]
+    assert body["run_id"] == str(_RUN_ID)
+    assert body["status"] == "complete"
+    assert body["gate_fired"] is False
+    assert body["error_code"] is None
+    assert body["run_classification"] == run.run_classification
+    assert body["seam_coverage"][0]["seam"] == "ingestion_edge"
+    assert body["seam_coverage"][1]["state"] == "degraded"
+    assert [entry["field"] for entry in body["field_provenance"]] == [
+        "status",
+        "run_classification.value",
+        "run_classification.delivered_pr_urls",
+        "total_cost_usd",
+    ]
+
+
+def test_run_detail_not_proven_reports_missing_coverage_for_legacy_run(client: TestClient) -> None:
+    """A legacy row without seam coverage is reported, never treated as covered."""
+    run = _make_run(status="complete")
+    run.seam_coverage_json = None
+    run.run_classification = None
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["seam_coverage"] is None
+    assert body["not_proven"] == [
+        "seam_coverage: guardrail seam coverage was not recorded for this run",
+        "run_classification.value: Run classification has not been recorded.",
+        "run_classification.delivered_pr_urls: Delivered PR URLs have not been recorded for this run.",
+        "total_cost_usd: Total cost has not been reported for this run.",
+    ]
+
+
+def test_run_response_not_proven_absence_is_not_collapsed_to_empty_list() -> None:
+    """An unset field stays None so absence cannot read as nothing uncovered."""
+    default = runs_module.RunResponse.model_fields["not_proven"].default
+    assert default is None
 
 
 def test_run_response_gate_fired_true_on_idempotency_gate_code(client: TestClient) -> None:
@@ -1990,7 +2300,7 @@ def test_list_runs_input_payload_none_when_absent(client: TestClient) -> None:
 def test_get_run_includes_masked_input_payload(client: TestClient) -> None:
     """The run-detail response includes the masked input_payload, matching the
     list-shape parity. Sensitive-looking keys are masked, never leaked."""
-    run = _make_run(status="eval_failed", error_code="eval_failed")
+    run = _make_run(status="check_failed", error_code="check_failed")
     run.input_payload = {"task": "fix bug", "api_key": "sk-secret"}
 
     with (
@@ -2369,7 +2679,7 @@ def test_recover_node_capacity_deferred_surfaces_500(client: TestClient) -> None
 
 
 def test_recover_node_refuses_guardrail_blocked_run(client: TestClient) -> None:
-    """A guardrail-blocked run (eval_failed / eval_blocked) must NOT be
+    """A guardrail-blocked run (check_failed / check_blocked) must NOT be
     resurrected through the generic recover endpoint — it 409s and directs the
     caller to the guardrail-override endpoint (MAJOR-1)."""
     with (
@@ -2645,7 +2955,7 @@ def test_guardrail_override_clean_input_dispatches_execute_run(client: TestClien
 
 def test_guardrail_override_node_started_run_dispatches_resume_run(client: TestClient) -> None:
     """FAR-1711 regression: when the override leaves the run resume-bound —
-    ``guardrail_override`` flips a node-STARTED eval-blocked run (durable
+    ``guardrail_override`` flips a node-STARTED check-blocked run (durable
     ``first_node_dispatched`` phase) to ``running`` — the route re-dispatches
     ``resume_run`` (checkpoint resume), NEVER ``execute_run`` (re-execution),
     per FAR-1649 ("a node-started run may only be resumed from checkpoint,
@@ -2682,7 +2992,7 @@ def test_guardrail_override_no_checkpoint_conflicts_409(client: TestClient) -> N
     """FAR-1711 (M1) fail-closed: a node-started run with no resumable
     checkpoint is refused with a DISTINCT 409 and never dispatched — routing
     it to ``resume_run`` would silently re-execute it (FAR-1649), so the run
-    is left terminal ``eval_blocked`` rather than burned. Re-calling the
+    is left terminal ``check_blocked`` rather than burned. Re-calling the
     endpoint returns the same 409 (the checkpoint never appears), so the
     remediation is a NEW run, not another override attempt."""
     with (
@@ -3774,3 +4084,88 @@ def test_get_run_status_surfaces_the_node_deadline_known_fix(client: TestClient)
     assert body["error_code"] == "node.deadline_exceeded"
     assert [fix["fix_id"] for fix in body["known_fixes"]] == ["node_deadline_exceeded"]
     assert body["known_fixes"][0]["body"]
+
+
+# FAR-3410 / PROV-04: per-field provenance classes on the run-record API
+
+
+def test_run_detail_carries_every_field_provenance_class_with_qualifier(client: TestClient) -> None:
+    """The API run record preserves observed, derived, reported and unavailable."""
+    run = _make_run(status="complete", total_cost_usd=None)
+    run.run_classification = {
+        "value": "delivered",
+        "delivered_pr_urls": ["https://github.com/farnalabs/farna-control/pull/4029"],
+    }
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    records = {entry["field"]: entry for entry in body["field_provenance"]}
+
+    assert records["status"]["provenance_class"] == "observed"
+    assert records["status"]["value"] == "complete"
+    assert records["status"]["method"] is None
+    assert records["status"]["author"] is None
+    assert records["status"]["reason"] is None
+
+    classification = records["run_classification.value"]
+    assert classification["provenance_class"] == "derived"
+    assert classification["value"] == "delivered"
+    assert classification["method"] == "pipeline_engine.classify_run"
+    assert classification["author"] is None
+
+    delivered = records["run_classification.delivered_pr_urls"]
+    assert delivered["provenance_class"] == "reported"
+    assert delivered["author"] == "agent"
+    assert delivered["value"] == ["https://github.com/farnalabs/farna-control/pull/4029"]
+
+    cost = records["total_cost_usd"]
+    assert cost["provenance_class"] == "unavailable"
+    assert cost["reason"] == "Total cost has not been reported for this run."
+    assert cost["value"] is None
+
+
+def test_run_detail_field_provenance_round_trips_through_the_response_model(client: TestClient) -> None:
+    """The contract response model keeps every field and class unchanged."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("1.25"))
+    run.run_classification = {"value": "no_delivery", "delivered_pr_urls": []}
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    payload = resp.json()
+    model = runs_module.RunResponse.model_validate(payload)
+    assert model.field_provenance is not None
+    assert [record.model_dump(mode="json") for record in model.field_provenance] == payload["field_provenance"]
+    by_field = {record.field: record for record in model.field_provenance}
+    assert by_field["total_cost_usd"].provenance_class == "derived"
+    assert by_field["total_cost_usd"].method == "cost_components_sum"
+    assert by_field["total_cost_usd"].value == "1.25"
+    assert by_field["run_classification.delivered_pr_urls"].provenance_class == "reported"
+    assert by_field["run_classification.delivered_pr_urls"].author == "agent"
+
+
+def test_run_detail_field_provenance_unavailable_when_classification_absent(client: TestClient) -> None:
+    """Absent classification fields are unavailable with a reason, never observed."""
+    run = _make_run(status="complete", total_cost_usd=Decimal("0.5"))
+    run.run_classification = None
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    records = {entry["field"]: entry for entry in resp.json()["field_provenance"]}
+    assert records["run_classification.value"]["provenance_class"] == "unavailable"
+    assert records["run_classification.value"]["reason"] == "Run classification has not been recorded."
+    assert records["run_classification.delivered_pr_urls"]["provenance_class"] == "unavailable"
+    assert records["total_cost_usd"]["provenance_class"] == "derived"
+    assert records["total_cost_usd"]["method"] == "cost_components_sum"

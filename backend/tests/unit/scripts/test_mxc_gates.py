@@ -789,6 +789,23 @@ def test_a_missing_downloaded_provider_def_fails_verification(tmp_path: Path) ->
     assert "provider" in result.stderr.lower()
 
 
+def test_verify_artefacts_tolerates_evidence_logs_alongside_the_artefact(tmp_path: Path) -> None:
+    root = _stage_all(tmp_path)
+    out = root / _PLATFORM_ID
+    (out / "build.log").write_text("cargo build log\n", encoding="utf-8")
+    (out / "runner.txt").write_text("runner image\n", encoding="utf-8")
+    result = _run(
+        "verify-artefacts",
+        "--pin",
+        str(_write_pin(tmp_path)),
+        "--root",
+        str(root),
+        "--platforms",
+        _PLATFORM_ID,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_attest_subjects_lists_every_staged_file(tmp_path: Path) -> None:
     root = _stage_all(tmp_path)
     out = root / _PLATFORM_ID

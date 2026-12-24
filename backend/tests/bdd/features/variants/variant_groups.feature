@@ -1,7 +1,7 @@
-Feature: Variant Groups — Weighted Multi-Run, Comparison, and Eval Coverage
+Feature: Variant Groups — Weighted Multi-Run, Comparison, and Check Coverage
   As a pipeline operator
   I want to batch-run variants by weight distribution, compare results side-by-side,
-  and detect eval coverage gaps
+  and detect check coverage gaps
   So that I can A/B test pipeline configurations at scale
 
   Scenario: Batch run fires one run per variant in insertion order
@@ -21,11 +21,11 @@ Feature: Variant Groups — Weighted Multi-Run, Comparison, and Eval Coverage
     And the first run has variant_name "step-a"
     And the second run has variant_name "step-b"
 
-  Scenario: Eval coverage gaps report the missing eval definitions per variant
+  Scenario: Check coverage gaps report the missing check definitions per variant
     Given a variant group "cover-test" configured for pipeline "deploy-service"
-    And the group has coverage variants "control" and "experiment" against eval "eval-1"
+    And the group has coverage variants "control" and "experiment" against check "check-1"
     When the coverage gap signal is computed for the variant group
-    Then the coverage gap for "experiment" includes the configured eval
+    Then the coverage gap for "experiment" includes the configured check
     And the coverage gap for "control" is absent
 
   Scenario: Zero-weight variant is not selected in weighted mode
@@ -52,5 +52,5 @@ Feature: Variant Groups — Weighted Multi-Run, Comparison, and Eval Coverage
     Given the batch has runs with frozen snapshot and override data
     When the batch comparison is computed
     Then the comparison returns one entry per batch run
-    And each comparison entry exposes status, eval pass rate, cost, tokens and the frozen snapshot
+    And each comparison entry exposes status, check pass rate, cost, tokens and the frozen snapshot
     And the frozen snapshot recorded at fire time is used, not the live group

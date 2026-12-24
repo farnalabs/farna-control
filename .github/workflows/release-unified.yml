@@ -25,6 +25,31 @@ name: "Release: Unified Pipeline"
 # Linux bundle construction remains in bundle-release.yml. The final cross-platform
 # SHA256SUMS and signed manifest are generated here only after the macOS DMG exists,
 # then this workflow pushes the bundle-v* tag and creates the GitHub Release.
+#
+# Release signing secrets are scoped to GitHub Environments (FAR-3432):
+#   pypi                      - PYPI_TOKEN, read only by the publish-pypi jobs.
+#   release                   - the product release signing secrets
+#                               (MINISIGN_SECRET_KEY, AZURE_*, MACOS_*), read by
+#                               the interactive release, bundle, Windows
+#                               installer and macOS installer jobs.
+#   release-automation        - the signing secrets the unattended jobs read
+#                               (release preflight, signing-canary and
+#                               macos-staple-retry); main-only, no required
+#                               reviewers so scheduled runs never await manual
+#                               approval.
+#   verifier-release          - the verifier release signing secrets (MINISIGN,
+#                               AZURE_*, MACOS_*), read by verifier-release.yml
+#                               and the verifier binaries build; main-only, no
+#                               required reviewers.
+#   verifier-release-approval - the verifier release approval gate; main-only
+#                               with required reviewers, no secrets.
+#   verifier-ci               - the unsigned reusable verifier binaries build
+#                               used by PR/push CI (no signing secrets).
+# Required reviewers stay on the interactive release/publish jobs only; the
+# scheduled automation gets a main-branch-restricted environment without them.
+# A reusable-workflow caller job cannot declare `environment`; it passes the
+# secret names (`secrets: inherit` or an explicit mapping) and the called job
+# declares the environment, where the environment secret takes precedence.
 
 "on":
   workflow_dispatch:
@@ -903,12 +928,18 @@ jobs:
   # discovery gate so that every check is evaluated in a single pass. It runs
   # AFTER the exact-commit schema proof above and holds no write permission:
   # the discovery gate must never hold a write token.
+  # FAR-3125: this includes the signing canary precondition - a real signed
+  # release (cut/recut/promote) fails closed unless the latest
+  # signing-canary.yml run on main succeeded; dry-run is exempt.
   # ---------------------------------------------------------------------------
   preflight:
     name: Release Preflight Discovery Gate
     needs: [schema-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
+    # Read-only discovery gate: main-only without required reviewers so a
+    # dry-run never becomes an approval stop (FAR-3432).
+    environment: release-automation
     permissions:
       contents: read
       # The discovery gate queries the Actions API to prove CI results on the
@@ -1134,10 +1165,18 @@ jobs:
           enable-cache: true
 
       - name: Verify SBOM generation
+        env:
+          # Only a Windows-including release ships the native Windows
+          # components, so the SBOM records them only when the release opts in.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
         run: |
           # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
           # build scripts run and the one dependency is a verified version.
-          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
           uv run --no-project --no-sync --no-build python - <<'PY'
           import json, sys
           with open("sbom.json", encoding="utf-8") as f:
@@ -1247,7 +1286,7 @@ jobs:
     needs: [preflight, resolve-target]
     if: inputs.mode != 'dry-run'
     runs-on: ubicloud-standard-2
-    # Covers the bounded 90-minute merge-queue wait plus the bounded 60-minute
+    # Covers the bounded 90-minute merge-pipeline wait plus the bounded 60-minute
     # schema-freshness proof (FAR-2484 may dispatch a full ci.yml run for the
     # exact commit and wait for it) plus setup overhead.
     timeout-minutes: 200
@@ -1469,7 +1508,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -1543,7 +1586,7 @@ jobs:
               git push --set-upstream origin "$BRANCH"
               PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                 --title "chore(release): bump version to ${VERSION}" \
-                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-queue gates before the release is cut.")"
+                --body "Release version bump for ${VERSION}. This PR is created by the unified release workflow and must pass the normal CI, review, and merge-pipeline gates before the release is cut.")"
             fi
             PR_NUMBER="${PR_NUMBER##*/}"
             PR_SHA="$(gh pr view "$PR_NUMBER" --repo "${GITHUB_REPOSITORY}" --json headRefOid --jq '.headRefOid')"
@@ -1798,7 +1841,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           # Fail closed BEFORE freezing if main has already moved past the RC: a
           # freeze at an unpromotable RC would pause every merge for a release
@@ -2320,7 +2367,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -2373,7 +2424,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           BASE="v${VERSION}"
 
@@ -2407,7 +2462,7 @@ jobs:
           git tag -a "$RC_TAG" -m "Release candidate $RC_TAG"
           git push origin "$RC_TAG"
 
-          # The freeze signal: merge-queue.yml's freeze-gate pauses while this
+          # The freeze signal: the merge pipeline pauses while this
           # branch exists. Force-move it on recut so the gate always tracks the
           # latest freeze.
           if [ "${{ inputs.freeze }}" = "true" ]; then
@@ -2453,7 +2508,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           hold_lookup_rc=0
           git ls-remote --exit-code origin refs/heads/release-publication-hold >/dev/null 2>/tmp/release-publication-hold-error || hold_lookup_rc=$?
@@ -2565,7 +2624,11 @@ jobs:
             # checkout persists the workflow token as an http extraheader that git
             # sends INSTEAD of the URL credential; clear it for this command.
             marker_git() {
-              GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+              # Authorised marker service (FAR-3477): clears the checkout
+              # http.https://github.com/.extraheader= and pushes/deletes only
+              # release markers under the durable release-coordination lock.
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+                marker git --repo-root . --remote origin -- "$@"
             }
             git branch -f release-freeze HEAD
             marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force
@@ -2609,14 +2672,10 @@ jobs:
             exit 1
           fi
           echo "::add-mask::${RELEASE_MARKER_TOKEN}"
-          # RELEASE_MARKER_REMOTE overrides the push target: the rehearsal harness
-          # points it at a local bare repo; a GHES install or a fork points it at its own host.
-          MARKER_REMOTE="${RELEASE_MARKER_REMOTE:-https://x-access-token:${RELEASE_MARKER_TOKEN}@github.com/${GITHUB_REPOSITORY}.git}"
-          # checkout persists the workflow token as an http extraheader that git sends
-          # INSTEAD of the URL credential; clear it for this one command.
-          marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
-          }
+          # RELEASE_MARKER_REMOTE overrides the push target for the authorised
+          # marker service; the service clears the checkout credential header
+          # (http.https://github.com/.extraheader=) on every protected push.
+          # The marker operations below run under the durable release lock.
           GA_TAG="v${VERSION}"
           BRANCH="release/promote-${VERSION}"
 
@@ -2841,14 +2900,15 @@ jobs:
           fi
 
           # CHANGELOG.md is release metadata and must land through protected
-          # main. The only authorised merger is merge-queue.yml, whose queue job
+          # main. The only authorised merger is the batch merge pipeline, whose merge job
           # runs only while no release-freeze exists and whose TOCTOU guard
           # aborts any tick overlapping a freeze. Holding release-freeze during
           # the PR wait would therefore deadlock promotion: the promote PR could
-          # never merge. Swap the freeze for the temporary
-          # release-publication-hold (which also suppresses stable publication),
-          # then re-establish release-freeze at the exact GA commit once the tag
-          # is pushed.
+          # never merge. After the exact promote PR is created/verified (below),
+          # the durable publication intent and exclusive promote PR hold are
+          # recorded under the coordination lock, the freeze is thawed, and the
+          # lock is released BEFORE waiting for CI/review/merge. release-freeze
+          # is re-established at the exact GA commit once the tag is pushed.
           #
           # Keep the remote branch as the auditable release record; reuse one
           # open PR and refuse a closed duplicate rather than racing a second
@@ -2868,10 +2928,9 @@ jobs:
               exit 1
               ;;
           esac
+          # Local branch only here; the remote hold is pushed under the durable
+          # coordination lock together with the publication intent (below).
           git branch -f release-publication-hold HEAD
-          marker_git push "$MARKER_REMOTE" refs/heads/release-publication-hold:refs/heads/release-publication-hold
-          marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze
-          echo "Swapped release-freeze for release-publication-hold while the promote PR merges."
           git fetch origin --tags
           PREV=""
           # Resolve the changelog base by version order, not ancestry: the
@@ -3043,13 +3102,13 @@ jobs:
              git push --set-upstream origin "$BRANCH"
              PR_NUMBER="$(gh pr create --repo "${GITHUB_REPOSITORY}" --base main --head "$BRANCH" \
                --title "chore(release): promote ${GA_TAG}" \
-               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-queue gates before GA publication and freeze lift.")"
+               --body "Promote ${LATEST_RC} to ${GA_TAG}. This release metadata PR must pass normal CI, review, and merge-pipeline gates before GA publication and freeze lift.")"
              PR_NUMBER="${PR_NUMBER##*/}"
              fi
            fi
 
           # FAR-3100: the merged-retry path has already passed the metadata PR's
-          # CI, review and merge-queue gates, so it skips the PR drive and wait
+          # CI, review and merge-pipeline gates, so it skips the PR drive and wait
           # below and goes straight to the tagging section.
           if [ "$RETRY_MERGED" != "true" ]; then
            # A reused PR is shared state. Prove that it is still the expected
@@ -3117,6 +3176,20 @@ jobs:
               echo "::error::Promote PR #${PR_NUMBER} head ${METADATA_SHA} changes more than CHANGELOG.md from the validated commit ${RC_SHA} (changed: ${METADATA_FILES:-none}); refusing to publish."
               exit 1
             fi
+
+            # FAR-3477: record the durable publication intent and exclusive
+            # pinned promote PR hold under the coordination lock, then thaw the
+            # freeze and RELEASE the lock before waiting on CI/review/merge.
+            # The lock is never held across the PR wait.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-begin \
+              --repo-root . --remote origin \
+              --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+              --version "$VERSION" \
+              --target-sha "$RC_SHA" \
+              --promote-pr "$PR_NUMBER" \
+              --promote-head "$PR_SHA" \
+              --hold-ref-sha "$(git rev-parse HEAD)"
+            echo "Recorded durable publication intent and pinned promote PR #${PR_NUMBER}; release lock released before waiting."
 
             # A workflow-created PR does not receive pull_request CI/review events.
            # Explicitly request the normal gates for this exact PR head; only
@@ -3254,15 +3327,25 @@ jobs:
              exit 1
            fi
             # Re-establish the authoritative release-freeze at the exact GA
-            # commit now that the protected merge has landed. Every downstream
-            # GA publication step runs under it, and the finalisation step
+            # commit now that the protected merge has landed. Reacquire the
+            # coordination lock through the authorised service to land the
+            # promotion transaction (or restore the freeze on the merged-retry
+            # path) and clear the temporary hold. Every downstream GA
+            # publication step runs under the freeze, and the finalisation step
             # below is the only place allowed to lift it.
-            git branch -f release-freeze HEAD
-            marker_git push "$MARKER_REMOTE" refs/heads/release-freeze:refs/heads/release-freeze --force
-            # The temporary suppression marker is now redundant with the freeze.
-            if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-publication-hold; then
-              echo "::error::Could not remove release-publication-hold after re-establishing release-freeze; refusing a stale suppression marker."
-              exit 1
+            if [ "${RETRY_MERGED:-false}" = "true" ]; then
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-restore \
+                --repo-root . --remote origin \
+                --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+                --restore-sha "$METADATA_SHA"
+            else
+              RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" promote-complete \
+                --repo-root . --remote origin \
+                --owner "release-promote-${GITHUB_RUN_ID:-local}-${VERSION}" \
+                --version "$VERSION" \
+                --promote-pr "$PR_NUMBER" \
+                --promote-head "$PR_SHA" \
+                --freeze-sha "$METADATA_SHA"
             fi
             echo "GA tag ${GA_TAG} published at ${TAG_SHA} (validated ${RC_SHA} plus CHANGELOG.md; merge ${MERGED_SHA}); release-freeze remains active until all publication steps finish."
 
@@ -3389,7 +3472,27 @@ jobs:
           # so this step stands alone if reordered).
           echo "${GH_TOKEN}" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin
 
+          # FAR-3337: pass the currently published frontend image to the
+          # frontend build so RC/GA (and the Helm appVersion image) retains ONE
+          # previous build's hashed assets, matching publish-images.yml.
+          # Resolve the digest of :latest (immutable for the duration of this
+          # build) rather than the mutable tag. When no previous image exists
+          # (the first publication) the arg is omitted and the Dockerfile
+          # builds standalone.
+          FRONTEND_BUILD_ARGS=()
+          PREVIOUS_FRONTEND_REF="ghcr.io/$IMAGE_NAMESPACE/frontend:latest"
+          if PREVIOUS_FRONTEND_DIGEST="$(docker buildx imagetools inspect "$PREVIOUS_FRONTEND_REF" --format '{{.Manifest.Digest}}' 2>/dev/null)" \
+            && [ -n "$PREVIOUS_FRONTEND_DIGEST" ] \
+            && [ "$PREVIOUS_FRONTEND_DIGEST" != "<nil>" ]; then
+            PREVIOUS_FRONTEND_IMAGE="${PREVIOUS_FRONTEND_REF%:latest}@${PREVIOUS_FRONTEND_DIGEST}"
+            FRONTEND_BUILD_ARGS=(--build-arg "PREVIOUS_FRONTEND_IMAGE=${PREVIOUS_FRONTEND_IMAGE}")
+            echo "Previous frontend image resolved: ${PREVIOUS_FRONTEND_IMAGE}"
+          else
+            echo "No previous frontend image at ${PREVIOUS_FRONTEND_REF}; building standalone (no retained assets)"
+          fi
+
           for img in all-in-one backend frontend; do
+            build_args=()
             case "$img" in
               all-in-one)
                 context="."
@@ -3405,6 +3508,7 @@ jobs:
                 context="frontend"
                 dockerfile="frontend/Dockerfile.prod"
                 image_name="$IMAGE_NAMESPACE/frontend"
+                build_args=("${FRONTEND_BUILD_ARGS[@]}")
                 ;;
               *)
                 echo "::error::unsupported image key: $img"
@@ -3422,6 +3526,7 @@ jobs:
               --platform linux/amd64 \
               --push \
               --tag "ghcr.io/$image_name:$TAG" \
+              "${build_args[@]}" \
               --cache-from type=gha,scope="$img" \
               --cache-to type=gha,mode=max,scope="$img"
 
@@ -3858,7 +3963,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this one command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           GA_TAG="v${VERSION}"
           if [ "${RESUME:-false}" = "true" ]; then
@@ -3935,7 +4044,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           # FAR-2802: a resumed promote may reach this step after a manual or
           # partial lift, so an absent freeze is tolerated. A query error is NOT
@@ -4383,8 +4496,11 @@ jobs:
     # outright in resume-artefacts (the cached set is Alpha Linux+macOS only),
     # so the builder must never run on a resume either.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
+    # The payload workflow also calls the pinned MXC reusable build, whose
+    # attestation verification reads Actions run/attestation metadata.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-artifacts.yml
@@ -4401,11 +4517,14 @@ jobs:
     # FAR-2745 (M3): a resume never builds - see windows-native-artifacts.
     if: (inputs.mode == 'cut' || inputs.mode == 'recut') && inputs.include_windows && inputs.resume != true
     # The reusable workflow declares OIDC and attestation permissions for its
-    # non-dry-run signing/attestation jobs. Permissions cannot be elevated
+    # non-dry-run signing/attestation jobs, and actions: read for its
+    # native-artifacts-rehearsal job (which calls windows-artifacts.yml, whose
+    # mxc-build job reads actions). Permissions cannot be elevated
     # across a reusable-workflow boundary, so grant the caller the maximum
     # permissions the called workflow can request.
     permissions:
       contents: read
+      actions: read
       id-token: write
       attestations: write
     uses: ./.github/workflows/windows-installer.yml
@@ -4414,6 +4533,11 @@ jobs:
       rc_tag: ${{ needs.release.outputs.rc_tag }}
       ref: ${{ needs.release.outputs.rc_tag }}
       mode: ${{ inputs.mode }}
+      release_call: true
+      # FAR-3126: the installer build verifies the downloaded payload by this
+      # exact digest (and its build-provenance attestation) before staging it.
+      payload_sha256: ${{ needs.windows-native-artifacts.outputs.payload_sha256 }}
+
     secrets: inherit
 
 
@@ -4438,11 +4562,14 @@ jobs:
       fail-fast: false
       matrix:
         architecture: [arm64, x86_64]
-    # macOS currently declares only contents: read. The structural test derives
-    # this from the called workflow and forces a caller update if macOS ever
-    # adds an attest/OIDC job that requires a stronger permission.
+    # macOS now calls the reusable pinned MXC build (its own attestation job
+    # needs OIDC/attestations/actions reads); the structural test derives this
+    # ceiling from the called workflow and forces a caller update on drift.
     permissions:
       contents: read
+      actions: read
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/macos-installer.yml
     with:
       version: ${{ inputs.version }}
@@ -4507,6 +4634,7 @@ jobs:
     # hashing and compose packaging, plus upload of the signed manifest. Do not
     # shrink this back toward the observed download time.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: read
     steps:
@@ -4740,7 +4868,36 @@ jobs:
               # a single chunk regardless of how large the installers are.
               with path.open("rb") as handle:
                   return hashlib.file_digest(handle, "sha256").hexdigest()
+          # FAR-3126: when Windows is included, embed the installer provenance
+          # manifest (the attested payload digest, the payload manifest's native
+          # digests and the toolchain) in the signed release manifest. Verify the
+          # embedded installer digest against the signed exe's bytes so a release
+          # verifier can prove the installer matches the attested payload inputs.
+          manifest_extras = {}
+          if include_windows:
+              installer_name = f"farna-control-{version}-windows-amd64.exe"
+              windows_manifest_path = root / "windows-installer-manifest.json"
+              if not windows_manifest_path.is_file():
+                  raise SystemExit("include_windows=true but windows-installer-manifest.json is missing from the windows-installer artifact")
+              windows_manifest = json.loads(windows_manifest_path.read_text(encoding="utf-8"))
+              installer_entry = windows_manifest.get("installer") or {}
+              if installer_entry.get("filename") != installer_name:
+                  raise SystemExit(f"windows-installer-manifest.json names installer {installer_entry.get('filename')!r}, expected {installer_name!r}")
+              if installer_entry.get("sha256") != digest(root / installer_name):
+                  raise SystemExit("windows-installer-manifest.json installer sha256 does not match the signed Windows installer bytes")
+              payload_entry = windows_manifest.get("payload") or {}
+              if payload_entry.get("attestation_verified") is not True:
+                  raise SystemExit("windows-installer-manifest.json does not record a verified payload attestation")
+              payload_sha = payload_entry.get("sha256")
+              if not isinstance(payload_sha, str) or len(payload_sha) != 64:
+                  raise SystemExit("windows-installer-manifest.json carries no valid attested payload sha256")
+              if not isinstance(payload_entry.get("manifest"), dict):
+                  raise SystemExit("windows-installer-manifest.json carries no payload manifest digests/toolchain")
+              if windows_manifest.get("version") != version:
+                  raise SystemExit(f"windows-installer-manifest.json version {windows_manifest.get('version')!r} does not match release version {version!r}")
+              manifest_extras["windows_provenance"] = windows_manifest
           body = m.build_release_manifest(release=f"bundle-v{version}", platform="multi-platform", generated_at=os.environ["SOURCE_COMMIT"], components=components, artifacts=[{"name": n, "sha256": digest(root / n), "version": version} for n in names])
+          body.update(manifest_extras)
           payload = json.dumps(body, indent=2, sort_keys=True).encode()
           signing_key = os.environ["MANIFEST_SIGNING_KEY"]
           if len(signing_key) != 64:
@@ -6181,6 +6338,7 @@ jobs:
     # set over the network, so it gets the same generous budget (FAR-2744).
     # Raised from 15 minutes.
     timeout-minutes: 90
+    environment: release
     permissions:
       contents: write
       # FAR-3268: attest the GA compose file artefacts and sign SHA256SUMS.
@@ -7169,7 +7327,16 @@ jobs:
       - name: Generate the CycloneDX SBOM
         # --no-sync/--no-build + an exact pin (S8541/S8544): no dependency
         # build scripts run and the one dependency is a verified version.
-        run: uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json
+        env:
+          # FAR-3126: native Windows payload components appear in the SBOM only
+          # when the release includes Windows.
+          INCLUDE_WINDOWS: ${{ inputs.include_windows }}
+        run: |
+          windows_arg=""
+          if [ "${INCLUDE_WINDOWS}" = "true" ]; then
+            windows_arg="--include-windows"
+          fi
+          uv run --no-project --no-sync --no-build --with pyyaml==6.0.3 python backend/scripts/generate-sbom.py --output sbom.json $windows_arg
 
       - name: Verify the SBOM is valid CycloneDX
         shell: bash
@@ -7431,7 +7598,7 @@ jobs:
   # Freeze finalizer (FAR-2316)
   #
   # A failed `cut`/`recut` can strand `release-freeze` and pause EVERY merge:
-  # merge-queue.yml's freeze gate refuses to merge while that branch exists.
+  # The merge pipeline refuses to merge while that branch exists.
   # The decision is made here, in a dedicated job that runs after the whole
   # publication chain, from LIVE ref state - never from an upstream step's
   # outcome. A step inside `release` cannot do this: a step placed before the
@@ -7542,7 +7709,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze; then
             echo "::error::Could not delete refs/heads/release-freeze after a failed cut; the merge queue remains paused."
@@ -7668,7 +7839,11 @@ jobs:
           # checkout persists the workflow token as an http extraheader that git sends
           # INSTEAD of the URL credential; clear it for this command.
           marker_git() {
-            GIT_TERMINAL_PROMPT=0 git -c 'http.https://github.com/.extraheader=' "$@"
+            # Authorised marker service (FAR-3477): clears the checkout
+            # http.https://github.com/.extraheader= and pushes/deletes only
+            # release markers under the durable release-coordination lock.
+            RELEASE_COORDINATION_AUTHORIZED=1 python3 "${RELEASE_COORDINATION_SCRIPT:-.github/scripts/release_coordination.py}" \
+              marker git --repo-root . --remote origin -- "$@"
           }
           if ! marker_git push "$MARKER_REMOTE" --delete refs/heads/release-freeze; then
             echo "::error::Could not delete refs/heads/release-freeze after a failed cut/recut; the merge queue remains paused."

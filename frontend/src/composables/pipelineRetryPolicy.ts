@@ -13,7 +13,7 @@ export const retryPolicyOptions = [
   { value: 'stall', labelKey: 'views.PipelineEditorView.retry_policy_stall' },
   { value: 'timeout', labelKey: 'views.PipelineEditorView.retry_policy_timeout' },
   { value: 'failure', labelKey: 'views.PipelineEditorView.retry_policy_failure' },
-  { value: 'eval_failed', labelKey: 'views.PipelineEditorView.retry_policy_eval_failed' },
+  { value: 'check_failed', labelKey: 'views.PipelineEditorView.retry_policy_check_failed' },
 ]
 
 const retryPolicyEventValues = new Set(retryPolicyOptions.map((o) => o.value))

@@ -16,12 +16,12 @@ import uuid
 
 import pytest
 
-from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.guardrails import GuardrailAction, evaluate_guardrails
 from farna.core.guardrails.config import (
     GuardrailConfigItem,
     GuardrailConfigSet,
-    to_eval_config,
+    to_check_config,
     validate_config_set,
 )
 from farna.core.guardrails.packs.soc2 import (
@@ -201,7 +201,7 @@ def test_soc2_pack_canary_actions_match_control_semantics():
 
 def _assert_linear(pattern: str) -> None:
     """A pack detection regex must be linear (no nested quantifiers / ReDoS)."""
-    from farna.core.eval_engine import _has_nested_quantifier
+    from farna.core.check_engine import _has_nested_quantifier
 
     assert not _has_nested_quantifier(pattern), f"{pattern!r} has a nested quantifier (ReDoS risk)"
     # Exercise the pattern on a long input to smoke out catastrophic backtracking.
@@ -274,19 +274,19 @@ def test_soc2_pack_detection_patterns_match_intent_and_avoid_false_positives(pat
 
 
 # ---------------------------------------------------------------------------
-# Real engine detection path — convert each pack guardrail to an EvalDefinition
+# Real engine detection path — convert each pack guardrail to an CheckDefinition
 # mirror and run it through evaluate_guardrails (the actual guardrail runtime).
 # ---------------------------------------------------------------------------
 
 
-def _eval_definition_for(guardrail: GuardrailConfigItem) -> EvalDefinition:
-    """Mirror a pack guardrail item into an engine EvalDefinition via to_eval_config."""
-    config = to_eval_config(guardrail)
-    return EvalDefinition(
+def _check_definition_for(guardrail: GuardrailConfigItem) -> CheckDefinition:
+    """Mirror a pack guardrail item into an engine CheckDefinition via to_check_config."""
+    config = to_check_config(guardrail)
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
         name=guardrail.id,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -302,34 +302,34 @@ def test_soc2_pack_cc61_aws_key_blocks_through_real_engine():
     """CC6.1's regex must fire as a block through the real guardrail runtime."""
     from farna.core.guardrails import GuardrailBlockedError
 
-    eval_def = _eval_definition_for(_guardrail_by_control("CC6.1"))
-    engine = EvalEngine()
+    check_def = _check_definition_for(_guardrail_by_control("CC6.1"))
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
-        evaluate_guardrails(engine, [eval_def], {"body": "leaked AKIAIOSFODNN7EXAMPLE in text"})
-    results = evaluate_guardrails(engine, [eval_def], {"body": "no credentials here"})
-    assert results[0].passed is False  # raw eval: regex did not match
+        evaluate_guardrails(engine, [check_def], {"body": "leaked AKIAIOSFODNN7EXAMPLE in text"})
+    results = evaluate_guardrails(engine, [check_def], {"body": "no credentials here"})
+    assert results[0].passed is False  # raw check: regex did not match
 
 
 def test_soc2_pack_cc66_executable_content_blocks_through_real_engine():
     from farna.core.guardrails import GuardrailBlockedError
 
-    eval_def = _eval_definition_for(_guardrail_by_control("CC6.6"))
-    engine = EvalEngine()
+    check_def = _check_definition_for(_guardrail_by_control("CC6.6"))
+    engine = CheckEngine()
     with pytest.raises(GuardrailBlockedError):
-        evaluate_guardrails(engine, [eval_def], {"body": "user input: <script>alert(1)</script>"})
-    results = evaluate_guardrails(engine, [eval_def], {"body": "a plain message"})
+        evaluate_guardrails(engine, [check_def], {"body": "user input: <script>alert(1)</script>"})
+    results = evaluate_guardrails(engine, [check_def], {"body": "a plain message"})
     assert results[0].passed is False
 
 
 def test_soc2_pack_cc72_anomaly_observe_detects_through_real_engine():
-    """CC7.2 is observe-mode: a violation is a passed raw eval, never a block."""
-    eval_def = _eval_definition_for(_guardrail_by_control("CC7.2"))
-    engine = EvalEngine()
-    results = evaluate_guardrails(engine, [eval_def], {"body": "select * from t where x OR 1=1"})
+    """CC7.2 is observe-mode: a violation is a passed raw check, never a block."""
+    check_def = _check_definition_for(_guardrail_by_control("CC7.2"))
+    engine = CheckEngine()
+    results = evaluate_guardrails(engine, [check_def], {"body": "select * from t where x OR 1=1"})
     assert results[0].passed is True  # regex matched the SQLi marker (a violation)
-    lower = evaluate_guardrails(engine, [eval_def], {"body": "select * from t where x or 1=1"})
+    lower = evaluate_guardrails(engine, [check_def], {"body": "select * from t where x or 1=1"})
     assert lower[0].passed is True  # case-insensitive: lowercase 'or 1=1' is also a marker
-    clean = evaluate_guardrails(engine, [eval_def], {"body": "a normal query for column col"})
+    clean = evaluate_guardrails(engine, [check_def], {"body": "a normal query for column col"})
     assert clean[0].passed is False  # no marker, no violation
 
 
@@ -339,20 +339,20 @@ def test_soc2_pack_cc81_json_schema_warns_through_real_engine():
     The guardrail declares no ``field``, so json_schema validates the WHOLE
     payload — a non-object document is a violation.
     """
-    eval_def = _eval_definition_for(_guardrail_by_control("CC8.1"))
-    engine = EvalEngine()
-    results = evaluate_guardrails(engine, [eval_def], "not-an-object")
+    check_def = _check_definition_for(_guardrail_by_control("CC8.1"))
+    engine = CheckEngine()
+    results = evaluate_guardrails(engine, [check_def], "not-an-object")
     assert results[0].passed is False  # json_schema validation failed = violation
-    ok = evaluate_guardrails(engine, [eval_def], {"safe": True})
+    ok = evaluate_guardrails(engine, [check_def], {"safe": True})
     assert ok[0].passed is True
 
 
 def test_soc2_pack_a12_size_json_schema_warns_through_real_engine():
     """A1.2 (json_schema) must flag a payload that exceeds the bounded size."""
-    eval_def = _eval_definition_for(_guardrail_by_control("A1.2"))
-    engine = EvalEngine()
+    check_def = _check_definition_for(_guardrail_by_control("A1.2"))
+    engine = CheckEngine()
     oversized = {f"k{i}": "x" * 200_000 for i in range(2)}
-    results = evaluate_guardrails(engine, [eval_def], oversized)
+    results = evaluate_guardrails(engine, [check_def], oversized)
     assert results[0].passed is False  # string value over 100k → violation
-    ok = evaluate_guardrails(engine, [eval_def], {"a": "b"})
+    ok = evaluate_guardrails(engine, [check_def], {"a": "b"})
     assert ok[0].passed is True

@@ -58,12 +58,15 @@ jobs:
           SINCE=$(date -u -d '24 hours ago' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null \
                   || date -u -v-24H '+%Y-%m-%dT%H:%M:%SZ')
 
+          # FAR-3473: include reviewed source PRs landed via a merge-train
+          # batch - they are closed with the landed-via-batch label rather
+          # than merged, so a merged-only query silently misses them.
           MERGES=$(gh pr list \
             --repo "$REPO" \
-            --state merged \
+            --state closed \
             --limit 100 \
-            --json number,title,mergedAt,mergeCommit \
-            --jq "[.[] | select(.title | ascii_downcase | contains(\"[auto-merge: test-infra]\")) | {commit: .mergeCommit.oid, pr_number: .number, merged_at: .mergedAt}] | map(select(.merged_at >= \"$SINCE\"))")
+            --json number,title,mergedAt,closedAt,labels,mergeCommit \
+            --jq "[.[] | select(.title | ascii_downcase | contains(\"[auto-merge: test-infra]\")) | select((.mergedAt != null) or ((((.labels // []) | map(.name)) | index(\"landed-via-batch\")) != null)) | {commit: (.mergeCommit.oid // \"\"), pr_number: .number, merged_at: (.mergedAt // .closedAt)}] | map(select(.merged_at >= \"$SINCE\"))")
 
           echo "merges=$MERGES" >> "$GITHUB_OUTPUT"
           COUNT=$(echo "$MERGES" | python -c "import sys,json; print(len(json.load(sys.stdin)))")

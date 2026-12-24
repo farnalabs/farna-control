@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 
 import farna.core.pipeline_engine.node_runner as nr
 from farna.core.pipeline_engine.graph_cache import build_graph_from_json
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 
 
 async def test_llm_next_node_overrides_static_edge() -> None:
@@ -136,7 +137,7 @@ async def test_enforcement_record_survives_agent_node() -> None:
     nr.set_conformance_ctx(sf, org_id, None, None)
     try:
         with (
-            patch.object(nr, "_run_conformance_gate", new=AsyncMock(return_value=False)),
+            patch.object(sandbox_entrypoint, "_run_conformance_gate", new=AsyncMock(return_value=False)),
             patch.object(nr, "_invoke_node_model", new=AsyncMock(return_value={"summary": "hello"})),
         ):
             result = await fn(

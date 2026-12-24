@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncGenerator, Generator
+from collections.abc import AsyncGenerator, Generator, Sequence
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,7 +14,6 @@ from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes import dashboard as dashboard_route
-from farna.api.routes import onboarding as onboarding_route
 from farna.api.routes import scim as scim_route
 from farna.api.scim.patch import GroupPatchTarget, apply_group_patch_operations, parse_member_uuid
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
@@ -22,7 +21,6 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.scim_auth import get_scim_plan_context, get_scim_principal
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
-from farna.db.models.onboarding_progress import OnboardingProgress
 from farna.scim.schema import GROUP_SCHEMA
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -118,7 +116,7 @@ class TestDashboardCoverage:
         route_client.session.execute = AsyncMock(side_effect=exc)  # type: ignore[attr-defined]
         assert route_client.get(path).status_code == expected
 
-    async def test_eval_stats_nonempty_rows(self) -> None:
+    async def test_check_stats_nonempty_rows(self) -> None:
         session = AsyncMock()
         rows = [MagicMock(owner_team_id=_ORG_ID, pipeline_id=_USER_ID, total=2, passed=1)]
         session.execute = AsyncMock(
@@ -127,36 +125,9 @@ class TestDashboardCoverage:
                 MagicMock(all=MagicMock(return_value=rows)),
             ]
         )
-        result, per_team = await dashboard_route._load_eval_stats(session, _ORG_ID)
+        result, per_team = await dashboard_route._load_check_stats(session, _ORG_ID)
         assert result is not None
-        assert per_team[str(_ORG_ID)]["total_evals"] == 2
-
-
-class TestOnboardingCoverage:
-    def test_zero_actions_progress(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(onboarding_route, "_ONBOARDING_ACTIONS", [])
-        assert onboarding_route._compute_progress_pct([], []) == 100.0
-
-    async def test_create_progress_and_auto_complete(self) -> None:
-        session = _session()
-        results = [MagicMock(scalar_one_or_none=MagicMock(return_value=None))]
-        results.extend(MagicMock(scalar_one_or_none=MagicMock(return_value=object())) for _ in range(5))
-        session.execute = AsyncMock(side_effect=results)
-        progress = await onboarding_route._get_or_create_progress(session, _ORG_ID)
-        completed = await onboarding_route._check_auto_completion(session, _ORG_ID)
-        assert progress.organisation_id == _ORG_ID
-        assert len(completed) == 6
-
-    def test_duplicate_action_paths(self, route_client: TestClient) -> None:
-        progress = OnboardingProgress(
-            organisation_id=_ORG_ID,
-            completed_actions=["login"],
-            skipped_actions=["add_ai_model"],
-            dismissed=False,
-        )
-        with patch.object(onboarding_route, "_get_or_create_progress", new=AsyncMock(return_value=progress)):
-            assert route_client.post("/api/v1/onboarding/actions/login/complete").status_code == 200
-            assert route_client.post("/api/v1/onboarding/actions/add_ai_model/skip").status_code == 200
+        assert per_team[str(_ORG_ID)]["total_checks"] == 2
 
 
 class TestScimCoverage:
@@ -211,15 +182,22 @@ class TestScimCoverage:
                 rows = await scim_route.scim_list_group_members(session, group.id)
                 return [row.account_id for row in rows]
 
+            async def _resolve_members(raw_values: Sequence[str]) -> list[uuid.UUID]:
+                resolved: list[uuid.UUID] = []
+                for raw_value in raw_values:
+                    user_id = uuid.UUID(raw_value)
+                    user = await scim_route.scim_get_user(session, _ORG_ID, user_id)
+                    if user is not None:
+                        resolved.append(user_id)
+                return resolved
+
             async def _add_member(user_id: uuid.UUID) -> None:
-                user = await scim_route.scim_get_user(session, _ORG_ID, user_id)
-                if not scim_route._skip_undisclosable_member(user):
-                    await scim_route.scim_add_group_member(
-                        session,
-                        org_id=_ORG_ID,
-                        team_id=group.id,
-                        user_id=user_id,
-                    )
+                await scim_route.scim_add_group_member(
+                    session,
+                    org_id=_ORG_ID,
+                    team_id=group.id,
+                    user_id=user_id,
+                )
 
             async def _remove_member(user_id: uuid.UUID) -> None:
                 await scim_route.scim_remove_group_member(session, group.id, user_id)
@@ -229,6 +207,7 @@ class TestScimCoverage:
                 list_member_ids=_list_member_ids,
                 add_member=_add_member,
                 remove_member=_remove_member,
+                resolve_members=_resolve_members,
             )
             await apply_group_patch_operations(
                 target,
@@ -253,7 +232,9 @@ class TestScimCoverage:
         update_group.assert_awaited_once_with(session, group, name="Renamed")
         remove_member.assert_any_await(session, group.id, other_id)
         remove_member.assert_any_await(session, group.id, _USER_ID)
-        get_user.assert_awaited_once_with(session, _ORG_ID, other_id)
+        get_user.assert_any_await(session, _ORG_ID, _USER_ID)
+        get_user.assert_any_await(session, _ORG_ID, other_id)
+        assert get_user.await_count == 2
         add_member.assert_awaited_once_with(session, org_id=_ORG_ID, team_id=group.id, user_id=other_id)
         list_members.assert_awaited()
 

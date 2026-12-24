@@ -160,14 +160,17 @@ async def test_dispatch_resolves_a_same_team_profile_under_real_rls(
     app_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The mirror: a LEGAL same-team binding resolves the route — proving the
     widened read surfaces the team-private row (org-only context cannot) and
     the predicate does not vacuously refuse every team profile."""
+    monkeypatch.setenv("FARNA_CONTROL_E2B_API_KEY", "integration-e2b-key")
     team = await _seed_team(db_engine, test_org, test_user, "same")
     profile_id = await _seed_team_private_profile(db_engine, test_org, test_user, team)
     pipeline_id = await _insert_pipeline_with_binding(db_engine, test_org, test_user, team, profile_id)
     factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    route = None
     try:
         assert not await _org_only_session_sees_profile(app_engine, test_org, profile_id)
 
@@ -176,8 +179,11 @@ async def test_dispatch_resolves_a_same_team_profile_under_real_rls(
         route = await node_runner._resolve_sandbox_dispatch_route_for_run(state, factory)
     finally:
         node_runner._conformance_ctx_cv.set(None)
+        if route is not None and route.hub is not None:
+            await route.hub.aclose()
         await _cleanup(db_engine, pipeline_id, profile_id)
 
+    assert route is not None
     assert route.provider_type == "e2b"
     assert route.profile is not None
     assert route.profile.id == profile_id

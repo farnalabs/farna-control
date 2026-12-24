@@ -217,7 +217,7 @@ def resolve_node_contract_output(
     envelope: dict[str, Any],
     node_type: str | None,
 ) -> tuple[bool, Any]:
-    """Resolve a node envelope's contract output for eval validation (FAR-311).
+    """Resolve a node envelope's contract output for check validation (FAR-311).
 
     Returns ``(found, contract_output)``. Only known splittable node types are
     resolved; unknown types and missing/non-dict outputs fail closed.

@@ -4,30 +4,37 @@ import hashlib
 import hmac
 import uuid
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, Self
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from farna.auth.api_key import (
     _UNSET,
     ApiKeyInvalidError,
+    ApiKeyOwnerAuthorizationError,
     ApiKeyScopeError,
     _hash_key,
     _serialize_key,
     _serialize_key_with_account,
+    async_run_token_mint_denial,
     create_api_key,
+    enforce_api_key_owner_authorization,
     generate_api_key,
     list_api_keys,
     mint_run_api_key,
     revoke_api_key,
     revoke_run_api_key,
     revoke_run_api_key_sweep,
+    rotate_api_key,
+    run_token_mint_denial,
     update_api_key,
     validate_api_key,
 )
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.run import TERMINAL_STATUSES
+from farna.vocab_compat import to_storage_status
 
 # ---------------------------------------------------------------------------
 # generate_api_key
@@ -453,6 +460,200 @@ async def test_list_api_keys_orders_by_created_desc() -> None:
 
 
 # ---------------------------------------------------------------------------
+# user-scoped owner authorization
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("scope", "owner_matches", "actor_role", "allowed"),
+    [
+        ("user", True, "runner", True),
+        ("user", True, "operator", True),
+        ("user", True, "admin", True),
+        ("user", False, "runner", False),
+        ("user", False, "operator", False),
+        ("user", False, "admin", True),
+        ("org", False, "runner", True),
+        ("org", False, "operator", True),
+        ("org", False, "admin", True),
+    ],
+    ids=["user-owner-runner", "user-owner-operator", "user-owner-admin", "user-other-runner", "user-other-operator", "user-other-admin", "org-runner", "org-operator", "org-admin"],
+)
+def test_enforce_api_key_owner_authorization_matrix(
+    scope: str,
+    owner_matches: bool,
+    actor_role: str,
+    allowed: bool,
+) -> None:
+    key = MagicMock()
+    key.scope = scope
+    key.account_id = uuid.UUID("00000000-0000-0000-0000-000000000002") if owner_matches else uuid.uuid4()
+    actor_id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    if allowed:
+        assert enforce_api_key_owner_authorization(key, actor_account_id=actor_id, actor_role=actor_role) is None
+    else:
+        with pytest.raises(ApiKeyOwnerAuthorizationError):
+            enforce_api_key_owner_authorization(key, actor_account_id=actor_id, actor_role=actor_role)
+
+
+@pytest.mark.asyncio
+async def test_update_api_key_denies_other_owner_before_mutation() -> None:
+    actor_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await update_api_key(
+            session,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            actor_account_id=actor_id,
+            actor_role="operator",
+            name="Blocked",
+        )
+    assert key.name == "Original"
+    session.flush.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_revoke_api_key_denies_other_owner_before_mutation() -> None:
+    actor_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await revoke_api_key(
+            session,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            actor_account_id=actor_id,
+            actor_role="operator",
+        )
+    assert key.revoked_at is None
+    session.flush.assert_not_awaited()
+
+
+def test_enforce_api_key_owner_authorization_ignores_authz_kill_switch() -> None:
+    from farna.auth.permissions import reset_authz_enforce, set_authz_enforce
+
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    token = set_authz_enforce(False)
+    try:
+        with pytest.raises(ApiKeyOwnerAuthorizationError):
+            enforce_api_key_owner_authorization(
+                key,
+                actor_account_id=uuid.uuid4(),
+                actor_role="operator",
+            )
+    finally:
+        reset_authz_enforce(token)
+
+
+@pytest.mark.parametrize("method", ["update", "revoke"])
+@pytest.mark.asyncio
+async def test_partial_actor_context_fails_closed(method: str) -> None:
+    """A future caller passing only one actor field must not skip the guard."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    kwargs = {"actor_account_id": uuid.uuid4()} if method == "update" else {"actor_role": "operator"}
+    call = update_api_key if method == "update" else revoke_api_key
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await call(session, uuid.uuid4(), uuid.uuid4(), **kwargs)
+    assert key.revoked_at is None
+    session.flush.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method", ["update", "revoke"])
+@pytest.mark.asyncio
+async def test_absent_actor_context_fails_closed_for_user_scoped_key(method: str) -> None:
+    """Omitting both actor arguments must not skip the owner guard (fail closed)."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = uuid.uuid4()
+    key.revoked_at = None
+    key.name = "Original"
+    key.role = "operator"
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = key
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result)
+    session.flush = AsyncMock()
+    call = update_api_key if method == "update" else revoke_api_key
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        await call(session, uuid.uuid4(), uuid.uuid4())
+    assert key.revoked_at is None
+    assert key.name == "Original"
+    session.flush.assert_not_awaited()
+
+
+def test_enforce_api_key_owner_authorization_absent_actor_never_matches_null_owner() -> None:
+    """A null owner and absent actor identity are not an owner match."""
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = None
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=None,
+            actor_role=None,
+        )
+
+
+@pytest.mark.parametrize(
+    ("actor_account_id_kind", "actor_role"),
+    [
+        ("owner", None),
+        ("owner", "superuser"),
+        ("other", ""),
+        ("none", "admin"),
+    ],
+    ids=["owner-missing-role", "owner-unknown-role", "other-empty-role", "missing-account-admin-role"],
+)
+def test_enforce_api_key_owner_authorization_requires_complete_actor_context(
+    actor_account_id_kind: str,
+    actor_role: str | None,
+) -> None:
+    """Absent, partial, or unknown actor context fails closed even for the owner."""
+    owner_id = uuid.uuid4()
+    key = MagicMock()
+    key.scope = "user"
+    key.account_id = owner_id
+    actor_account_id = owner_id if actor_account_id_kind == "owner" else (uuid.uuid4() if actor_account_id_kind == "other" else None)
+    with pytest.raises(ApiKeyOwnerAuthorizationError):
+        enforce_api_key_owner_authorization(
+            key,
+            actor_account_id=actor_account_id,
+            actor_role=actor_role,
+        )
+
+
+# ---------------------------------------------------------------------------
 # update_api_key
 # ---------------------------------------------------------------------------
 
@@ -828,7 +1029,7 @@ async def test_revoke_run_api_key_sweep_skips_non_terminal_runs() -> None:
     stmt = session.executed[0][0]
     compiled = str(stmt.compile(compile_kwargs={"literal_binds": True}))
     for status in sorted(TERMINAL_STATUSES):
-        assert f"'{status}'" in compiled
+        assert f"'{to_storage_status(status)}'" in compiled
     for status in ("running", "pending", "awaiting_human", "claimed"):
         assert f"'{status}'" not in compiled
 
@@ -1128,11 +1329,13 @@ async def test_update_api_key_team_id_unset_leaves_scope_unchanged() -> None:
 async def test_update_api_key_clear_team_id_allowed_for_admin_role_key() -> None:
     """Clearing the team scope is valid for a user-scoped admin-role key — the
     admin-role restriction applies to team-SCOPED keys only."""
+    owner_id = uuid.uuid4()
     key = MagicMock(spec=OrgApiKey)
     key.id = uuid.uuid4()
     key.name = "Original"
     key.role = "admin"
     key.scope = "user"
+    key.account_id = owner_id
     key.team_id = uuid.uuid4()
 
     result = MagicMock()
@@ -1142,7 +1345,14 @@ async def test_update_api_key_clear_team_id_allowed_for_admin_role_key() -> None
     session.execute = AsyncMock(return_value=result)
     session.flush = AsyncMock()
 
-    updated = await update_api_key(session, key.id, uuid.uuid4(), team_id=None)
+    updated = await update_api_key(
+        session,
+        key.id,
+        uuid.uuid4(),
+        actor_account_id=owner_id,
+        actor_role="operator",
+        team_id=None,
+    )
     assert updated is not None
     assert updated.team_id is None
 
@@ -1162,3 +1372,315 @@ def test_lookup_prefix_column_is_string_8() -> None:
     """The DB column is String(8): shorter/longer prefixes never match the index."""
     column = OrgApiKey.__table__.c.lookup_prefix
     assert column.type.length == 8
+
+
+# ---------------------------------------------------------------------------
+# KEYS-04: immediate key rotation / revocation gate for token minting
+# ---------------------------------------------------------------------------
+
+
+def _key_row(**overrides: Any) -> SimpleNamespace:
+    base: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "organisation_id": uuid.uuid4(),
+        "account_id": uuid.uuid4(),
+        "name": "agent-key",
+        "role": "runner",
+        "revoked_at": None,
+        "revocation_reason": None,
+        "expires_at": datetime.now(UTC) + timedelta(hours=1),
+        "grants": None,
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def _denial_session(*, keys_rows: list[Any] | None = None, run_account_id: Any = None) -> AsyncMock:
+    rows = list(keys_rows or [])
+    keys_result = SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: list(rows)))
+    owner_result = SimpleNamespace(scalar_one_or_none=lambda: run_account_id)
+    results = [keys_result, owner_result]
+
+    async def _execute(*_args: Any, **_kwargs: Any) -> Any:
+        return results.pop(0) if results else SimpleNamespace()
+
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=_execute)
+    return session
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_revoked_key() -> None:
+    key = _key_row(revoked_at=datetime.now(UTC), revocation_reason="operator")
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    assert await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4()) == "key_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_revoked_owner_state() -> None:
+    key = _key_row()
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=None),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial == "owner_state_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_revoked_grant() -> None:
+    key = _key_row(grants="pipeline.list")
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    with (
+        patch(
+            "farna.db.crud.org_membership.resolve_live_role_and_kind",
+            AsyncMock(return_value=("runner", "human")),
+        ),
+        patch("farna.auth.api_key.resolve_key_grants", AsyncMock(side_effect=ApiKeyInvalidError)),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial == "grant_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_unavailable_grant_state() -> None:
+    key = _key_row(grants="pipeline.list")
+    from farna.auth.api_key import ApiKeyGrantsUnavailableError
+
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    with (
+        patch(
+            "farna.db.crud.org_membership.resolve_live_role_and_kind",
+            AsyncMock(return_value=("runner", "human")),
+        ),
+        patch("farna.auth.api_key.resolve_key_grants", AsyncMock(side_effect=ApiKeyGrantsUnavailableError)),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial == "grant_state_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_when_any_linked_key_is_revoked() -> None:
+    live = _key_row()
+    revoked = _key_row(revoked_at=datetime.now(UTC))
+    session = _denial_session(keys_rows=[live, revoked])
+    denial = await run_token_mint_denial(session, org_id=live.organisation_id, run_id=uuid.uuid4())
+    assert denial == "key_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_allows_expired_previous_key_rotation() -> None:
+    """A short-TTL run key lapsing normally must not block minting its fresh rotation."""
+    key = _key_row(expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    session = _denial_session(keys_rows=[key])
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("runner", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_allows_rotation_after_teardown_revocation() -> None:
+    """The run-teardown seal's revocation is lifecycle, not a security revocation."""
+    key = _key_row(revoked_at=datetime.now(UTC), revocation_reason="run_teardown")
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("runner", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_operator_revoked_key_even_with_legacy_null_reason() -> None:
+    key = _key_row(revoked_at=datetime.now(UTC), revocation_reason=None)
+    session = _denial_session(keys_rows=[key], run_account_id=key.account_id)
+    denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial == "key_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_validates_latest_linked_key_owner() -> None:
+    key = _key_row()
+    session = _denial_session(keys_rows=[key])
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=None),
+    ):
+        denial = await run_token_mint_denial(session, org_id=key.organisation_id, run_id=uuid.uuid4())
+    assert denial == "owner_state_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_denies_revoked_owner_without_linked_keys() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=owner_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=None),
+    ):
+        denial = await run_token_mint_denial(
+            session,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+            owner_account_id=owner_id,
+        )
+    assert denial == "owner_state_revoked"
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_resolves_run_owner_uuid_without_keys() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=owner_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("operator", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_accepts_string_owner_account_id() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=str(owner_id))
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("operator", "human")),
+    ):
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_ignores_uncparseable_or_non_string_owner_id() -> None:
+    for bad_owner in ("not-a-uuid", 123, None):
+        session = _denial_session(keys_rows=[], run_account_id=bad_owner)
+        denial = await run_token_mint_denial(session, org_id=uuid.uuid4(), run_id=uuid.uuid4())
+        assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_run_token_mint_denial_allows_live_run_owner() -> None:
+    owner_id = uuid.uuid4()
+    session = _denial_session(keys_rows=[], run_account_id=owner_id)
+    with patch(
+        "farna.db.crud.org_membership.resolve_live_role_and_kind",
+        AsyncMock(return_value=("operator", "human")),
+    ):
+        denial = await run_token_mint_denial(
+            session,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+            owner_account_id=owner_id,
+        )
+    assert denial is None
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_no_session_factory_allows() -> None:
+    assert await async_run_token_mint_denial(session_factory=None, org_id=uuid.uuid4(), run_id=uuid.uuid4()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("org_id", "run_id"),
+    [
+        pytest.param("not-a-uuid", str(uuid.uuid4()), id="bad-org"),
+        pytest.param(str(uuid.uuid4()), "not-a-uuid", id="bad-run"),
+    ],
+)
+async def test_async_run_token_mint_denial_skips_when_identifiers_are_not_uuids(org_id: str, run_id: str) -> None:
+    factory = MagicMock()
+    denial = await async_run_token_mint_denial(session_factory=factory, org_id=org_id, run_id=run_id)
+    assert denial is None
+    factory.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_runs_gate_in_background_session() -> None:
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _session(_org_id: Any, *, session_factory: Any = None) -> Any:
+        yield "background-session"
+
+    with (
+        patch("farna.db.background.background_session", new=_session),
+        patch("farna.auth.api_key.run_token_mint_denial", AsyncMock(return_value="key_revoked")) as gate,
+    ):
+        denial = await async_run_token_mint_denial(
+            session_factory=lambda: None,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
+    assert denial == "key_revoked"
+    assert gate.await_args.args[0] == "background-session"
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_reraises_cancellation() -> None:
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def _cancelled(_org_id: Any, *, session_factory: Any = None) -> Any:
+        raise asyncio.CancelledError
+        yield
+
+    with (
+        patch("farna.db.background.background_session", new=_cancelled),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await async_run_token_mint_denial(
+            session_factory=lambda: None,
+            org_id=uuid.uuid4(),
+            run_id=uuid.uuid4(),
+        )
+
+
+@pytest.mark.asyncio
+async def test_async_run_token_mint_denial_fails_closed_on_read_error() -> None:
+    """A DB/read failure fails CLOSED: the key state is unknown, so no token."""
+
+    def _explode():
+        raise RuntimeError("session unavailable")
+
+    denial = await async_run_token_mint_denial(
+        session_factory=_explode,
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+    )
+    assert denial == "key_state_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_rotate_api_key_revokes_previous_named_key_and_mints_replacement() -> None:
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=MagicMock())
+    org_id = uuid.uuid4()
+    account_id = uuid.uuid4()
+    with patch(
+        "farna.auth.api_key.create_api_key",
+        AsyncMock(return_value=(MagicMock(), "mk_replacement")),
+    ) as create:
+        _key, raw = await rotate_api_key(
+            session,
+            org_id=org_id,
+            account_id=account_id,
+            name="Default Org API Key",
+            role="operator",
+        )
+    assert raw == "mk_replacement"
+    update_stmt = session.execute.await_args.args[0]
+    compiled = str(update_stmt.compile(compile_kwargs={"literal_binds": True}))
+    assert "org_api_keys" in compiled
+    assert "revoked_at" in compiled
+    assert org_id.hex in compiled
+    assert "Default Org API Key" in compiled
+    assert create.await_args.kwargs["account_id"] == account_id
+    assert create.await_args.kwargs["role"] == "operator"

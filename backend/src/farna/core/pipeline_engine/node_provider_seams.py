@@ -23,7 +23,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from farna.core.air_gap import AirGapProbeRefusedError
 from farna.core.pipeline_engine.node_runner_common import (
@@ -63,6 +63,7 @@ def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
     the provider cannot be constructed (never raises) — the caller maps that
     to an empty tail, matching the legacy probe's fail-open contract.
     """
+    from farna.composition_root.selection import select_registered_execution_environment_provider
     from farna.core.runtime_provider.hub import RuntimeProviderHub
 
     try:
@@ -70,7 +71,7 @@ def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
         provider_hub.initialise({"e2b": {"type": "e2b", "api_key": api_key}})
     except Exception:
         return None
-    return provider_hub.get("e2b")
+    return select_registered_execution_environment_provider(provider_hub, "e2b")
 
 
 async def _read_log_tail_via_provider(
@@ -233,10 +234,12 @@ async def _apply_isolation_via_provider(
     profile-less route and resolves EXACTLY as before (key resolution
     mirrors the enforcement gate: runtime bridge / ``FARNA_CONTROL_E2B_API_KEY``
     (override then env var), then the legacy ``E2B_API_KEY`` env var). Any
-    other declared type resolves through the hub, so a ``kubernetes`` profile
-    reaches the Kubernetes provider — and an unregistered one raises the typed
-    ``ProviderNotConfiguredError`` carrying its remediation env var, never
-    a fallback to E2B or local.
+    other declared type resolves through the composition root, so a
+    ``kubernetes`` profile reaches the Kubernetes provider — and an
+    unregistered one fails closed with :class:`UnboundSlotError` naming the
+    unbound execution-environment slot and requirement (carrying the hub's
+    remediation through ``ProviderNotConfiguredError`` as its cause), never a
+    fallback to E2B or local.
 
     ``borrowed_provider`` (FAR-1051 follow-up): the dispatch's own
     already-resolved provider. On the profile arm it is reused when given
@@ -256,7 +259,8 @@ async def _apply_isolation_via_provider(
       - no key / provider build failure / missing sandbox id fail CLOSED as
         the same tier refusal (isolation is enforcement-critical: never
         silently skipped), while an unregistered profile provider fails
-        CLOSED as the typed :class:`ProviderNotConfiguredError`.
+        CLOSED as the typed :class:`UnboundSlotError` naming the slot and
+        requirement.
 
     FAR-1273: ``single_pr_per_run`` (optional, default ``False`` — existing
     callers unaffected) rides the TYPED ``IsolationPolicy`` to the E2B
@@ -295,9 +299,10 @@ async def _apply_isolation_via_provider(
         # build per policy step; the dispatch's finally closes it.
         provider = borrowed_provider
     else:
-        # FAR-1051: hub-resolved for the profile's own provider type. The
-        # typed ProviderNotConfiguredError from the hub propagates unchanged;
-        # the resolved provider (when the build succeeds) is closed below.
+        # FAR-1051: selected by the composition root for the profile's own
+        # provider type. UnboundSlotError (naming the slot and requirement,
+        # carrying the hub remediation as cause) propagates unchanged; the
+        # selected provider (when selection succeeds) is closed below.
         _seam_built_provider = _build_profile_provider(str(provider_type))
         provider = _seam_built_provider
     # WorkspaceSpec requires profile/org UUIDs; a session-factory-less
@@ -366,10 +371,10 @@ async def _file_io_provider_for(  # NOSONAR S7503 - async seam, see docstring
 
     FAR-1051: ``provider_type`` is the run's bound profile's declared type
     (``None``/``"e2b"`` = the legacy route, unchanged above). Another
-    declared type resolves through the hub, so file I/O reaches that
-    provider; an unregistered one raises the typed
-    ``ProviderNotConfiguredError`` (its remediation env var) — never a
-    fallback to E2B or local.
+    declared type is selected by the composition root, so file I/O reaches
+    that provider; an unregistered one fails closed with
+    :class:`UnboundSlotError` naming the slot and requirement (and carrying
+    the hub's remediation as cause) — never a fallback to E2B or local.
 
     ``borrowed_provider`` (FAR-1051 follow-up): the dispatch's OWN
     already-resolved provider, threaded in by ``_sandbox_agent_impl`` so a
@@ -583,16 +588,15 @@ def _is_legacy_e2b_route(provider_type: str | None) -> bool:
 
 @dataclass(frozen=True)
 class _ProfileTypeRef:
-    """Minimal profile view for :meth:`RuntimeProviderHub.resolve` (FAR-1051).
+    """Minimal profile view consumed by composition-root binding selection (FAR-1051).
 
-    The hub's deterministic resolution reads only ``provider_hint`` and
-    ``provider_type`` off a profile (ADR 029), so a dispatch seam that knows
-    just the profile's DECLARED type — not the row — passes this instead of
-    re-loading it. Going through ``resolve`` (rather than ``get``) is what
-    keeps the no-silent-fallback guarantee intact: an unregistered known type
-    surfaces as the hub's own :class:`ProviderNotConfiguredError` carrying
-    the remediation env var, and an unrecognised type as
-    :class:`UnknownProviderTypeError`.
+    Selection reads only ``provider_hint`` and ``provider_type`` off a profile
+    (ADR 029), so a dispatch seam that knows just the profile's DECLARED type
+    passes this to :func:`farna.composition_root.selection.select_execution_environment_provider`
+    instead of re-loading the row. Selection (not this seam) resolves the
+    binding through the hub: an unregistered known type fails closed as
+    :class:`UnboundSlotError` naming the slot and requirement with the hub's
+    remediation cause, and an unrecognised type is preserved as that cause.
     """
 
     provider_type: str
@@ -600,23 +604,33 @@ class _ProfileTypeRef:
 
 
 def _build_profile_provider(provider_type: str) -> "RuntimeProvider":
-    """Resolve a profile-declared ``provider_type`` through the hub (FAR-1051).
+    """Select a profile-declared ``provider_type`` binding through the composition root (FAR-1051).
 
-    No silent fallback: registration is decided by :func:`build_hub`'s
-    matrix, and an unregistered/unrecognised type raises the typed error
-    from :meth:`RuntimeProviderHub.resolve` — never another provider, never
-    ``local``. The hub is per-call (the same shape the Docker route and the
-    E2B arm use); its other registrations hold no external resources until
-    used, so the returned provider is the only handle the dispatch disposes.
+    No silent fallback: selection is owned by the composition root, which
+    resolves ``profile_type`` through :meth:`RuntimeProviderHub.resolve` and
+    fails closed with :class:`UnboundSlotError` naming the unbound required
+    execution-environment slot and its requirement when no provider is
+    registered — never another provider, never ``local``. The hub is per-call
+    (the same shape the Docker route and the E2B arm use); its other
+    registrations hold no external resources until used, so the returned
+    provider is the only handle the dispatch disposes.
 
     Caller owns the result: every seam that builds through this helper either
     hands the provider back to the dispatch (which closes it) or closes it
     itself in a ``finally`` via :func:`_close_seam_provider` — a profile-typed
     seam must never build a provider it does not dispose (FAR-1051 follow-up).
     """
-    from farna.core.runtime_provider import build_hub
+    from farna.composition_root.selection import select_execution_environment_provider
+    from farna.core.runtime_provider import ProviderNotConfiguredError, build_hub
 
-    return build_hub().resolve(_ProfileTypeRef(provider_type))
+    return cast(
+        "RuntimeProvider",
+        select_execution_environment_provider(
+            _ProfileTypeRef(provider_type),
+            hub=build_hub(),
+            unbound_error_types=(ProviderNotConfiguredError,),
+        ),
+    )
 
 
 # Bound for a seam-built provider's close (FAR-1051 client lifecycle): the
@@ -660,10 +674,11 @@ async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
     than silently falling back to ``AsyncSandbox.create``.
 
     FAR-1051: any OTHER declared type resolves through
-    :func:`_build_profile_provider`, which raises the typed
-    ``ProviderNotConfiguredError`` (with the env var that would register it)
-    instead of returning ``None`` — a ``kubernetes`` profile must never fall
-    back to E2B (or to local) when its provider is unregistered.
+    :func:`_build_profile_provider`, which fails closed with
+    :class:`UnboundSlotError` (naming the unbound execution-environment slot
+    and requirement, with the hub's remediation as the cause) instead of
+    returning ``None`` — a ``kubernetes`` profile must never fall back to E2B
+    (or to local) when its provider is unregistered.
 
     Test seam: unit tests substitute a ``FakeRuntimeProvider`` by patching
     THIS name (the hub is never constructed in that case). The ephemeral
@@ -677,6 +692,7 @@ async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
     """
     if not _is_legacy_e2b_route(provider_type):
         return _build_profile_provider(str(provider_type))
+    from farna.composition_root.selection import select_registered_execution_environment_provider
     from farna.core.runtime_provider import build_hub
 
     try:
@@ -684,7 +700,7 @@ async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
     except Exception:
         _log.warning("sandbox_agent.dispatch_hub_build_failed", exc_info=True)
         return None
-    return provider_hub.get("e2b")
+    return select_registered_execution_environment_provider(provider_hub, "e2b")
 
 
 def _require_dispatch_provider(provider: "RuntimeProvider | None") -> "RuntimeProvider":

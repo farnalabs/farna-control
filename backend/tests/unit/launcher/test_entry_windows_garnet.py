@@ -160,15 +160,42 @@ class _FakeStream:
         return False
 
 
+class _ErrorStream:
+    """A fake RESP stream whose first readline raises the given error."""
+
+    def __init__(self, error: BaseException, replies: list[bytes] | None = None) -> None:
+        self._error = error
+        self._replies = list(replies) if replies else []
+        self.written: list[bytes] = []
+
+    def write(self, data: bytes) -> int:
+        self.written.append(data)
+        return len(data)
+
+    def flush(self) -> None:
+        return None
+
+    def readline(self) -> bytes:
+        if self._replies:
+            return self._replies.pop(0)
+        raise self._error
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> bool:
+        return False
+
+
 class _FakeSocket:
-    def __init__(self, stream: _FakeStream) -> None:
+    def __init__(self, stream: _FakeStream | _ErrorStream) -> None:
         self._stream = stream
         self.timeout: float | None = None
 
     def settimeout(self, timeout: float) -> None:
         self.timeout = timeout
 
-    def makefile(self, mode: str) -> _FakeStream:
+    def makefile(self, mode: str) -> _FakeStream | _ErrorStream:
         assert mode == "rwb"
         return self._stream
 
@@ -214,11 +241,70 @@ def test_resp_ping_returns_false_when_the_server_is_unreachable(monkeypatch: pyt
     assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is False
 
 
+def test_resp_ping_returns_false_on_plain_oserror_econnrefused(monkeypatch: pytest.MonkeyPatch) -> None:
+    import errno
+
+    def refuse(*_args: object, **_kwargs: object) -> None:
+        raise OSError(errno.ECONNREFUSED, "refused")
+
+    monkeypatch.setattr("socket.create_connection", refuse)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is False
+
+
+def test_resp_ping_maps_connect_timeout_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def time_out(*_args: object, **_kwargs: object) -> None:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr("socket.create_connection", time_out)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_read_timeout_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(TimeoutError("timed out"))
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_read_timeout_during_ping_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(TimeoutError("timed out"), replies=[b"+OK\r\n"])
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_connection_reset_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def reset(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionResetError("reset")
+
+    monkeypatch.setattr("socket.create_connection", reset)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_connection_reset_on_read_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = _ErrorStream(ConnectionResetError("reset"))
+    monkeypatch.setattr("socket.create_connection", lambda *_args, **_kwargs: _FakeSocket(stream))
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
+def test_resp_ping_maps_other_socket_oserror_to_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise OSError("unexpected socket failure")
+
+    monkeypatch.setattr("socket.create_connection", broken)
+
+    assert entry_module._resp_ping("127.0.0.1", 16379, "pw") is ProbeOutcome.UNAVAILABLE
+
+
 def test_windows_ping_probe_uses_resp_ping_not_redis_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(platform_module, "is_windows", lambda: True)
     calls: list[tuple[str, int, str]] = []
 
-    def fake_resp_ping(host: str, port: int, password: str) -> bool:
+    def fake_resp_ping(host: str, port: int, password: str) -> bool | ProbeOutcome:
         calls.append((host, port, password))
         return True
 
@@ -228,6 +314,15 @@ def test_windows_ping_probe_uses_resp_ping_not_redis_cli(tmp_path: Path, monkeyp
 
     assert probe() is True
     assert calls == [("127.0.0.1", 16379, "pw")]
+
+
+def test_windows_ping_probe_passes_unavailable_through(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(platform_module, "is_windows", lambda: True)
+    monkeypatch.setattr(entry_module, "_resp_ping", lambda *_args, **_kwargs: ProbeOutcome.UNAVAILABLE)
+
+    probe = entry_module._redis_ping_probe(tmp_path, 16379, "pw")
+
+    assert probe() is ProbeOutcome.UNAVAILABLE
 
 
 def test_posix_ping_probe_keeps_redis_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

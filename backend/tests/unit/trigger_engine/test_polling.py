@@ -888,13 +888,13 @@ class TestFirePollingTriggerErrorPaths:
         mock_cr.assert_not_called()
         mock_event.assert_called_once()
 
-    async def test_condition_eval_failed_returns_error(
+    async def test_condition_check_failed_returns_error(
         self,
         mock_db_components,
         mock_secrets_backend,
         mock_connector,
     ) -> None:
-        """An invalid condition expression must be reported as condition_eval_failed."""
+        """An invalid condition expression must be reported as condition_check_failed."""
         session = mock_db_components
         trigger = _make_trigger(config={"poll_interval_seconds": 60})
         _setup_session_for_polling(session, trigger, connector_instance=MagicMock())
@@ -918,7 +918,7 @@ class TestFirePollingTriggerErrorPaths:
             )
 
         assert result["status"] == "error"
-        assert result["reason"] == "condition_eval_failed"
+        assert result["reason"] == "condition_check_failed"
         assert "Invalid JMESPath expression" in result["error"]
         mock_cr.assert_not_called()
         mock_event.assert_called_once()
@@ -928,7 +928,7 @@ class TestFirePollingTriggerErrorPaths:
         [
             "connector_init",
             "query",
-            "condition_eval",
+            "condition_check",
         ],
     )
     async def test_cancelled_error_propagates(

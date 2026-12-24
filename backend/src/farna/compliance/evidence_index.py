@@ -57,7 +57,7 @@ from farna.compliance.artifacts import (
     ARTIFACT_AUDIT_CHAIN,
     ARTIFACT_AUTONOMY_CHANGE,
     ARTIFACT_BUILD_IDENTITY,
-    ARTIFACT_EVAL_RESULT,
+    ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
     ARTIFACT_RELEASE_SBOM,
     ARTIFACT_RUN_SNAPSHOT,
@@ -75,7 +75,7 @@ from farna.db.crud.hitl_review_config import human_only_effective
 # baseline is shrink-only (FAR-2055).
 from farna.db.crud.token_family import _as_utc_aware
 from farna.db.models.audit_event import AuditEvent
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check_result import CheckResult
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -541,7 +541,7 @@ async def _collect_hitl_decisions(
     )
 
 
-async def _collect_eval_results(
+async def _collect_check_results(
     session: AsyncSession,
     organisation_id: uuid.UUID,
     pack: MappingPack,
@@ -549,48 +549,48 @@ async def _collect_eval_results(
     period_from: datetime | None = None,
     period_to: datetime | None = None,
 ) -> ArtifactEntry:
-    location = "GET /api/v1/runs/{run_id}/evals and GET /api/v1/eval-suites; each result records the eval-definition version that scored it"
+    location = "GET /api/v1/runs/{run_id}/checks and GET /api/v1/check-suites; each result records the check-definition version that scored it"
     # ADR 066 D18: a judge row with ``outcome='error'`` produced no verdict —
     # an instrument failure, not a failed check. It stays in ``record_count``
     # (a row WAS recorded) but is excluded from both the passed and failed
     # tallies so the compliance evidence never reports an instrument failure as
     # a quality failure.
-    not_an_error = EvalResult.outcome.is_distinct_from("error")
-    # The count/sum/max legs are served by ix_eval_results_org_evaluated_at
-    # (migration 0218); count(DISTINCT eval_id) by ix_eval_results_org_eval_id
+    not_an_error = CheckResult.outcome.is_distinct_from("error")
+    # The count/sum/max legs are served by ix_check_results_org_evaluated_at
+    # (migration 0218); count(DISTINCT check_id) by ix_check_results_org_check_id
     # (migration 0328). Both are index-only for the org, and the period is a
     # range on the second column of the first.
     stats_stmt = select(
-        func.count(EvalResult.id),
-        func.sum(case((and_(EvalResult.passed.is_(True), not_an_error), 1), else_=0)),
-        func.sum(case((and_(EvalResult.passed.is_(False), not_an_error), 1), else_=0)),
-        func.max(EvalResult.evaluated_at),
-        func.count(func.distinct(EvalResult.eval_id)),
-    ).where(EvalResult.organisation_id == organisation_id)
-    stats = (await session.execute(_apply_period(stats_stmt, EvalResult.evaluated_at, period_from, period_to))).one()
+        func.count(CheckResult.id),
+        func.sum(case((and_(CheckResult.passed.is_(True), not_an_error), 1), else_=0)),
+        func.sum(case((and_(CheckResult.passed.is_(False), not_an_error), 1), else_=0)),
+        func.max(CheckResult.evaluated_at),
+        func.count(func.distinct(CheckResult.check_id)),
+    ).where(CheckResult.organisation_id == organisation_id)
+    stats = (await session.execute(_apply_period(stats_stmt, CheckResult.evaluated_at, period_from, period_to))).one()
     total = int(stats[0] or 0)
     if total == 0:
         return _absent(
             pack=pack,
-            artifact_type=ARTIFACT_EVAL_RESULT,
+            artifact_type=ARTIFACT_CHECK_RESULT,
             location=location,
             reason=("no evaluation has been recorded in this instance" + _window_suffix(period_from, period_to)),
         )
 
     passed = int(stats[1] or 0)
     failed = int(stats[2] or 0)
-    sample_stmt = select(EvalResult.id).where(EvalResult.organisation_id == organisation_id)
-    sample_ids = (await session.execute(_apply_period(sample_stmt, EvalResult.evaluated_at, period_from, period_to).order_by(EvalResult.evaluated_at.desc()).limit(_SAMPLE_LIMIT))).scalars().all()
+    sample_stmt = select(CheckResult.id).where(CheckResult.organisation_id == organisation_id)
+    sample_ids = (await session.execute(_apply_period(sample_stmt, CheckResult.evaluated_at, period_from, period_to).order_by(CheckResult.evaluated_at.desc()).limit(_SAMPLE_LIMIT))).scalars().all()
     return _present(
         pack=pack,
-        artifact_type=ARTIFACT_EVAL_RESULT,
+        artifact_type=ARTIFACT_CHECK_RESULT,
         location=location,
-        identifiers=[f"eval-result:{result_id}" for result_id in sample_ids],
+        identifiers=[f"check-result:{result_id}" for result_id in sample_ids],
         record_count=total,
         detail={
             "passed": passed,
             "failed": failed,
-            "distinct_eval_definitions": int(stats[4] or 0),
+            "distinct_check_definitions": int(stats[4] or 0),
             "latest_evaluated_at": _iso(stats[3]),
         },
     )
@@ -727,7 +727,7 @@ async def build_evidence_index(
         await _collect_audit_chain(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_run_snapshots(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_hitl_decisions(session, organisation_id, pack, period_from=period_from, period_to=period_to),
-        await _collect_eval_results(session, organisation_id, pack, period_from=period_from, period_to=period_to),
+        await _collect_check_results(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         await _collect_autonomy_changes(session, organisation_id, pack, period_from=period_from, period_to=period_to),
         _collect_release_sbom(pack),
         _collect_build_identity(pack),

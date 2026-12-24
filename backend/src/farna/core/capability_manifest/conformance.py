@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from farna.core.capability_manifest.contracts import (
-    CURRENT_CONTRACT_VERSION,
-    CURRENT_KIT_CONTRACT_VERSION,
     Port,
     port_contract,
     registered_ports,
 )
 from farna.core.capability_manifest.errors import CapabilityManifestError, CapabilityProbeMismatchError, UnknownCapabilityError
 from farna.core.capability_manifest.manifest import CapabilityManifest, load_capability_manifest
+from farna.port_contracts import reference_manifest_payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,45 +29,9 @@ class CapabilityProbeResult:
     claimable_as_supported: bool
 
 
-def _sha256_digest(value: str) -> str:
-    return f"sha256:{hashlib.sha256(value.encode('utf-8')).hexdigest()}"
-
-
 def contract_reference_manifest(port: Port) -> CapabilityManifest:
     """Build the reference adapter manifest for a registered port contract."""
-    contract = port_contract(port)
-    identifier = f"contract-reference:{port.value}"
-    digest = _sha256_digest(f"{identifier}:{contract.contract_version}")
-    capabilities = sorted(contract.capabilities)
-    events = sorted(contract.governance_events)
-    payload: dict[str, Any] = {
-        "port": port.value,
-        "contract_version": contract.contract_version,
-        "adapter": {
-            "identifier": identifier,
-            "version": contract.contract_version,
-            "digest": digest,
-        },
-        "required_capabilities": capabilities,
-        "optional_capabilities": [],
-        "degraded_modes": [],
-        "configuration_schema": {"type": "object", "properties": {}},
-        "credential_requirements": [],
-        "observability_events": events,
-        "adapter_private_events": [],
-        "licence_metadata": {"licence": "BUSL-1.1", "bundled_components": []},
-        "proof_references": [
-            {
-                "kind": "conformance_kit",
-                "reference": f"conformance-kit:{port.value}:{CURRENT_CONTRACT_VERSION}",
-                "passed": True,
-                "contract_version": CURRENT_CONTRACT_VERSION,
-                "adapter_digest": digest,
-                "kit_contract_version": CURRENT_KIT_CONTRACT_VERSION,
-            }
-        ],
-    }
-    return load_capability_manifest(payload)
+    return load_capability_manifest(reference_manifest_payload(port))
 
 
 def run_capability_probe(

@@ -244,6 +244,82 @@ class TestInstallBundle:
 
         assert result["error"] == "bundle_not_published"
 
+    async def test_environment_profile_binding_error_returns_validation_failed(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
+        error = EnvironmentProfileBindingError(
+            "node environment profile binding is invalid",
+            error_code="node_environment_profile_invalid",
+        )
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=error))
+
+        result = await library_mod.install_bundle(bundle="my-bundle")
+
+        assert result == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(error),
+        }
+
+    async def test_refusal_unwinds_transaction_and_retry_succeeds(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tool_env: SimpleNamespace,
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        install = _install_row()
+        _patch_install(monkeypatch, install, already_installed=False)
+        pending: list[uuid.UUID] = []
+        committed: list[uuid.UUID] = []
+        attempts = {"count": 0}
+
+        class _TrackingSession:
+            async def __aenter__(self) -> SimpleNamespace:
+                return SimpleNamespace()
+
+            async def __aexit__(self, exc_type: object, exc: object, tb: object) -> bool:
+                if exc_type is None:
+                    committed.extend(pending)
+                else:
+                    pending.clear()
+                return False
+
+        monkeypatch.setattr(library_mod, "_session", lambda _org_id: _TrackingSession())
+
+        async def _install(*_args: Any, **_kwargs: Any) -> LibraryItemInstallResult:
+            attempts["count"] += 1
+            pending.append(install.install_id)
+            if attempts["count"] == 1:
+                raise EnvironmentProfileBindingError(
+                    "node profile binding invalid",
+                    error_code="node_environment_profile_invalid",
+                )
+            return LibraryItemInstallResult(install=install, already_installed=False, primitive_type="library_collection")
+
+        monkeypatch.setattr(library_mod, "install_library_item", AsyncMock(side_effect=_install))
+
+        refused = await library_mod.install_bundle(bundle="my-bundle")
+        assert refused == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(EnvironmentProfileBindingError("node profile binding invalid", error_code="node_environment_profile_invalid")),
+        }
+        assert not committed
+        assert not pending
+        assert not tool_env.audit.await_count
+
+        retried = await library_mod.install_bundle(bundle="my-bundle")
+        assert retried["status"] == "installed"
+        assert retried["install_id"] == str(install.install_id)
+        assert committed == [install.install_id]
+        assert tool_env.audit.await_count == 1
+
     async def test_version_mismatch_returns_version_mismatch(self, monkeypatch: pytest.MonkeyPatch, tool_env: SimpleNamespace) -> None:
         monkeypatch.setattr(library_mod, "resolve_bundle_primitive", AsyncMock(return_value=_primitive()))
 

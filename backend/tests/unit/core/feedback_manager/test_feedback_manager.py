@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core.feedback_manager import (
     ConcurrentModificationError,
     FeedbackManager,
@@ -17,6 +18,7 @@ from farna.core.feedback_manager import (
 )
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.ports import UnboundSlotError
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
@@ -65,7 +67,7 @@ def sample_record() -> FeedbackRecord:
     r.feedback_status = "pending"
     r.feedback_handler_type = "human"
     r.correction_run_id = None
-    r.eval_gap = None
+    r.check_gap = None
     return r
 
 
@@ -592,277 +594,277 @@ class TestLinkCorrectionRun:
             await mgr.link_correction_run(sample_record.id, correction_id)
 
 
-class TestDetectEvalGap:
-    async def test_returns_true_when_no_evals(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+class TestDetectCheckGap:
+    async def test_returns_true_when_no_checks(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         mock_session.execute = AsyncMock()
 
-        is_gap = await mgr.detect_eval_gap(sample_record, eval_suite=[])
+        is_gap = await mgr.detect_check_gap(sample_record, check_suite=[])
         assert is_gap is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
-    async def _fake_eval_result(self, passed: bool) -> MagicMock:
-        from farna.core.eval_engine.typed_judge import JudgeOutcome
+    async def _fake_check_result(self, passed: bool) -> MagicMock:
+        from farna.core.check_engine.typed_judge import JudgeOutcome
 
         result = MagicMock()
         result.passed = passed
         result.outcome = JudgeOutcome.PASS if passed else JudgeOutcome.FAIL
         return result
 
-    async def test_returns_false_when_eval_fails(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """A failing eval means NO gap — the eval caught the failure."""
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(return_value=await self._fake_eval_result(False))
+    async def test_returns_false_when_check_fails(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """A failing check means NO gap — the check caught the failure."""
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(return_value=await self._fake_check_result(False))
 
-        is_gap = await mgr.detect_eval_gap(
+        is_gap = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "quality"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "quality"}],
         )
         assert is_gap is False
-        assert sample_record.eval_gap is None
-        mock_eval_engine.evaluate.assert_called_once()
+        assert sample_record.check_gap is None
+        mock_check_engine.evaluate.assert_called_once()
 
-    async def test_an_error_outcome_is_not_asserted_as_an_eval_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """A judge that produced no verdict is not evidence of an eval gap.
+    async def test_an_error_outcome_is_not_asserted_as_an_check_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """A judge that produced no verdict is not evidence of an check gap.
 
         ADR 066 D6/D18: an error is an instrument failure, excluded from the
-        decision — neither "the eval caught it" nor "the eval missed it".
+        decision — neither "the check caught it" nor "the check missed it".
         """
-        from farna.core.eval_engine.typed_judge import JudgeOutcome
+        from farna.core.check_engine.typed_judge import JudgeOutcome
 
         error_result = MagicMock()
         error_result.outcome = JudgeOutcome.ERROR
         error_result.detail = "judge unavailable"
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(return_value=error_result)
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(return_value=error_result)
 
-        is_gap = await mgr.detect_eval_gap(
+        is_gap = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "judge"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "judge"}],
         )
 
         assert is_gap is False
-        assert sample_record.eval_gap is None
+        assert sample_record.check_gap is None
 
-    async def test_real_engine_judge_without_a_hub_is_not_an_eval_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+    async def test_real_engine_judge_without_a_hub_is_not_an_check_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         """Drive the REAL engine: a model_judge with no hub is ``outcome=error``.
 
         This is the discriminating version of the test above — a MagicMock
         result cannot fail, so it could pass with or without the fix.
         """
-        from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+        from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 
-        dto = EvalDefinition(
+        dto = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="judge",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={"field": "output", "model_backend_id": str(uuid.uuid4())},
         )
         with patch(
             "farna.core.pipeline_engine.decorator.get_model_backend_hub",
             return_value=None,
         ):
-            is_gap = await mgr.detect_eval_gap(
+            is_gap = await mgr.detect_check_gap(
                 sample_record,
-                eval_engine=EvalEngine(),
-                eval_suite=[dto],
+                check_engine=CheckEngine(),
+                check_suite=[dto],
             )
 
         assert is_gap is False
-        assert sample_record.eval_gap is None
+        assert sample_record.check_gap is None
 
     async def test_model_judge_resolves_the_shared_judge_callable(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         """The feedback path uses the SAME resolver as pipeline/suite runs."""
-        from farna.core.eval_engine import EvalDefinition, EvalType
-        from farna.core.eval_engine.typed_judge import JudgeOutcome
+        from farna.core.check_engine import CheckDefinition, CheckType
+        from farna.core.check_engine.typed_judge import JudgeOutcome
 
-        dto = EvalDefinition(
+        dto = CheckDefinition(
             id=uuid.uuid4(),
             org_id=uuid.uuid4(),
             name="judge",
-            eval_type=EvalType.MODEL_JUDGE,
+            check_type=CheckType.MODEL_JUDGE,
             config={"field": "output"},
         )
         ok_result = MagicMock()
         ok_result.outcome = JudgeOutcome.PASS
         ok_result.passed = True
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(return_value=ok_result)
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(return_value=ok_result)
         sentinel = object()
 
         with patch(
             "farna.core.pipeline_engine.llm_judge.resolve_model_judge_callable",
             return_value=sentinel,
         ):
-            await mgr.detect_eval_gap(
+            await mgr.detect_check_gap(
                 sample_record,
-                eval_engine=mock_eval_engine,
-                eval_suite=[dto],
+                check_engine=mock_check_engine,
+                check_suite=[dto],
             )
 
-        assert mock_eval_engine.evaluate.call_args.kwargs["model_judge_callable"] is sentinel
+        assert mock_check_engine.evaluate.call_args.kwargs["model_judge_callable"] is sentinel
 
-    async def test_returns_true_when_eval_passes(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """Every eval passing means an eval gap: none caught the failure."""
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(side_effect=[await self._fake_eval_result(True)])
-        sample_record.eval_gap = None
+    async def test_returns_true_when_check_passes(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """Every check passing means an check gap: none caught the failure."""
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(side_effect=[await self._fake_check_result(True)])
+        sample_record.check_gap = None
 
-        is_gap = await mgr.detect_eval_gap(
+        is_gap = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "quality"}, {"name": "completeness"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "quality"}, {"name": "completeness"}],
         )
         assert is_gap is True
-        assert sample_record.eval_gap is True
-        assert mock_eval_engine.evaluate.call_count == 2
+        assert sample_record.check_gap is True
+        assert mock_check_engine.evaluate.call_count == 2
 
-    async def test_skips_malformed_eval_defs(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(return_value=await self._fake_eval_result(True))
+    async def test_skips_malformed_check_defs(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(return_value=await self._fake_check_result(True))
 
-        is_gap = await mgr.detect_eval_gap(
+        is_gap = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=["not-a-dict"],
+            check_engine=mock_check_engine,
+            check_suite=["not-a-dict"],
         )
         assert is_gap is True
-        mock_eval_engine.evaluate.assert_not_called()
+        mock_check_engine.evaluate.assert_not_called()
 
-    async def test_skips_eval_that_raises(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """An eval that raises is treated as inconclusive — the loop continues."""
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(
+    async def test_skips_check_that_raises(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """An check that raises is treated as inconclusive — the loop continues."""
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(
             side_effect=[
-                RuntimeError("eval crashed"),
-                await self._fake_eval_result(True),
+                RuntimeError("check crashed"),
+                await self._fake_check_result(True),
             ]
         )
 
-        is_gap = await mgr.detect_eval_gap(
+        is_gap = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "crashy"}, {"name": "fine"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "crashy"}, {"name": "fine"}],
         )
         assert is_gap is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
     async def test_propagates_cancellation(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         """asyncio.CancelledError must propagate, not be swallowed by the generic except."""
         import asyncio
 
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(side_effect=asyncio.CancelledError())
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(side_effect=asyncio.CancelledError())
 
         with pytest.raises(asyncio.CancelledError):
-            await mgr.detect_eval_gap(
+            await mgr.detect_check_gap(
                 sample_record,
-                eval_engine=mock_eval_engine,
-                eval_suite=[{"name": "quality"}],
+                check_engine=mock_check_engine,
+                check_suite=[{"name": "quality"}],
             )
-        assert sample_record.eval_gap is None
+        assert sample_record.check_gap is None
 
     async def test_double_detection_is_idempotent(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """Re-running gap detection on the same record keeps eval_gap True (idempotent read)."""
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.evaluate = MagicMock(return_value=await self._fake_eval_result(True))
+        """Re-running gap detection on the same record keeps check_gap True (idempotent read)."""
+        mock_check_engine = MagicMock()
+        mock_check_engine.evaluate = MagicMock(return_value=await self._fake_check_result(True))
 
-        first = await mgr.detect_eval_gap(
+        first = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "quality"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "quality"}],
         )
         assert first is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
-        second = await mgr.detect_eval_gap(
+        second = await mgr.detect_check_gap(
             sample_record,
-            eval_engine=mock_eval_engine,
-            eval_suite=[{"name": "quality"}],
+            check_engine=mock_check_engine,
+            check_suite=[{"name": "quality"}],
         )
         assert second is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
-    async def test_uses_real_eval_engine_standalone_path(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """Gap detection exercises the standalone EvalEngine.evaluate() interface against
-        the rejected output with real regex eval definitions (PRD 8.20 ¶Eval suite growth)."""
-        from farna.core.eval_engine import EvalDefinition, EvalEngine, EvalType
+    async def test_uses_real_check_engine_standalone_path(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """Gap detection exercises the standalone CheckEngine.evaluate() interface against
+        the rejected output with real regex check definitions (PRD 8.20 ¶Check suite growth)."""
+        from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 
         sample_record.rejected_output = {"answer": "the answer is 42"}
-        engine = EvalEngine()
-        passing_def = EvalDefinition(
+        engine = CheckEngine()
+        passing_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=_ORG_ID,
             name="answer-must-mention-42",
-            eval_type=EvalType.REGEX,
+            check_type=CheckType.REGEX,
             config={"pattern": "42", "field": "answer"},
         )
 
-        is_gap = await mgr.detect_eval_gap(sample_record, eval_engine=engine, eval_suite=[passing_def])
+        is_gap = await mgr.detect_check_gap(sample_record, check_engine=engine, check_suite=[passing_def])
         assert is_gap is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
         failing_record = MagicMock(spec=FeedbackRecord)
         failing_record.id = uuid.uuid4()
         failing_record.organisation_id = _ORG_ID
         failing_record.run_id = _RUN_ID
         failing_record.rejected_output = {"answer": "the answer is 42"}
-        failing_record.eval_gap = None
+        failing_record.check_gap = None
 
-        failing_def = EvalDefinition(
+        failing_def = CheckDefinition(
             id=uuid.uuid4(),
             org_id=_ORG_ID,
             name="answer-must-mention-99",
-            eval_type=EvalType.REGEX,
+            check_type=CheckType.REGEX,
             config={"pattern": "99", "field": "answer"},
         )
-        no_gap = await mgr.detect_eval_gap(failing_record, eval_engine=engine, eval_suite=[failing_def])
+        no_gap = await mgr.detect_check_gap(failing_record, check_engine=engine, check_suite=[failing_def])
         assert no_gap is False
-        assert failing_record.eval_gap is None
+        assert failing_record.check_gap is None
 
-    async def test_round_trips_orm_eval_definition_through_detect_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
-        """The real ORM Eval shape (config_json, string eval_type) must survive
-        detect_eval_gap — EvalEngine.evaluate reads eval_def.config, so the ORM row must
-        be normalised to the DTO first, else every eval is swallowed as eval_gap=True
+    async def test_round_trips_orm_check_definition_through_detect_gap(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+        """The real ORM Check shape (config_json, string check_type) must survive
+        detect_check_gap — CheckEngine.evaluate reads check_def.config, so the ORM row must
+        be normalised to the DTO first, else every check is swallowed as check_gap=True
         (FAR-233 review MAJOR-1)."""
-        from farna.core.eval_engine import EvalEngine
-        from farna.db.models.eval import Eval
+        from farna.core.check_engine import CheckEngine
+        from farna.db.models.check import Check
 
         sample_record.rejected_output = {"answer": "the answer is 42"}
-        engine = EvalEngine()
+        engine = CheckEngine()
 
-        passing_orm = Eval(
+        passing_orm = Check(
             id=uuid.uuid4(),
             organisation_id=_ORG_ID,
             pipeline_id=uuid.uuid4(),
             name="answer-must-mention-42",
-            eval_type="regex",
+            check_type="regex",
             config_json={"pattern": "42", "field": "answer"},
         )
-        is_gap = await mgr.detect_eval_gap(sample_record, eval_engine=engine, eval_suite=[passing_orm])
+        is_gap = await mgr.detect_check_gap(sample_record, check_engine=engine, check_suite=[passing_orm])
         assert is_gap is True
-        assert sample_record.eval_gap is True
+        assert sample_record.check_gap is True
 
         failing_record = MagicMock(spec=FeedbackRecord)
         failing_record.id = uuid.uuid4()
         failing_record.organisation_id = _ORG_ID
         failing_record.run_id = _RUN_ID
         failing_record.rejected_output = {"answer": "the answer is 42"}
-        failing_record.eval_gap = None
+        failing_record.check_gap = None
 
-        failing_orm = Eval(
+        failing_orm = Check(
             id=uuid.uuid4(),
             organisation_id=_ORG_ID,
             pipeline_id=uuid.uuid4(),
             name="answer-must-mention-99",
-            eval_type="regex",
+            check_type="regex",
             config_json={"pattern": "99", "field": "answer"},
         )
-        no_gap = await mgr.detect_eval_gap(failing_record, eval_engine=engine, eval_suite=[failing_orm])
+        no_gap = await mgr.detect_check_gap(failing_record, check_engine=engine, check_suite=[failing_orm])
         assert no_gap is False
-        assert failing_record.eval_gap is None
+        assert failing_record.check_gap is None
 
 
 class TestSpawnCorrectionRun:
@@ -915,6 +917,28 @@ class TestSpawnCorrectionRun:
         assert "_feedback_correction" not in _call_kwargs["input_payload"]
 
         _mock_link.assert_called_once_with(sample_record.id, new_run.id)
+
+    async def test_spawn_correction_run_unbound_slot_propagates_named_refusal(
+        self,
+        mock_session: AsyncMock,
+        mgr: FeedbackManager,
+        sample_record: FeedbackRecord,
+        original_run: MagicMock,
+    ) -> None:
+        sample_record.run_id = original_run.id
+        error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
+        with (
+            patch.object(mgr, "get_feedback_record", return_value=sample_record),
+            patch("farna.core.feedback_manager.get_run", return_value=original_run),
+            patch("farna.core.feedback_manager.create_run", new_callable=AsyncMock, side_effect=error),
+            patch.object(mgr, "link_correction_run", AsyncMock()) as mock_link,
+            pytest.raises(UnboundSlotError) as exc_info,
+        ):
+            await mgr.spawn_correction_run(sample_record.id)
+
+        assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
+        assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
+        mock_link.assert_not_awaited()
 
     async def test_merges_run_context_overrides(
         self,
@@ -1113,7 +1137,7 @@ class TestGetFeedbackRecordsInbox:
         assert not result["items"]
 
 
-class TestGetEvalProposals:
+class TestGetCheckProposals:
     async def _setup_mock(self, mock_session: AsyncMock, items: list, total: int) -> MagicMock:
         mock_result = MagicMock()
         mock_result.scalar.return_value = total
@@ -1124,32 +1148,32 @@ class TestGetEvalProposals:
     async def test_returns_proposals(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         await self._setup_mock(mock_session, [sample_record], 1)
 
-        result = await mgr.get_eval_proposals(page=1, page_size=20)
+        result = await mgr.get_check_proposals(page=1, page_size=20)
 
         assert result["total"] == 1
 
     async def test_returns_empty_when_no_proposals(self, mock_session: AsyncMock, mgr: FeedbackManager) -> None:
         await self._setup_mock(mock_session, [], 0)
 
-        result = await mgr.get_eval_proposals()
+        result = await mgr.get_check_proposals()
         assert result["total"] == 0
         assert not result["items"]
 
-    async def test_proposal_query_is_scoped_to_eval_gap_and_open_status(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
+    async def test_proposal_query_is_scoped_to_check_gap_and_open_status(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         await self._setup_mock(mock_session, [sample_record], 1)
 
-        await mgr.get_eval_proposals()
+        await mgr.get_check_proposals()
 
         count_stmt = str(mock_session.execute.await_args_list[0].args[0])
-        assert "eval_gap" in count_stmt, f"Proposal query missing eval_gap filter: {count_stmt}"
+        assert "check_gap" in count_stmt, f"Proposal query missing check_gap filter: {count_stmt}"
         assert "feedback_status" in count_stmt, f"Proposal query missing status filter: {count_stmt}"
         assert "feedback_records.organisation_id" in count_stmt, f"Proposal query not org-scoped: {count_stmt}"
         params = mock_session.execute.await_args_list[0].args[0].compile().params
         assert set(params.get("feedback_status_1", [])) == {"pending", "routing"}
 
 
-class TestRunPostCorrectionEval:
-    """Tests for FeedbackManager.run_post_correction_eval() — §8.20 feedback loop."""
+class TestRunPostCorrectionCheck:
+    """Tests for FeedbackManager.run_post_correction_check() — §8.20 feedback loop."""
 
     @pytest.fixture
     def correcting_record(self) -> MagicMock:
@@ -1165,7 +1189,7 @@ class TestRunPostCorrectionEval:
         r.feedback_status = "correcting"
         r.feedback_handler_type = "ai_correction"
         r.correction_run_id = uuid.uuid4()
-        r.eval_gap = None
+        r.check_gap = None
         r.needs_human_review = None
         return r
 
@@ -1198,14 +1222,14 @@ class TestRunPostCorrectionEval:
             patch.object(mgr, "get_feedback_record", return_value=None),
             pytest.raises(FeedbackRecordNotFoundError, match=r"FeedbackRecord .* not found"),
         ):
-            await mgr.run_post_correction_eval(uuid.uuid4())
+            await mgr.run_post_correction_check(uuid.uuid4())
 
     async def test_raises_when_not_in_correcting_status(self, mock_session: AsyncMock, mgr: FeedbackManager, sample_record: FeedbackRecord) -> None:
         with (
             patch.object(mgr, "get_feedback_record", return_value=sample_record),
             pytest.raises(InvalidTransitionError, match="expected 'correcting'"),
         ):
-            await mgr.run_post_correction_eval(sample_record.id)
+            await mgr.run_post_correction_check(sample_record.id)
 
     async def test_raises_when_no_correction_run_linked(self, mock_session: AsyncMock, mgr: FeedbackManager, correcting_record: MagicMock) -> None:
         correcting_record.correction_run_id = None
@@ -1213,7 +1237,7 @@ class TestRunPostCorrectionEval:
             patch.object(mgr, "get_feedback_record", return_value=correcting_record),
             pytest.raises(InvalidTransitionError, match="no correction run linked"),
         ):
-            await mgr.run_post_correction_eval(correcting_record.id)
+            await mgr.run_post_correction_check(correcting_record.id)
 
     async def test_raises_when_correction_run_not_found(self, mock_session: AsyncMock, mgr: FeedbackManager, correcting_record: MagicMock) -> None:
         with (
@@ -1221,7 +1245,7 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=None),
             pytest.raises(FeedbackRecordNotFoundError, match=r"Correction run .* not found"),
         ):
-            await mgr.run_post_correction_eval(correcting_record.id)
+            await mgr.run_post_correction_check(correcting_record.id)
 
     async def test_auto_resolves_ai_correction_on_pass(
         self,
@@ -1232,12 +1256,12 @@ class TestRunPostCorrectionEval:
     ) -> None:
         correcting_record.feedback_handler_type = "ai_correction"
 
-        mock_eval_engine = MagicMock()
-        mock_eval_result = MagicMock()
-        mock_eval_result.passed = True
-        mock_eval_result.detail = "All checks passed"
-        mock_eval_result.score = 1.0
-        mock_eval_engine.standalone_evaluate = MagicMock(return_value=mock_eval_result)
+        mock_check_engine = MagicMock()
+        mock_check_result = MagicMock()
+        mock_check_result.passed = True
+        mock_check_result.detail = "All checks passed"
+        mock_check_result.score = 1.0
+        mock_check_engine.standalone_evaluate = MagicMock(return_value=mock_check_result)
 
         mock_exec_result = MagicMock()
         mock_exec_result.scalar_one_or_none.return_value = correcting_record
@@ -1248,9 +1272,9 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=completed_correction_run),
             self._blob_patch(completed_correction_run),
         ):
-            outcome = await mgr.run_post_correction_eval(
+            outcome = await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
         assert outcome["passed"] is True
@@ -1271,12 +1295,12 @@ class TestRunPostCorrectionEval:
         correction_run.outputs_json = {"node-a": {"summary": "corrected output"}}
         correction_run.node_telemetry_json = {"node-a": {"status": "completed", "agent_stdout": "console noise", "error_message": "boom"}}
 
-        mock_eval_engine = MagicMock()
-        mock_eval_result = MagicMock()
-        mock_eval_result.passed = True
-        mock_eval_result.detail = "All checks passed"
-        mock_eval_result.score = 1.0
-        mock_eval_engine.standalone_evaluate = MagicMock(return_value=mock_eval_result)
+        mock_check_engine = MagicMock()
+        mock_check_result = MagicMock()
+        mock_check_result.passed = True
+        mock_check_result.detail = "All checks passed"
+        mock_check_result.score = 1.0
+        mock_check_engine.standalone_evaluate = MagicMock(return_value=mock_check_result)
 
         mock_exec_result = MagicMock()
         mock_exec_result.scalar_one_or_none.return_value = correcting_record
@@ -1287,12 +1311,12 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=correction_run),
             self._blob_patch(correction_run),
         ):
-            await mgr.run_post_correction_eval(
+            await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
-        called_with = mock_eval_engine.standalone_evaluate.call_args[0][0]
+        called_with = mock_check_engine.standalone_evaluate.call_args[0][0]
         assert called_with == {"node-a": {"summary": "corrected output"}}
         assert "agent_stdout" not in json.dumps(called_with)
         assert "error_message" not in json.dumps(called_with)
@@ -1306,12 +1330,12 @@ class TestRunPostCorrectionEval:
     ) -> None:
         correcting_record.feedback_handler_type = "ai_correction_with_human_review"
 
-        mock_eval_engine = MagicMock()
-        mock_eval_result = MagicMock()
-        mock_eval_result.passed = True
-        mock_eval_result.detail = "Eval passed"
-        mock_eval_result.score = 0.95
-        mock_eval_engine.standalone_evaluate = MagicMock(return_value=mock_eval_result)
+        mock_check_engine = MagicMock()
+        mock_check_result = MagicMock()
+        mock_check_result.passed = True
+        mock_check_result.detail = "Check passed"
+        mock_check_result.score = 0.95
+        mock_check_engine.standalone_evaluate = MagicMock(return_value=mock_check_result)
 
         mock_exec_result = MagicMock()
         mock_exec_result.scalar_one_or_none.return_value = correcting_record
@@ -1322,27 +1346,27 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=completed_correction_run),
             self._blob_patch(completed_correction_run),
         ):
-            outcome = await mgr.run_post_correction_eval(
+            outcome = await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
         assert outcome["passed"] is True
         assert outcome["needs_human_review"] is True
 
-    async def test_does_not_resolve_when_eval_fails(
+    async def test_does_not_resolve_when_check_fails(
         self,
         mock_session: AsyncMock,
         mgr: FeedbackManager,
         correcting_record: MagicMock,
         completed_correction_run: MagicMock,
     ) -> None:
-        mock_eval_engine = MagicMock()
-        mock_eval_result = MagicMock()
-        mock_eval_result.passed = False
-        mock_eval_result.detail = "Output did not match schema"
-        mock_eval_result.score = 0.0
-        mock_eval_engine.standalone_evaluate = MagicMock(return_value=mock_eval_result)
+        mock_check_engine = MagicMock()
+        mock_check_result = MagicMock()
+        mock_check_result.passed = False
+        mock_check_result.detail = "Output did not match schema"
+        mock_check_result.score = 0.0
+        mock_check_engine.standalone_evaluate = MagicMock(return_value=mock_check_result)
 
         mock_exec_result = MagicMock()
         mock_exec_result.scalar_one_or_none.return_value = correcting_record
@@ -1353,9 +1377,9 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=completed_correction_run),
             self._blob_patch(completed_correction_run),
         ):
-            outcome = await mgr.run_post_correction_eval(
+            outcome = await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
         assert outcome["passed"] is False
@@ -1374,7 +1398,7 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=incomplete_run),
             pytest.raises(InvalidTransitionError, match="expected 'complete'"),
         ):
-            await mgr.run_post_correction_eval(correcting_record.id)
+            await mgr.run_post_correction_check(correcting_record.id)
 
     async def test_escalates_when_correction_run_has_no_output(
         self,
@@ -1397,21 +1421,21 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=no_output_run),
             self._blob_patch(no_output_run),
         ):
-            outcome = await mgr.run_post_correction_eval(correcting_record.id)
+            outcome = await mgr.run_post_correction_check(correcting_record.id)
 
         assert outcome["passed"] is False
         assert outcome["detail"] == "Correction run produced no output"
         assert outcome["needs_human_review"] is True
 
-    async def test_escalates_when_eval_engine_raises(
+    async def test_escalates_when_check_engine_raises(
         self,
         mock_session: AsyncMock,
         mgr: FeedbackManager,
         correcting_record: MagicMock,
         completed_correction_run: MagicMock,
     ) -> None:
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.standalone_evaluate = MagicMock(side_effect=RuntimeError("eval boom"))
+        mock_check_engine = MagicMock()
+        mock_check_engine.standalone_evaluate = MagicMock(side_effect=RuntimeError("check boom"))
         updated = MagicMock(spec=FeedbackRecord)
         updated.feedback_status = "escalated"
         exec_result = MagicMock()
@@ -1423,13 +1447,13 @@ class TestRunPostCorrectionEval:
             patch("farna.core.feedback_manager.get_run", return_value=completed_correction_run),
             self._blob_patch(completed_correction_run),
         ):
-            outcome = await mgr.run_post_correction_eval(
+            outcome = await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
         assert outcome["passed"] is False
-        assert outcome["detail"] == "Post-correction eval raised an error"
+        assert outcome["detail"] == "Post-correction check raised an error"
         assert outcome["needs_human_review"] is True
 
     async def test_propagates_cancellation_from_standalone_evaluate(
@@ -1442,8 +1466,8 @@ class TestRunPostCorrectionEval:
         """asyncio.CancelledError from standalone_evaluate must propagate, not be swallowed."""
         import asyncio
 
-        mock_eval_engine = MagicMock()
-        mock_eval_engine.standalone_evaluate = MagicMock(side_effect=asyncio.CancelledError())
+        mock_check_engine = MagicMock()
+        mock_check_engine.standalone_evaluate = MagicMock(side_effect=asyncio.CancelledError())
 
         with (
             patch.object(mgr, "get_feedback_record", return_value=correcting_record),
@@ -1451,9 +1475,9 @@ class TestRunPostCorrectionEval:
             self._blob_patch(completed_correction_run),
             pytest.raises(asyncio.CancelledError),
         ):
-            await mgr.run_post_correction_eval(
+            await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
     async def test_raises_when_resolve_is_concurrently_blocked(
@@ -1464,12 +1488,12 @@ class TestRunPostCorrectionEval:
         completed_correction_run: MagicMock,
     ) -> None:
         """The guarded resolve UPDATE affects 0 rows when the status changed concurrently."""
-        mock_eval_engine = MagicMock()
-        mock_eval_result = MagicMock()
-        mock_eval_result.passed = True
-        mock_eval_result.detail = "ok"
-        mock_eval_result.score = 1.0
-        mock_eval_engine.standalone_evaluate = MagicMock(return_value=mock_eval_result)
+        mock_check_engine = MagicMock()
+        mock_check_result = MagicMock()
+        mock_check_result.passed = True
+        mock_check_result.detail = "ok"
+        mock_check_result.score = 1.0
+        mock_check_engine.standalone_evaluate = MagicMock(return_value=mock_check_result)
 
         exec_result = MagicMock()
         exec_result.scalar_one_or_none.return_value = None
@@ -1481,9 +1505,9 @@ class TestRunPostCorrectionEval:
             self._blob_patch(completed_correction_run),
             pytest.raises(ConcurrentModificationError, match="status changed concurrently"),
         ):
-            await mgr.run_post_correction_eval(
+            await mgr.run_post_correction_check(
                 correcting_record.id,
-                eval_engine=mock_eval_engine,
+                check_engine=mock_check_engine,
             )
 
     async def test_escalate_raises_when_status_changed_concurrently(self, mock_session: AsyncMock, mgr: FeedbackManager) -> None:

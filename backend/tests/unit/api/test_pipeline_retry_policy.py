@@ -101,9 +101,9 @@ def client() -> Generator[TestClient, None, None]:
 # ---------------------------------------------------------------------------
 
 
-_OBJ_MSG = "retry_policy must be an object like {'on': ['stall','timeout','failure','eval_failed'], 'max_retries': 0-5}"
-_ON_LIST_MSG = "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','eval_failed']"
-_BOGUS_MSG = "retry_policy 'on' contains unknown values ['bogus']; allowed values are ['stall','timeout','failure','eval_failed']"
+_OBJ_MSG = "retry_policy must be an object like {'on': ['stall','timeout','failure','check_failed'], 'max_retries': 0-5}"
+_ON_LIST_MSG = "retry_policy 'on' must be a list of strings from ['stall','timeout','failure','check_failed']"
+_BOGUS_MSG = "retry_policy 'on' contains unknown values ['bogus']; allowed values are ['stall','timeout','failure','check_failed']"
 _BUDGET_MSG = "retry_policy 'max_retries' must be an integer between 0 and 5"
 
 
@@ -154,7 +154,7 @@ def test_validate_retry_policy_delegation_equivalence_multi_error_payload() -> N
 def test_validate_retry_policy_delegates_valid_payloads_unchanged() -> None:
     from farna.api.routes.pipelines import _validate_retry_policy
 
-    valid = {"on": ["stall", "timeout", "failure", "eval_failed"], "max_retries": 5}
+    valid = {"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5}
     assert _validate_retry_policy(valid) is valid
     assert _validate_retry_policy(None) is None
 
@@ -226,7 +226,7 @@ def test_create_pipeline_accepts_empty_retry_policy(client: TestClient) -> None:
 
 def test_create_pipeline_accepts_all_valid_events(client: TestClient) -> None:
     pipeline = _make_pipeline()
-    pipeline.retry_policy = {"on": ["stall", "timeout", "failure", "eval_failed"], "max_retries": 5}
+    pipeline.retry_policy = {"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5}
 
     with (
         patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
@@ -237,7 +237,7 @@ def test_create_pipeline_accepts_all_valid_events(client: TestClient) -> None:
             "/api/v1/pipelines",
             json={
                 "name": "Pipeline",
-                "retry_policy": {"on": ["stall", "timeout", "failure", "eval_failed"], "max_retries": 5},
+                "retry_policy": {"on": ["stall", "timeout", "failure", "check_failed"], "max_retries": 5},
             },
         )
 
@@ -288,10 +288,10 @@ def test_update_pipeline_clears_retry_policy_with_empty_dict(client: TestClient)
     assert not resp.json()["retry_policy"]
 
 
-def test_update_pipeline_accepts_eval_failed_retry_event(client: TestClient) -> None:
-    """FAR-503: PATCH with the new "eval_failed" event is accepted."""
+def test_update_pipeline_accepts_check_failed_retry_event(client: TestClient) -> None:
+    """FAR-503: PATCH with the new "check_failed" event is accepted."""
     pipeline = _make_pipeline()
-    pipeline.retry_policy = {"on": ["eval_failed"], "max_retries": 1}
+    pipeline.retry_policy = {"on": ["check_failed"], "max_retries": 1}
 
     with (
         patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
@@ -303,11 +303,11 @@ def test_update_pipeline_accepts_eval_failed_retry_event(client: TestClient) -> 
     ):
         resp = client.patch(
             f"/api/v1/pipelines/{_PIPELINE_ID}",
-            json={"retry_policy": {"on": ["eval_failed"], "max_retries": 1}},
+            json={"retry_policy": {"on": ["check_failed"], "max_retries": 1}},
         )
 
     assert resp.status_code == 200
-    assert resp.json()["retry_policy"] == {"on": ["eval_failed"], "max_retries": 1}
+    assert resp.json()["retry_policy"] == {"on": ["check_failed"], "max_retries": 1}
 
 
 def test_update_pipeline_rejects_unknown_retry_event(client: TestClient) -> None:

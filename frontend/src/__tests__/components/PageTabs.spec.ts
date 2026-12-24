@@ -16,8 +16,8 @@ const i18n = createI18n({
 
 vi.mock('vue-router', () => ({
   useRoute: vi.fn(() => ({
-    path: '/evals/editor',
-    fullPath: '/evals/editor',
+    path: '/checks/editor',
+    fullPath: '/checks/editor',
     params: {},
     query: {},
     hash: '',
@@ -99,7 +99,7 @@ function mountPageTabs(tabs: Tab[]) {
   })
 }
 
-function createWrapper(tabs: Tab[], routePath = '/evals/editor', query: LocationQuery = {}) {
+function createWrapper(tabs: Tab[], routePath = '/checks/editor', query: LocationQuery = {}) {
   vi.mocked(useRoute).mockReturnValue(
     routeAt({
       path: routePath,
@@ -128,22 +128,22 @@ describe('PageTabs', () => {
 
   it('renders all tabs with labels', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
-      { label: 'Proposals', to: '/evals/proposals' },
+      { label: 'Checks', to: '/checks/editor' },
+      { label: 'Proposals', to: '/checks/proposals' },
     ]
     const wrapper = createWrapper(tabs)
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
     expect(links).toHaveLength(2)
-    expect(links[0].text()).toContain('Evals')
+    expect(links[0].text()).toContain('Checks')
     expect(links[1].text()).toContain('Proposals')
   })
 
   it('marks the matching route tab as active', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
-      { label: 'Proposals', to: '/evals/proposals' },
+      { label: 'Checks', to: '/checks/editor' },
+      { label: 'Proposals', to: '/checks/proposals' },
     ]
-    const wrapper = createWrapper(tabs, '/evals/editor')
+    const wrapper = createWrapper(tabs, '/checks/editor')
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
     expect(links[0].classes()).toContain('active')
     expect(links[1].classes()).not.toContain('active')
@@ -151,10 +151,10 @@ describe('PageTabs', () => {
 
   it('sets aria-current on active tab', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
-      { label: 'Proposals', to: '/evals/proposals' },
+      { label: 'Checks', to: '/checks/editor' },
+      { label: 'Proposals', to: '/checks/proposals' },
     ]
-    const wrapper = createWrapper(tabs, '/evals/editor')
+    const wrapper = createWrapper(tabs, '/checks/editor')
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
     expect(links[0].attributes('aria-current')).toBe('page')
     expect(links[1].attributes('aria-current')).toBeUndefined()
@@ -162,10 +162,10 @@ describe('PageTabs', () => {
 
   it('sets aria-selected on each tab', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
-      { label: 'Proposals', to: '/evals/proposals' },
+      { label: 'Checks', to: '/checks/editor' },
+      { label: 'Proposals', to: '/checks/proposals' },
     ]
-    const wrapper = createWrapper(tabs, '/evals/editor')
+    const wrapper = createWrapper(tabs, '/checks/editor')
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
     expect(links[0].attributes('aria-selected')).toBe('true')
     expect(links[1].attributes('aria-selected')).toBe('false')
@@ -235,10 +235,10 @@ describe('PageTabs', () => {
 
   it('handles nested route paths correctly for active state', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
-      { label: 'Proposals', to: '/evals/proposals' },
+      { label: 'Checks', to: '/checks/editor' },
+      { label: 'Proposals', to: '/checks/proposals' },
     ]
-    const wrapper = createWrapper(tabs, '/evals/proposals')
+    const wrapper = createWrapper(tabs, '/checks/proposals')
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
     expect(links[0].classes()).not.toContain('active')
     expect(links[1].classes()).toContain('active')
@@ -248,7 +248,7 @@ describe('PageTabs', () => {
     const tabs = [
       { label: 'Native', to: '/library?section=native' },
       { label: 'Collections', to: '/library?section=collections' },
-      { label: 'Evals', to: '/evals/editor' },
+      { label: 'Checks', to: '/checks/editor' },
     ]
     const wrapper = createWrapper(tabs, '/library', { section: 'collections' })
     const links = wrapper.findAll('[data-testid="router-link-stub"]')
@@ -259,7 +259,7 @@ describe('PageTabs', () => {
 
   it('sets aria-label on nav element', () => {
     const tabs = [
-      { label: 'Evals', to: '/evals/editor' },
+      { label: 'Checks', to: '/checks/editor' },
     ]
     const wrapper = createWrapper(tabs)
     const nav = wrapper.find('nav')
@@ -498,7 +498,7 @@ describe('PageTabs', () => {
       const wrapper = createWrapper(
         [
           { label: 'Browse', to: '/schemas' },
-          { label: 'Evals', to: '/evals/editor' },
+          { label: 'Checks', to: '/checks/editor' },
           { label: 'Ad hoc', to: '/no-such-route' },
         ],
         '/schemas',
@@ -509,7 +509,7 @@ describe('PageTabs', () => {
       const links = wrapper.findAll('.page-tab')
       expect(links.map((l) => l.attributes('href'))).toEqual([
         '/schemas',
-        '/evals/editor',
+        '/checks/editor',
         '/no-such-route',
       ])
     })

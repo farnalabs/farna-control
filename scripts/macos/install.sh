@@ -117,6 +117,26 @@ done < <(for candidate in "$MOUNT"/*.app; do [[ -d "$candidate" && ! -L "$candid
 [[ "$app_count" -eq 1 ]] || { echo "ERROR: expected exactly one non-symlink .app bundle on the DMG, found ${app_count}" >&2; exit 1; }
 [[ -d "$APP" && ! -L "$APP" ]] || { echo 'ERROR: DMG does not contain the expected non-symlink .app bundle' >&2; exit 1; }
 codesign --verify --deep --strict "$APP"
+# FAR-3318: the bundled MXC executor is staged at the launcher's install-root
+# path (<bundle>/mxc/mxc-exec-mac). The app's code-signature seal above already
+# detects a missing or modified executor; this states the path explicitly so a
+# bundle built without it fails closed with an actionable message.
+MXC_DIR="$APP/Contents/Resources/bundle/mxc"
+[[ -x "$MXC_DIR/mxc-exec-mac" ]] || {
+  echo "ERROR: app bundle is missing the executable MXC executor: $MXC_DIR/mxc-exec-mac" >&2
+  exit 1
+}
+[[ -s "$MXC_DIR/LICENSE" ]] || {
+  echo "ERROR: app bundle is missing the MXC licence: $MXC_DIR/LICENSE" >&2
+  exit 1
+}
+# The executor itself must carry a valid code signature (the app's deep-strict
+# seal above already covers it; this names the exact failure if it is unsigned
+# or modified).
+codesign --verify --strict "$MXC_DIR/mxc-exec-mac" || {
+  echo "ERROR: the bundled MXC executor failed codesign verification: $MXC_DIR/mxc-exec-mac" >&2
+  exit 1
+}
 LAUNCHER="$APP/Contents/MacOS/FarnaControl"
 [[ -f "$LAUNCHER" && ! -L "$LAUNCHER" ]] || { echo "ERROR: app bundle is missing its native launcher: $LAUNCHER" >&2; exit 1; }
 LAUNCHER_FILE_OUTPUT="$(file "$LAUNCHER" 2>&1)"

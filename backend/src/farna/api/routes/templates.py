@@ -192,7 +192,7 @@ def _resolve_template_nodes(
     freshly allocated agent id; anything else becomes a manual step.
 
     FAR-1666: a template is not a pipeline, so it cannot carry declared policy
-    gates (evals/gates are not cloned on create-from-template). Strip any
+    gates (checks/gates are not cloned on create-from-template). Strip any
     ``policy_gate`` block from the source nodes through the shared helper so
     the persisted graph can never hold an INERT declaration, and record what
     was dropped.
@@ -352,7 +352,7 @@ async def create_pipeline_from_template_endpoint(
         graph_nodes: list[dict[str, Any]] = content.get("graph_nodes", [])
         edges: list[dict[str, Any]] = content.get("edges", [])
         # FAR-1666: this writer persists ``graph_nodes_json`` directly and cannot
-        # carry the template's declared policy gates (evals/gates are not cloned),
+        # carry the template's declared policy gates (checks/gates are not cloned),
         # so ``_resolve_template_nodes`` strips any ``policy_gate`` block through
         # the shared helper and records a warning rather than failing or storing
         # an INERT declaration.
@@ -389,6 +389,19 @@ async def create_pipeline_from_template_endpoint(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=first_error.message,
                 )
+
+            # FAR-3512: this writer persists graph_nodes_json directly, so it
+            # must run the same node environment-profile validation (flag, type,
+            # same-org existence, team visibility) as every pipeline graph writer
+            # BEFORE creating the pipeline row.
+            from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+
+            await _validate_node_environment_profile_bindings(
+                session,
+                resolved_nodes,
+                principal.organisation_id,
+                None,
+            )
 
             pipeline = await create_pipeline(
                 session,

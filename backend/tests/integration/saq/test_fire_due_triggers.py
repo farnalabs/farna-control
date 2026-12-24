@@ -37,10 +37,13 @@ async def _seed_due_cron_trigger(db_engine: Any, org_id: uuid.UUID, account_id: 
         # Unique per seed: the shared session org + uq_pipelines_org_name make a
         # fixed name collide with every later seed in the same pytest session.
         pipeline_name = f"saq-test-{uuid.uuid4().hex[:10]}"
+        from tests.helpers.run_binding import insert_local_profile
+
         async with eng.connect() as conn, conn.begin():
+            profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5)"),
-                {"id": str(pipeline_id), "oid": str(org_id), "uid": str(account_id), "pname": pipeline_name},
+                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs, environment_profile_id) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5, :profile)"),
+                {"id": str(pipeline_id), "oid": str(org_id), "uid": str(account_id), "pname": pipeline_name, "profile": str(profile_id)},
             )
             await conn.execute(
                 text(

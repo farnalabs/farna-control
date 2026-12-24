@@ -24,18 +24,25 @@ documents the convention.
 A COMMENT-only edit to product source is the one case no test can prove: comments
 never enter the AST, so nothing a test asserts can fail without them, and naming a
 test would be a false claim. A docstring edit is NOT exempt - a docstring is an
-AST node, so a test can assert on it (for example a pinned security note), and
-removing one can change test-observable behaviour. Rather than demand a test for a
+AST node and is runtime-observable (``__doc__``, doctests, FastAPI endpoint
+descriptions), so a test can assert on it. Rather than demand a test for a
 comment-only diff, the gate compares each changed Python file's executable
 structure at the diff's base and head via the AST (comments ignored, docstrings
-compared). Every other file type fails closed and stays executable: an HTML, CSS,
-``.vue``, ``.scss`` or ``.less`` comment marker can occur inside a string, an
-attribute value, or a template literal, where a text-level strip would swallow a
-real change confined to that literal. When
+compared). Frontend JavaScript/TypeScript and Vue files use syntax-aware lexical
+scanners that remove comments only outside strings, regex literals (tracking the
+previous token to tell a regex from a division slash), template literals
+(including nested ``${...}`` expressions), Vue attribute values and the raw text
+of RCDATA elements (``<textarea>``, ``<title>``) and ``<style>`` blocks. An
+ambiguous slash or unterminated literal fails the whole file closed, as does an
+unterminated RCDATA or ``<style>`` closing tag. ``.jsx``/``.tsx`` stay
+fail-closed because the JavaScript lexer is not JSX-aware. Unsupported file types
+(including HTML and CSS) fail closed and stay executable: a comment marker there
+can occur inside a string, an attribute value, or a template literal, where a
+text-level strip would swallow a real change confined to that literal. When
 nothing executable changed the gate passes with an explicit
 ``no executable change ... not gated`` message; any genuine executable change
-keeps the marker requirement exactly as before. The base side is read at the
-diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
+keeps the marker requirement exactly as before. The base side
+is read at the diff's MERGE-BASE (``git merge-base <base_ref> HEAD``) - the same commit
 ``git diff <base_ref>...HEAD`` compares against - through the shared ratchet
 reader, which rejects an option-like ref before it reaches git; ``--base-ref``
 overrides the workflow's ``BASE_SHA``.
@@ -241,8 +248,8 @@ def _python_signature(source: str) -> str | None:
 
     Comments never enter the AST, so a comment-only edit leaves the dump
     unchanged. A docstring IS an AST node, so a docstring edit changes the dump
-    and stays an executable change - a test may assert on a docstring (for
-    example a pinned security note), so it cannot be exempted.
+    and stays an executable change - a docstring is runtime-observable (``__doc__``,
+    doctests, FastAPI endpoint descriptions), so it cannot be exempted.
     """
     try:
         tree = ast.parse(source)
@@ -251,21 +258,675 @@ def _python_signature(source: str) -> str | None:
     return ast.dump(tree, include_attributes=False)
 
 
+_QUOTE_CHARS = "'\"`"
+_SCRIPT_OPEN = "<script"
+#: Characters that end a ``<script`` / ``</script`` tag name. A hyphen or
+#: identifier character makes it a different tag (``<script-editor>``).
+_SCRIPT_TAG_BOUNDARY = " \t\r\n\f/>"
+#: HTML/Vue elements whose contents are verbatim text rather than markup:
+#: RCDATA (``<textarea>``, ``<title>``) holds literal rendered text and
+#: ``<style>`` holds raw CSS, so comment and script markup inside them is not
+#: stripped.
+_VERBATIM_TAG_NAMES = ("textarea", "title", "style")
+
+
+def _script_tag_boundary(source: str, index: int) -> bool:
+    """True when *index* ends a ``<script`` / ``<tag`` name, not ``<script-editor>``."""
+    return index >= len(source) or source[index] in _SCRIPT_TAG_BOUNDARY
+
+
+def _is_tag_open_at(source: str, index: int, tag: str) -> bool:
+    """True when a ``<tag`` opening tag starts at *index* with a name boundary."""
+    opening = "<" + tag
+    if source[index : index + len(opening)].lower() != opening:
+        return False
+    return _script_tag_boundary(source, index + len(opening))
+
+
+def _is_script_open_at(source: str, index: int) -> bool:
+    """True when a ``<script`` opening tag starts at *index* with a name boundary."""
+    return _is_tag_open_at(source, index, "script")
+
+
+def _verbatim_open_at(source: str, index: int) -> str | None:
+    """The verbatim-content element name opening at *index*, or ``None``.
+
+    ``<textarea>`` and ``<title>`` are HTML/Vue RCDATA elements whose contents
+    are literal rendered text, and ``<style>`` holds raw CSS; comment markers and
+    ``<script>`` inside any of them are text rather than comments or script.
+    """
+    for tag in _VERBATIM_TAG_NAMES:
+        if _is_tag_open_at(source, index, tag):
+            return tag
+    return None
+
+
+def _find_tag_end(source: str, start: int) -> int | None:
+    """Return the index of the ``>`` ending a tag, honouring quoted values.
+
+    Scans from *start* (just past the tag name) so a ``>`` inside a quoted
+    attribute value does not end the tag early. Returns ``None`` when the tag
+    has no closing ``>`` or ends with an unterminated quote, so the caller fails
+    closed instead of guessing where the markup ends.
+    """
+    index = start
+    quote: str | None = None
+    while index < len(source):
+        char = source[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "'\"":
+            quote = char
+        elif char == ">":
+            return index
+        index += 1
+    return None
+
+
+def _find_tag_close(source: str, start: int, tag: str) -> tuple[int, int] | None:
+    """Locate the closing ``</<tag> ...>`` tag at/after *start*.
+
+    Returns ``(tag_start, index_after_gt)`` or ``None`` when no complete closing
+    tag follows. The tag-name boundary keeps ``</script-editor>`` from closing a
+    script block or ``</title-card>`` a title, and the tag end honours quoted
+    attribute values.
+    """
+    cursor = start
+    while True:
+        found = source.find("<", cursor)
+        if found == -1:
+            return None
+        if _is_tag_close_at(source, found, tag):
+            after_name = found + len(tag) + 2
+            close_angle = _find_tag_end(source, after_name)
+            if close_angle is None:
+                return None
+            return found, close_angle + 1
+        cursor = found + 1
+
+
+def _is_tag_close_at(source: str, index: int, tag: str) -> bool:
+    """True when a ``</<tag>`` closing tag starts at *index* with a name boundary.
+
+    Compares a slice of the ORIGINAL string so characters whose lowercase expands
+    (such as ``İ``) cannot skew the index against the rest of the source.
+    """
+    closing = "</" + tag
+    if source[index : index + len(closing)].lower() != closing:
+        return False
+    return _script_tag_boundary(source, index + len(closing))
+
+
+#: Keywords after which a ``/`` begins a regex literal rather than division.
+#: ``break``/``continue``/``debugger`` are ASI-restricted statements, so a slash
+#: on the next line starts a new statement and can be a regex.
+_JS_REGEX_PREFIX_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "delete",
+        "void",
+        "typeof",
+        "new",
+        "in",
+        "of",
+        "instanceof",
+        "yield",
+        "await",
+        "else",
+        "do",
+        "break",
+        "continue",
+        "debugger",
+        "export",
+        "default",
+        "extends",
+    }
+)
+
+#: Keywords whose following parenthesised condition can be followed by a regex
+#: statement (``if (x) /re/.test(s)``).
+_JS_CONTROL_KEYWORDS = frozenset({"if", "while", "for", "with", "switch", "catch"})
+
+#: Operator and opening punctuation after which an expression (and so a regex
+#: literal) may start.
+_JS_REGEX_PREFIX_CHARS = frozenset("=([{,;:?+-*%!~&|^<>")
+
+#: JavaScript line terminators, after which ASI may end a statement.
+_JS_LINE_TERMINATORS = "\n\r\u2028\u2029"
+
+
+def _copy_quoted(source: str, index: int, output: list[str]) -> int:
+    """Copy a quoted string starting at *index* and return the next index."""
+    quote = source[index]
+    output.append(quote)
+    index += 1
+    while index < len(source):
+        next_index, next_quote = _consume_quoted(source, index, quote)
+        output.append(source[index:next_index])
+        index = next_index
+        if next_quote is None:
+            break
+    return index
+
+
+def _comment_end(source: str, index: int) -> int | None:
+    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``.
+
+    Line comments end at the earliest JavaScript line terminator - ``\\r``,
+    ``\\n``, U+2028 or U+2029 - not only ``\\n``. A CR-only file or a Unicode
+    line separator must not let a ``//`` comment swallow the rest of the file.
+    """
+    if source.startswith("//", index):
+        end = len(source)
+        for terminator in _JS_LINE_TERMINATORS:
+            position = source.find(terminator, index)
+            if position != -1 and position < end:
+                end = position
+        return end
+    if source.startswith("/*", index):
+        end = source.find("*/", index + 2)
+        return len(source) if end == -1 else end + 2
+    return None
+
+
+def _regex_end(source: str, index: int) -> int | None:
+    """Index just past a JavaScript regex literal at *index*, else ``None``.
+
+    A regex literal ends at the first ``/`` outside a character class, honouring
+    backslash escapes. Returns ``None`` when no closing ``/`` appears on the same
+    line, so the caller treats the slash as ordinary punctuation (division)
+    rather than swallowing code - leaving a comment in the output is fail-closed.
+    The caller decides whether a slash can open a regex at all from the previous
+    significant token.
+    """
+    cursor = index + 1
+    in_class = False
+    while cursor < len(source):
+        char = source[cursor]
+        if char in _JS_LINE_TERMINATORS:
+            return None
+        if char == "\\":
+            cursor += 2
+            continue
+        if char == "[":
+            in_class = True
+        elif char == "]":
+            in_class = False
+        elif char == "/" and not in_class:
+            return cursor + 1
+        cursor += 1
+    return None
+
+
+def _is_js_word_char(char: str) -> bool:
+    """True when *char* continues a JavaScript identifier or number token."""
+    return char.isalnum() or char in "_$"
+
+
+def _scan_template(source: str, index: int, output: list[str]) -> int | None:
+    """Copy a template literal (including nested ``${...}``) into *output*.
+
+    Template text is preserved verbatim, so URLs containing ``//`` or ``/*``
+    stay executable data. Nested template literals inside ``${...}`` are handled
+    recursively; ``None`` means an unterminated or ambiguous literal, so the
+    caller fails closed.
+    """
+    output.append("`")
+    index += 1
+    while index < len(source):
+        char = source[index]
+        if char == "\\":
+            output.append(source[index : index + 2])
+            index += 2
+            continue
+        if char == "`":
+            output.append("`")
+            return index + 1
+        if char == "$" and source.startswith("${", index):
+            output.append("${")
+            index = _scan_javascript(source, index + 2, output, stop_at_brace=True)
+            if index is None:
+                return None
+            continue
+        output.append(char)
+        index += 1
+    return None
+
+
+_SCAN_CONTINUE = 0
+_SCAN_FAILED = 1
+_SCAN_FINISHED = 2
+
+
+class _JavaScriptScanner:
+    """Lexical scanner that strips JavaScript comments into *output*.
+
+    Tracks the previous significant token so a regex literal is not confused
+    with division (``a / /[//]old/``), consumes template literals with nested
+    expressions whole, and fails closed when a slash is genuinely ambiguous or a
+    literal is unterminated. ``stop_at_brace`` ends at the ``}`` that closes a
+    template ``${...}``.
+    """
+
+    def __init__(
+        self,
+        source: str,
+        output: list[str],
+        *,
+        stop_at_brace: bool,
+        stop_at_mustache_close: bool = False,
+    ) -> None:
+        self.source = source
+        self.output = output
+        self.stop_at_brace = stop_at_brace
+        self.stop_at_mustache_close = stop_at_mustache_close
+        self.index = 0
+        self.state: bool | None = True
+        self.paren_stack: list[bool] = []
+        self.pending_control = False
+        self.brace_depth = 1 if stop_at_brace else 0
+
+    def scan(self, index: int) -> int | None:
+        """Scan from *index*, returning the next index or ``None`` to fail closed."""
+        self.index = index
+        while self.index < len(self.source):
+            status = self._consume(self.source[self.index])
+            if status == _SCAN_FAILED:
+                return None
+            if status == _SCAN_FINISHED:
+                return self.index
+        if self.stop_at_brace or self.stop_at_mustache_close:
+            return None
+        return self.index
+
+    def _consume(self, char: str) -> int:
+        if self.stop_at_mustache_close and self.brace_depth == 0 and self.source.startswith("}}", self.index):
+            self.output.append("}}")
+            self.index += 2
+            return _SCAN_FINISHED
+        if char.isspace():
+            self.output.append(char)
+            if char in _JS_LINE_TERMINATORS:
+                self._fail_closed_after_line_break()
+            self.index += 1
+            return _SCAN_CONTINUE
+        comment_end = _comment_end(self.source, self.index)
+        if comment_end is not None:
+            comment = self.source[self.index : comment_end]
+            self.output.append(" " + "\n" * comment.count("\n"))
+            if any(terminator in comment for terminator in _JS_LINE_TERMINATORS):
+                self._fail_closed_after_line_break()
+            self.index = comment_end
+            return _SCAN_CONTINUE
+        return self._consume_token(char)
+
+    def _fail_closed_after_line_break(self) -> None:
+        """Make a slash after a line break ambiguous instead of assuming division.
+
+        Automatic semicolon insertion can end a statement at a line break (for
+        example after ``var x``, ``import x from 'y'`` or ``break outer``), so a
+        slash on the next line may start a regex statement rather than continue
+        division. A value-ending token cannot tell the two apart, so leave the
+        state ambiguous and fail closed if a slash appears.
+        """
+        if self.state is False:
+            self.state = None
+
+    def _consume_token(self, char: str) -> int:
+        if char in "'\"":
+            self.index = _copy_quoted(self.source, self.index, self.output)
+            self.state = False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if char == "`":
+            next_index = _scan_template(self.source, self.index, self.output)
+            if next_index is None:
+                return _SCAN_FAILED
+            self.index = next_index
+            self.state = False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if char == "/":
+            return self._consume_slash()
+        if self.source.startswith(("++", "--"), self.index):
+            self.output.append(self.source[self.index : self.index + 2])
+            self.index += 2
+            self.state = self.state is not False
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if self.source.startswith("...", self.index):
+            self.output.append("...")
+            self.index += 3
+            self.state = True
+            self.pending_control = False
+            return _SCAN_CONTINUE
+        if _is_js_word_char(char):
+            self._consume_word()
+            return _SCAN_CONTINUE
+        return self._consume_punctuation(char)
+
+    def _consume_slash(self) -> int:
+        if self.state is None:
+            return _SCAN_FAILED
+        regex_end = _regex_end(self.source, self.index) if self.state is not False else None
+        if self.state is False or regex_end is None:
+            self.output.append("/")
+            self.index += 1
+            self.state = True
+        else:
+            self.output.append(self.source[self.index : regex_end])
+            self.index = regex_end
+            self.state = False
+        self.pending_control = False
+        return _SCAN_CONTINUE
+
+    def _consume_word(self) -> None:
+        end = self.index + 1
+        while end < len(self.source) and _is_js_word_char(self.source[end]):
+            end += 1
+        word = self.source[self.index : end]
+        self.output.append(word)
+        self.index = end
+        is_control = word in _JS_CONTROL_KEYWORDS
+        # ``for await (...)`` keeps the control-header context across ``await``
+        # so the slash after the head is still read as a regex literal.
+        self.pending_control = is_control or (word == "await" and self.pending_control)
+        self.state = is_control or word in _JS_REGEX_PREFIX_KEYWORDS
+
+    def _consume_punctuation(self, char: str) -> int:
+        if char == "(":
+            self.output.append(char)
+            self.paren_stack.append(self.pending_control)
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char == ")":
+            self.output.append(char)
+            self.state = self.paren_stack.pop() if self.paren_stack else False
+            self.pending_control = False
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char == "}":
+            return self._consume_close_brace(char)
+        if char == "{":
+            self.output.append(char)
+            self.brace_depth += 1
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        if char in _JS_REGEX_PREFIX_CHARS:
+            self.output.append(char)
+            self.pending_control = False
+            self.state = True
+            self.index += 1
+            return _SCAN_CONTINUE
+        self.output.append(char)
+        self.pending_control = False
+        self.state = False
+        self.index += 1
+        return _SCAN_CONTINUE
+
+    def _consume_close_brace(self, char: str) -> int:
+        self.output.append(char)
+        self.pending_control = False
+        self.index += 1
+        if self.stop_at_brace:
+            self.brace_depth -= 1
+            if self.brace_depth == 0:
+                return _SCAN_FINISHED
+        elif self.brace_depth > 0:
+            self.brace_depth -= 1
+        self.state = None
+        return _SCAN_CONTINUE
+
+
+def _scan_javascript(
+    source: str,
+    index: int,
+    output: list[str],
+    *,
+    stop_at_brace: bool,
+    stop_at_mustache_close: bool = False,
+) -> int | None:
+    """Strip comments from JavaScript into *output*, returning the next index.
+
+    Tracks the previous significant token so a regex literal is not confused
+    with division (``a / /[//]old/``), consumes template literals with nested
+    expressions whole, and returns ``None`` when a slash is genuinely ambiguous
+    or a literal is unterminated - failing the file closed rather than guessing.
+    ``stop_at_brace`` ends at the ``}`` that closes a template ``${...}``;
+    ``stop_at_mustache_close`` ends at a top-level ``}}`` closing a Vue
+    interpolation.
+    """
+    scanner = _JavaScriptScanner(
+        source,
+        output,
+        stop_at_brace=stop_at_brace,
+        stop_at_mustache_close=stop_at_mustache_close,
+    )
+    return scanner.scan(index)
+
+
+def _consume_vue_mustache(source: str, index: int, output: list[str]) -> int | None:
+    """Lex a ``{{ ... }}`` Vue interpolation as JavaScript, returning the next index.
+
+    The expression is scanned with the JavaScript lexer so nested template
+    literals keep their contents and regex literals containing ``<!--`` do not
+    start an HTML comment. An unterminated interpolation returns ``None`` so the
+    caller fails closed rather than guessing where it ends.
+    """
+    output.append("{{")
+    end = _scan_javascript(
+        source,
+        index + 2,
+        output,
+        stop_at_brace=False,
+        stop_at_mustache_close=True,
+    )
+    if end is None:
+        return None
+    return end
+
+
+def _strip_javascript_comments(source: str) -> str | None:
+    """Remove JavaScript comments without treating markers in literals as comments.
+
+    This is a lexical scan rather than a text replacement. Strings, regex
+    literals (with the previous token deciding regex vs division) and template
+    literals (including nested ``${...}`` expressions) are consumed whole so
+    comment markers inside them stay executable data. When a slash is ambiguous
+    or a literal is unterminated the scanner returns ``None``, so the caller
+    fails the file closed and still requires a proving marker.
+    """
+    output: list[str] = []
+    end = _scan_javascript(source, 0, output, stop_at_brace=False)
+    if end is None:
+        return None
+    return "".join(output)
+
+
+def _consume_script_block(source: str, index: int, output: list[str]) -> int | None:
+    """Strip JavaScript until the closing script tag and return the next index."""
+    close = _find_tag_close(source, index, "script")
+    close_start = len(source) if close is None else close[0]
+    script = source[index:close_start]
+    stripped = _strip_javascript_comments(script)
+    if stripped is None:
+        return None
+    output.append(stripped)
+    if close is None:
+        return len(source)
+    _, close_end = close
+    output.append(source[close_start:close_end])
+    return close_end
+
+
+def _skip_html_comment(source: str, index: int) -> int:
+    """Drop an HTML ``<!-- ... -->`` comment and return the next index."""
+    end = source.find("-->", index + 4)
+    return len(source) if end == -1 else end + 3
+
+
+def _consume_verbatim_element(source: str, index: int, tag: str, output: list[str]) -> int | None:
+    """Copy a verbatim-content element (RCDATA or style) and return the next index.
+
+    The opening tag end is located quote-aware, then the matching closing tag
+    (case-insensitive, with a tag-name boundary). The contents are rendered text
+    or raw CSS, so ``<!-- -->`` and ``<script>`` inside them stay literal data. An
+    unterminated opening or closing tag returns ``None`` so the caller fails
+    closed.
+    """
+    open_end = _find_tag_end(source, index + len(tag) + 1)
+    if open_end is None:
+        return None
+    close = _find_tag_close(source, open_end + 1, tag)
+    if close is None:
+        return None
+    output.append(source[index : close[1]])
+    return close[1]
+
+
+def _skip_tag_whitespace(source: str, cursor: int, end: int) -> int:
+    """Advance *cursor* past tag whitespace, bounded by *end*."""
+    while cursor < end and source[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def _skip_tag_value(source: str, cursor: int, end: int) -> int:
+    """Advance past a quoted or unquoted attribute value, bounded by *end*."""
+    if cursor >= end:
+        return cursor
+    if source[cursor] in "'\"":
+        quote = source[cursor]
+        cursor += 1
+        while cursor < end and source[cursor] != quote:
+            cursor += 1
+        if cursor < end:
+            cursor += 1
+        return cursor
+    while cursor < end and not source[cursor].isspace():
+        cursor += 1
+    return cursor
+
+
+def _skip_tag_attribute(source: str, cursor: int, end: int) -> int:
+    """Advance past one tag attribute (name plus optional value)."""
+    while cursor < end and not source[cursor].isspace() and source[cursor] not in "=/":
+        cursor += 1
+    cursor = _skip_tag_whitespace(source, cursor, end)
+    if cursor < end and source[cursor] == "=":
+        cursor = _skip_tag_whitespace(source, cursor + 1, end)
+        return _skip_tag_value(source, cursor, end)
+    return cursor
+
+
+def _tag_is_self_closing(source: str, index: int, end: int, tag: str) -> bool:
+    """True when the tag from *index* to *end* (before ``>``) is self-closing.
+
+    A slash only closes the tag when it is a standalone token after the
+    attributes - a ``/`` inside an unquoted attribute value
+    (``<script src=/x/>``) is part of that value, not a self-closing marker.
+    """
+    cursor = index + 1 + len(tag)
+    while cursor < end:
+        cursor = _skip_tag_whitespace(source, cursor, end)
+        if cursor >= end:
+            break
+        if source[cursor] == "/":
+            return not source[cursor + 1 : end].strip()
+        cursor = _skip_tag_attribute(source, cursor, end)
+    return False
+
+
+def _consume_vue_token(source: str, index: int, output: list[str]) -> int | None:
+    """Consume one Vue token at *index* into *output* and return the next index.
+
+    Script blocks, verbatim-content elements (RCDATA and style), mustache
+    interpolations, quoted attribute values and HTML comments are consumed whole;
+    any other character is copied verbatim. A self-closing ``<script ... />`` has
+    no body, so the rest of the file stays template markup rather than being
+    scanned as JavaScript. Returns ``None`` when a script, mustache or
+    verbatim-content element cannot be scanned soundly.
+    """
+    if _is_script_open_at(source, index):
+        end = _find_tag_end(source, index + len(_SCRIPT_OPEN))
+        if end is None:
+            return None
+        output.append(source[index : end + 1])
+        if _tag_is_self_closing(source, index, end, "script"):
+            return end + 1
+        return _consume_script_block(source, end + 1, output)
+    verbatim_tag = _verbatim_open_at(source, index)
+    if verbatim_tag is not None:
+        return _consume_verbatim_element(source, index, verbatim_tag, output)
+    if source.startswith("{{", index):
+        return _consume_vue_mustache(source, index, output)
+    char = source[index]
+    if char in _QUOTE_CHARS:
+        return _copy_quoted(source, index, output)
+    if source.startswith("<!--", index):
+        return _skip_html_comment(source, index)
+    output.append(char)
+    return index + 1
+
+
+def _strip_vue_comments(source: str) -> str | None:
+    """Remove Vue template comments and JavaScript comments in script blocks.
+
+    HTML comment markers inside quoted attributes are preserved. Script tag
+    boundaries are scanned quote-aware, so a ``>`` inside a quoted attribute
+    value neither ends the opening tag nor the closing tag early. Script contents
+    use the JavaScript lexer above, so URLs and strings containing ``//`` or
+    ``/*`` remain executable data rather than being stripped. Verbatim-content
+    elements (RCDATA ``<textarea>``/``<title>`` and raw-text ``<style>``) are
+    copied verbatim because their contents are rendered text or raw CSS, not
+    template comments or script. A script or verbatim-content element that
+    cannot be scanned soundly returns ``None`` so the caller fails closed.
+    """
+    output: list[str] = []
+    index = 0
+    while index < len(source):
+        next_index = _consume_vue_token(source, index, output)
+        if next_index is None:
+            return None
+        index = next_index
+    return "".join(output)
+
+
+def _syntax_signature(source: str, suffix: str) -> str | None:
+    """Return a comment-free lexical signature for supported frontend sources.
+
+    ``.jsx`` and ``.tsx`` are deliberately unsupported: the JavaScript lexer is
+    not JSX-aware, so JSX text containing comment markers would be stripped and
+    misread as comment-only. They stay fail-closed. ``.js`` and ``.ts`` are
+    assumed JSX-free; JSX must live in ``.jsx``/``.tsx`` components.
+    """
+    if suffix in {".js", ".ts"}:
+        return _strip_javascript_comments(source)
+    if suffix == ".vue":
+        return _strip_vue_comments(source)
+    return None
+
+
 def _signature(source: str, suffix: str) -> str | None:
     """A structural fingerprint of one side of a product file, or ``None``.
 
     ``None`` means this file type has no comment form we can strip SOUNDLY, so the
-    caller treats the file as executable (fail closed). Only Python qualifies: its
-    AST never carries comments (so a comment-only edit leaves the dump unchanged)
-    while a docstring stays an AST node and stays executable. HTML, CSS, ``.vue``,
-    ``.scss`` and ``.less`` are deliberately NOT fingerprinted: their comment
-    markers can occur inside a string, attribute value, or template literal, so a
-    text-level strip would remove a real change confined to that literal and
-    misclassify it as non-executable (a fail-open). They stay executable instead.
+    caller treats the file as executable (fail closed). Python uses its AST
+    (comments ignored, docstrings compared). JavaScript/TypeScript and Vue use
+    syntax-aware lexical scanners: comments are removed only outside strings,
+    regex literals and Vue attribute values. Unsupported file types remain
+    fail-closed and require a proving marker.
     """
     if suffix == ".py":
         return _python_signature(source)
-    return None
+    return _syntax_signature(source, suffix)
 
 
 def executable_change(base_source: str, head_source: str, suffix: str) -> bool:
@@ -642,17 +1303,6 @@ def _verify_pytest_ref(ref: str, match: re.Match[str], module: Path) -> str | No
     return None
 
 
-def _skip_comment(source: str, index: int) -> int | None:
-    """Index just past a ``//`` or ``/* */`` comment at *index*, else ``None``."""
-    if source.startswith("//", index):
-        newline = source.find("\n", index)
-        return len(source) if newline == -1 else newline
-    if source.startswith("/*", index):
-        end = source.find("*/", index + 2)
-        return len(source) if end == -1 else end + 1
-    return None
-
-
 def _consume_quoted(source: str, index: int, quote: str) -> tuple[int, str | None]:
     """Advance one step through a quoted string, honouring backslash escapes."""
     char = source[index]
@@ -669,9 +1319,9 @@ def _paren_step(source: str, index: int, quote: str | None) -> tuple[int, str | 
     if quote is not None:
         next_index, next_quote = _consume_quoted(source, index, quote)
         return next_index, next_quote, 0
-    if char in "'\"`":
+    if char in _QUOTE_CHARS:
         return index + 1, char, 0
-    comment_end = _skip_comment(source, index)
+    comment_end = _comment_end(source, index)
     if comment_end is not None:
         return comment_end, None, 0
     if char == "(":

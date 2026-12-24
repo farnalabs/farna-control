@@ -80,7 +80,7 @@ _LOCK_KWARG = "with_for_update"
 # category-C total (20 SQLAlchemy sites). A count drift is a sweep failure:
 # either a new lock needs a bound (and an inventory row) or a lock was removed.
 _C_SITE_LOCK_COUNTS: dict[str, int] = {
-    "api/routes/model_backends.py": 1,  # C4 _create_backend_in_transaction
+    "db/crud/model_backend.py": 1,  # C4 get_model_backend_by_name_for_update (route _create_backend_in_transaction bounds it)
     "db/crud/organisation.py": 2,  # C5 get_organisation(for_update) + C6 generic fallback
     "db/crud/parameter_set.py": 1,  # C7 update_set
     "db/crud/account.py": 1,  # C8 _get_account_locked
@@ -106,15 +106,15 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
     {
         "api/mcp_tools/pipelines.py",
         "api/routes/api_keys.py",
-        "api/routes/model_backends.py",
         "api/routes/pipelines.py",
         "api/routes/product_analytics_identity.py",
         "api/routes/triggers.py",
         "auth/api_key.py",
+        "auth/login_lockout.py",
         "auth/oauth.py",
         "core/assistant/context_source_service.py",
         "core/audit_logger/__init__.py",
-        "core/eval/finding_resolver.py",
+        "core/checks/finding_resolver.py",
         "core/cost_controller/__init__.py",
         "core/cost_controller/finalize.py",
         "core/cron_helpers.py",
@@ -133,6 +133,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "db/crud/daily_run_count.py",
         "db/crud/error_tracking.py",
         "db/crud/invitations.py",
+        "db/crud/model_backend.py",
         "db/crud/node_composite.py",
         "db/crud/node_observation.py",
         "db/crud/org_deletion.py",
@@ -153,9 +154,9 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
 # (file, function) pairs that must set the bound before their first lock.
 # Each entry covers every lock inside that function (C12/C13 and C22/C23 are
 # distinct sites in one bounded transaction; the multi-lock functions are
-# listed once).
+# listed once). C4's row lock moved into a CRUD helper while the bound stays
+# in the route transaction, so it is covered by ``_CALLER_BOUND_LOCK_SITES``.
 _BOUND_SITES: tuple[tuple[str, str], ...] = (
-    ("api/routes/model_backends.py", "_create_backend_in_transaction"),
     ("db/crud/parameter_set.py", "update_set"),
     ("db/crud/account.py", "_get_account_locked"),
     ("db/crud/node_observation.py", "observe_node"),
@@ -169,6 +170,21 @@ _BOUND_SITES: tuple[tuple[str, str], ...] = (
     ("db/crud/agent_runner_binding.py", "replace_agent_bindings"),
     ("core/lifecycle_map/service.py", "get_lifecycle_map_for_update"),
     ("core/assistant/context_source_service.py", "_upsert_context_source"),
+)
+
+# Category-C sites whose row lock lives in a CRUD helper while the bound is set
+# by the route transaction: (bound file, bound function, lock file, lock
+# function, locking helper name). C4 (PR #4475) keeps
+# ``set_mutation_row_lock_timeout`` in ``_create_backend_in_transaction`` and
+# calls ``get_model_backend_by_name_for_update``, which takes the FOR UPDATE.
+_CALLER_BOUND_LOCK_SITES: tuple[tuple[str, str, str, str, str], ...] = (
+    (
+        "api/routes/model_backends.py",
+        "_create_backend_in_transaction",
+        "db/crud/model_backend.py",
+        "get_model_backend_by_name_for_update",
+        "get_model_backend_by_name_for_update",
+    ),
 )
 
 # JSON/API route arms that front a now-bounded CRUD helper: a 55P03 reaching
@@ -731,6 +747,44 @@ def test_every_swept_site_sets_the_lock_bound_before_its_first_lock() -> None:
             failures.append(f"{rel}::{function_name} lost an awaited set_mutation_row_lock_timeout()")
         elif bound_line >= min(lock.lineno for lock in locks):
             failures.append(f"{rel}::{function_name} sets the bound AFTER its first lock")
+    assert not failures, "\n".join(failures)
+
+
+def test_caller_bounded_sites_set_the_bound_before_their_locking_helper() -> None:
+    """C4: the bound stays in the route transaction, the lock moves to a helper.
+
+    PR #4475 moved the C4 FOR UPDATE into
+    ``db/crud/model_backend.py::get_model_backend_by_name_for_update`` while
+    ``api/routes/model_backends.py::_create_backend_in_transaction`` keeps
+    issuing ``set_mutation_row_lock_timeout`` first. Pin both halves: the helper
+    still takes the row lock, and the route calls the bound BEFORE the locking
+    helper (the bound is transaction-scoped, so ordering is the guarantee).
+    """
+    failures: list[str] = []
+    for bound_rel, bound_function_name, lock_rel, lock_function_name, helper_name in _CALLER_BOUND_LOCK_SITES:
+        try:
+            bound_module = _parse(bound_rel)
+            bound_function = _function_node(bound_module, bound_function_name)
+        except AssertionError:
+            failures.append(f"{bound_rel}::{bound_function_name} not found")
+            continue
+        try:
+            lock_function = _function_node(_parse(lock_rel), lock_function_name)
+        except AssertionError:
+            failures.append(f"{lock_rel}::{lock_function_name} not found")
+            continue
+        locks = _row_lock_calls(lock_function)
+        bound_line = _first_bound_line(bound_function, _bound_aliases(bound_module))
+        helper_line = _first_call_line(bound_function, helper_name)
+        if not locks:
+            failures.append(f"{lock_rel}::{lock_function_name} no longer takes a row lock")
+        if bound_line is None:
+            failures.append(f"{bound_rel}::{bound_function_name} lost an awaited set_mutation_row_lock_timeout()")
+        if helper_line is None:
+            failures.append(f"{bound_rel}::{bound_function_name} no longer calls {helper_name}")
+        bound_after_helper = bound_line is not None and helper_line is not None and bound_line >= helper_line
+        if bound_after_helper:
+            failures.append(f"{bound_rel}::{bound_function_name} sets the bound AFTER calling {helper_name}")
     assert not failures, "\n".join(failures)
 
 

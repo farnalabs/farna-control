@@ -79,6 +79,7 @@ from farna.api.routes.admin_system_config import router as admin_system_config_r
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_catalogue import router as agent_catalogue_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -86,6 +87,7 @@ from farna.api.routes.api_keys import router as api_keys_router
 from farna.api.routes.assistant import router as assistant_router
 from farna.api.routes.audit import router as audit_router
 from farna.api.routes.auth import router as auth_router
+from farna.api.routes.checks import router as checks_router
 from farna.api.routes.compliance import router as compliance_router
 from farna.api.routes.composite_templates import router as composite_templates_router
 from farna.api.routes.connectors import router as connectors_router
@@ -94,13 +96,13 @@ from farna.api.routes.cost_components import router as cost_components_router
 from farna.api.routes.costs import router as costs_router
 from farna.api.routes.dashboard import router as dashboard_router
 from farna.api.routes.deployment import router as deployment_router
+from farna.api.routes.detection_only import router as detection_only_router
 from farna.api.routes.determination import router as determination_router
 from farna.api.routes.egress_broker import router as egress_broker_router
 from farna.api.routes.environment_profiles import router as environment_profiles_router
 from farna.api.routes.error_forwarder_config import router as error_forwarder_config_router
 from farna.api.routes.error_notification_rules import router as error_notification_rules_router
 from farna.api.routes.errors import router as errors_router
-from farna.api.routes.evals import router as evals_router
 from farna.api.routes.events import router as events_router
 from farna.api.routes.evidence import router as evidence_router
 from farna.api.routes.external_agents import router as external_agents_router
@@ -158,6 +160,7 @@ from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
+from farna.core import boot_timing
 from farna.core.events.event_bus import configure_event_bus
 from farna.core.events.listeners import register_listeners
 from farna.core.graceful_shutdown import ShutdownManager, ShutdownMiddleware
@@ -171,7 +174,7 @@ from farna.db.seed import rehash_existing_user, seed_modulo_user, seed_modulo_us
 from farna.db.session import engine as db_engine
 from farna.launcher.env_contract import FRONTEND_DIST_ENV, SERVE_SPA_ENV, read_env
 from farna.otel_bridge import setup_otel, shutdown_otel
-from farna.settings import Settings, get_settings, validate_scim_boot_config
+from farna.settings import Settings, get_settings, resolve_instance_identity, validate_scim_boot_config
 
 if TYPE_CHECKING:
     from farna.db.alignment import AlignmentReport
@@ -338,17 +341,18 @@ async def _run_bootstrap(settings: Settings) -> None:
     from farna.db.bootstrap_role import bootstrap_roles
 
     admin_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
-    try:
-        await bootstrap_roles(admin_url, settings.database_url)
-    except Exception as exc:
-        if "Break-glass role posture assertion FAILED" in str(exc):
-            # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-            # provisioned on all envs (staging + prod both have superuser app
-            # roles from the legacy setup; the fatal assertion blocks every
-            # deploy). The DDL migrations still enforce the boundary.
-            logger.warning("startup.break_glass_role_posture_failed %s", exc)
-        else:
-            logger.warning("startup.role_bootstrap_failed", exc_info=True)
+    with boot_timing.timing_phase("role_bootstrap"):
+        try:
+            await bootstrap_roles(admin_url, settings.database_url)
+        except Exception as exc:
+            if "Break-glass role posture assertion FAILED" in str(exc):
+                # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
+                # provisioned on all envs (staging + prod both have superuser app
+                # roles from the legacy setup; the fatal assertion blocks every
+                # deploy). The DDL migrations still enforce the boundary.
+                logger.warning("startup.break_glass_role_posture_failed %s", exc)
+            else:
+                logger.warning("startup.role_bootstrap_failed", exc_info=True)
 
 
 async def _run_break_glass_watchdog(settings: Settings) -> None:  # NOSONAR S7503 - async lifespan seam
@@ -480,6 +484,7 @@ async def _run_migrations(settings: Settings) -> None:
 
     alembic_ini = _resolve_alembic_ini()
     last_error: Exception | None = None
+    migrations_timer = boot_timing.PhaseTimer("migrations")
 
     # Bootstrap BEFORE migrations so the roles 0036 re-owns to / grants on
     # exist — and before the head fast-path so warm boots reconcile too.
@@ -495,10 +500,12 @@ async def _run_migrations(settings: Settings) -> None:
     # evaluate_alignment (STATE_OK), so the migration runner reports the real
     # fault (ADR 072 Decision 6).
     if await _boot_migration_must_be_skipped(settings):
+        migrations_timer.finish()
         return
 
     if await _db_is_at_migration_head(settings):
         logger.info("startup.migrations_already_at_head -- skipping migration run")
+        migrations_timer.finish()
         return
 
     for attempt in range(1, _MIGRATION_MAX_ATTEMPTS + 1):
@@ -533,6 +540,8 @@ async def _run_migrations(settings: Settings) -> None:
             )
             last_error = exc
             break
+
+    migrations_timer.finish()
 
     if last_error is None:
         # Re-apply the allow-list + grants AFTER alembic on the same boot.
@@ -896,7 +905,13 @@ async def _seed_system_schemas(settings: Settings) -> None:
 
 
 async def _seed_environment_profiles(settings: Settings) -> None:
-    """Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the default org.
+    """Seed the shipped runner EnvironmentProfile(s) for the tenant org's registered providers.
+
+    Provider-conditional: delegates to ``seed_bundled_runner_profile``,
+    which seeds only the shipped template for each runner provider the hub
+    actually registers (Bundled Runner (Docker) when a Docker endpoint passes
+    the FAR-1038 TLS gate, Kubernetes Runner when Kubernetes is enabled with
+    its SDK) and seeds nothing when no runner provider is registered.
 
     FAR-2803: this used to create a legacy ``modulo-dev`` ``local_docker`` row, and
     two defects meant it never landed on a fresh install:
@@ -951,8 +966,19 @@ async def _seed_environment_profiles(settings: Settings) -> None:
 
 
 async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: str = "") -> None:
-    """Ensure the langgraph.* checkpointer schema exists on startup."""
+    """Ensure the langgraph.* checkpointer schema exists on startup.
+
+    Fail-open at boot (a checkpointer problem must never stop the API from
+    starting) but NOT invisible: the outcome is published to the readiness
+    ``checkpointer`` sub-check via ``set_checkpointer_boot_state``, which
+    enriches the readiness detail. Readiness always probes the checkpointer
+    schema itself (other processes, such as the SAQ system worker, never run
+    this lifespan), so a failed or missing schema reports ``degraded`` from
+    that probe rather than only in the startup log.
+    """
     import uuid
+
+    from farna.api.routes.health import set_checkpointer_boot_state
 
     try:
         from farna.core.pipeline_engine.modulo_saver import ModuloPostgresSaver
@@ -965,8 +991,14 @@ async def _init_checkpointer(conn_string: str, fernet_key: str, fernet_key_old: 
         ) as saver:
             await saver.setup()
             logger.info("startup.checkpointer_initialised")
-    except Exception:
+    except Exception as exc:
         logger.warning("startup.checkpointer_init_failed", exc_info=True)
+        set_checkpointer_boot_state(
+            "failed",
+            f"checkpointer initialisation failed at startup ({type(exc).__name__}); see startup.checkpointer_init_failed",
+        )
+    else:
+        set_checkpointer_boot_state("ok", "checkpointer schema initialised at boot")
 
 
 async def _run_retention_loop(interval_seconds: int = 3600) -> None:
@@ -995,6 +1027,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # SECRET_KEY or FERNET_KEY are missing, too short, or a known placeholder,
     # the validator raises and the process exits before accepting requests.
     settings = get_settings()
+    boot_timing.mark_config_ready()
 
     # FAR-3233: an enabled SCIM surface refuses a weak shared bearer at startup —
     # a loud failure before the app serves requests, not a silently guessable
@@ -1002,6 +1035,12 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # the module can never raise; no-op while SCIM is disabled (the token is
     # then dormant).
     validate_scim_boot_config(settings)
+
+    # FAR-3509: prime the cached platform-hostname lookup in a worker thread
+    # before the app serves requests, so readiness and failure-reporting paths
+    # read the cached value on the event loop instead of blocking on the
+    # synchronous socket.gethostname() syscall there.
+    await asyncio.to_thread(resolve_instance_identity)
 
     # FAR-1771: event-loop stall attribution on THIS process's loop (the
     # readiness probe that logs "event-loop stall detected" runs here).
@@ -1040,6 +1079,7 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     # failure in licence restore or background-task wiring still fails the
     # detached handshake closed.
     _signal_startup_ready()
+    boot_timing.emit_total(trigger="lifespan_ready")
 
     try:
         yield
@@ -1118,6 +1158,13 @@ def _discover_plugins(settings: Settings) -> None:
 
 async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     """Verify DB connectivity, run migrations, and execute all boot-time guards and seeds."""
+    # Reconcile DB role credentials BEFORE the connectivity probe. On a native
+    # first boot the app role does not exist yet, so probing as the app role
+    # failed three times through the ~19s retry backoff and only then did
+    # _run_migrations bootstrap the roles. bootstrap is idempotent and
+    # fail-open, so running it first is safe and removes that wasted window.
+    await _run_bootstrap(settings)
+
     # Verify the database is reachable before accepting requests.
     await _verify_db_connectivity(settings)
 
@@ -1145,6 +1192,8 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     except SQLAlchemyError:
         logger.warning("startup.owner_rows_check_db_error", exc_info=True)
 
+    seeds_timer = boot_timing.PhaseTimer("seeds")
+
     # Ensure at least one organisation exists before seeding users.
     # Non-fatal: if the organisations table doesn't exist (migration state
     # mismatch), the app starts without an org and retries on next restart.
@@ -1169,8 +1218,9 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # Seed system schemas for all existing organisations (idempotent).
     await _boot_seed("system_schemas", _seed_system_schemas(settings))
 
-    # Seed the shipped "Bundled Runner (Docker)" EnvironmentProfile for the
-    # tenant org (FAR-2803: same template the org-creation hook seeds).
+    # Seed the shipped runner EnvironmentProfile(s) for the tenant org's
+    # registered runner providers (FAR-2803: same provider-conditional seeding
+    # the org-creation hook performs).
     await _boot_seed("environment_profiles", _seed_environment_profiles(settings))
 
     # Seed the tier catalog and feature flag definitions (idempotent).
@@ -1190,8 +1240,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
     # seed is a no-op and the default release path behaviour is unchanged.
     await _boot_seed("demo_user", _seed_demo_login(settings))
+    seeds_timer.finish()
 
     # Initialise the LangGraph checkpointer schema (langgraph.* tables).
+    checkpointer_timer = boot_timing.PhaseTimer("checkpointer")
     try:
         await _init_checkpointer(
             pg_connection_string(settings.database_url),
@@ -1200,6 +1252,7 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
         )
     except Exception:
         logger.warning("startup.checkpointer_init_failed_during_lifespan", exc_info=True)
+    checkpointer_timer.finish()
 
     # Initialise the runtime-config store so it captures env-var state at boot.
     from farna.core.runtime_config.store import get_runtime_config_store
@@ -1543,6 +1596,7 @@ app.include_router(setup_router)
 app.include_router(teams_router)
 app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
+app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
@@ -1554,6 +1608,7 @@ app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(detection_only_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
@@ -1585,7 +1640,7 @@ app.include_router(org_settings_router)
 app.include_router(product_analytics_router)
 app.include_router(registry_router)
 app.include_router(determination_router)
-app.include_router(evals_router)
+app.include_router(checks_router)
 app.include_router(external_agents_router)
 app.include_router(mcp_servers_router)
 app.include_router(admin_notifications_router)

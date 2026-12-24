@@ -33,7 +33,7 @@ from farna.api.mcp_server import (
     delete_trigger,
     get_hitl_review,
     get_pipeline_graph_tool,
-    get_run_evals,
+    get_run_checks,
     get_run_output,
     get_run_status,
     list_hitl_reviews,
@@ -370,21 +370,21 @@ class TestRunToolsTeamScope(_AuthContext):
         assert result["error"] == "team_boundary_violation"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
-    async def test_get_run_evals_blocked_for_other_teams_run(self, mock_validate_auth: AsyncMock) -> None:
+    async def test_get_run_checks_blocked_for_other_teams_run(self, mock_validate_auth: AsyncMock) -> None:
         _ctx_team_id.set(_TEAM_A)
         run_id = uuid.uuid4()
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         with (
             patch("farna.api.mcp_server.get_run") as mock_get_run,
             patch("farna.api.mcp_server._session") as mock_session,
-            patch("farna.db.crud.eval_run.get_run_evals", AsyncMock()) as mock_evals,
+            patch("farna.db.crud.check_run.get_run_checks", AsyncMock()) as mock_checks,
         ):
             mock_get_run.return_value = _make_run(pipeline_id=uuid.uuid4(), owner_team_id=_TEAM_B)
             mock_session.return_value = _make_session_context(session)
-            result = await get_run_evals(run_id=str(run_id))
+            result = await get_run_checks(run_id=str(run_id))
 
         assert result["error"] == "team_boundary_violation"
-        mock_evals.assert_not_awaited()
+        mock_checks.assert_not_awaited()
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     async def test_cancel_run_blocked_for_other_teams_run(self, mock_validate_auth: AsyncMock) -> None:

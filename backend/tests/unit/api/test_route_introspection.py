@@ -91,11 +91,10 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("PATCH", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("DELETE", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
+    ("POST", "/scim/v2/.search"): "SCIM shared-secret channel",
     # Error telemetry: HMAC-signed ingestion + public ingestion + session key.
     ("POST", "/api/v1/errors/ingest/public"): "public error ingestion (telemetry)",
-    # Onboarding: creation-only + user onboarding actions (ADR creation-only rule).
-    ("POST", "/api/v1/onboarding/actions/{action_id}/complete"): "onboarding user action",
-    ("POST", "/api/v1/onboarding/actions/{action_id}/skip"): "onboarding user action",
+    # Onboarding: user onboarding dismissal (ADR creation-only rule).
     ("POST", "/api/v1/onboarding/dismiss"): "onboarding user action",
     # me/*: the user's own profile (get_current_user is the correct gate).
     ("PUT", "/api/v1/me/settings"): "self-profile (get_current_user)",

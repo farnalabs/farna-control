@@ -8,11 +8,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, case, func, select
+from sqlalchemy import ColumnElement, and_, case, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.graph_validator.mask_sentinel import find_mask_sentinel_values
-from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
+from farna.db.bundled_runner_template import (
+    BUNDLED_RUNNER_PROVIDER_TYPE,
+    KUBERNETES_RUNNER_PROFILE_NAME,
+    KUBERNETES_RUNNER_PROVIDER_TYPE,
+)
 from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
@@ -116,6 +120,17 @@ async def delete_one_in_savepoint(
     each call site keeps its own existing error handling.
     """
     deleted = False
+    if model_cls is EnvironmentProfile:
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError, find_environment_profile_references
+
+        try:
+            profile_uuid = uuid.UUID(str(entity_id))
+        except (TypeError, ValueError):
+            profile_uuid = None
+        if profile_uuid is not None:
+            references = await find_environment_profile_references(session, organisation_id, profile_uuid)
+            if references:
+                raise EnvironmentProfileInUseError(profile_uuid, references)
     async with session.begin_nested():
         stmt = select(model_cls).where(
             model_cls.id == entity_id,
@@ -720,42 +735,47 @@ async def _scan_duplicate_triggers(session: AsyncSession, org_id: uuid.UUID) -> 
     ]
 
 
+def _is_uuid_string(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except (ValueError, TypeError):
+        return False
+    return True
+
+
 async def _scan_unused_environment_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
     """Environment profiles not referenced by any pipeline snapshot.
 
-    Exempts the seeded/template Bundled Runner profile (``provider_type ==
-    BUNDLED_RUNNER_PROVIDER_TYPE``) which is created automatically per-org by
-    ``db.seed.seed_bundled_runner_profile`` and is not user-owned cleanup
-    material — see ``bundled_runner_template.BUNDLED_RUNNER_PROVIDER_TYPE``.
+    Exempts only the seeded runner profiles created automatically per-org by
+    ``db.seed.seed_bundled_runner_profile``: every ``runner_docker`` row
+    (system-seeded only) and a ``kubernetes`` row carrying the seeded
+    ``Kubernetes Runner`` name. An operator-created Kubernetes profile (any
+    other name) is user-owned cleanup material like any other profile.
     """
-    used_ids = (
-        select(PipelineSnapshot.environment_profile_id)
-        .where(
-            PipelineSnapshot.organisation_id == org_id,
-            PipelineSnapshot.environment_profile_id.is_not(None),
-        )
-        .distinct()
-        .subquery()
+    from farna.db.crud.environment_profile import collect_environment_profile_references
+
+    references = await collect_environment_profile_references(session, org_id)
+    used_ids = [uuid.UUID(value) for value in references if _is_uuid_string(value)]
+    seeded_runner_profile = or_(
+        EnvironmentProfile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE,
+        and_(
+            EnvironmentProfile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE,
+            EnvironmentProfile.name == KUBERNETES_RUNNER_PROFILE_NAME,
+        ),
     )
-    profiles = (
-        (
-            await session.execute(
-                select(EnvironmentProfile).where(
-                    EnvironmentProfile.organisation_id == org_id,
-                    EnvironmentProfile.deleted_at.is_(None),
-                    EnvironmentProfile.provider_type != BUNDLED_RUNNER_PROVIDER_TYPE,
-                    EnvironmentProfile.id.notin_(select(used_ids.c.environment_profile_id)),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    candidates_query = select(EnvironmentProfile).where(
+        EnvironmentProfile.organisation_id == org_id,
+        EnvironmentProfile.deleted_at.is_(None),
+        not_(seeded_runner_profile),
     )
+    if used_ids:
+        candidates_query = candidates_query.where(EnvironmentProfile.id.notin_(used_ids))
+    profiles = (await session.execute(candidates_query)).scalars().all()
     return [
         Candidate(
             id=str(p.id),
             name=p.name,
-            detail=f"Environment profile ({p.provider_type}) — not used by any pipeline snapshot",
+            detail=f"Environment profile ({p.provider_type}) — not referenced by any pipeline graph, composite template or snapshot",
             created_at=p.created_at.isoformat() if p.created_at else None,
         )
         for p in profiles

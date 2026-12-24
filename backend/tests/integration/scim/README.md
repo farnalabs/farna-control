@@ -33,14 +33,23 @@ Replaced (only):
   failure rolls the mutation back.
 - Fail-closed reads: a ProgrammingError maps to 501 and a SQLAlchemyError to 503,
   never a 200 empty collection.
-- Membership-scoped `active`: PUT/PATCH echo it, GET reports it, `active=true`
-  revives a tombstoned membership without lifting an operator ban.
-- Cross-org: a foreign-org member and a break-glass member are not applied to a
-  group.
+- Lifecycle truth (FAR-3549): PUT/PATCH `active=false` deactivates the
+  membership (`deactivated_at`) but keeps the user visible (GET 200
+  `active=false`); DELETE adds `scim_deleted_at` and hides the resource (GET
+  404, list excluded); POST with the same `externalId` clears both markers;
+  effective `active` is the global account flag AND a live membership, so
+  `active=true` reactivates a deactivated membership without lifting an operator
+  ban.
+- Group member resolution (FAR-3230): a member ref must be a valid UUID for a
+  live human account with a live membership in the caller's organisation.
+  Non-UUID, unknown, cross-org, deactivated, SCIM-deleted, service-principal
+  and break-glass refs are all `400 invalidValue` naming only the client value;
+  a mixed valid/invalid request writes no group or member row.
 - Group membership: a valid member is persisted with the DB-valid default role
-  (`viewer`, FAR-3230 / #4317), and a PATCH `remove` deletes the membership.
-  (Previously an `xfail(strict=True)`: `scim_add_group_member` defaulted to
-  `role="member"`, which `ck_team_memberships_role` rejects on Postgres.)
+  (`viewer`), the response echoes only persisted members, and a PATCH `remove`
+  deletes the membership. (Previously an `xfail(strict=True)`:
+  `scim_add_group_member` defaulted to `role="member"`, which
+  `ck_team_memberships_role` rejects on Postgres.)
 
 ## Running
 

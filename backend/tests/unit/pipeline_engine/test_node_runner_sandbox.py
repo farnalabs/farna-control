@@ -50,6 +50,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_sandbox_agent_fn,
     resolve_env_var_refs,
 )
+from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.runtime_config.store import RuntimeConfigStore, get_runtime_config_store
 from tests.unit.pipeline_engine.conftest import FakeDispatchProvider, FakeFileIOProvider, install_fake_dispatch
 
@@ -188,13 +189,11 @@ async def test_sandbox_agent_passes_node_def_to_conformance_gate(monkeypatch):
     are not certified from node keys (no enforced surface yet — FAR-212 PR B).
     Without the forwarding the sandbox surface would stay absent entirely and
     even the egress guarantee could not be certified."""
-    import farna.core.pipeline_engine.node_runner as nr
-
     node_def = _base_node_def(egress_policy="deny_all", read_only=True)
     fn = make_sandbox_agent_fn(node_def)
 
     gate = AsyncMock(return_value=False)
-    monkeypatch.setattr(nr, "_run_conformance_gate", gate)
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", gate)
     sandbox = _make_sandbox_mock()
 
     with patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)):
@@ -3341,8 +3340,8 @@ async def test_schema_validation_missing_pr_url_raises_retryable():
     schema-required field (``pr_url``) must fail RETRYABLY — ``runtime_retry``
     re-dispatches the node in a fresh sandbox — instead of returning the
     synthetic ``status="failed"`` envelope (modulo_synthetic_failure=True) that
-    completed the node non-retryably and eval-blocked the run
-    (``EvalBlockedError`` is a never-retryable control-flow fault).
+    completed the node non-retryably and check-blocked the run
+    (``CheckBlockedError`` is a never-retryable control-flow fault).
 
     Graduated lenient mode: 'required' violations raise even in lenient
     (pre-existing enforcement contract).  No monkeypatch needed.
@@ -3529,7 +3528,7 @@ async def test_exception_path_over_cap_stdout_written_to_artifact_store_with_poi
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
@@ -3578,7 +3577,7 @@ async def test_exception_path_under_cap_stdout_stays_inline_no_artifact(tmp_path
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch(
-            "farna.core.pipeline_engine.node_runner._compute_sandbox_cost",
+            "farna.core.pipeline_engine.sandbox_agent.interpretation._compute_sandbox_cost",
             side_effect=_raise_once_then_compute(_compute_sandbox_cost, RuntimeError("boom after capture")),
         ),
         patch(
@@ -3899,9 +3898,9 @@ async def test_air_gap_on_allows_runner_docker_substrate(enable_air_gap: None, m
     def _session_factory() -> _ProfileSessionCM:
         return _ProfileSessionCM(profile)
 
-    monkeypatch.setattr(nr, "_run_conformance_gate", AsyncMock(return_value=False))
-    monkeypatch.setattr(nr, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
-    monkeypatch.setattr(nr, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
+    monkeypatch.setattr(sandbox_entrypoint, "_run_conformance_gate", AsyncMock(return_value=False))
+    monkeypatch.setattr(sandbox_entrypoint, "_resolve_schema_validator_mode", AsyncMock(return_value="lenient"))
+    monkeypatch.setattr(sandbox_entrypoint, "_read_org_stdout_retention_ceiling", AsyncMock(return_value=None))
 
     sentinel: dict[str, Any] = {"telemetry": {"status": "completed"}, "output": {"ok": True}}
     bundled = AsyncMock(return_value=sentinel)

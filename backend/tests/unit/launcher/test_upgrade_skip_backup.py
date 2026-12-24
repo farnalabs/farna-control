@@ -143,6 +143,150 @@ class TestSkipBackupRequiresASnapshot:
             _require_existing_snapshot(tmp_path, current_heads=None)
 
 
+def _write_stopped_stack_snapshot(
+    root: Path,
+    name: str,
+    *,
+    schema_versions: list[str] | None,
+    dump_versions: list[str],
+    insert_statements: bool = False,
+    unterminated_copy: bool = False,
+    preceding_copy: bool = False,
+) -> Path:
+    """A snapshot whose dump carries the database's alembic_version rows."""
+    snapshot = root / f"{upgrade_module.SNAPSHOT_PREFIX}{name}"
+    snapshot.mkdir()
+    lines = ["--", "-- PostgreSQL database dump", "--"]
+    if preceding_copy:
+        lines.extend(["COPY public.accounts (id) FROM stdin;", "1", "\\."])
+    if insert_statements:
+        lines.extend(f"INSERT INTO public.alembic_version (version_num) VALUES ('{version}');" for version in dump_versions)  # noqa: S608 - test dump fixture
+    else:
+        lines.append("COPY public.alembic_version (version_num) FROM stdin;")
+        lines.extend(dump_versions)
+        if not unterminated_copy:
+            lines.append("\\.")
+    lines.extend(["--", "-- PostgreSQL database dump complete", ""])
+    payload = "\n".join(lines).encode()
+    (snapshot / "database.sql").write_bytes(payload)
+    import hashlib
+
+    checksum = hashlib.sha256(payload).hexdigest()
+    manifest: dict[str, Any] = {
+        "snapshot_for_upgrade": True,
+        "dump_name": "database.sql",
+        "dump_bytes": len(payload),
+        "dump_sha256": checksum,
+    }
+    (snapshot / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    restore_manifest: dict[str, Any] = {"file_checksums": {"database.sql": checksum}}
+    if schema_versions is not None:
+        restore_manifest["schema_versions"] = schema_versions
+    (snapshot / "backup-info.json").write_text(json.dumps(restore_manifest), encoding="utf-8")
+    return snapshot
+
+
+class TestStoppedStackSnapshotVerification:
+    """The installer --skip-backup path runs with the bundled stack STOPPED."""
+
+    @pytest.fixture(autouse=True)
+    def _pin_incumbent_heads(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["head-a"])
+
+    def test_an_intact_snapshot_matching_its_own_dump_is_accepted(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(tmp_path, "stopped", schema_versions=["head-a"], dump_versions=["head-a"])
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_an_insert_format_dump_is_accepted(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(
+            tmp_path,
+            "inserts",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            insert_statements=True,
+        )
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_an_unrelated_copy_block_before_alembic_version_is_skipped(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(
+            tmp_path,
+            "preceding-copy",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            preceding_copy=True,
+        )
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+    def test_a_stale_but_self_consistent_snapshot_is_refused(self, tmp_path: Path) -> None:
+        """A snapshot of an OLDER schema is not a recovery point for the incumbent head."""
+        _write_stopped_stack_snapshot(tmp_path, "older", schema_versions=["head-old"], dump_versions=["head-old"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_an_unknown_incumbent_head_is_refused_rather_than_guessed(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "good", schema_versions=["head-a"], dump_versions=["head-a"])
+        monkeypatch.setattr(upgrade_module, "_alembic_heads", lambda: ["unknown"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_snapshot_whose_recorded_schema_disagrees_with_its_dump_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "stale", schema_versions=["head-old"], dump_versions=["head-a"])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_dump_without_alembic_rows_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(tmp_path, "empty", schema_versions=["head-a"], dump_versions=[])
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_an_unterminated_copy_block_is_refused(self, tmp_path: Path) -> None:
+        _write_stopped_stack_snapshot(
+            tmp_path,
+            "truncated",
+            schema_versions=["head-a"],
+            dump_versions=["head-a"],
+            unterminated_copy=True,
+        )
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_no_snapshot_at_all_is_refused(self, tmp_path: Path) -> None:
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_a_corrupt_snapshot_is_skipped_not_accepted(self, tmp_path: Path) -> None:
+        broken = tmp_path / f"{upgrade_module.SNAPSHOT_PREFIX}broken"
+        broken.mkdir()
+        (broken / "database.sql").write_bytes(b"CREATE TABLE t (id int);\n")
+        with pytest.raises(UpgradeError, match="CURRENT schema"):
+            upgrade_module.verify_existing_snapshot_stopped(tmp_path)
+
+    def test_dump_reader_fails_closed_on_unreadable_or_malformed_manifests(self, tmp_path: Path) -> None:
+        missing_manifest = tmp_path / "missing-manifest"
+        missing_manifest.mkdir()
+        assert upgrade_module._dump_schema_state(missing_manifest) == ["unknown"]
+
+        invalid_manifest = tmp_path / "invalid-manifest"
+        invalid_manifest.mkdir()
+        (invalid_manifest / "manifest.json").write_text("{not json", encoding="utf-8")
+        assert upgrade_module._dump_schema_state(invalid_manifest) == ["unknown"]
+
+        traversal = tmp_path / "traversal"
+        traversal.mkdir()
+        (traversal / "manifest.json").write_text(json.dumps({"dump_name": "sub/database.sql"}), encoding="utf-8")
+        assert upgrade_module._dump_schema_state(traversal) == ["unknown"]
+
+    def test_dump_reader_fails_closed_when_the_dump_cannot_be_read(self, tmp_path: Path) -> None:
+        snapshot = tmp_path / "missing-dump"
+        snapshot.mkdir()
+        (snapshot / "manifest.json").write_text(json.dumps({"dump_name": "database.sql"}), encoding="utf-8")
+        assert upgrade_module._dump_schema_state(snapshot) == ["unknown"]
+
+    def test_dump_reader_ignores_blank_copy_rows(self, tmp_path: Path) -> None:
+        snapshot = _write_stopped_stack_snapshot(tmp_path, "blank-row", schema_versions=["head-a"], dump_versions=["", "head-a"])
+        assert upgrade_module.verify_existing_snapshot_stopped(tmp_path) == snapshot
+
+
 class TestNoSnapshotWhenTheTargetHeadIsApplied:
     def test_an_at_head_database_takes_no_snapshot(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(upgrade_module, "live_database_revisions", lambda _d: ["head-a"])

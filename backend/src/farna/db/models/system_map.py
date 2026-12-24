@@ -219,7 +219,7 @@ class SystemMapNode(SoftDeleteMixin, OrgScoped):
     pipeline_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(_FK_PIPELINES_ID, ondelete=ONDELETE_SET_NULL), index=True)
     connector_instance_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("connector_instances.id", ondelete=ONDELETE_SET_NULL), index=True)
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete=ONDELETE_SET_NULL), index=True)
-    eval_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("evals.id", ondelete=ONDELETE_SET_NULL), index=True)
+    check_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("checks.id", ondelete=ONDELETE_SET_NULL), index=True)
     position_x: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, server_default="0")
     position_y: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False, server_default="0")
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey(FK_ACCOUNTS_ID, ondelete=ONDELETE_SET_NULL), nullable=True, index=True)

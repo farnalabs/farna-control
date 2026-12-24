@@ -244,3 +244,68 @@ class CapabilityProbeMismatchError(PortContractError):
             contract_version=contract_version,
             adapter=adapter,
         )
+
+
+class ProvenanceRecordError(CapabilityManifestError):
+    """Raised when a per-field provenance record is invalid."""
+
+    error_code = "capability_manifest.provenance_invalid_record"
+
+    def __init__(self, message: str, *, field: str | None = None) -> None:
+        self.field = field
+        super().__init__(message)
+
+
+class CollapsedProvenanceError(ProvenanceRecordError):
+    """Raised when a provenance record collapses a class or lacks its required discriminator."""
+
+    error_code = "capability_manifest.provenance_collapsed"
+
+    def __init__(self, *, field: str, provenance: str, reason: str) -> None:
+        self.provenance = provenance
+        self.reason = reason
+        super().__init__(
+            f"Collapsed provenance record for field {field!r} ({provenance}): {reason}.",
+            field=field,
+        )
+
+
+class AdapterFactSpecError(CapabilityManifestError):
+    """Raised when adapter fact specifications are invalid."""
+
+    error_code = "capability_manifest.provenance_invalid_fact_spec"
+
+    def __init__(self, *, field: str, reason: str) -> None:
+        self.field = field
+        self.reason = reason
+        super().__init__(f"Invalid adapter fact specification for field {field!r}: {reason}.")
+
+
+class RequiredFactMissingError(PortContractError):
+    """Raised at mint when an adapter-owned required fact is missing or unavailable."""
+
+    error_code = "capability_manifest.provenance_required_fact_missing"
+
+    def __init__(self, *, port: str, contract_version: str, adapter: str, fact: str) -> None:
+        self.fact = fact
+        super().__init__(
+            f"Required adapter fact {fact!r} is missing for port {port!r} contract version {contract_version!r} adapter {adapter!r}.",
+            port=port,
+            contract_version=contract_version,
+            adapter=adapter,
+        )
+
+
+class UnknownAdapterFactError(PortContractError):
+    """Raised at mint when an adapter returns a fact outside the declared fact specifications."""
+
+    error_code = "capability_manifest.provenance_unknown_fact"
+
+    def __init__(self, *, port: str, contract_version: str, adapter: str, fact: str) -> None:
+        self.fact = fact
+        super().__init__(
+            f"Unknown adapter fact {fact!r} for port {port!r} contract version {contract_version!r} adapter {adapter!r}.",
+            port=port,
+            contract_version=contract_version,
+            adapter=adapter,
+        )

@@ -4,7 +4,7 @@ Through the REAL ``guardrail_override`` seam (real SQLite session, real
 guardrail rows, real create_run to produce the blocked run):
 
 * **re-block loop** — overriding with a STILL-VIOLATING input is refused
-  (``GuardrailOverrideRejectedError``) and the run stays terminal ``eval_failed``;
+  (``GuardrailOverrideRejectedError``) and the run stays terminal ``check_failed``;
 * **journey-increment-once** — overriding with clean input flips the SAME run
   row with ``is_replay=True`` (a single run record, so the lifecycle-map
   journey increments exactly once — never a duplicate run); the flip target
@@ -21,7 +21,7 @@ guardrail rows, real create_run to produce the blocked run):
 Plus a REAL-POSTGRES (testcontainers) leg — ``TestRealPostgresMarkerDurability``
 — proving the FAR-1728 dedicated marker column
 (``runs.guardrail_override_resume_pending``, migration 0307) is DURABLY
-persisted on read-back after a node-started ``eval_blocked`` flip, that the
+persisted on read-back after a node-started ``check_blocked`` flip, that the
 reconcile leg's SQL predicate + row-side recheck re-select the row, and that
 the resume claim clears the marker — never an in-memory ORM assertion alone.
 
@@ -59,16 +59,18 @@ from farna.db.crud.run import _input_hash, create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.models.environment_profile import EnvironmentProfile
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
 from farna.db.models.evidence import Evidence
 from farna.db.models.journey import Journey
 from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 
@@ -86,16 +88,18 @@ _TABLES: list[Table] = cast(
         Account.__table__,
         Team.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         PipelineSnapshot.__table__,
         Journey.__table__,
-        EvalResult.__table__,
+        CheckResult.__table__,
         Evidence.__table__,
-        Eval.__table__,
+        Check.__table__,
         AuditEvent.__table__,
         AuditChainHead.__table__,
         EnvironmentProfile.__table__,
         SystemConfig.__table__,
         ObservationCapture.__table__,
+        RunBindingSnapshot.__table__,
     ],
 )
 
@@ -124,9 +128,12 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 async def _seed(session: AsyncSession) -> None:
+    from tests.helpers.run_binding import seed_bound_local_profile
+
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -140,6 +147,7 @@ async def _seed(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -147,13 +155,13 @@ async def _seed(session: AsyncSession) -> None:
 
 async def _seed_guardrail(session: AsyncSession, *, name: str = "no-secrets") -> None:
     guardrail_id = uuid.uuid4()
-    eval_row = Eval(
+    check_row = Check(
         id=guardrail_id,
         organisation_id=_ORG,
         pipeline_id=_PIPELINE,
         node_id=None,
         name=name,
-        eval_type="guardrail",
+        check_type="guardrail",
         config_json={
             "action": "block",
             "interception_point": "input",
@@ -163,7 +171,7 @@ async def _seed_guardrail(session: AsyncSession, *, name: str = "no-secrets") ->
         },
         account_id=_ACCOUNT,
     )
-    session.add(eval_row)
+    session.add(check_row)
     await session.flush()
 
 
@@ -199,8 +207,8 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
     await _seed(session)
     await _seed_guardrail(session)
     run = await _blocked_run(session)
-    assert run.status == "eval_failed"
-    assert run.error_code == "eval_blocked"
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
     run_id = run.id
 
     with pytest.raises(GuardrailOverrideRejectedError):
@@ -213,8 +221,8 @@ async def test_override_reblock_loop_stays_terminal(session: AsyncSession):
         )
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
-    assert fresh.status == "eval_failed"
-    assert fresh.error_code == "eval_blocked"
+    assert fresh.status == "check_failed"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 
@@ -226,7 +234,7 @@ async def test_override_journey_increments_once(session: AsyncSession):
     await _seed_guardrail(session)
     run = await _blocked_run(session)
     run_id = run.id
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
 
     override_run = await guardrail_override(
         session,
@@ -278,9 +286,9 @@ async def test_override_scrubs_credential_from_persisted_input_and_hash(session:
 
 
 async def test_override_node_started_run_flips_to_running_for_resume(session: AsyncSession):
-    """FAR-1711 regression (real seam): a node-STARTED eval-blocked run —
+    """FAR-1711 regression (real seam): a node-STARTED check-blocked run —
     durable ``first_node_dispatched`` phase (FAR-1422) left behind by a
-    node-scoped ``block`` eval that terminalized the run from a completed
+    node-scoped ``block`` check that terminalized the run from a completed
     node — flips to ``running`` (the recover-node lock status the resume
     claim's stale-running arm matches), NOT ``pending``. The caller must
     re-dispatch it as ``resume_run`` (checkpoint resume, FAR-1649: never
@@ -300,9 +308,9 @@ async def test_override_node_started_run_flips_to_running_for_resume(session: As
     await _seed_guardrail(session)
     run = await _blocked_run(session)
     run_id = run.id
-    assert run.status == "eval_failed"
+    assert run.status == "check_failed"
     # Stamp the durable node-start marker the executor leaves on a
-    # node-scoped eval block (the phase never advances past it).
+    # node-scoped check block (the phase never advances past it).
     run.dispatch_phase = PHASE_FIRST_NODE_DISPATCHED
     await _seed_root_checkpoint(session, run)
     block_detail = run.error_detail  # the block-time observation message
@@ -359,11 +367,11 @@ async def test_override_node_started_run_flips_to_running_for_resume(session: As
 
 
 async def test_override_node_started_run_without_checkpoint_fails_closed(session: AsyncSession):
-    """FAR-1711 (M1, real seam): a node-STARTED eval-blocked run whose thread
+    """FAR-1711 (M1, real seam): a node-STARTED check-blocked run whose thread
     carries NO root checkpoint — the non-interactive-pipeline shape, where the
     executor attaches no checkpointer (FAR-432) — is refused with
-    ``GuardrailOverrideNoCheckpointError`` and left terminal ``eval_failed`` /
-    ``eval_blocked``. Resuming it would silently RE-EXECUTE it from the start
+    ``GuardrailOverrideNoCheckpointError`` and left terminal ``check_failed`` /
+    ``check_blocked``. Resuming it would silently RE-EXECUTE it from the start
     (FAR-1649), so fail closed: the block stays terminal and the remediation
     is a NEW run (re-calling the override returns the same 409)."""
     await _seed(session)
@@ -383,8 +391,8 @@ async def test_override_node_started_run_without_checkpoint_fails_closed(session
         )
 
     fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
-    assert fresh.status == "eval_failed"
-    assert fresh.error_code == "eval_blocked"
+    assert fresh.status == "check_failed"
+    assert fresh.error_code == "check.blocked"
     assert fresh.is_replay is False
 
 
@@ -469,6 +477,9 @@ async def _seed_pg(session: AsyncSession) -> None:
     await session.flush()
     session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
     await session.flush()
+    from tests.helpers.run_binding import seed_bound_local_profile
+
+    profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
             id=_SNAPSHOT,
@@ -482,6 +493,7 @@ async def _seed_pg(session: AsyncSession) -> None:
             model_backend_pins_json=[],
             guardrail_pins_json=None,
             run_context_defaults={},
+            environment_profile_id=profile_id,
         )
     )
     await session.flush()
@@ -558,7 +570,7 @@ class TestRealPostgresMarkerDurability:
     async def test_marker_is_durable_reselected_and_cleared_on_claim(self, pg_engine: AsyncEngine) -> None:
         """The durability chain, end to end, on a REAL Postgres:
 
-        1. a node-started ``eval_blocked`` run is flipped by the REAL
+        1. a node-started ``check_blocked`` run is flipped by the REAL
            ``guardrail_override``;
         2. after COMMIT, a FRESH session reads the row back and finds
            ``guardrail_override_resume_pending`` TRUE (durable persistence —
@@ -589,7 +601,7 @@ class TestRealPostgresMarkerDurability:
             run.dispatch_phase = PHASE_FIRST_NODE_DISPATCHED
             await _seed_root_checkpoint(seed_session, run)
             block_detail = run.error_detail  # the block-time observation message
-            assert run.status == "eval_failed"
+            assert run.status == "check_failed"
             await seed_session.commit()
 
         # -- the flip (real seam) --------------------------------------------

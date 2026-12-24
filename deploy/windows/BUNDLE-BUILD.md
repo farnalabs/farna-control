@@ -30,19 +30,26 @@ Windows runner:
    and `backend/pyproject.toml` / `backend/uv.lock` when present in the backend
    root - then `frontend-dist` and `bin/modulo.exe`, writes the root
    `modulo-runtime.json` marker, then stages the runtime payload from
-   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`) and
+   `-PostgresSource` (a PostgreSQL install prefix: `bin`, `share`, `lib`),
    `-GarnetSource` (the Garnet self-contained publish directory: `GarnetServer.exe`
-   plus the bundled .NET runtime and assemblies). The PostgreSQL executables and
-   the whole Garnet publish output join `bin/`, and `share/` and `lib/` sit
-   beside it, because PostgreSQL finds them by trimming its own executable's
-   `bin/` directory - see the payload contract below.
+   plus the bundled .NET runtime and assemblies) and `-MxcSource` (the verified
+   pinned MXC `mxc-windows-x64` artefact staged by
+   `scripts/mxc_bundle_stage.py`). The PostgreSQL executables and the whole
+   Garnet publish output join `bin/`, and `share/` and `lib/` sit beside it,
+   because PostgreSQL finds them by trimming its own executable's `bin/`
+   directory - see the payload contract below. The MXC tree lands at `mxc/`:
+   `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`,
+   `LICENSE`, `SHA256SUMS`, `build-info.json` and `provider-def/`.
 4. Runs `scripts/windows/check_windows_bundle_payload.py` against the produced
-   tree, boots the staged GarnetServer and proves it answers AUTH/PING and
-   SET/GET over RESP, verifies the staged binaries (including the Docker client
-   and launcher imports), writes `manifest.json`, and uploads the payload
-   archive as the `windows-native-artifacts` artifact. The release's pinned
-   runner image reference is injected into the staged `backend/src` first, so
-   the archive carries the real pin - see the Bundled Runner section below.
+   tree (including the `mxc/` executor/licence/SHA256SUMS checks), smoke-tests
+   the bundled MXC executor (`scripts/mxc_bundle_smoke.py`), boots the staged
+   GarnetServer and proves it answers AUTH/PING and SET/GET over RESP, verifies
+   the staged binaries (including the Docker client and launcher imports),
+   writes `manifest.json` (including an `mxc` provenance record from
+   `mxc/build-info.json`), and uploads the payload archive as the
+   `windows-native-artifacts` artifact. The release's pinned runner image
+   reference is injected into the staged `backend/src` first, so the archive
+   carries the real pin - see the Bundled Runner section below.
 
 ## Garnet: built from pinned upstream source (FAR-2323)
 
@@ -125,7 +132,7 @@ the .NET SDK version. This is the audit trail that replaces "trust a stranger's
 ZIP".
 
 **CI only.** The .NET build, the self-contained publish and both RESP smokes
-run on `windows-latest`; they are not exercised on a Linux host. A local run
+run on the pinned `windows-2025` runner; they are not exercised on a Linux host. A local run
 cannot prove them - a green Linux check proves only that the workflow and script
 parse.
 
@@ -162,6 +169,117 @@ fails the build on any missing executable, on a missing `share` item and on a
 `lib` directory with no modules. A bin-only payload stages cleanly and then
 fails at `initdb` on the operator's host, which is the defect this gate exists to
 prevent.
+
+### Launcher child environment (FAR-3537)
+
+`build_clean_environment` in the Windows launcher C source constructs the
+Python child environment instead of inheriting the caller's. It keeps a fixed
+Windows identity/service inherited allowlist (`SYSTEMROOT`, `WINDIR`, `TEMP`,
+`TMP`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `PROGRAMDATA`,
+`ALLUSERSPROFILE`, `HOMEDRIVE`, `HOMEPATH`, `USERNAME`, `USERDOMAIN`,
+`USERDOMAIN_ROAMINGPROFILE`, `COMPUTERNAME`, `LOGONSERVER`, `SESSIONNAME`,
+`NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE`, `PROCESSOR_IDENTIFIER`,
+`PROCESSOR_LEVEL`, `PROCESSOR_REVISION`, `OS`, `PATHEXT`, `COMSPEC`,
+`SERVICE_NAME`, `SERVICE_ID`, `SERVICE_INSTANCE_ID`), writes the fixed bundle
+bindings (`PATH`, `PYTHONPATH`, `PYTHONHOME`, `FARNA_CONTROL_BUNDLED_BIN_DIR`,
+`FARNA_CONTROL_INSTALL_ROOT`, `FARNA_CONTROL_SERVE_SPA`,
+`FARNA_CONTROL_FRONTEND_DIST`) and forwards the explicit operator-safe
+`FARNA_CONTROL_*` settings below from the launching process when set:
+
+- `FARNA_CONTROL_LOG_LEVEL`, `FARNA_CONTROL_SLOW_CALLBACK_WARN_MS`,
+  `FARNA_CONTROL_ENV`
+- `FARNA_CONTROL_HEALTH_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_REDIS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_CHECKPOINTER_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_MIGRATIONS_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_TIMEOUT_SECONDS`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_MIN_DEAD_TUPLES`,
+  `FARNA_CONTROL_HEALTH_DB_HYGIENE_DEAD_RATIO`
+- `FARNA_CONTROL_WS_TOKEN_TTL_SECONDS`,
+  `FARNA_CONTROL_ACCESS_TOKEN_MINUTES`,
+  `FARNA_CONTROL_REFRESH_TOKEN_TTL_HOURS`,
+  `FARNA_CONTROL_SSE_ZOMBIE_TIMEOUT_SECONDS`
+- `FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED`,
+  `FARNA_CONTROL_AUTH_MAX_ATTEMPTS`, `FARNA_CONTROL_AUTH_WINDOW_SECONDS`
+- `FARNA_CONTROL_TELEMETRY_ENABLED`, `FARNA_CONTROL_OTLP_TRACES_ENDPOINT`,
+  `FARNA_CONTROL_OTEL_SERVICE_NAME`
+
+Anything not on those lists is dropped, deliberately: the clean environment is
+intentional (it excludes interpreter/certificate controls such as
+`PYTHONUSERBASE`, `OPENSSL_CONF`, `SSL_CERT_FILE`, `SSL_CERT_DIR`,
+`REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE`, plus every credential and secret such
+as database URLs, signing/encryption keys, `FARNA_CONTROL_USERS`, admin/demo
+passwords, API keys and tokens). `FARNA_CONTROL_FIRST_RUN_SETUP` is not
+forwarded either: the launcher writes that default into `config.env` so a
+persisted value wins (FAR-3085).
+`backend/tests/unit/launcher/test_env_contract.py` pins both the allowlist and
+the drop behaviour.
+
+### MXC executor payload (FAR-3318)
+
+`windows-artifacts.yml` calls the reusable `.github/workflows/mxc-build.yml`
+for `windows-x64` in the same run, downloads the attested `mxc-windows-x64`
+artefact, re-verifies it against `deploy/mxc/PIN.json` with
+`scripts/mxc_bundle_stage.py` and passes it to `Invoke-WindowsBundleStaging` as
+`-MxcSource`. The staged tree is `<bundle>\mxc\` with `wxc-exec.exe`,
+`wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`, `LICENSE`,
+`SHA256SUMS`, `build-info.json` and `provider-def/`. The compiled launcher
+exports `FARNA_CONTROL_INSTALL_ROOT=<bundle root>`, so the product resolver
+finds `<install_root>\mxc\wxc-exec.exe`; the installer copies the tree to
+`{app}\mxc\`.
+
+`Import-MxcPayload` (in `scripts/windows/build-launcher.ps1`),
+`scripts/windows/check_windows_bundle_payload.py` and
+`scripts/create-windows-launcher.ps1 -BundleRoot <staged>` all delegate the MXC
+tree contract to the ONE shared verifier (`scripts/mxc_bundle_stage.py verify`
+-> `mxc_gates.verify_platform_directory` against `deploy/mxc/PIN.json`): asset
+names come from the pin/build-info, plus licence text, SHA256SUMS safe
+paths/digests, symlink rejection and no unlisted files. The Windows Inno Setup
+script keeps only a minimal compile-time existence guard (`mxc/build-info.json`).
+
+**Signing (release only, Azure Trusted Signing).** `windows-installer.yml`'
+build job signs the `.exe` assets recorded in `mxc/build-info.json` (derived
+from the pin, not a hardcoded list) with the existing Azure Trusted Signing
+account/profile BEFORE compiling the Inno installer. The staging step verifies
+each copied-out binary's SHA-256 against the pre-sign manifest and refuses to
+hand a mismatching binary to the signer. After signing it verifies each
+Authenticode signature with `Get-AuthenticodeSignature`, then runs
+`scripts/mxc_gates.py refresh-after-sign --method azure-trusted-signing --signed-assets <the verified signed
+assets>` on the signed tree. Refresh hashes every on-disk file against the
+prior manifest first (a changed non-signed file fails), re-verifies each
+declared signed asset's Authenticode signature, recomputes `mxc/SHA256SUMS` and
+`mxc/build-info.json` from the SIGNED bytes while keeping
+the pre-sign digests (`pre_sign_sha256`) and the pre-sign gate evidence, records
+the explicit `signed_assets` and both digest sets in the `signing` block with
+`post_sign_verified: true` after re-running the full pin contract, and
+regenerates the payload `manifest.json` in the extracted
+`windows-native-payload` directory from the refreshed
+build-info. The signed tree is then re-checked by
+the payload contract gate + MXC verifier and smoke-tested (resolver, probe JSON
+with `tier`, and a real sandboxed `cmd.exe` command; no unsupported downgrade).
+The existing `sign` job then signs the installer executable itself. Dry-run and
+payload validation builds do not sign; their payload manifest/digests describe
+the pre-sign bytes.
+
+The build is not byte-reproducible: `PIN.json` pins the upstream commit and
+toolchain, not fixed output digests. The trust anchor is the build's
+fail-closed gates and provenance attestation (when the checked-out commit
+matches the run's source commit) plus the digests recorded from the verified
+bytes, not an independent rebuild.
+
+**Elevated host prep (manual, one-time).** The `processcontainer` backend's
+Tier 3 fallback may need host-wide setup that requires an administrator token.
+The installer is per-user (`PrivilegesRequired=lowest`) and never runs an
+elevated command silently. If `wxc-exec --probe` / the runner status
+recommends it, run these from an elevated prompt in the app's `mxc` folder:
+
+```
+wxc-host-prep.exe prepare-system-drive
+wxc-host-prep.exe prepare-null-device
+```
+
+MXC is MIT licensed; the staged licence is shipped at `mxc\LICENSE`.
 
 The bundle also carries the backend root files at `backend/alembic.ini` (and
 `backend/pyproject.toml` / `backend/uv.lock` when present in the source), beside
@@ -237,24 +355,63 @@ with that job as a dependency.
 Inside `windows-installer.yml`:
 
 1. Job `build` downloads the `windows-native-artifacts` payload from the same
-   run, extracts it, and re-stages it with
+   run and verifies its SHA-256 equals the digest `windows-artifacts.yml` exported
+   through `workflow_call` (`payload_sha256`), then verifies the payload's build
+   provenance attestation with `gh attestation verify`. Both checks fail closed
+   before anything is staged. It extracts the payload and re-stages it with
    `Invoke-WindowsBundleStaging -Version <release version> -PostgresSource <payload>`
    so `modulo-runtime.json` records the release version and the runtime payload
    (`bin/`, `share/`, `lib/`) is carried over unchanged - the payload is itself
    shaped like the PostgreSQL install prefix the parameter consumes. It then
    compiles `modulo.iss` with
-   `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`
-   and uploads `windows-installer-unsigned-<version>`.
-2. Job `sign` downloads that artefact and signs it with the existing Azure
+   `ISCC /DVERSION_NUM=<version> /DBUNDLE_ARCH=amd64 /DBUNDLE_DIR=<staged>`,
+   writes `windows-installer-manifest.json` (release identity fields, attested
+   payload digest, payload manifest digests/toolchain, installer toolchain) to
+   its own `installer-manifest` directory, so the `native-installer` signing
+   folder holds only the compiled executable, and uploads
+   `windows-installer-unsigned-<version>` (the installer) and
+   `windows-installer-manifest-<version>` (the manifest) as separate artefacts.
+2. Job `sign` downloads both artefacts, signs the installer with the existing Azure
    Trusted Signing flow (`azure/login` OIDC with `AZURE_CLIENT_ID`,
    `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, then
    `Azure/trusted-signing-action` against the `farnasigning` account and the
-   `farna-public-trust` certificate profile), then uploads
-   `windows-installer-signed-<version>`. No secret value is ever printed.
-3. Job `attest` downloads the signed installer, verifies the file is present and
-   non-empty, attests provenance with `actions/attest-build-provenance`, and
-   uploads the public `windows-installer-<version>` artefact the release
-   manifest consumes.
+   `farna-public-trust` certificate profile, using the same parameters as the
+   verifier and canary workflows with no `files-folder-filter`), rewrites the
+   manifest with the signed installer's SHA-256 and an Authenticode signature
+   record and places it beside the signed installer, attests the signed
+   installer with `actions/attest-build-provenance`, and uploads the public
+   `windows-installer-<version>` artefact the release manifest consumes.
+   No secret value is ever printed. There is no separate download-and-attest
+   job.
+
+### Installer provenance manifest (`windows-installer-provenance-v1`)
+
+`windows-installer-manifest.json` travels beside the installer in the artifact.
+Its top-level fields are:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `windows-installer-provenance-v1` |
+| `version` | Release version, non-empty |
+| `commit_sha` | 40-character lowercase commit SHA actually checked out and built |
+| `installer_sha256` | 64-character lowercase SHA-256 of the installer file: the compiled unsigned installer from the build job, replaced with the signed installer digest by the sign job |
+| `installer` | `{filename, sha256, signed}` for the installer file (`signed` becomes `true` in the sign job) |
+| `program_files` | `[{path, sha256}]` for the key installed program files from the staged bundle: the launcher under `bin/`, the runtime marker, and `manifest.json` when the staged bundle carries it; `path` is POSIX-separated relative to the install root and `sha256` is lowercase hex |
+| `signature` | `{"kind": "authenticode"}`, added by the sign job after Azure Trusted Signing (absent from the build job's manifest) |
+| `payload` | Attested payload artifact identity, its verified `sha256`, and the embedded payload manifest |
+| `toolchain` | Pinned installer and payload toolchain versions and runner image |
+
+The Inno Setup compiler is pinned in `scripts/bundle-versions-windows.env`
+(`INNO_SETUP_VERSION`, `INNO_SETUP_URL`, `INNO_SETUP_SHA256`): both
+`compile-check` and `build` download that exact installer, verify its SHA-256
+before running it, install silently and prove the resolved `ISCC.exe` reports
+the pinned version. Windows runners are pinned to `windows-2025`; the payload
+manifest records the runner image (`ImageOS`/`ImageVersion`), MSVC toolset,
+Python, Node, uv, pnpm and .NET SDK, and the signed release manifest embeds the
+installer provenance manifest (`windows_provenance`) when Windows is included.
+Downloaded PostgreSQL and CPython archives are labelled
+`external-release-pinned` with policy `disclosure-only` (a disclosure label, not
+a provenance control); Garnet remains `source-built`.
 
 Dry-run still skips the payload download, compile-against-real-payload, signing
 and attestation. It runs `scripts/test-windows-installer.ps1 -RequireIscc`, so
@@ -274,8 +431,10 @@ Alpha manifest.
 |---|---|
 | `<BUNDLE_DIR>\bin\modulo.exe` | Native Windows Farna Control launcher |
 | `<BUNDLE_DIR>\modulo-runtime.json` | Native runtime marker |
+| `<BUNDLE_DIR>\mxc\wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe`, `plm.exe`, `LICENSE` | Pinned MXC executor tree (compile-time `#ifexist` required) |
 
-Everything else under `BUNDLE_DIR` is copied into the install directory.
+Everything else under `BUNDLE_DIR` (including `mxc\` and its `SHA256SUMS`,
+`build-info.json` and `provider-def\`) is copied into the install directory.
 Required defines: `VERSION_NUM`, `BUNDLE_ARCH` (only `amd64` is accepted) and
 `BUNDLE_DIR`; `FARNA_CONTROL_URL` is optional.
 
@@ -305,8 +464,8 @@ invokes it only when its Beta Windows input (`include_windows`) is enabled, so
 Windows native packaging does not run on the Alpha release path. All proofs live
 in `scripts/test-windows-installer.ps1`:
 
-- Job `compile-check` (Windows runner, using the preinstalled Inno Setup compiler
-  when available and an unpinned Chocolatey fallback otherwise) runs
+- Job `compile-check` (Windows runner, using the pinned Inno Setup 6.7.3
+  installer verified against its recorded SHA-256) runs
   `./scripts/test-windows-installer.ps1 -RequireIscc`. It compiles `modulo.iss`
   against fixture bundles: a bundle missing `bin\modulo.exe` (or with the
   launcher at the bundle root) **must fail**, a bundle missing

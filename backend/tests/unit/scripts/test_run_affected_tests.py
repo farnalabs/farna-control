@@ -298,6 +298,7 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
         "docker": ["backend/tests/docker/test_d.py"],
         "load": ["backend/tests/load/test_e.py"],
         "conformance": ["backend/tests/conformance/runtime_provider/test_k8s.py"],
+        "native": ["backend/tests/native/test_native_runner_matrix.py"],
     }
     monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/api/me.py"])
     monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
@@ -308,8 +309,54 @@ def test_prepush_defers_infrastructure_dependent_suites_with_a_reason(tmp_path, 
     assert mod.main(["--prepush"]) == 0
 
     err = capsys.readouterr().err
-    for suite in ("bdd", "e2e", "docker", "load", "conformance"):
+    for suite in ("bdd", "e2e", "docker", "load", "conformance", "native"):
         assert f"deferred to CI: suite [{suite}]" in err
+
+
+def test_default_mode_defers_the_native_suite_with_a_reason(tmp_path, monkeypatch, capsys):
+    """The default mode also defers the native suite.
+
+    The native matrix test module skips at module level without a real native
+    bundle install, and pytest collecting zero tests exits 5 — which the gate
+    would report as a false FAILED. Selecting it in default mode must defer it
+    with a reason and never invoke pytest for it.
+    """
+    monkeypatch.chdir(tmp_path)
+    grouped = {
+        "unit": ["backend/tests/unit/test_a.py"],
+        "native": ["backend/tests/native/test_native_runner_matrix.py"],
+    }
+    monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/api/me.py"])
+    monkeypatch.setattr(mod, "_select_test_files", lambda changed: [p for paths in grouped.values() for p in paths])
+    monkeypatch.setattr(mod, "_group_by_suite", lambda paths: grouped)
+    monkeypatch.setattr(mod, "_is_whole_suite", lambda selected, root=None: False)
+    run_calls: list[list[str]] = []
+    monkeypatch.setattr(mod, "_run_pytest", lambda paths, **kwargs: run_calls.append(paths) or 0)
+
+    assert mod.main([]) == 0
+
+    err = capsys.readouterr().err
+    assert "deferred to CI: suite [native]" in err
+    assert "native bundle install" in err
+    assert run_calls == [["tests/unit/test_a.py"]]
+
+
+def test_default_mode_native_only_selection_is_deferred_not_failed(tmp_path, monkeypatch, capsys):
+    """A native-only selection exits 0 without running pytest (no exit-5 FAILED)."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/tests/native/test_native_runner_matrix.py"])
+    monkeypatch.setattr(mod, "_select_test_files", lambda changed: ["backend/tests/native/test_native_runner_matrix.py"])
+    monkeypatch.setattr(mod, "_group_by_suite", lambda paths: {"native": list(paths)})
+    monkeypatch.setattr(mod, "_is_whole_suite", lambda selected, root=None: False)
+
+    def _must_not_run(*args, **kwargs):
+        raise AssertionError("the native suite must not be handed to pytest without a native bundle install")
+
+    monkeypatch.setattr(mod, "_run_pytest", _must_not_run)
+
+    assert mod.main([]) == 0
+    err = capsys.readouterr().err
+    assert "deferred to CI: suite [native]" in err
 
 
 def test_prepush_defers_the_live_cluster_conformance_suite_with_a_reason(tmp_path, monkeypatch, capsys):

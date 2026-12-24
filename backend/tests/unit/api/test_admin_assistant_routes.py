@@ -745,3 +745,68 @@ def test_get_config_defaults_allowed_models_to_empty_list(client: TestClient) ->
     assert resp.status_code == 200
     body = resp.json()
     assert not body["allowed_models"]
+
+
+# ---------------------------------------------------------------------------
+# FAR-3443: system-wide model_backend_id on the assistant config
+# ---------------------------------------------------------------------------
+
+
+def _model_backend_result(found: bool) -> MagicMock:
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = MagicMock() if found else None
+    return result
+
+
+def test_get_config_returns_stored_model_backend_id(client: TestClient) -> None:
+    backend_id = str(uuid.uuid4())
+    entry = _make_config_entry({"model_backend_id": backend_id})
+    _queue_executes(client.mock_session, _config_result(entry))  # type: ignore[attr-defined]
+
+    resp = client.get("/api/v1/admin/assistant/config")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model_backend_id"] == backend_id
+
+
+def test_update_config_persists_valid_model_backend_id(client: TestClient) -> None:
+    backend_id = uuid.uuid4()
+    entry = _make_config_entry({})
+    _queue_executes(
+        client.mock_session,
+        _model_backend_result(True),
+        _config_result(entry),
+    )  # type: ignore[attr-defined]
+
+    resp = client.put("/api/v1/admin/assistant/config", json={"model_backend_id": str(backend_id)})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model_backend_id"] == str(backend_id)
+    assert entry.value["model_backend_id"] == str(backend_id)
+
+
+def test_update_config_clear_model_backend_id_with_empty_string(client: TestClient) -> None:
+    entry = _make_config_entry({"model_backend_id": str(uuid.uuid4())})
+    _queue_executes(client.mock_session, _config_result(entry))  # type: ignore[attr-defined]
+
+    resp = client.put("/api/v1/admin/assistant/config", json={"model_backend_id": ""})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["model_backend_id"] is None
+    assert entry.value["model_backend_id"] is None
+
+
+def test_update_config_rejects_invalid_model_backend_uuid(client: TestClient) -> None:
+    resp = client.put("/api/v1/admin/assistant/config", json={"model_backend_id": "not-a-uuid"})
+
+    assert resp.status_code == 422, resp.text
+    assert "valid UUID" in resp.json()["detail"]
+
+
+def test_update_config_rejects_model_backend_from_another_org(client: TestClient) -> None:
+    _queue_executes(client.mock_session, _model_backend_result(False))  # type: ignore[attr-defined]
+
+    resp = client.put("/api/v1/admin/assistant/config", json={"model_backend_id": str(uuid.uuid4())})
+
+    assert resp.status_code == 422, resp.text
+    assert "not found in this organisation" in resp.json()["detail"]

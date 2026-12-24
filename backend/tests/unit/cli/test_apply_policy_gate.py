@@ -18,7 +18,7 @@ codebase:
 - unchanged config reports no drift; a changed gate is reported as drift before
   apply; applying is idempotent;
 - gate removal is in scope and is reported as a distinct change class;
-- a declared ``eval_id`` resolves against the org's evals, or the entity is
+- a declared ``check_id`` resolves against the org's checks, or the entity is
   blocked.
 
 HTTP is mocked via respx, and payloads are validated against the REAL API
@@ -50,7 +50,7 @@ from farna.cli.apply.models import ApplyGraphNode, ApplyGraphPolicyGate, Pipelin
 from farna.cli.apply.plan import KIND_PIPELINE, plan_entity
 
 NODE_ID = "00000000-0000-0000-0000-0000000000a1"
-EVAL_ID = "660e8400-e29b-41d4-a716-446655440001"
+CHECK_ID = "660e8400-e29b-41d4-a716-446655440001"
 AGENT_ID = "00000000-0000-0000-0000-0000000000ff"
 PIPELINE_ID = "00000000-0000-0000-0000-0000000000aa"
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
@@ -70,7 +70,7 @@ entities:
             position: {{x: 0, y: 0}}
             policy_gate:
               action: block
-              eval_id: "{EVAL_ID}"
+              check_id: "{CHECK_ID}"
         edges: []
 """
 
@@ -91,8 +91,8 @@ entities:
 """
 
 
-def _gate(action: str = "block", eval_id: str = EVAL_ID) -> dict[str, str]:
-    return {"action": action, "eval_id": eval_id}
+def _gate(action: str = "block", check_id: str = CHECK_ID) -> dict[str, str]:
+    return {"action": action, "check_id": check_id}
 
 
 def _entity(*, gate: dict[str, str] | None) -> PipelineEntity:
@@ -156,7 +156,7 @@ class TestServerModelRoundTrip:
         assert node.policy_gate is not None
         assert node.policy_gate.action == "block"
         dumped = node.model_dump(mode="json")
-        assert dumped["policy_gate"] == {"action": "block", "eval_id": EVAL_ID}
+        assert dumped["policy_gate"] == {"action": "block", "check_id": CHECK_ID}
 
     def test_server_node_model_defaults_absent_gate_to_none(self) -> None:
         node = PipelineGraphNode.model_validate(
@@ -182,17 +182,17 @@ class TestServerModelRoundTrip:
         node_data, edge_data, _validator, _bindings = _prepare_graph_write(PipelineGraphUpdate(nodes=[node], edges=[]))
         # The write representation (what replace_pipeline_graph persists into
         # pipeline.graph_nodes_json) carries the block.
-        assert node_data[0]["policy_gate"] == {"action": "warn", "eval_id": EVAL_ID}
+        assert node_data[0]["policy_gate"] == {"action": "warn", "check_id": CHECK_ID}
         # The read representation (GET /pipelines/{id}/graph) round-trips it.
         response = _graph_response(node_data, edge_data)
         read_back = response.nodes[0].policy_gate
         assert read_back is not None
         assert read_back.action == "warn"
-        assert str(read_back.eval_id) == EVAL_ID
+        assert str(read_back.check_id) == CHECK_ID
 
     def test_normalize_current_graph_round_trips_policy_gate(self) -> None:
         graph = _current_graph(gate=_gate("block"))
-        assert graph["nodes"][0]["policy_gate"] == {"action": "block", "eval_id": EVAL_ID}
+        assert graph["nodes"][0]["policy_gate"] == {"action": "block", "check_id": CHECK_ID}
 
     def test_normalize_current_graph_drops_truly_unknown_node_field(self) -> None:
         """Control: the model still ignores a field it does not declare.
@@ -215,7 +215,7 @@ class TestModelValidation:
                 "policy_gate": _gate(),
             }
         )
-        assert node.policy_gate == ApplyGraphPolicyGate(action="block", eval_id=uuid.UUID(EVAL_ID))
+        assert node.policy_gate == ApplyGraphPolicyGate(action="block", check_id=uuid.UUID(CHECK_ID))
 
     def test_absent_policy_gate_accepted(self) -> None:
         node = ApplyGraphNode.model_validate({"id": NODE_ID, "node_type": "agent", "agent": "worker", "position": {"x": 0, "y": 0}})
@@ -230,11 +230,11 @@ class TestModelValidation:
                     "node_type": "agent",
                     "agent": "worker",
                     "position": {"x": 0, "y": 0},
-                    "policy_gate": {"action": action, "eval_id": EVAL_ID},
+                    "policy_gate": {"action": action, "check_id": CHECK_ID},
                 }
             )
 
-    def test_invalid_eval_id_rejected(self) -> None:
+    def test_invalid_check_id_rejected(self) -> None:
         with pytest.raises(ValidationError):
             ApplyGraphNode.model_validate(
                 {
@@ -242,7 +242,7 @@ class TestModelValidation:
                     "node_type": "agent",
                     "agent": "worker",
                     "position": {"x": 0, "y": 0},
-                    "policy_gate": {"action": "block", "eval_id": "not-a-uuid"},
+                    "policy_gate": {"action": "block", "check_id": "not-a-uuid"},
                 }
             )
 
@@ -254,11 +254,11 @@ class TestModelValidation:
                     "node_type": "agent",
                     "agent": "worker",
                     "position": {"x": 0, "y": 0},
-                    "policy_gate": {"action": "block", "eval_id": EVAL_ID, "enabled": True},
+                    "policy_gate": {"action": "block", "check_id": CHECK_ID, "enabled": True},
                 }
             )
 
-    def test_duplicate_eval_ids_across_nodes_rejected(self) -> None:
+    def test_duplicate_check_ids_across_nodes_rejected(self) -> None:
         second_node = "00000000-0000-0000-0000-0000000000a2"
         with pytest.raises(ApplyLoadError):
             parse_apply_documents(
@@ -273,12 +273,12 @@ entities:
             node_type: agent
             agent: worker
             position: {{x: 0, y: 0}}
-            policy_gate: {{action: block, eval_id: "{EVAL_ID}"}}
+            policy_gate: {{action: block, check_id: "{CHECK_ID}"}}
           - id: "{second_node}"
             node_type: agent
             agent: worker
             position: {{x: 0, y: 0}}
-            policy_gate: {{action: warn, eval_id: "{EVAL_ID}"}}
+            policy_gate: {{action: warn, check_id: "{CHECK_ID}"}}
         edges: []
 """
             )
@@ -291,9 +291,9 @@ class TestPlanDrift:
     def test_changed_action_reports_drift(self) -> None:
         assert _plan(_gate("warn"), _gate("block")) == "updated"
 
-    def test_changed_eval_reports_drift(self) -> None:
-        other_eval = "660e8400-e29b-41d4-a716-446655440099"
-        assert _plan(_gate("block", other_eval), _gate("block")) == "updated"
+    def test_changed_check_reports_drift(self) -> None:
+        other_check = "660e8400-e29b-41d4-a716-446655440099"
+        assert _plan(_gate("block", other_check), _gate("block")) == "updated"
 
     def test_removed_gate_reports_drift(self) -> None:
         assert _plan(None, _gate("block")) == "updated"
@@ -341,8 +341,8 @@ class TestDriftDetail:
                 "node": NODE_ID,
                 "action": "warn",
                 "previous_action": "block",
-                "eval_id": EVAL_ID,
-                "previous_eval_id": EVAL_ID,
+                "check_id": CHECK_ID,
+                "previous_check_id": CHECK_ID,
             }
         ]
 
@@ -372,8 +372,8 @@ class TestDriftDetail:
                             "node": NODE_ID,
                             "action": "warn",
                             "previous_action": "block",
-                            "eval_id": EVAL_ID,
-                            "previous_eval_id": EVAL_ID,
+                            "check_id": CHECK_ID,
+                            "previous_check_id": CHECK_ID,
                         }
                     ],
                 }
@@ -389,48 +389,48 @@ class TestDriftDetail:
             "unchanged": [],
             "blocked": [],
             "failed": [],
-            "gate_changes": [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "eval_id": EVAL_ID}],
+            "gate_changes": [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "check_id": CHECK_ID}],
         }
         text = render_table(report)
-        assert f"gate add pipeline 'sample' node {NODE_ID} (block, eval {EVAL_ID})" in text
+        assert f"gate add pipeline 'sample' node {NODE_ID} (block, check {CHECK_ID})" in text
 
     def test_policy_gate_changes_empty_when_equal(self) -> None:
         assert not policy_gate_changes(_desired_graph(gate=_gate()), _current_graph(gate=_gate()))
 
 
-class TestEvalResolution:
-    def _resolve(self, *, evals: dict, gate_pipeline_id: str | None = PIPELINE_ID) -> str | None:
+class TestCheckResolution:
+    def _resolve(self, *, checks: dict, gate_pipeline_id: str | None = PIPELINE_ID) -> str | None:
         entity = _entity(gate=_gate())
         current_entities = {
-            "evals": evals,
-            "evals_error": None,
+            "checks": checks,
+            "checks_error": None,
             KIND_PIPELINE: {"sample": {"id": gate_pipeline_id}} if gate_pipeline_id else {},
         }
-        return pipeline_apply.resolve_policy_gate_evals(entity, current_entities)
+        return pipeline_apply.resolve_policy_gate_checks(entity, current_entities)
 
-    def test_missing_eval_blocks_entity(self) -> None:
-        reason = self._resolve(evals={})
+    def test_missing_check_blocks_entity(self) -> None:
+        reason = self._resolve(checks={})
         assert reason is not None
-        assert EVAL_ID in reason
+        assert CHECK_ID in reason
         assert "does not exist" in reason
 
-    def test_eval_belonging_to_other_pipeline_blocks(self) -> None:
-        reason = self._resolve(evals={EVAL_ID: {"id": EVAL_ID, "pipeline_id": "00000000-0000-0000-0000-0000000000bb"}})
+    def test_check_belonging_to_other_pipeline_blocks(self) -> None:
+        reason = self._resolve(checks={CHECK_ID: {"id": CHECK_ID, "pipeline_id": "00000000-0000-0000-0000-0000000000bb"}})
         assert reason is not None
         assert "different pipeline" in reason
 
-    def test_eval_error_blocks_gate_declaring_entity(self) -> None:
+    def test_check_error_blocks_gate_declaring_entity(self) -> None:
         entity = _entity(gate=_gate())
-        reason = pipeline_apply.resolve_policy_gate_evals(entity, {"evals": {}, "evals_error": "403 forbidden", KIND_PIPELINE: {}})
+        reason = pipeline_apply.resolve_policy_gate_checks(entity, {"checks": {}, "checks_error": "403 forbidden", KIND_PIPELINE: {}})
         assert reason is not None
         assert "cannot resolve" in reason
 
-    def test_resolved_eval_does_not_block(self) -> None:
-        assert self._resolve(evals={EVAL_ID: {"id": EVAL_ID, "pipeline_id": PIPELINE_ID}}) is None
+    def test_resolved_check_does_not_block(self) -> None:
+        assert self._resolve(checks={CHECK_ID: {"id": CHECK_ID, "pipeline_id": PIPELINE_ID}}) is None
 
-    def test_no_gate_never_needs_evals(self) -> None:
+    def test_no_gate_never_needs_checks(self) -> None:
         entity = _entity(gate=None)
-        assert pipeline_apply.resolve_policy_gate_evals(entity, {"evals_error": "boom"}) is None
+        assert pipeline_apply.resolve_policy_gate_checks(entity, {"checks_error": "boom"}) is None
 
 
 class _RecordingExecutor:
@@ -505,7 +505,7 @@ class TestPipelineApplyGraphGuard:
         """Control: the guard must not suppress a real gate change."""
         entity = _entity(gate=_gate("block"))
         _executor, report, _pipeline_id = _apply_one(entity, current_graph=_current_graph(gate=None))
-        assert report["gate_changes"] == [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "eval_id": EVAL_ID}]
+        assert report["gate_changes"] == [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "check_id": CHECK_ID}]
 
 
 def _pipeline_item(name: str, pipeline_id: str) -> dict:
@@ -548,7 +548,7 @@ def _mock_current(
     pipelines: list[dict],
     *,
     graph: dict | None = None,
-    evals: list[dict] | None = None,
+    checks: list[dict] | None = None,
 ) -> dict[str, respx.Route]:
     """Mock every endpoint a gate-declaring pipeline apply touches."""
     from tests.unit.cli.test_apply_executor import _mock_current as _mock_base
@@ -557,7 +557,8 @@ def _mock_current(
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": PAGE_SIZE})
     respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
-    respx.get("https://api.test/api/v1/evals", params=_LIST_PARAMS).respond(json={"items": list(evals or []), "total": len(evals or []), "page": 1, "page_size": PAGE_SIZE})
+    if checks is not None:
+        respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": list(checks), "total": len(checks), "page": 1, "page_size": PAGE_SIZE})
     for row in pipelines:
         payload = graph if graph is not None else {"nodes": [], "edges": [], "validation_issues": []}
         respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(payload))
@@ -569,16 +570,16 @@ def _mock_current(
 class TestApplyReport:
     @respx.mock
     def test_apply_records_added_gate_change(self) -> None:
-        routes = _mock_current([], evals=[{"id": EVAL_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}])
+        routes = _mock_current([], checks=[{"id": CHECK_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}])
         config = parse_apply_documents(_GATE_BLOCK)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)
         assert not report["failed"]
-        assert report["gate_changes"] == [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "eval_id": EVAL_ID}]
+        assert report["gate_changes"] == [{"pipeline": "sample", "change": "added", "node": NODE_ID, "action": "block", "check_id": CHECK_ID}]
         patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
         graph_json = patch_payload["graph_json"]
-        assert graph_json["nodes"][0]["policy_gate"] == {"action": "block", "eval_id": EVAL_ID}
+        assert graph_json["nodes"][0]["policy_gate"] == {"action": "block", "check_id": CHECK_ID}
 
     @respx.mock
     def test_apply_records_removed_gate_change(self) -> None:
@@ -586,14 +587,13 @@ class TestApplyReport:
         routes = _mock_current(
             [existing],
             graph=_graph_payload(gate=_gate("block")),
-            evals=[{"id": EVAL_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}],
         )
         config = parse_apply_documents(_REMOVAL_BLOCK)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)
         assert not report["failed"]
-        assert report["gate_changes"] == [{"pipeline": "sample", "change": "removed", "node": NODE_ID, "action": "block", "eval_id": EVAL_ID}]
+        assert report["gate_changes"] == [{"pipeline": "sample", "change": "removed", "node": NODE_ID, "action": "block", "check_id": CHECK_ID}]
         patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
         graph_json = patch_payload["graph_json"]
         assert graph_json["nodes"][0].get("policy_gate") is None
@@ -605,7 +605,7 @@ class TestApplyReport:
         routes = _mock_current(
             [existing],
             graph=_graph_payload(gate=_gate("block")),
-            evals=[{"id": EVAL_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}],
+            checks=[{"id": CHECK_ID, "pipeline_id": PIPELINE_ID, "node_id": NODE_ID}],
         )
         config = parse_apply_documents(_GATE_BLOCK)
         with httpx.Client() as client:
@@ -617,13 +617,24 @@ class TestApplyReport:
         assert routes["pipeline_patch"].call_count == 0
 
     @respx.mock
-    def test_missing_eval_blocks_pipeline_without_writing(self) -> None:
-        routes = _mock_current([], evals=[])
+    def test_missing_check_blocks_pipeline_without_writing(self) -> None:
+        respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+        respx.get(
+            "https://api.test/api/v1/model-backends",
+            params={"page": "1", "page_size": str(PAGE_SIZE), "include_in_dev": "true"},
+        ).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
+        routes = {
+            "pipelines_get": respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE}),
+        }
+        respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
+        respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = parse_apply_documents(_GATE_BLOCK)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)
         blocked = [e for e in report["blocked"] if e["kind"] == KIND_PIPELINE]
         assert len(blocked) == 1
-        assert EVAL_ID in blocked[0]["reason"]
-        assert routes["pipelines_post"].call_count == 0
+        assert CHECK_ID in blocked[0]["reason"]
+        assert routes["pipelines_get"].call_count == 1
+        assert not report["created"]
+        assert not report["updated"]

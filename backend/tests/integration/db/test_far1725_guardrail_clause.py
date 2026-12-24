@@ -1,29 +1,29 @@
-"""FAR-1725 — eval_results guardrail exclusion must target the ``evals`` source.
+"""FAR-1725 — check_results guardrail exclusion must target the ``checks`` source.
 
 Container-tier (real Postgres via Testcontainers).
 
 Why this exists
 ---------------
-``non_guardrail_eval_results_clause()`` excluded guardrail rows with::
+``non_guardrail_check_results_clause()`` excluded guardrail rows with::
 
-    EvalResult.eval_id NOT IN (SELECT eval_definitions.id
-                               WHERE eval_type = 'guardrail')
+    CheckResult.check_id NOT IN (SELECT check_definitions.id
+                               WHERE check_type = 'guardrail')
 
-Since the eval-definition storage cutover (FAR-1100/1101, migration ``0254``)
-every eval definition — guardrail included — is written to ``evals`` only, and
-``eval_results.eval_id`` carries a composite FK to ``evals(id,
-organisation_id)`` (migration ``0294``).  ``eval_definitions`` is a frozen
+Since the check-definition storage cutover (FAR-1100/1101, migration ``0254``)
+every check definition — guardrail included — is written to ``checks`` only, and
+``check_results.check_id`` carries a composite FK to ``checks(id,
+organisation_id)`` (migration ``0294``).  ``check_definitions`` is a frozen
 pre-cutover table that no production write path touches, so the sub-select
 finds no post-cutover guardrail id and the exclusion silently no-ops: guardrail
-results leak into every normal-eval consumer (dashboard pass rates, run evals,
-admin eval dashboard, variants, quality report).  Guardrail ``passed`` semantics
+results leak into every normal-check consumer (dashboard pass rates, run checks,
+admin check dashboard, variants, quality report).  Guardrail ``passed`` semantics
 are inverted (a regex ``passed=True`` means the pattern MATCHED — a violation),
 so the leak skews ``pass_rate``.
 
 These tests pin the storage model AND the consumer contract:
 
-* the probe tests prove, against real Postgres, where ``eval_id`` points and
-  that the current write path persists the definition to ``evals``;
+* the probe tests prove, against real Postgres, where ``check_id`` points and
+  that the current write path persists the definition to ``checks``;
 * the regression tests fail on the legacy clause and pass on the fixed one.
 """
 
@@ -33,19 +33,19 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from farna.core.eval_engine.eval_definition_write import create_or_update_eval
-from farna.db.crud.eval_run import (
-    get_evals_for_runs,
-    get_run_evals,
-    non_guardrail_eval_results_clause,
+from farna.core.check_engine.check_definition_write import create_or_update_check
+from farna.db.crud.check_run import (
+    get_checks_for_runs,
+    get_run_checks,
+    non_guardrail_check_results_clause,
 )
-from farna.db.models.eval import Eval
-from farna.db.models.eval_result import EvalResult
+from farna.db.models.check import Check
+from farna.db.models.check_result import CheckResult
 from farna.db.soft_delete import register_soft_delete_filter
 
 pytestmark = pytest.mark.integration
 
-_COMPOSITE_FK = "fk_eval_results_eval_org"
+_COMPOSITE_FK = "fk_check_results_check_org"
 
 
 # ---------------------------------------------------------------------------
@@ -105,33 +105,33 @@ async def _seed_run(engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UU
     return run_id
 
 
-async def _write_eval(
+async def _write_check(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
-    eval_type: str,
+    check_type: str,
     name: str,
 ) -> uuid.UUID:
-    """Persist an eval through the CURRENT production write path.
+    """Persist an check through the CURRENT production write path.
 
-    ``create_or_update_eval`` is the single shared helper every authoring path
+    ``create_or_update_check`` is the single shared helper every authoring path
     (REST, MCP, feedback publish, guardrail config) funnels through since the
     cutover — using it here is what makes the probe evidence representative of
     production writes rather than of a hand-rolled fixture.
     """
     config: dict[str, object] = {}
-    if eval_type == "guardrail":
+    if check_type == "guardrail":
         config = {"action": "observe", "type": "regex", "pattern": "nope", "interception_point": "input"}
-    row = await create_or_update_eval(
+    row = await create_or_update_check(
         session,
         org_id=org_id,
         account_id=account_id,
         pipeline_id=pipeline_id,
         node_id=None,
         name=name,
-        eval_type=eval_type,
+        check_type=check_type,
         config_json=config,
         failure_behaviour="warn",
         pass_threshold=None,
@@ -145,18 +145,18 @@ async def _insert_result(
     *,
     org_id: uuid.UUID,
     run_id: uuid.UUID,
-    eval_id: uuid.UUID,
+    check_id: uuid.UUID,
     passed: bool,
 ) -> uuid.UUID:
     result_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO eval_results (id, organisation_id, run_id, eval_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, :p, :outcome)"),
+            text("INSERT INTO check_results (id, organisation_id, run_id, check_id, passed, outcome) VALUES (:id, :oid, :rid, :eid, :p, :outcome)"),
             {
                 "id": str(result_id),
                 "oid": str(org_id),
                 "rid": str(run_id),
-                "eid": str(eval_id),
+                "eid": str(check_id),
                 "p": passed,
                 "outcome": "pass" if passed else "fail",
             },
@@ -171,41 +171,41 @@ def _session_maker(engine: AsyncEngine):
 
 
 # ---------------------------------------------------------------------------
-# Probe: where does eval_id actually point?
+# Probe: where does check_id actually point?
 # ---------------------------------------------------------------------------
 
 
 class TestStorageModelProbe:
-    async def test_eval_result_fk_targets_evals_not_eval_definitions(self, db_engine: AsyncEngine) -> None:
-        """Structural probe: the live FK on eval_results references ``evals``."""
+    async def test_check_result_fk_targets_checks_not_check_definitions(self, db_engine: AsyncEngine) -> None:
+        """Structural probe: the live FK on check_results references ``checks``."""
         async with db_engine.connect() as conn:
-            row = (await conn.execute(text("SELECT c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = CAST('eval_results' AS regclass) AND c.confrelid = CAST('evals' AS regclass) AND c.contype = 'f'"))).fetchone()
-        assert row is not None, "eval_results has no FK to evals — storage model changed"
+            row = (await conn.execute(text("SELECT c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint c WHERE c.conrelid = CAST('check_results' AS regclass) AND c.confrelid = CAST('checks' AS regclass) AND c.contype = 'f'"))).fetchone()
+        assert row is not None, "check_results has no FK to checks — storage model changed"
         assert row[0] == _COMPOSITE_FK, row[1]
-        assert "REFERENCES evals(id, organisation_id)" in row[1], row[1]
+        assert "REFERENCES checks(id, organisation_id)" in row[1], row[1]
 
-    async def test_current_write_path_lands_in_evals(self, db_engine: AsyncEngine) -> None:
+    async def test_current_write_path_lands_in_checks(self, db_engine: AsyncEngine) -> None:
         """Behavioural probe: a guardrail written via the production helper
-        lands in ``evals`` — the store every loader and the exclusion clause
+        lands in ``checks`` — the store every loader and the exclusion clause
         read. Fails if the write path stops persisting the definition.
         """
         org_id, account_id, pipeline_id = await _seed_org_account_pipeline(db_engine)
         maker = _session_maker(db_engine)
         async with maker() as session:
-            guardrail_id = await _write_eval(
+            guardrail_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="guardrail",
+                check_type="guardrail",
                 name="probe-guardrail",
             )
             await session.commit()
 
         async with db_engine.connect() as conn:
-            evals_rows = (await conn.execute(text("SELECT eval_type FROM evals WHERE id = :id"), {"id": str(guardrail_id)})).fetchall()
+            checks_rows = (await conn.execute(text("SELECT check_type FROM checks WHERE id = :id"), {"id": str(guardrail_id)})).fetchall()
 
-        assert [r[0] for r in evals_rows] == ["guardrail"], f"evals row missing: {evals_rows}"
+        assert [r[0] for r in checks_rows] == ["guardrail"], f"checks row missing: {checks_rows}"
 
 
 # ---------------------------------------------------------------------------
@@ -214,11 +214,11 @@ class TestStorageModelProbe:
 
 
 class TestGuardrailExclusion:
-    async def test_get_run_evals_excludes_post_cutover_guardrail_rows(self, db_engine: AsyncEngine) -> None:
+    async def test_get_run_checks_excludes_post_cutover_guardrail_rows(self, db_engine: AsyncEngine) -> None:
         """THE regression: a guardrail result written after the cutover must not
-        surface through ``get_run_evals`` (the MCP run-evals consumer).
+        surface through ``get_run_checks`` (the MCP run-checks consumer).
 
-        Fails on the legacy ``eval_definitions``-sourced clause: the guardrail
+        Fails on the legacy ``check_definitions``-sourced clause: the guardrail
         id is absent from that table, so ``NOT IN`` never matches and both rows
         come back.
         """
@@ -226,70 +226,70 @@ class TestGuardrailExclusion:
         run_id = await _seed_run(db_engine, org_id, pipeline_id)
         maker = _session_maker(db_engine)
         async with maker() as session:
-            guardrail_id = await _write_eval(
+            guardrail_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="guardrail",
+                check_type="guardrail",
                 name="gr",
             )
-            normal_id = await _write_eval(
+            normal_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="regex",
+                check_type="regex",
                 name="normal",
             )
             await session.commit()
 
         # Guardrail "passed" means the pattern MATCHED — a violation, inverted
-        # from a normal eval's semantics. It must never reach a pass-rate.
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=guardrail_id, passed=True)
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=normal_id, passed=True)
+        # from a normal check's semantics. It must never reach a pass-rate.
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=guardrail_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=normal_id, passed=True)
 
         async with maker() as session:
-            rows = await get_run_evals(session, run_id)
+            rows = await get_run_checks(session, run_id)
 
-        assert [r.eval_id for r in rows] == [normal_id], f"guardrail row leaked: expected only {normal_id}, got {[r.eval_id for r in rows]}"
+        assert [r.check_id for r in rows] == [normal_id], f"guardrail row leaked: expected only {normal_id}, got {[r.check_id for r in rows]}"
 
-    async def test_get_evals_for_runs_excludes_post_cutover_guardrail_rows(self, db_engine: AsyncEngine) -> None:
+    async def test_get_checks_for_runs_excludes_post_cutover_guardrail_rows(self, db_engine: AsyncEngine) -> None:
         """Same contract on the coverage-gap read-model consumer."""
         org_id, account_id, pipeline_id = await _seed_org_account_pipeline(db_engine)
         run_id = await _seed_run(db_engine, org_id, pipeline_id)
         maker = _session_maker(db_engine)
         async with maker() as session:
-            guardrail_id = await _write_eval(
+            guardrail_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="guardrail",
+                check_type="guardrail",
                 name="gr2",
             )
-            normal_id = await _write_eval(
+            normal_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="json_schema",
+                check_type="json_schema",
                 name="normal2",
             )
             await session.commit()
 
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=guardrail_id, passed=True)
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=normal_id, passed=False)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=guardrail_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=normal_id, passed=False)
 
         async with maker() as session:
-            rows = await get_evals_for_runs(session, org_id=org_id, run_ids=[run_id])
+            rows = await get_checks_for_runs(session, org_id=org_id, run_ids=[run_id])
 
-        assert [r.eval_id for r in rows] == [normal_id], f"guardrail row leaked: expected only {normal_id}, got {[r.eval_id for r in rows]}"
+        assert [r.check_id for r in rows] == [normal_id], f"guardrail row leaked: expected only {normal_id}, got {[r.check_id for r in rows]}"
 
     async def test_soft_deleted_guardrail_results_still_excluded(self, db_engine: AsyncEngine) -> None:
         """Soft-deleting a guardrail must not un-exclude its stored results.
 
-        ``Eval`` is soft-deletable, so an ORM-level sub-select would pick up the
+        ``Check`` is soft-deletable, so an ORM-level sub-select would pick up the
         global ``deleted_at IS NULL`` loader criteria and drop the guardrail id
         from the exclusion set — re-leaking rows whose ``passed`` semantics are
         still inverted. The clause must see soft-deleted definitions too.
@@ -303,68 +303,68 @@ class TestGuardrailExclusion:
         run_id = await _seed_run(db_engine, org_id, pipeline_id)
         maker = _session_maker(db_engine)
         async with maker() as session:
-            guardrail_id = await _write_eval(
+            guardrail_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="guardrail",
+                check_type="guardrail",
                 name="gr-soft",
             )
-            normal_id = await _write_eval(
+            normal_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="regex",
+                check_type="regex",
                 name="normal-soft",
             )
             await session.commit()
 
         async with db_engine.begin() as conn:
-            await conn.execute(text("UPDATE evals SET deleted_at = now() WHERE id = :id"), {"id": str(guardrail_id)})
+            await conn.execute(text("UPDATE checks SET deleted_at = now() WHERE id = :id"), {"id": str(guardrail_id)})
 
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=guardrail_id, passed=True)
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=normal_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=guardrail_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=normal_id, passed=True)
 
         async with maker() as session:
-            rows = await get_run_evals(session, run_id)
+            rows = await get_run_checks(session, run_id)
 
-        assert [r.eval_id for r in rows] == [normal_id], f"soft-deleted guardrail leaked: expected only {normal_id}, got {[r.eval_id for r in rows]}"
+        assert [r.check_id for r in rows] == [normal_id], f"soft-deleted guardrail leaked: expected only {normal_id}, got {[r.check_id for r in rows]}"
 
     async def test_directly_seeded_guardrail_rows_still_excluded(self, db_engine: AsyncEngine) -> None:
-        """No-regression: a guardrail row written directly to ``evals`` (raw
+        """No-regression: a guardrail row written directly to ``checks`` (raw
         SQL, not the production helper) must stay excluded too."""
         org_id, account_id, pipeline_id = await _seed_org_account_pipeline(db_engine)
         run_id = await _seed_run(db_engine, org_id, pipeline_id)
         guardrail_id = uuid.uuid4()
         async with db_engine.begin() as conn:
             await conn.execute(
-                text("INSERT INTO evals (id, organisation_id, pipeline_id, node_id, name, eval_type, config_json, account_id, version) VALUES (:id, :oid, :pid, NULL, 'seeded-gr', 'guardrail', '{}'::json, :aid, 1)"),
+                text("INSERT INTO checks (id, organisation_id, pipeline_id, node_id, name, check_type, config_json, account_id, version) VALUES (:id, :oid, :pid, NULL, 'seeded-gr', 'guardrail', '{}'::json, :aid, 1)"),
                 {"id": str(guardrail_id), "oid": str(org_id), "pid": str(pipeline_id), "aid": str(account_id)},
             )
 
         maker = _session_maker(db_engine)
         async with maker() as session:
-            normal_id = await _write_eval(
+            normal_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="regex",
+                check_type="regex",
                 name="normal-seeded",
             )
             await session.commit()
 
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=guardrail_id, passed=True)
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=normal_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=guardrail_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=normal_id, passed=True)
 
         async with maker() as session:
-            rows = await get_run_evals(session, run_id)
+            rows = await get_run_checks(session, run_id)
 
-        assert [r.eval_id for r in rows] == [normal_id], f"backfilled guardrail leaked: expected only {normal_id}, got {[r.eval_id for r in rows]}"
+        assert [r.check_id for r in rows] == [normal_id], f"backfilled guardrail leaked: expected only {normal_id}, got {[r.check_id for r in rows]}"
 
-    async def test_clause_selects_guardrail_ids_from_evals(self, db_engine: AsyncEngine) -> None:
+    async def test_clause_selects_guardrail_ids_from_checks(self, db_engine: AsyncEngine) -> None:
         """Direct check of the clause's own sub-select, independent of consumers.
 
         Compiles the exclusion and runs it against a stored guardrail result so
@@ -376,27 +376,27 @@ class TestGuardrailExclusion:
         run_id = await _seed_run(db_engine, org_id, pipeline_id)
         maker = _session_maker(db_engine)
         async with maker() as session:
-            guardrail_id = await _write_eval(
+            guardrail_id = await _write_check(
                 session,
                 org_id=org_id,
                 account_id=account_id,
                 pipeline_id=pipeline_id,
-                eval_type="guardrail",
+                check_type="guardrail",
                 name="gr-clause",
             )
             await session.commit()
 
-        await _insert_result(db_engine, org_id=org_id, run_id=run_id, eval_id=guardrail_id, passed=True)
+        await _insert_result(db_engine, org_id=org_id, run_id=run_id, check_id=guardrail_id, passed=True)
 
         async with maker() as session:
-            guardrail_ids = {row[0] for row in await session.execute(select(Eval.id).where(Eval.eval_type == "guardrail"))}
+            guardrail_ids = {row[0] for row in await session.execute(select(Check.id).where(Check.check_type == "guardrail"))}
             excluded = await session.execute(
-                select(EvalResult.eval_id).where(
-                    EvalResult.run_id == run_id,
-                    non_guardrail_eval_results_clause(),
+                select(CheckResult.check_id).where(
+                    CheckResult.run_id == run_id,
+                    non_guardrail_check_results_clause(),
                 )
             )
             surviving = [r[0] for r in excluded.all()]
 
-        assert guardrail_id in guardrail_ids, "guardrail id not visible in the evals guardrail set"
+        assert guardrail_id in guardrail_ids, "guardrail id not visible in the checks guardrail set"
         assert surviving == [], f"clause did not exclude the guardrail row (surviving={surviving})"

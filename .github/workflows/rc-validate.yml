@@ -1,8 +1,16 @@
 name: "RC Validation (clean-host compose + upgrade matrix + own-stack fuzz)"
 
-# Runs during the alpha release freeze. Three independent legs, none of which
-# depends on a DEPLOYED environment:
+# Runs during the alpha release freeze. Four legs, none of which depends on a
+# DEPLOYED environment:
 #
+#   0. compose-coexistence (FAR-3151) - runs the FAR-3129 coexistence rehearsal
+#      for the pair this release moves between: the previous published stable
+#      release and the immutable RC tag. It runs ONCE PER RELEASE (not per PR)
+#      and its failure blocks the validated/<rc_tag> marker, so promotion cannot
+#      carry an RC whose migration pair regresses coexistence. The weekly
+#      coexistence-rehearsal.yml schedule remains drift detection. Every
+#      assertion is expected to pass, including run-event replay across the
+#      reconnect.
 #   1. clean-host-compose (FAR-2345) - the artefact an evaluator actually
 #      downloads: the compose bundle, booted with no registry credential, i.e.
 #      an anonymous pull of the immutable RC image from public GHCR followed by
@@ -61,10 +69,30 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
+  # Coexistence rehearsal for the release boundary (FAR-3151)
+  #
+  # The reusable workflow resolves the previous published stable release from
+  # the candidate tag, stands both immutable images up against ONE Postgres and
+  # ONE Redis, and runs the FAR-3129 assertions. clean-host-compose depends on
+  # it so a failure skips every downstream leg and the validated/<rc_tag>
+  # marker is never pushed.
+  # ---------------------------------------------------------------------------
+  compose-coexistence:
+    name: Coexistence rehearsal (previous release -> RC)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/coexistence-rehearsal.yml
+    with:
+      to_tag: ${{ inputs.rc_tag }}
+      evidence_retention_days: "30"
+      require_candidate: true
+
+  # ---------------------------------------------------------------------------
   # Clean-host anonymous deployment of the published compose bundle (FAR-2345)
   # ---------------------------------------------------------------------------
   clean-host-compose:
     name: Clean-host anonymous compose deployment
+    needs: [compose-coexistence]
     runs-on: ubicloud-standard-2
     timeout-minutes: 30
     permissions:

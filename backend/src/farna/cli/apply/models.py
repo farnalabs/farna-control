@@ -413,22 +413,22 @@ class ApplyGraphPolicyGate(BaseModel):
     """A node-attached policy gate (FAR-1109; mirror of the API node field).
 
     The gate is declared inline with the pipeline node it governs — it is NOT
-    a top-level entity kind (the DB binds one gate per eval, one eval per
+    a top-level entity kind (the DB binds one gate per check, one check per
     node, so the gate is a property of the node's graph position).
     ``extra="forbid"`` makes an unrecognised gate field a loud load-time error:
     the API node model would silently drop it and a silently-dropped
     declarative field creates permanent plan drift.
 
     ``action`` is the gate's configured action (the ``policy_gates.action``
-    vocabulary). ``eval_id`` references the eval bound to this node by UUID
-    (eval names are not unique per-org; the CLI never auto-creates evals, so an
-    unresolved ``eval_id`` BLOCKS the entity at plan time).
+    vocabulary). ``check_id`` references the check bound to this node by UUID
+    (check names are not unique per-org; the CLI never auto-creates checks, so an
+    unresolved ``check_id`` BLOCKS the entity at plan time).
     """
 
     model_config = ConfigDict(extra="forbid")
 
     action: Literal["warn", "block"]
-    eval_id: uuid.UUID
+    check_id: uuid.UUID
 
 
 class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
@@ -483,6 +483,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_parameter_values: dict[str, Any] | None = None
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
+    environment_profile_id: uuid.UUID | None = None
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -535,7 +536,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # FAR-1109: node-attached policy gate (API PipelineGraphNode twin).
     # Declared here so the CLI accepts the declarative block (and so the
     # mirror-field drift alarm in test_apply_models stays green); the executor
-    # resolves the referenced eval and the block travels in the graph write.
+    # resolves the referenced check and the block travels in the graph write.
     # The CLI never writes gate rows directly: the SERVER's graph-write
     # normalisation translates each declared block into the PolicyGate row
     # lifecycle (create / update / soft-delete), so absence of a block on a
@@ -574,6 +575,13 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def _default_commands_concatenation_string(cls, v: Any) -> Any:
         """Normalise absent/empty/null joiner to the runtime default (API twin)."""
         return v if isinstance(v, str) and v else " && "
+
+    @model_validator(mode="after")
+    def _validate_environment_profile_binding(self) -> ApplyGraphNode:
+        if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
+            msg = "environment_profile_id is only allowed on sandbox_agent and composite nodes"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _default_dispatch_binding_operation(self) -> ApplyGraphNode:
@@ -1262,7 +1270,7 @@ class SystemMapNodeEntity(BaseModel):
     pipeline_id: uuid.UUID | None = None
     connector_instance_id: uuid.UUID | None = None
     owner_team_id: uuid.UUID | None = None
-    eval_id: uuid.UUID | None = None
+    check_id: uuid.UUID | None = None
     position_x: float = Field(default=0.0)
     position_y: float = Field(default=0.0)
 
@@ -1545,32 +1553,21 @@ def _mask_graph_context_files_for_hash(context_files: dict[str, Any]) -> dict[st
 
 
 def _mask_graph_deep_config_for_hash(values: dict[str, Any], key: str | None = None) -> Any:
-    """CLI-local mirror of the middleware's ``mask_config_json``.
+    """Deep-dict masking for the CLI drift-hash view via the shared core masker.
 
-    Recursing deep-dict masking identical to
-    ``api.middleware.sensitive_mask._mask_config_value`` — a string leaf whose
-    LEAF key is sensitive gets the whole-value mask (falsy values left
-    unmasked, mirroring ``mask_sensitive_value``), and every OTHER string leaf
-    is value-compiled with :func:`mask_secret_values_in_text`, so a
-    secret-shaped value under a NON-sensitive deep key (an embedded token in
-    ``base_url``, a ``headers.Authorization``) is redacted on the desired side
-    exactly as the server redacts it on read. Non-string leaves pass through.
-    Replicated locally so the CLI never imports the FastAPI/DB-heavy
-    middleware module (same rationale as the ``_SENSITIVE_KEY_PATTERNS`` twin
-    above); the pairing is pinned by tests/unit/cli/test_apply_models.py.
+    Delegates to :func:`farna.core.secret_patterns.mask_config_value` — the one
+    implementation the server's :func:`mask_config_json` and
+    ``mask_binding_snapshot_payload`` also use — instead of keeping a local
+    copy: a string leaf whose key is sensitive (:func:`is_sensitive_key`) gets
+    the whole-value mask with falsy values left unmasked, and every other
+    string leaf is value-redacted with :func:`mask_secret_values_in_text`. The
+    helper lives in the ``farna.core`` leaf module (no FastAPI/DB imports), so
+    the CLI can call it directly without pulling in the API middleware. The
+    pairing is pinned by tests/unit/cli/test_apply_models.py.
     """
-    from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
+    from farna.core.secret_patterns import mask_config_value
 
-    if isinstance(values, dict):
-        return {k: _mask_graph_deep_config_for_hash(v, str(k)) for k, v in values.items()}
-    if isinstance(values, list):
-        return [_mask_graph_deep_config_for_hash(v, key) for v in values]
-    if isinstance(values, str):
-        if key is not None and is_sensitive_key(key):
-            # mask_sensitive_value: falsy values are left as-is.
-            return SENSITIVE_VALUE_MASK if values else values
-        return mask_secret_values_in_text(values)
-    return values
+    return mask_config_value(values, key)
 
 
 def _scrubbed_graph(graph: dict[str, Any]) -> dict[str, Any]:
@@ -1777,12 +1774,12 @@ class EntitySet(BaseModel):
     system_maps: list[SystemMapEntity] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _unique_policy_gate_evals(self) -> EntitySet:
-        """Reject two nodes declaring a gate on the same eval (FAR-1109).
+    def _unique_policy_gate_checks(self) -> EntitySet:
+        """Reject two nodes declaring a gate on the same check (FAR-1109).
 
-        The database enforces ``UNIQUE(eval_id) WHERE deleted_at IS NULL`` on
-        ``policy_gates`` — one LIVE gate per eval. Two declared nodes (in the
-        same or in different pipelines) referencing the same ``eval_id`` can
+        The database enforces ``UNIQUE(check_id) WHERE deleted_at IS NULL`` on
+        ``policy_gates`` — one LIVE gate per check. Two declared nodes (in the
+        same or in different pipelines) referencing the same ``check_id`` can
         never converge, so fail loudly at config LOAD instead of surfacing as
         permanent drift or a server conflict mid-apply. One gate per NODE is
         inherent: graph node ids are already unique (``ApplyGraph._unique_ids``).
@@ -1795,10 +1792,10 @@ class EntitySet(BaseModel):
                 gate = node.policy_gate
                 if gate is None:
                     continue
-                key = str(gate.eval_id)
+                key = str(gate.check_id)
                 location = f"pipeline {pipeline.name!r} node {node.id!s}"
                 if key in seen:
-                    msg = f"policy_gate eval_id {key} is declared more than once ({seen[key]} and {location}) - one eval may have at most one live gate"
+                    msg = f"policy_gate check_id {key} is declared more than once ({seen[key]} and {location}) - one check may have at most one live gate"
                     raise ApplyConfigError(msg)
                 seen[key] = location
         return self

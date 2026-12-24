@@ -43,6 +43,16 @@ from farna.core.pipeline_engine.retry_policy import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _stub_binding_snapshot_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retry-policy tests drive mocked sessions; no binding snapshot is minted."""
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.executor_parts.run_execute.ensure_run_binding_snapshot_in_session",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(PipelineExecutor, "_init_model_backend_hub", AsyncMock(return_value=None))
+
+
 def _make_run(
     *,
     run_id: uuid.UUID | None = None,
@@ -99,15 +109,15 @@ def _make_session(snapshot: MagicMock, statements: list[str] | None = None, retr
     snapshot_result = MagicMock()
     snapshot_result.scalar_one.return_value = snapshot
 
-    eval_result = MagicMock()
+    check_result = MagicMock()
     scalars_mock = MagicMock()
     scalars_mock.all.return_value = []
-    eval_result.scalars.return_value = scalars_mock
+    check_result.scalars.return_value = scalars_mock
 
     count_result = MagicMock()
     count_result.scalar.return_value = 0
 
-    execute_results = iter([pipeline_result, snapshot_result, eval_result, count_result])
+    execute_results = iter([pipeline_result, snapshot_result, check_result, count_result])
 
     recorded = statements if statements is not None else []
 
@@ -228,8 +238,8 @@ def test_retry_after_policy_absent_on_matches_timeout():
     assert retry_after_policy({"max_retries": 3}, "failed", "node_timeout") == 3
 
 
-def test_retry_after_policy_absent_on_matches_eval_failed():
-    assert retry_after_policy({"max_retries": 1}, "eval_failed", "eval_blocked") == 1
+def test_retry_after_policy_absent_on_matches_check_failed():
+    assert retry_after_policy({"max_retries": 1}, "check_failed", "check_blocked") == 1
 
 
 def test_retry_after_policy_absent_on_matches_failure():
@@ -365,30 +375,39 @@ def test_retry_after_policy_stall_error_code_on_failed_status():
 
 
 # ---------------------------------------------------------------------------
-# FAR-503 — the "eval_failed" event and the node-deadline "timeout" alias
+# FAR-503 — the "check_failed" event and the node-deadline "timeout" alias
 # ---------------------------------------------------------------------------
 
 
-def test_retry_after_policy_eval_failed_match():
-    # FAR-503: an eval-blocked run terminalizes as final_status "eval_failed"
-    # with raw error_code "eval_blocked" — the new event re-dispatches it.
-    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "eval_failed", "eval_blocked") == 1
+def test_retry_after_policy_check_failed_match():
+    # FAR-503: an check-blocked run terminalizes as final_status "check_failed"
+    # with raw error_code "check_blocked" — the new event re-dispatches it.
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 1}, "check_failed", "check_blocked") == 1
 
 
-def test_retry_after_policy_eval_failed_dotted_code_match():
-    # The canonical dotted spelling (eval.blocked) behaves identically.
-    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 2}, "eval_failed", "eval.blocked") == 2
+def test_retry_after_policy_check_failed_dotted_code_match():
+    # The canonical dotted spelling (check.blocked) behaves identically.
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 2}, "check_failed", "check.blocked") == 2
 
 
-def test_retry_after_policy_eval_failed_stays_surgical():
-    # The new event must not hijack the pre-existing events: a "eval_failed"-
-    # only policy never retries a stall/timeout/generic-failure outcome, and a
-    # "failure"-only policy never retries an eval-blocked run (eval_failed is a
-    # distinct terminal status, not a generic failure).
+def test_retry_after_policy_legacy_eval_failed_event_and_blocked_code_match():
+    # R1 read-both: pre-rename policies store {"on": ["eval_failed"]} and old
+    # instance / historical rows can carry eval_blocked. Both must still retry.
+    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "check_failed", "check_blocked") == 1
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 2}, "check_failed", "eval_blocked") == 2
+    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 3}, "eval_failed", "eval_blocked") == 3
     assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "failed", "boom") is None
-    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "failed", "node_timeout") is None
-    assert retry_after_policy({"on": ["eval_failed"], "max_retries": 1}, "stalled", "executor_stalled") is None
-    assert retry_after_policy({"on": ["failure"], "max_retries": 1}, "eval_failed", "eval_blocked") is None
+
+
+def test_retry_after_policy_check_failed_stays_surgical():
+    # The new event must not hijack the pre-existing events: a "check_failed"-
+    # only policy never retries a stall/timeout/generic-failure outcome, and a
+    # "failure"-only policy never retries an check-blocked run (check_failed is a
+    # distinct terminal status, not a generic failure).
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 1}, "failed", "boom") is None
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 1}, "failed", "node_timeout") is None
+    assert retry_after_policy({"on": ["check_failed"], "max_retries": 1}, "stalled", "executor_stalled") is None
+    assert retry_after_policy({"on": ["failure"], "max_retries": 1}, "check_failed", "check_blocked") is None
 
 
 def test_retry_after_policy_timeout_matches_node_deadline_exceeded():
@@ -490,7 +509,7 @@ async def test_execute_retry_policy_never_redispatch_non_idempotent_graph():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 
@@ -571,7 +590,7 @@ async def test_execute_transient_retry_suppressed_on_non_idempotent_graph():
     # Terminal failure with a message that names the idempotency suppression.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "node_cancelled"
+    assert mock_finalize.await_args.kwargs["error_code"] == "node.cancelled"
     detail = mock_finalize.await_args.kwargs["error_detail"]
     assert "idempotent=false" in detail
     assert "retry suppressed" in detail
@@ -713,7 +732,7 @@ async def test_execute_retry_policy_suppressed_for_non_idempotent_graph():
     # dedicated error code.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
 
 
 class _GenericFailureError(Exception):
@@ -760,6 +779,7 @@ async def _run_single_retry_attempt(
     node_attempt_count: int,
     retry_policy: dict[str, Any],
     compiled: MagicMock | None = None,
+    saq_run_retries: int = 5,
 ) -> tuple[str, Any, list[str], AsyncMock]:
     """Run ONE execute() against a streaming _GenericFailureError with a FRESH
     mock session.
@@ -769,7 +789,7 @@ async def _run_single_retry_attempt(
     must build a fresh session mock — reusing one session mock across attempts
     exhausts its canned result iterator and silently corrupts later attempts.
     ``compiled`` overrides the default _GenericFailureError graph (e.g. an
-    EvalBlockedError graph for the FAR-503 eval_failed tests).
+    CheckBlockedError graph for the FAR-503 check_failed tests).
 
     Returns ``(outcome, payload, statements, finalize_mock)`` where outcome is
     ``"retry"`` (RunRetryPolicyError raised — the run was reset to pending and
@@ -781,7 +801,7 @@ async def _run_single_retry_attempt(
     session = _make_session(snapshot, statements=statements, retry_policy=retry_policy)
     factory = _make_session_factory(session)
     registry = _mock_registry()
-    settings = MagicMock(saq_run_retries=5)
+    settings = MagicMock(saq_run_retries=saq_run_retries)
     if compiled is None:
         compiled = _make_failure_compiled()
 
@@ -876,7 +896,7 @@ async def test_execute_retry_policy_exhausted_boundary_terminal_no_redispatch():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 
@@ -907,31 +927,77 @@ async def test_execute_retry_policy_refuses_past_a_class_attempt_cap():
     assert result is not None
 
 
+async def test_execute_retry_policy_cap_refusal_names_the_cap_when_transport_budget_is_lower():
+    """FAR-2565: with SAQ_RUN_RETRIES below the policy ceiling the transient
+    path exhausts the transport budget first, then the run-level policy refuses
+    on the class cap while its own budget still has room. The persisted detail
+    must name the cap, not claim the retries were exhausted."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    compiled = _mock_compiled_raising(SandboxNodeFailedError("agent produced no output for 600s", node_id="node-a"))
+    kind, result, statements, mock_finalize = await _run_single_retry_attempt(
+        node_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        compiled=compiled,
+        saq_run_retries=2,
+    )
+    assert kind == "terminal"
+    assert not any("status='pending'" in s for s in statements)
+    mock_finalize.assert_awaited_once()
+    assert mock_finalize.await_args.kwargs["error_code"] == "sandbox.no_output_json"
+    detail = mock_finalize.await_args.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert "retries exhausted" not in detail
+    assert result is not None
+
+
+async def test_execute_retry_policy_cap_binds_when_terminal_code_is_provider_upgraded():
+    """FAR-2565: a provider signature upgrades the terminal code to
+    model.rate_limited, but the originating class cap still binds the
+    run-level retry_policy path — no re-dispatch past the cap."""
+    from farna.core.pipeline_engine.node_runner import SandboxNodeFailedError
+
+    diagnostic = 'agent produced no output for 600s. Retained stdout tail: {"type":"error","error":{"name":"RateLimitError","data":{"statusCode":429}}}'
+    compiled = _mock_compiled_raising(SandboxNodeFailedError(diagnostic, node_id="node-a"))
+    kind, result, statements, mock_finalize = await _run_single_retry_attempt(
+        node_attempt_count=2,
+        retry_policy={"on": ["failure"], "max_retries": 5},
+        compiled=compiled,
+    )
+    assert kind == "terminal"
+    assert not any("status='pending'" in s for s in statements)
+    mock_finalize.assert_awaited_once()
+    assert mock_finalize.await_args.kwargs["error_code"] == "model.rate_limited"
+    detail = mock_finalize.await_args.kwargs["error_detail"]
+    assert "capped at 2 attempt(s)" in detail
+    assert result is not None
+
+
 # ---------------------------------------------------------------------------
-# FAR-503 — eval_failed re-dispatch, budget exhaustion, deadline alias,
+# FAR-503 — check_failed re-dispatch, budget exhaustion, deadline alias,
 # and the delivery-sentinel composition (guard A)
 # ---------------------------------------------------------------------------
 
 
-def _eval_blocked_compiled() -> MagicMock:
-    """A compiled graph raising EvalBlockedError — terminalizes as
-    final_status "eval_failed" / error_code "eval_blocked"."""
-    from farna.core.eval_engine import EvalBlockedError
+def _check_blocked_compiled() -> MagicMock:
+    """A compiled graph raising CheckBlockedError — terminalizes as
+    final_status "check_failed" / error_code "check_blocked"."""
+    from farna.core.check_engine import CheckBlockedError
 
-    return _mock_compiled_raising(EvalBlockedError("quality", "score 0.3 below threshold 0.8"))
+    return _mock_compiled_raising(CheckBlockedError("quality", "score 0.3 below threshold 0.8"))
 
 
-async def test_execute_retry_policy_eval_failed_redispatches():
-    """FAR-503: a run terminalized eval_failed (EvalBlockedError) under
-    {on: ["eval_failed"], max_retries: 1} is re-dispatched — fenced
+async def test_execute_retry_policy_check_failed_redispatches():
+    """FAR-503: a run terminalized check_failed (CheckBlockedError) under
+    {on: ["check_failed"], max_retries: 1} is re-dispatched — fenced
     pending-reset + RunRetryPolicyError, no terminal finalization."""
     kind, exc, statements, mock_finalize = await _run_single_retry_attempt(
         node_attempt_count=1,
-        retry_policy={"on": ["eval_failed"], "max_retries": 1},
-        compiled=_eval_blocked_compiled(),
+        retry_policy={"on": ["check_failed"], "max_retries": 1},
+        compiled=_check_blocked_compiled(),
     )
-    assert kind == "retry", f"eval_failed attempt 1 should retry; got {kind}"
-    assert exc.status == "eval_failed"
+    assert kind == "retry", f"check_failed attempt 1 should retry; got {kind}"
+    assert exc.status == "check_failed"
     assert exc.max_retries == 1
     resets = [s for s in statements if "status='pending'" in s]
     assert len(resets) == 1
@@ -939,22 +1005,22 @@ async def test_execute_retry_policy_eval_failed_redispatches():
     mock_finalize.assert_not_awaited()
 
 
-async def test_execute_retry_policy_eval_failed_budget_exhaustion_terminalizes():
+async def test_execute_retry_policy_check_failed_budget_exhaustion_terminalizes():
     """FAR-503: max_retries counts RETRIES — attempt 1 (count <= budget 1)
     re-dispatches; attempt 2 (count > budget) terminal-fails as
-    eval_failed/eval_blocked and stays failed (no second re-dispatch)."""
-    policy = {"on": ["eval_failed"], "max_retries": 1}
+    check_failed/check_blocked and stays failed (no second re-dispatch)."""
+    policy = {"on": ["check_failed"], "max_retries": 1}
 
-    kind, exc, _statements, _mock_finalize = await _run_single_retry_attempt(node_attempt_count=1, retry_policy=policy, compiled=_eval_blocked_compiled())
+    kind, exc, _statements, _mock_finalize = await _run_single_retry_attempt(node_attempt_count=1, retry_policy=policy, compiled=_check_blocked_compiled())
     assert kind == "retry"
-    assert exc.status == "eval_failed"
+    assert exc.status == "check_failed"
 
-    kind2, result, statements2, mock_finalize2 = await _run_single_retry_attempt(node_attempt_count=2, retry_policy=policy, compiled=_eval_blocked_compiled())
+    kind2, result, statements2, mock_finalize2 = await _run_single_retry_attempt(node_attempt_count=2, retry_policy=policy, compiled=_check_blocked_compiled())
     assert kind2 == "terminal", f"attempt 2 should be terminal; got {kind2}"
     assert not any("status='pending'" in s for s in statements2)
     mock_finalize2.assert_awaited_once()
-    assert mock_finalize2.await_args.kwargs["status"] == "eval_failed"
-    assert mock_finalize2.await_args.kwargs["error_code"] == "eval_blocked"
+    assert mock_finalize2.await_args.kwargs["status"] == "check_failed"
+    assert mock_finalize2.await_args.kwargs["error_code"] == "check.blocked"
     assert result is not None
 
 
@@ -999,13 +1065,13 @@ async def test_execute_retry_policy_node_deadline_exceeded_redispatches_under_ti
     assert kind2 == "terminal"
     assert not any("status='pending'" in s for s in statements2)
     mock_finalize2.assert_awaited_once()
-    assert mock_finalize2.await_args.kwargs["error_code"] == "node_deadline_exceeded"
+    assert mock_finalize2.await_args.kwargs["error_code"] == "node.deadline_exceeded"
     assert result is not None
 
 
-async def test_execute_retry_policy_eval_failed_with_delivery_marker_guard_a_composition():
+async def test_execute_retry_policy_check_failed_with_delivery_marker_guard_a_composition():
     """FAR-503 sentinel composition: a run whose node marker already carries
-    delivery_done=True that terminally fails eval_failed IS re-dispatched by
+    delivery_done=True that terminally fails check_failed IS re-dispatched by
     the policy (unlike a transient cancellation, which guard B suppresses), and
     on re-execution guard A returns the SKIPPED envelope for that marker — the
     delivered node never re-executes its side effect (no duplicate delivery).
@@ -1031,20 +1097,20 @@ async def test_execute_retry_policy_eval_failed_with_delivery_marker_guard_a_com
         }
     )
     statements: list[str] = []
-    session = _make_session(snapshot, statements=statements, retry_policy={"on": ["eval_failed"], "max_retries": 1})
+    session = _make_session(snapshot, statements=statements, retry_policy={"on": ["check_failed"], "max_retries": 1})
     factory = _make_session_factory(session)
     registry = _mock_registry()
     settings = MagicMock(saq_run_retries=5)
 
     with ExitStack() as stack:
-        mock_finalize = _enter_execute_patches(stack, factory, run, _eval_blocked_compiled(), registry, settings)
+        mock_finalize = _enter_execute_patches(stack, factory, run, _check_blocked_compiled(), registry, settings)
         executor = PipelineExecutor(MagicMock())
         with pytest.raises(RunRetryPolicyError) as exc_info:
             await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
-    # The eval_failed outcome IS re-dispatched despite the delivery marker
+    # The check_failed outcome IS re-dispatched despite the delivery marker
     # (guard B only suppresses TRANSIENT cancellations, never the terminal
     # retry-policy path).
-    assert exc_info.value.status == "eval_failed"
+    assert exc_info.value.status == "check_failed"
     assert exc_info.value.max_retries == 1
     resets = [s for s in statements if "status='pending'" in s]
     assert len(resets) == 1
@@ -1197,7 +1263,7 @@ async def test_execute_retry_policy_hang_death_terminal_no_redispatch():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "node_cancelled"
+    assert mock_finalize.await_args.kwargs["error_code"] == "node.cancelled"
     # No fenced pending-reset was issued for a hang death.
     resets = [s for s in statements if "status='pending'" in s]
     assert resets == []
@@ -1245,7 +1311,7 @@ async def test_execute_retry_policy_never_redispatch_correction_run():
     # Terminal failure via the single finalization path.
     mock_finalize.assert_awaited_once()
     assert mock_finalize.await_args.kwargs["status"] == "failed"
-    assert mock_finalize.await_args.kwargs["error_code"] == "_GenericFailureError"
+    assert mock_finalize.await_args.kwargs["error_code"] == "harness.executor_failed"
     assert result is not None
 
 
@@ -1432,14 +1498,14 @@ async def test_execute_retry_policy_resolver_defect_cannot_strand_a_reset():
     sleep_mock.assert_not_awaited()
 
 
-async def test_execute_retry_policy_eval_failed_with_schedule_same_path():
-    """eval_failed re-dispatch honours backoff_schedule via the SAME
+async def test_execute_retry_policy_check_failed_with_schedule_same_path():
+    """check_failed re-dispatch honours backoff_schedule via the SAME
     _mayberetry_after_policy call site (FAR-503 event + FAR-525 pacing)."""
     run = _make_run(node_attempt_count=1, claim_token="tok-claim-abc")
     snapshot = _make_snapshot()
     statements: list[str] = []
     retry_policy = {
-        "on": ["eval_failed"],
+        "on": ["check_failed"],
         "max_retries": 1,
         "backoff_schedule": {"delay_seconds": 20, "multiplier": 1.0},
     }
@@ -1447,7 +1513,7 @@ async def test_execute_retry_policy_eval_failed_with_schedule_same_path():
     factory = _make_session_factory(session)
     registry = _mock_registry()
     settings = MagicMock(saq_run_retries=5)
-    compiled = _eval_blocked_compiled()
+    compiled = _check_blocked_compiled()
 
     sleep_mock = AsyncMock()
     with ExitStack() as stack:
@@ -1456,7 +1522,7 @@ async def test_execute_retry_policy_eval_failed_with_schedule_same_path():
         executor = PipelineExecutor(MagicMock())
         with pytest.raises(RunRetryPolicyError) as exc_info:
             await executor.execute(run_id=run.id, org_id=uuid.uuid4(), input_payload={}, claim_token="tok-claim-abc")
-    assert exc_info.value.status == "eval_failed"
+    assert exc_info.value.status == "check_failed"
     # 20 (+ up to 25% jitter) — the schedule, not the 45s default.
     sleep_arg = sleep_mock.await_args.args[0]
     assert 20.0 <= sleep_arg <= 25.0

@@ -68,7 +68,7 @@ class TestComputeEntityFingerprint:
             description=None,
             prompt_template="p",
             connector_type_refs=[],
-            evals=None,
+            checks=None,
             retry_policy={},
             token_budget=None,
             input_schema_id=None,

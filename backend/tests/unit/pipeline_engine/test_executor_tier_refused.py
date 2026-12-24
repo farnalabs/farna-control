@@ -53,8 +53,8 @@ def _mocked_executor() -> PipelineExecutor:
     executor._check_capacity = AsyncMock(return_value=capacity_run)
     executor._check_spend_ceiling_gate = AsyncMock(return_value=None)
     executor._init_run_environment = AsyncMock(return_value=(MagicMock(), MagicMock(), broker))
-    executor._load_eval_defs_for_pipeline = AsyncMock(return_value=[])
-    executor._build_eval_defs_by_node = MagicMock(return_value={})
+    executor._load_check_defs_for_pipeline = AsyncMock(return_value=[])
+    executor._build_check_defs_by_node = MagicMock(return_value={})
     # The terminalization path is mocked so we can ASSERT what flows into it
     # without needing a database.
     executor._run_post_stream_and_teardown = AsyncMock(return_value=("failed", "sandbox.tier_refused", "local tier refused"))

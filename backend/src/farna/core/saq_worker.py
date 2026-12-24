@@ -71,8 +71,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
+from croniter import croniter
 from redis import asyncio as aioredis
-from saq import CronJob, Worker
+from saq import CronJob, Job, Status, Worker
 from saq.queue.redis import RedisQueue
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -140,6 +141,20 @@ _RETENTION_AUDIT_LOG_KEY = "saq.retention_cleanup.audit_failed"
 # guard must agree with the worker on exactly which port has to be free.
 _SYSTEM_WEB_HOST = policy.SYSTEM_WORKER_HEALTH_HOST
 _SYSTEM_WEB_PORT = policy.SYSTEM_WORKER_HEALTH_PORT
+
+# FAR-3492: opt-in worker readiness HTTP endpoint. The Kubernetes chart sets
+# FARNA_CONTROL_WORKER_READY_PORT=8082 and probes GET /healthz/worker so a new
+# saq-runner/saq-system pod is Ready only once its SAQ worker heartbeat exists
+# in Redis. Left unset elsewhere (Fly serves its own worker health endpoint on
+# 8082 from deploy/fly/entrypoint.sh; compose/launcher do not need this).
+_WORKER_READY_PORT_ENV = "FARNA_CONTROL_WORKER_READY_PORT"
+_WORKER_READY_HOST = "0.0.0.0"  # noqa: S104  # nosec B104 - kubelet probes arrive on the pod IP; the readiness listener must bind all interfaces
+_WORKER_READY_PATH = "/healthz/worker"
+_WORKER_READY_CHECK_TIMEOUT_SECONDS = 2.0
+_WORKER_HEARTBEAT_REFRESH_SECONDS = 10.0
+_WORKER_HEARTBEAT_TTL_SECONDS = 90
+_WORKER_READY_CTX_RUNNER = "_worker_ready_runner"
+_WORKER_READY_CTX_HEARTBEAT = "_worker_heartbeat_task"
 
 
 class SystemWorkerBindError(RuntimeError):
@@ -371,6 +386,79 @@ def _check_redis_connection(_redis_client: aioredis.Redis, max_retries: int = 3)
         sync_client.close()
 
 
+# Two-replica system-worker HA: atomically REPLACE one stale unique-cron
+# registration with the current cron expression, never touching a job a live
+# worker owns. A queued job is about to run, an active job is currently
+# executing (SAQ keeps an active job in ``incomplete`` with score 0 and in the
+# ``active`` list until ``_finish``), and a retrying job sits in ``incomplete``
+# with a future score (``RedisQueue._retry`` sets score=now+delay while the
+# stored job keeps attempts>=1 and its original ``scheduled``). Removing any of
+# those registrations would let the next ``schedule()`` enqueue a SECOND job
+# under the same key while the first still runs or retries.
+#
+# The replacement writes the current-expression job payload and its next
+# scheduled score in ONE Lua script, so there is no window in which the key is
+# absent for a peer still running the OLD expression's 1s ``schedule()`` loop
+# to re-add the stale schedule (SAQ's enqueue dedupes on the key, so the peer's
+# stale enqueue is refused once the refreshed registration exists). LPOS checks
+# run in the same script so a concurrent BLMOVE cannot move a job from
+# ``queued`` to ``active`` between a check and a write. A due registration
+# (incomplete score <= now, not yet promoted because the schedule lock is held)
+# is also kept so its epoch runs rather than being dropped.
+_RECONCILE_CRON_REGISTRATION_LUA = """
+local job_id = KEYS[1]
+if redis.call('LPOS', KEYS[2], job_id) or redis.call('LPOS', KEYS[3], job_id) then
+    return 0
+end
+local score = redis.call('ZSCORE', KEYS[4], job_id)
+if not score then
+    return 0
+end
+if tonumber(score) <= tonumber(ARGV[1]) then
+    return 0
+end
+local raw = redis.call('GET', job_id)
+if raw then
+    local ok, job = pcall(cjson.decode, raw)
+    if ok and type(job) == 'table' then
+        local attempts = tonumber(job['attempts'] or 0)
+        local job_scheduled = tonumber(job['scheduled'])
+        if attempts >= 1 or (job_scheduled and job_scheduled ~= tonumber(score)) then
+            return 0
+        end
+    end
+end
+redis.call('SET', job_id, ARGV[2])
+redis.call('ZADD', KEYS[4], ARGV[3], job_id)
+return 1
+"""
+
+
+def _cron_job_payload(queue: RedisQueue, cron_job: CronJob[Any], function_name: str, scheduled: int) -> bytes | str:
+    """Serialize the current-expression registration for a unique system cron.
+
+    Mirrors ``Worker.schedule()``'s ``queue.enqueue(function, scheduled=...,
+    **kwargs)`` job shape so the refreshed registration is identical to one a
+    worker would create, only at the CURRENT expression's next occurrence.
+    """
+    job_fields: dict[str, Any] = {
+        "function": function_name,
+        "key": f"cron:{function_name}",
+        "scheduled": scheduled,
+        "status": Status.QUEUED,
+        "queued": int(time.time() * 1000),
+        "queue": queue,
+    }
+    for field_name in ("timeout", "heartbeat", "retries", "ttl"):
+        value = getattr(cron_job, field_name, None)
+        if value is not None:
+            job_fields[field_name] = value
+    kwargs = getattr(cron_job, "kwargs", None)
+    if kwargs:
+        job_fields["kwargs"] = kwargs
+    return queue.serialize(Job(**job_fields))
+
+
 async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[CronJob[Any]]) -> None:
     """Self-heal stale unique-cron registrations on system-worker startup.
 
@@ -384,16 +472,30 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
     registered (as happened to ``metrics_dump``: ``0 1 * * *`` -> ``*/10 * * * *``),
     the stale schedule silently survives restarts and the job never re-aligns.
 
-    This runs ONCE on startup (before ``worker.start()``) and clears each
-    configured UNIQUE cron's persisted Redis registration (job hash + ``incomplete``
-    zset member + ``queued`` list member) so SAQ's ``schedule()`` loop re-enqueues
-    it with the CURRENT cron expression within ~1s at its correct next occurrence.
+    This runs ONCE on startup (before ``worker.start()``) and ATOMICALLY
+    replaces each configured UNIQUE cron's stale future-scheduled registration
+    with one for the CURRENT cron expression at its correct next occurrence.
+    Replacing in one Lua script (rather than clear-then-re-enqueue) means a peer
+    replica still running the old expression cannot re-add the stale schedule in
+    the gap: its enqueue dedupes against the refreshed ``incomplete`` entry.
+
+    Multi-replica safe: two system-worker replicas run this at the
+    same time, and a starting replica runs it while its peer may be mid-cron.
+    A registration that is in ``active`` (executing), in ``queued`` (due and
+    about to be dequeued), in a pending retry state (``incomplete`` with a
+    future score and a stored job whose ``attempts >= 1`` or whose ``scheduled``
+    differs from that score), or already due in ``incomplete`` (score <= now,
+    awaiting promotion) is LEFT ALONE — the Lua script checks all of these
+    atomically before replacing. Only a stale future-scheduled fresh
+    registration is refreshed; an owned/due/retry registration finishes and its
+    next ``schedule()`` tick computes from the current expression. Clearing an
+    active job's registration would delete its dedupe key and let the next
+    ``schedule()`` enqueue a duplicate concurrent execution, which is the exact
+    race HA must not have; deleting a retry registration would silently drop
+    that retry.
+
     It is idempotent and fail-open: a Redis hiccup must NEVER block worker boot, so
     a cron that errors during reconciliation is logged and skipped.
-
-    A cron that is CURRENTLY executing lives in ``active``, not ``incomplete`` — so
-    removing its incomplete/queued entries is a harmless no-op and it re-registers on
-    finish. ``active`` is intentionally untouched.
     """
     for cron_job in cron_jobs:
         if not getattr(cron_job, "unique", False):
@@ -401,17 +503,33 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
         function = getattr(cron_job, "function", None)
         if function is None:
             continue
-        key = f"cron:{function.__qualname__}"
+        function_name = function.__qualname__
+        key = f"cron:{function_name}"
         job_id = queue.job_id(key)
-        incomplete = queue.namespace("incomplete")
+        active = queue.namespace("active")
         queued = queue.namespace("queued")
+        incomplete = queue.namespace("incomplete")
         try:
-            async with queue.redis.pipeline() as pipe:
-                pipe.delete(job_id)
-                pipe.zrem(incomplete, job_id)
-                pipe.lrem(queued, 0, job_id)
-                await pipe.execute()
-            _log.info("saq.reconcile_cron_registrations.cleared", extra={"key": key})
+            scheduled = int(croniter(cron_job.cron, datetime.now(UTC)).get_next())
+            payload = _cron_job_payload(queue, cron_job, function_name, scheduled)
+            refreshed = await queue.redis.eval(
+                _RECONCILE_CRON_REGISTRATION_LUA,
+                4,
+                job_id,
+                active,
+                queued,
+                incomplete,
+                time.time(),
+                payload,
+                scheduled,
+            )
+            if refreshed:
+                _log.info(
+                    "saq.reconcile_cron_registrations.refreshed",
+                    extra={"key": key, "scheduled": scheduled},
+                )
+            else:
+                _log.info("saq.reconcile_cron_registrations.skipped_owned_or_due", extra={"key": key})
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -884,7 +1002,7 @@ async def fire_suite_run_trigger(
 ) -> dict[str, Any]:
     """Per-item fire job for a ``run_kind='suite_run'`` trigger (SAQ, FAR-377).
 
-    Builds a ``pending`` SuiteRun via ``cron_helpers.fire_suite_run_trigger``
+    Builds a ``pending`` CheckSuiteRun via ``cron_helpers.fire_suite_run_trigger``
     (which enforces the suite-run concurrency + spend pools and writes NO
     trigger-watch event), then — post-commit — enqueues the
     ``execute_suite_run`` job. A fired run is dispatched exactly like a fired
@@ -899,9 +1017,9 @@ async def fire_suite_run_trigger(
         pipeline_id=uuid.UUID(pipeline_id),
     )
     if result.get("status") == "fired" and result.get("suite_run_id"):
-        # FAR-1561: the SuiteRun row is committed by now (the helper returns
+        # FAR-1561: the CheckSuiteRun row is committed by now (the helper returns
         # from inside its transaction) — record the privilege-equivalent fact
-        # that a new eval run was created BEFORE enqueueing its execution, so a
+        # that a new check run was created BEFORE enqueueing its execution, so a
         # Redis/SAQ outage still leaves `created` on the org's audit chain.
         await _record_suite_run_created_audit(
             result["suite_run_id"],
@@ -916,7 +1034,7 @@ async def fire_suite_run_trigger(
             raise
         except Exception:
             _log.exception("fire_suite_run_trigger: enqueue failed for suite_run %s", result.get("suite_run_id"))
-            # Terminalise the freshly-committed (``pending``) SuiteRun in its OWN
+            # Terminalise the freshly-committed (``pending``) CheckSuiteRun in its OWN
             # transaction so it is never stranded ``pending`` forever. Re-raising
             # would only retry the fire job and create a *duplicate* pending run
             # (the fire is not idempotent in run creation), re-introducing the
@@ -936,7 +1054,7 @@ async def _record_suite_run_created_audit(
     trigger_id: str,
     pipeline_id: str,
 ) -> None:
-    """Record the freshly-committed ``pending`` SuiteRun (FAR-1561).
+    """Record the freshly-committed ``pending`` CheckSuiteRun (FAR-1561).
 
     Runs after ``cron_helpers.fire_suite_run_trigger`` returned — i.e. after
     the creation transaction COMMITTED — and the shared helper re-selects the
@@ -953,7 +1071,7 @@ async def _record_suite_run_created_audit(
         expected_states=SUITE_RUN_PENDING_STATES,
         actor_source="fire_suite_run_trigger",
         log_key="saq.fire_suite_run_trigger.audit_failed",
-        summary_prefix="SuiteRun created by",
+        summary_prefix="CheckSuiteRun created by",
         payload_json={"trigger_id": trigger_id, "pipeline_id": pipeline_id},
     )
 
@@ -963,7 +1081,7 @@ async def _record_suite_run_execution_audits(
     suite_run_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> None:
-    """Record the start + terminal outcome of a SuiteRun execution (FAR-1561).
+    """Record the start + terminal outcome of a CheckSuiteRun execution (FAR-1561).
 
     Called AFTER the execution transaction committed (both the success path and
     the re-persisted-failure path), never inside it: an event written before the
@@ -986,7 +1104,7 @@ async def _record_suite_run_execution_audits(
         expected_states=SUITE_RUN_NON_PENDING_STATES,
         actor_source="execute_suite_run",
         log_key="saq.execute_suite_run.audit_failed",
-        summary_prefix="SuiteRun started by",
+        summary_prefix="CheckSuiteRun started by",
     )
     await record_suite_run_audit(
         factory,
@@ -996,38 +1114,38 @@ async def _record_suite_run_execution_audits(
         expected_states=SUITE_RUN_TERMINAL_STATES,
         actor_source="execute_suite_run",
         log_key="saq.execute_suite_run.audit_failed",
-        summary_prefix="SuiteRun terminalised by",
+        summary_prefix="CheckSuiteRun terminalised by",
     )
 
 
 async def _fail_suite_run_on_enqueue_error(suite_run_id: str, org_id: str) -> None:
-    """Terminalise a ``pending`` SuiteRun whose ``execute_suite_run`` job could not be enqueued.
+    """Terminalise a ``pending`` CheckSuiteRun whose ``execute_suite_run`` job could not be enqueued.
 
     Called from ``fire_suite_run_trigger`` when ``_enqueue_suite_run_execution``
-    raises (Redis down / SAQ unavailable). The SuiteRun was already committed as
+    raises (Redis down / SAQ unavailable). The CheckSuiteRun was already committed as
     ``pending`` by ``cron_helpers.fire_suite_run_trigger``; without this it would
-    sit ``pending`` forever (nothing reconciles stuck ``pending`` suite_runs).
+    sit ``pending`` forever (nothing reconciles stuck ``pending`` check_suite_runs).
     Promotes ``pending -> running -> failed`` (the legal edge) via ``_fail_run``
     and ingests the failure to the Error Dashboard, isolated in its own
     committed transaction so the fire job itself can still return cleanly.
     """
-    from farna.core.eval_engine.execute_suite_run import _fail_run
+    from farna.core.check_engine.execute_suite_run import _fail_run
     from farna.db.background import background_session
-    from farna.db.models.eval_suite_run import SuiteRun
+    from farna.db.models.check_suite_run import CheckSuiteRun
 
     rid = uuid.UUID(suite_run_id)
     oid = uuid.UUID(org_id)
     factory = _make_session_factory()
     try:
         async with background_session(oid, session_factory=factory) as session:
-            run = await session.get(SuiteRun, rid)
+            run = await session.get(CheckSuiteRun, rid)
             if run is None or run.organisation_id != oid:
                 _log.warning("fire_suite_run_trigger: cannot terminalise missing/cross-org suite_run %s", rid)
                 return
             await _fail_run(
                 session,
                 run,
-                "SuiteRun could not be dispatched (SAQ/Redis enqueue failed); the run was never executed.",
+                "CheckSuiteRun could not be dispatched (SAQ/Redis enqueue failed); the run was never executed.",
             )
     except asyncio.CancelledError:
         raise
@@ -1048,7 +1166,7 @@ async def _fail_suite_run_on_enqueue_error(suite_run_id: str, org_id: str) -> No
         expected_states=SUITE_RUN_TERMINAL_STATES,
         actor_source="fire_suite_run_trigger",
         log_key="saq.fire_suite_run_trigger.audit_failed",
-        summary_prefix="SuiteRun terminalised by",
+        summary_prefix="CheckSuiteRun terminalised by",
         payload_json={"reason": "enqueue_failed"},
     )
 
@@ -1056,14 +1174,14 @@ async def _fail_suite_run_on_enqueue_error(suite_run_id: str, org_id: str) -> No
 async def _enqueue_suite_run_execution(suite_run_id: str, org_id: str) -> str | None:
     """Enqueue the ``execute_suite_run`` job on the runs queue (no Run capacity gate).
 
-    A SuiteRun is not a pipeline ``Run``, so ``dispatch_run`` (which loads a
+    A CheckSuiteRun is not a pipeline ``Run``, so ``dispatch_run`` (which loads a
     ``Run`` and checks pipeline/org capacity) does not apply. The job key is
     deterministic so SAQ dedupe never double-runs a suite, and a re-fire uses a
-    fresh suite_run anyway (each fire is a distinct SuiteRun row).
+    fresh suite_run anyway (each fire is a distinct CheckSuiteRun row).
 
     FAR-2002: this enqueue deliberately does NOT apply the status-gated queued
-    TTL. A SuiteRun is created ``pending`` and its execution job is the ONLY
-    thing that advances it — nothing reconciles a stranded ``pending`` SuiteRun
+    TTL. A CheckSuiteRun is created ``pending`` and its execution job is the ONLY
+    thing that advances it — nothing reconciles a stranded ``pending`` CheckSuiteRun
     (``_fail_suite_run_on_enqueue_error`` covers an enqueue EXCEPTION, not a
     hash that later expires), so a queued TTL here would terminalise nothing and
     silently lose the run forever. The job hash therefore stays unbounded while
@@ -1104,7 +1222,7 @@ async def _maybe_wire_suite_judge(
 ) -> Any:
     """Wire an org-scoped model-judge callable into the run kwargs when needed (FAR-1712).
 
-    Loads the suite's live definition rows from ``evals`` — the SAME source the
+    Loads the suite's live definition rows from ``checks`` — the SAME source the
     runner reads (FAR-1729) — scoped unconditionally to ``run.organisation_id``.
     When the suite has NO ``model_judge`` definition the kwargs are left untouched
     and no hub is built. When it HAS one, an org-scoped ``ModelBackendHub`` is
@@ -1119,12 +1237,12 @@ async def _maybe_wire_suite_judge(
     """
     from sqlalchemy.exc import SQLAlchemyError
 
-    from farna.core.eval_engine.execute_suite_run import (
-        SuiteRunExecutionError,
+    from farna.core.check_engine.execute_suite_run import (
+        CheckSuiteRunExecutionError,
         _sql_error_status,
         load_suite_definitions,
     )
-    from farna.core.eval_engine.suite_run_judge import (
+    from farna.core.check_engine.suite_run_judge import (
         build_org_model_backend_hub,
         build_suite_run_model_judge_callable,
     )
@@ -1136,8 +1254,8 @@ async def _maybe_wire_suite_judge(
         # the runner. Translate it the same way (status-coded typed error) so the
         # job's committed-transaction failure path terminalises the run and the
         # after_process sink sees a typed error — never a bare driver exception.
-        raise SuiteRunExecutionError(f"{_sql_error_status(exc)}: {exc}") from exc
-    if not any(str(getattr(d, "eval_type", "")) == "model_judge" for d in definitions):
+        raise CheckSuiteRunExecutionError(f"{_sql_error_status(exc)}: {exc}") from exc
+    if not any(str(getattr(d, "check_type", "")) == "model_judge" for d in definitions):
         return None
 
     hub = await build_org_model_backend_hub(session, run.organisation_id)
@@ -1148,10 +1266,10 @@ async def _maybe_wire_suite_judge(
 
 
 async def execute_suite_run(ctx: dict[str, Any], *, suite_run_id: str, org_id: str) -> dict[str, Any]:
-    """SAQ ``execute_suite_run`` job — run a scheduled SuiteRun to terminal (FAR-377).
+    """SAQ ``execute_suite_run`` job — run a scheduled CheckSuiteRun to terminal (FAR-377).
 
     Called for a ``run_kind='suite_run'`` trigger that a fire job (or the
-    ``fire_suite_run`` dispatch path) enqueued. Loads the persisted SuiteRun
+    ``fire_suite_run`` dispatch path) enqueued. Loads the persisted CheckSuiteRun
     (carrying the immutable baseline tuple + any config-derived ceiling from
     ``extra``), executes it end-to-end (pending -> terminal) via the
     ``execute_suite_run`` runner, and returns the terminal stats. On an
@@ -1163,8 +1281,8 @@ async def execute_suite_run(ctx: dict[str, Any], *, suite_run_id: str, org_id: s
     A persistent failure therefore leaves the run ``failed`` with
     ``error_detail`` populated, never stranded ``pending``.
     """
-    from farna.core.eval_engine.execute_suite_run import execute_suite_run as _run_exec
-    from farna.db.models.eval_suite_run import SuiteRun, is_terminal
+    from farna.core.check_engine.execute_suite_run import execute_suite_run as _run_exec
+    from farna.db.models.check_suite_run import CheckSuiteRun, is_terminal
     from farna.db.rls import set_rls_org
 
     rid = uuid.UUID(suite_run_id)
@@ -1173,7 +1291,7 @@ async def execute_suite_run(ctx: dict[str, Any], *, suite_run_id: str, org_id: s
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, oid)
-            run = await session.get(SuiteRun, rid)
+            run = await session.get(CheckSuiteRun, rid)
             if run is None:
                 _log.warning("SAQ execute_suite_run: suite_run %s not found", rid)
                 return {"status": "missing"}
@@ -1205,7 +1323,7 @@ async def execute_suite_run(ctx: dict[str, Any], *, suite_run_id: str, org_id: s
             run_kwargs: dict[str, Any] = {
                 "entity_thresholds": extra.get("entity_thresholds"),
                 "scenario_inputs": extra.get("scenario_inputs"),
-                "eval_definition_version": int(extra.get("eval_definition_version", 1)),
+                "check_definition_version": int(extra.get("check_definition_version", 1)),
             }
             # ``cost_per_llm_case`` is JSON-decoded from ``extra`` (may be a
             # str/int/float). Coerce to ``Decimal`` (the ledger arithmetic needs
@@ -1277,7 +1395,7 @@ async def execute_suite_run(ctx: dict[str, Any], *, suite_run_id: str, org_id: s
 
 
 async def _persist_suite_run_execution_failure(factory: Any, suite_run_id: uuid.UUID, org_id: uuid.UUID, exc: Exception) -> None:
-    """Persist a SuiteRun orchestration failure in its OWN committed transaction.
+    """Persist a CheckSuiteRun orchestration failure in its OWN committed transaction.
 
     Called from ``execute_suite_run``'s outer handler AFTER the runner's execution
     transaction rolled back. Re-loads the freshly-persisted run (now ``pending``
@@ -1290,14 +1408,14 @@ async def _persist_suite_run_execution_failure(factory: Any, suite_run_id: uuid.
     Best-effort: if this itself fails (e.g. the DB is down), it is logged and the
     caller still re-raises so SAQ's after_process sink sees the original error.
     """
-    from farna.core.eval_engine.execute_suite_run import _fail_run, _failure_detail
+    from farna.core.check_engine.execute_suite_run import _fail_run, _failure_detail
     from farna.db.background import background_session
-    from farna.db.models.eval_suite_run import SuiteRun
+    from farna.db.models.check_suite_run import CheckSuiteRun
 
     detail = _failure_detail(exc)
     try:
         async with background_session(org_id, session_factory=factory) as session:
-            run = await session.get(SuiteRun, suite_run_id)
+            run = await session.get(CheckSuiteRun, suite_run_id)
             if run is None or run.organisation_id != org_id:
                 _log.warning(
                     "SAQ execute_suite_run: cannot persist failure, suite_run %s missing or cross-org",
@@ -2194,8 +2312,8 @@ async def decision_record_reconcile(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — decision-record corruption detection (FAR-1108 chunk 8b).
 
     Read-only reconciliation of ``policy_gate_decisions``: detects duplicate
-    rows (per event identity), rows missing an ``eval_result_id``, and rows
-    whose referenced ``EvalResult``/``Run`` no longer exist. It NEVER mutates
+    rows (per event identity), rows missing an ``check_result_id``, and rows
+    whose referenced ``CheckResult``/``Run`` no longer exist. It NEVER mutates
     or deletes a decision record — decision records are audit evidence and
     deletion is a governance action owned by the retention/purge chunk.
 
@@ -2209,7 +2327,7 @@ async def decision_record_reconcile(_ctx: dict[str, Any]) -> dict[str, Any]:
     Cross-org: uses the system session factory (BYPASSRLS) so a single tick
     scans every org's decision records.
     """
-    from farna.core.eval_engine.decision_reconcile import reconcile_decision_records
+    from farna.core.check_engine.decision_reconcile import reconcile_decision_records
 
     try:
         async with _make_system_session_factory()() as session, session.begin():
@@ -2385,14 +2503,7 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — single-sourced from ``takeover_redispatch``.
-
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queues the workers actually
-    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
-    same queue, so the derivation lives there and is imported here rather than
-    duplicated.
-    """
+    """System worker queue — single-sourced from ``takeover_redispatch``."""
     from farna.core.takeover_redispatch import system_queue_name
 
     return system_queue_name(get_settings().saq_runs_queue)
@@ -2415,7 +2526,10 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
         # Redis broker, and hold a non-relaying Redis subscription. Flows
         # through both the custom system-web runner and the plain SAQ CLI;
         # SAQ awaits async lifecycle callbacks.
-        "startup": _startup_event_bus_hook,
+        # FAR-3492: the worker heartbeat refresher runs in every shape (so a
+        # draining worker stays visible in Redis), and the opt-in readiness
+        # endpoint is a no-op unless FARNA_CONTROL_WORKER_READY_PORT is set.
+        "startup": [_startup_event_bus_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
         # FAR-1627: on worker shutdown (SIGTERM drain -> cancel -> stop), hand
         # every still-in-flight run back for re-dispatch instead of letting it
         # wait out the 30-minute heartbeat TTL. Runs AFTER job cancellation by
@@ -2478,7 +2592,168 @@ async def _after_process_hook(ctx: dict[str, Any]) -> None:
     await after_process(ctx)
 
 
+def _worker_ready_port() -> int | None:
+    """Return the configured worker readiness port, or None when disabled.
+
+    A malformed value is a boot configuration error (fail hard, never fall
+    back to a default port that could silently expose a different listener).
+    """
+    raw = os.environ.get(_WORKER_READY_PORT_ENV, "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError as exc:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be an integer port, got {raw!r}") from exc
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"{_WORKER_READY_PORT_ENV} must be within 1..65535, got {port}")
+    return port
+
+
+async def _worker_heartbeat_registered(worker: Worker[Any]) -> tuple[bool, str]:
+    """Whether *worker* currently has a live SAQ heartbeat entry in Redis.
+
+    This is the same source of truth ``/healthz/ready`` (_check_saq_workers)
+    reads: the ``saq:{queue}:stats`` sorted set counts an entry live while its
+    score is in the future. The handler fails closed (not-ready) when the
+    queue cannot be read — a readiness probe must never report ready on an
+    unknown state.
+    """
+    event = getattr(worker, "event", None)
+    if event is None:
+        return False, "worker has not started"
+    if event.is_set():
+        return False, "worker is shutting down"
+    try:
+        info = await asyncio.wait_for(worker.queue.info(), timeout=_WORKER_READY_CHECK_TIMEOUT_SECONDS)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("saq_worker.readiness_heartbeat_check_failed: %s", exc)
+        return False, "heartbeat check failed"
+    workers = info.get("workers") if isinstance(info, dict) else None
+    if isinstance(workers, dict) and worker.id in workers:
+        return True, "worker heartbeat registered"
+    return False, "worker heartbeat not registered"
+
+
+async def _refresh_worker_heartbeat(worker: Worker[Any]) -> None:
+    """Keep the worker's SAQ heartbeat live until the process exits.
+
+    SAQ's own ``worker_info`` upkeep sleeps between refreshes and stops on
+    SIGTERM, so a graceful drain can let the stats entry expire while the
+    worker is still alive and finishing in-flight jobs — during which the
+    replacement pod may not have registered yet. Refreshing every 10s (TTL
+    90s) keeps the deployment's runs-queue heartbeat continuous through the
+    drain, the same way the startup readiness probe keeps a replacement pod
+    not-Ready until its own heartbeat exists.
+    """
+    while True:
+        try:
+            await worker.worker_info(ttl=_WORKER_HEARTBEAT_TTL_SECONDS)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("saq_worker.heartbeat_refresh_failed", exc_info=True)
+        await asyncio.sleep(_WORKER_HEARTBEAT_REFRESH_SECONDS)
+
+
+def _consume_task_result(task: asyncio.Task[Any]) -> None:
+    """Retrieve a background task's exception so it is never silent."""
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        _log.warning("saq_worker.readiness_task_failed: %s", exc)
+
+
+def _build_worker_ready_app(worker: Worker[Any]) -> Any:
+    """Build the aiohttp app that serves GET /healthz/worker for one worker."""
+    from aiohttp import web
+
+    async def _ready(_request: Any) -> Any:
+        ok, detail = await _worker_heartbeat_registered(worker)
+        return web.json_response(
+            {
+                "status": "ready" if ok else "not-ready",
+                "detail": detail,
+                "queue": getattr(worker.queue, "name", ""),
+            },
+            status=200 if ok else 503,
+        )
+
+    app = web.Application()
+    app.router.add_get(_WORKER_READY_PATH, _ready)
+    return app
+
+
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
+
+    Runs unconditionally (not only when the Kubernetes readiness endpoint is
+    enabled) so a draining worker stays visible in Redis in every deployment
+    shape, including Fly and compose.
+    """
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    heartbeat = asyncio.create_task(_refresh_worker_heartbeat(worker), name="worker-heartbeat-refresh")
+    heartbeat.add_done_callback(_consume_task_result)
+    ctx[_WORKER_READY_CTX_HEARTBEAT] = heartbeat
+
+
+async def _startup_worker_readiness_hook(ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: serve the opt-in worker readiness endpoint."""
+    port = _worker_ready_port()
+    if port is None:
+        return
+    worker = cast("Worker[Any] | None", ctx.get("worker"))
+    if worker is None:
+        return
+    from aiohttp import web
+
+    runner = web.AppRunner(_build_worker_ready_app(worker), access_log=None)
+    await runner.setup()
+    site = web.TCPSite(runner, host=_WORKER_READY_HOST, port=port)
+    try:
+        await site.start()
+    except Exception:
+        await runner.cleanup()
+        raise
+    ctx[_WORKER_READY_CTX_RUNNER] = runner
+
+
+async def _stop_worker_readiness(ctx: dict[str, Any]) -> None:
+    """Stop the worker heartbeat refresher and readiness endpoint (fail-open)."""
+    heartbeat = ctx.pop(_WORKER_READY_CTX_HEARTBEAT, None)
+    if heartbeat is not None and not heartbeat.done():
+        heartbeat.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat
+    runner = ctx.pop(_WORKER_READY_CTX_RUNNER, None)
+    if runner is None:
+        return
+    try:
+        await runner.cleanup()
+    except Exception:
+        _log.warning("saq_worker.readiness_server_cleanup_failed", exc_info=True)
+
+
 async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
+    """SAQ ``startup`` hook: record the worker-registration phase, then wire the event pipeline.
+
+    FAR-3028: the wrapper records one ``startup.timing`` phase
+    (``worker_registration``) once the shared startup hook finishes, for BOTH
+    worker flavours (the plain ``python -m saq ...runs_settings`` CLI and
+    ``run_system_web``), without changing the hook's identity or behaviour.
+    """
+    from farna.core import boot_timing
+
+    with boot_timing.timing_phase("worker_registration", role="saq_worker"):
+        await _startup_event_bus_hook_impl(_ctx)
+
+
+async def _startup_event_bus_hook_impl(_ctx: dict[str, Any]) -> None:
     """SAQ ``startup`` hook: apply the licence anchor + wire the event pipeline.
 
     0. (FAR-2093) ``configure_license_trust_anchor()`` — apply the SAME
@@ -2617,8 +2892,9 @@ async def _startup_event_bus_hook(_ctx: dict[str, Any]) -> None:
 
 
 async def _shutdown_hooks(_ctx: dict[str, Any]) -> None:
-    """SAQ shutdown hook: hand runs back and flush the OTel providers."""
+    """SAQ shutdown hook: hand runs back, stop readiness, and flush OTel."""
     await _shutdown_handoff_hook(_ctx)
+    await _stop_worker_readiness(_ctx)
     try:
         from farna.otel_bridge import shutdown_otel
 
@@ -3094,7 +3370,7 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         ),
         # decision_record_reconcile: hourly (FAR-1108 chunk 8b) — read-only
         # corruption detection over policy_gate_decisions (duplicate event
-        # rows, NULL eval_result_id rows, orphaned eval-result/run references).
+        # rows, NULL check_result_id rows, orphaned check-result/run references).
         # Hourly is ample: the write path is fail-open, so a lost decision
         # record is rare and the detection is not latency-sensitive. unique=True
         # so overlapping ticks cannot interleave; failures persist the error
@@ -3259,7 +3535,7 @@ def _runs_worker_settings(queue_name: str) -> dict[str, Any]:
     """
     return {
         **_base_worker_settings(queue_name, _runs_functions()),
-        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook],
+        "startup": [_startup_event_bus_hook, _startup_takeover_nudge_hook, _startup_worker_heartbeat_hook, _startup_worker_readiness_hook],
     }
 
 
@@ -3332,6 +3608,18 @@ async def _start_system_worker(
         await worker.queue.connect()
         await reconcile_cron_registrations(cast(RedisQueue, worker.queue), worker.cron_jobs)
         await worker.start()
+        # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
+        # over aiohttp's graceful-exit handler, so when SIGTERM stops the
+        # worker the web app keeps serving forever and the process only dies
+        # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
+        # the real-image roll rehearsal measured the system worker stuck for
+        # the full grace period). Raise aiohttp's GracefulExit once the worker
+        # has drained so run_app tears the web app down and the process exits
+        # cleanly. A startup failure raises out of worker.start() instead and
+        # takes the except path below (non-zero exit, never a graceful exit).
+        from aiohttp.web import GracefulExit
+
+        raise GracefulExit
     except asyncio.CancelledError:
         raise
     except Exception as exc:

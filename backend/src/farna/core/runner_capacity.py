@@ -83,7 +83,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -93,6 +93,7 @@ from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import TERMINAL_STATUSES
 from farna.settings import get_settings
+from farna.vocab_compat import from_storage_status
 
 _log = logging.getLogger(__name__)
 
@@ -888,7 +889,7 @@ _CLEAR_MARKER_SQL = text("UPDATE runs SET sandbox_dispatch_state = NULL WHERE id
 # for idempotency: a run that terminated between the candidate select and this
 # UPDATE is left alone. CAS-guarded on the classified marker text.
 _TRANSITION_STALE_RUNNING_SQL = text(
-    "UPDATE runs SET status = 'failed', error_code = 'worker_lost', "
+    "UPDATE runs SET status = 'failed', error_code = 'harness.dispatch_failed', "
     "error_detail = :detail, completed_at = now(), "
     "sandbox_dispatch_state = NULL, sandbox_id = NULL "
     "WHERE id = :rid AND organisation_id = :oid AND status = 'running' "
@@ -1342,11 +1343,14 @@ async def _process_sweep_row(
     any non-``None`` return to ``committed_outcomes``.
     """
     marker_json: str | None = row.sandbox_dispatch_state
+    # The candidate SELECT is raw SQL, so a legacy stored status (eval_failed)
+    # must be translated to the logical Check vocabulary at this boundary.
+    row_status = cast(str, from_storage_status(row.status))
     # Lazy recoverability (F8): terminal rows skip the check entirely (the
     # recovery predicates are status-scoped — they can never match a terminal
     # row); fence rows skip it too (rule (a) returns before the recoverability
     # branch would be read).
-    is_terminal = row.status in TERMINAL_STATUSES
+    is_terminal = row_status in TERMINAL_STATUSES
     if is_terminal or marker_is_fence_component(marker_json):
         recoverable = False
     else:
@@ -1369,7 +1373,7 @@ async def _process_sweep_row(
     # no reclaim), never a false termination.
     node_started = getattr(row, "dispatch_phase", None) == PHASE_FIRST_NODE_DISPATCHED
     action = classify_sweep_action(
-        status=row.status,
+        status=row_status,
         error_code=row.error_code,
         marker_json=marker_json,
         stale_reference=sweep_staleness_reference(marker_json, row.updated_at),
@@ -1389,7 +1393,7 @@ async def _process_sweep_row(
             {"rid": row.id, "oid": str(org_id), "marker_seen": marker_json},
         )
         if result.fetchone() is not None:
-            return (row.id, row.status, action)
+            return (row.id, row_status, action)
     elif action == "transition_stale_running":
         result = await session.execute(
             _TRANSITION_STALE_RUNNING_SQL,
@@ -1401,7 +1405,7 @@ async def _process_sweep_row(
             },
         )
         if result.fetchone() is not None:
-            return (row.id, row.status, "transition_stale_running")
+            return (row.id, row_status, "transition_stale_running")
     return None
 
 

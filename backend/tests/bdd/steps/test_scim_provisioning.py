@@ -302,6 +302,7 @@ def _given_no_team_license(ctx: dict[str, Any]) -> None:
 @given(parsers.parse('a SCIM user exists with id "{user_id}"'))
 def _given_scim_user_exists(user_id: str, request: Any) -> None:
     """Record that a SCIM user pre-exists for the scenario."""
+    _MOCK_USER.active = True
     if not hasattr(request.node, "scim_users"):
         request.node.scim_users = {}
     request.node.scim_users[user_id] = _MOCK_USER
@@ -349,6 +350,12 @@ def _when_post_user(email: str, scim_client: Any, request: Any, ctx: dict[str, A
     with (
         patch("farna.api.routes.scim.get_account_by_email", new_callable=AsyncMock, return_value=None),
         patch("farna.api.routes.scim.scim_create_user", return_value=mock_user) as mock_create,
+        patch(
+            "farna.api.routes.scim.scim_set_user_attributes",
+            new_callable=AsyncMock,
+            return_value=MagicMock(created_at=None, updated_at=None),
+        ),
+        patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
         patch("farna.api.routes.scim.set_rls_org"),
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
@@ -394,8 +401,14 @@ def _when_get_user(user_id: str, scim_client: Any, request: Any, ctx: dict[str, 
     resolved = _resolve_id(user_id)
     mock_user = getattr(request.node, "scim_users", {}).get(user_id, _MOCK_USER)
 
+    async def _active(*_args: object, **_kwargs: object) -> bool:
+        return bool(getattr(mock_user, "active", True))
+
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
+        patch("farna.api.routes.scim.scim_user_active", new=_active),
+        patch("farna.api.routes.scim.scim_user_groups_map", new_callable=AsyncMock, return_value={}),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new_callable=AsyncMock, return_value={}),
         patch("farna.api.routes.scim.set_rls_org"),
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
@@ -425,6 +438,12 @@ def _when_put_user(user_id: str, email: str, scim_client: Any, request: Any, ctx
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=mock_user),
         patch("farna.api.routes.scim.scim_update_user", return_value=mock_user),
+        patch(
+            "farna.api.routes.scim.scim_set_user_attributes",
+            new_callable=AsyncMock,
+            return_value=MagicMock(created_at=None, updated_at=None),
+        ),
+        patch("farna.api.routes.scim.scim_user_active", new_callable=AsyncMock, return_value=True),
         patch("farna.api.routes.scim.set_rls_org"),
     ):
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
@@ -433,13 +452,19 @@ def _when_put_user(user_id: str, email: str, scim_client: Any, request: Any, ctx
         ctx["updated_user"] = mock_user
 
 
+async def _deactivate_mock_user_on_delete(*_args: Any, **_kwargs: Any) -> bool:
+    _MOCK_USER.active = False
+    return True
+
+
 @when(parsers.parse("I DELETE /scim/v2/Users/{user_id}"))
 def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[str, Any]) -> None:
     """DELETE /scim/v2/Users/{user_id} to deprovision a SCIM user."""
     resolved = _resolve_id(user_id)
+    delete_user = AsyncMock(side_effect=_deactivate_mock_user_on_delete)
     with (
         patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
-        patch("farna.api.routes.scim.scim_delete_user_by_id", return_value=MagicMock()),
+        patch("farna.api.routes.scim.scim_delete_user_by_id", new=delete_user),
         patch("farna.api.routes.scim.assert_not_last_admin", new_callable=AsyncMock),
         patch(
             "farna.api.routes.scim._resolve_scim_admin_caller",
@@ -451,6 +476,7 @@ def _when_delete_user(user_id: str, scim_client: Any, request: Any, ctx: dict[st
         headers = {"Authorization": f"Bearer {_SCIM_TOKEN}"}
         resp = scim_client.delete(f"/scim/v2/Users/{resolved}", headers=headers)
         _store_response(request, ctx, resp)
+        ctx["_scim_delete_user_mock"] = delete_user
 
 
 @when(parsers.parse("I PATCH /scim/v2/Users/{user_id} with active=false"))
@@ -487,6 +513,9 @@ def _when_patch_user_deactivate(user_id: str, scim_client: Any, request: Any, ct
         resp = scim_client.patch(f"/scim/v2/Users/{resolved}", json=_PATCH_USER_DEACTIVATE, headers=headers)
         _store_response(request, ctx, resp)
         ctx["patched_user"] = patched_user
+        if not hasattr(request.node, "scim_users"):
+            request.node.scim_users = {}
+        request.node.scim_users["user-001"] = patched_user
 
 
 @when(parsers.parse('I POST /scim/v2/Groups with SCIM group "{display_name}" containing user "{user_id}"'))
@@ -507,6 +536,7 @@ def _when_post_group(display_name: str, user_id: str, scim_client: Any, request:
 
     with (
         patch("farna.api.routes.scim.get_team_by_name", return_value=None),
+        patch("farna.api.routes.scim.scim_get_user", return_value=_MOCK_USER),
         patch("farna.db.crud.user.list_users_for_org", create=True, return_value=[_MOCK_USER]),
         patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
         patch("farna.api.routes.scim.scim_create_group", return_value=mock_team),
@@ -630,11 +660,17 @@ def _then_scim_user_has_id(request: Any) -> None:
 
 
 @then("the Modulo user is deactivated")
-def _then_modulo_user_deactivated(request: Any) -> None:
-    if not hasattr(request.node, "scim_users") or "user-001" not in request.node.scim_users:
-        return
-    user = request.node.scim_users.get("user-001")
-    assert user.active is True, "Expected user to still be active (delete is hard-delete)"
+def _then_modulo_user_deactivated(request: Any, ctx: dict[str, Any]) -> None:
+    delete_user = ctx.get("_scim_delete_user_mock")
+    assert delete_user is not None, "SCIM DELETE did not call scim_delete_user_by_id"
+    delete_user.assert_awaited_once()
+    args, kwargs = delete_user.await_args
+    assert args[1:] == (_ORG_ID, _USER_ID), f"SCIM DELETE called scim_delete_user_by_id with unexpected args {args!r}"
+    assert kwargs == {"caller_account_id": _USER_ID}, f"SCIM DELETE called scim_delete_user_by_id with unexpected kwargs {kwargs!r}"
+    scim_users = getattr(request.node, "scim_users", {})
+    assert "user-001" in scim_users, "SCIM DELETE scenario must seed user-001 via the given step"
+    user = scim_users["user-001"]
+    assert user.active is False, "Expected SCIM DELETE to deactivate the user membership"
 
 
 @then(parsers.parse('a Modulo user is created with auth_provider "{provider}"'))
@@ -649,6 +685,13 @@ def _then_modulo_user_no_password(ctx: dict[str, Any]) -> None:
     user = ctx.get("created_user")
     assert user is not None, "No user was created"
     assert getattr(user, "password_hash", None) is None, "Expected no password_hash on SCIM-provisioned user"
+
+
+@then(parsers.parse("the SCIM user has active {active_value}"))
+def _then_scim_user_has_active(active_value: str, request: Any) -> None:
+    expected = active_value.strip().lower() == "true"
+    body = request.node.response.json()
+    assert body.get("active") is expected, f"Expected active {expected!r}, got {body.get('active')!r}"
 
 
 @then("the Modulo user active flag is false")

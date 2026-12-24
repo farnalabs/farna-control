@@ -2,8 +2,11 @@
 """Generate and drift-check the tables derived from the pinned version manifest.
 
 The manifest lives at ``backend/src/farna/version_manifest/manifest.yaml``. This
-script renders the supported-stack, component and capability tables into the
-generated block in ``docs/version-manifest.md``.
+script renders the reference-stack, supported-stack, supported-stack tuple,
+component, Beta proof binding, capability, proof-cell and CI cell matrix
+base-cell tables into the generated block in ``docs/version-manifest.md``. The
+reference-stack rows join the version manifest's declared per-port bindings
+with each port's adapter capability manifest.
 
 Usage::
 
@@ -29,7 +32,10 @@ DOCS_PATH = REPO_ROOT / "docs" / "version-manifest.md"
 if str(BACKEND_SRC) not in sys.path:
     sys.path.insert(0, str(BACKEND_SRC))
 
+from farna.reference_stack import install_reference_stack
 from farna.version_manifest import (
+    TUPLE_VERSION_KEYS,
+    ProofCell,
     StackTuple,
     VersionManifest,
     VersionManifestError,
@@ -40,6 +46,9 @@ from farna.version_manifest import (
 GENERATED_BEGIN = "<!-- version-manifest:begin -->"
 GENERATED_END = "<!-- version-manifest:end -->"
 NOT_RECORDED = "not recorded"
+SUPPORT_WINDOW_HEADER = "Support window"
+PROOF_CELL_HEADER = "Proof cell"
+CONTRACT_VERSION_HEADER = "Contract version"
 
 
 def _cell(value: str | None, fallback: str) -> str:
@@ -59,8 +68,68 @@ def _render_table(headers: Sequence[str], rows: Sequence[Sequence[str]]) -> list
     return lines
 
 
-def _render_supported_stacks(stacks: Sequence[StackTuple]) -> list[str]:
-    supported = [stack for stack in stacks if stack.status == "supported"]
+def supported_stack_rows(manifest: VersionManifest) -> tuple[tuple[StackTuple, ProofCell], ...]:
+    """Return ``(stack, proof_cell)`` rows for supported stacks with a passing proof cell.
+
+    A stack marked ``supported`` without a declared passing proof cell for that
+    same stack is an inconsistent claim and fails generation with a named error.
+    """
+    proofs = {cell.id: cell for cell in manifest.proof_cells}
+    rows: list[tuple[StackTuple, ProofCell]] = []
+    for stack in manifest.supported_stacks:
+        if stack.status != "supported":
+            continue
+        proof = proofs.get(stack.proof_cell or "")
+        if proof is None or proof.status != "passed" or proof.stack != stack.id:
+            raise VersionManifestError(f"supported stack {stack.id!r} has no passing proof cell and must not be listed as supported")
+        rows.append((stack, proof))
+    return tuple(rows)
+
+
+def _render_reference_stack(manifest: VersionManifest) -> list[str]:
+    installation = install_reference_stack(manifest)
+    lines = [
+        "### Reference stack bindings",
+        "",
+        f"The `{installation.id}` reference stack (version `{installation.version}`) binds every closed port to its default adapter for stack tuple `{installation.stack_tuple}`. Generated from the version manifest, each port's adapter capability manifest and the executed conformance kit result for its contract-reference binding.",
+        "",
+    ]
+    rows = [
+        [
+            _cell(installation.name, installation.id),
+            _cell(installation.version, "-"),
+            _cell(installation.stack_tuple, "-"),
+            _cell(binding.port, "-"),
+            _cell(binding.adapter, "-"),
+            _cell(binding.adapter_version, "-"),
+            _cell(binding.contract_version, "-"),
+            _cell(binding.manifest_digest, "-"),
+            _cell(", ".join(binding.required_capabilities), "-"),
+            _cell(", ".join(binding.optional_capabilities), "-"),
+            _cell(binding.conformance_proof, "no conformance proof"),
+        ]
+        for binding in installation.bindings
+    ]
+    return lines + _render_table(
+        [
+            "Reference stack",
+            "Version",
+            "Stack tuple",
+            "Port",
+            "Adapter",
+            "Adapter version",
+            CONTRACT_VERSION_HEADER,
+            "Manifest digest",
+            "Required capabilities",
+            "Optional capabilities",
+            "Proof",
+        ],
+        rows,
+    )
+
+
+def _render_supported_stacks(manifest: VersionManifest) -> list[str]:
+    supported = supported_stack_rows(manifest)
     lines = ["### Supported stack tuples", ""]
     if not supported:
         lines.append("No supported stack tuples are claimed yet. A tuple is listed here only when the manifest records exact versions for every tuple tool, a support window, the repository probe outcome, the declined outcome and a passing proof cell.")
@@ -70,22 +139,68 @@ def _render_supported_stacks(stacks: Sequence[StackTuple]) -> list[str]:
             _cell(stack.name, stack.id),
             _cell(stack.id, "-"),
             stack.milestone,
-            _cell(stack.versions.get("language"), "missing"),
-            _cell(stack.versions.get("toolchain"), "missing"),
-            _cell(stack.versions.get("package_manager"), "missing"),
-            _cell(stack.versions.get("test"), "missing"),
-            _cell(stack.versions.get("lint"), "missing"),
             _cell(stack.support_window, "missing"),
             _cell(stack.repository_probe, "missing"),
             _cell(stack.declined_outcome, "missing"),
-            _cell(stack.proof_cell, "missing"),
+            _cell(proof.id, "missing"),
         ]
-        for stack in supported
+        for stack, proof in supported
     ]
     return lines + _render_table(
-        ["Stack", "ID", "Milestone", "Language", "Toolchain", "Package manager", "Test", "Lint", "Support window", "Repository probe", "Declined outcome", "Proof cell"],
+        ["Stack", "ID", "Milestone", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER],
         rows,
     )
+
+
+def _render_supported_tuple_table(manifest: VersionManifest) -> list[str]:
+    supported = supported_stack_rows(manifest)
+    lines = ["### Supported-stack tuple versions", ""]
+    if not supported:
+        lines.append("No supported-stack tuple versions are recorded yet. A tuple is listed here only with exact versions for language, toolchain, package manager, test and lint, a support window and a passing proof cell; a tuple missing any of those fails generation.")
+        return lines
+    rows: list[list[str]] = []
+    for stack, proof in supported:
+        missing = [key for key in TUPLE_VERSION_KEYS if not (stack.versions.get(key) or "").strip()]
+        if missing:
+            raise VersionManifestError(f"supported stack {stack.id!r} is missing exact version(s) for: {', '.join(missing)}")
+        if stack.support_window is None or not stack.support_window.strip():
+            raise VersionManifestError(f"supported stack {stack.id!r} must record a support window")
+        rows.append(
+            [
+                _cell(stack.name, stack.id),
+                _cell(stack.id, "-"),
+                _cell(stack.versions.get("language"), "missing"),
+                _cell(stack.versions.get("toolchain"), "missing"),
+                _cell(stack.versions.get("package_manager"), "missing"),
+                _cell(stack.versions.get("test"), "missing"),
+                _cell(stack.versions.get("lint"), "missing"),
+                _cell(stack.support_window, "missing"),
+                _cell(proof.id, "missing"),
+            ]
+        )
+    return lines + _render_table(
+        ["Stack", "ID", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, PROOF_CELL_HEADER],
+        rows,
+    )
+
+
+def _render_proof_cells(manifest: VersionManifest) -> list[str]:
+    lines = ["### Proof cells", ""]
+    if not manifest.proof_cells:
+        lines.append("No proof cells are declared yet.")
+        return lines
+    rows = [
+        [
+            _cell(cell.id, "-"),
+            _cell(cell.kind, "-"),
+            _cell(cell.stack, "-"),
+            _cell(cell.status, "-"),
+            _cell(cell.evidence, "not recorded"),
+            _cell(cell.note, "-"),
+        ]
+        for cell in manifest.proof_cells
+    ]
+    return lines + _render_table([PROOF_CELL_HEADER, "Kind", "Stack", "Status", "Evidence", "Note"], rows)
 
 
 def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
@@ -114,7 +229,7 @@ def _render_declared_stacks(stacks: Sequence[StackTuple]) -> list[str]:
         for stack in declared
     ]
     return lines + _render_table(
-        ["Stack", "ID", "Milestone", "Status", "Language", "Toolchain", "Package manager", "Test", "Lint", "Support window", "Repository probe", "Declined outcome", "Proof cell", "Reason not supported"],
+        ["Stack", "ID", "Milestone", "Status", "Language", "Toolchain", "Package manager", "Test", "Lint", SUPPORT_WINDOW_HEADER, "Repository probe", "Declined outcome", PROOF_CELL_HEADER, "Reason not supported"],
         rows,
     )
 
@@ -157,6 +272,23 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     return lines + _render_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
 
 
+def _render_bindings(manifest: VersionManifest) -> list[str]:
+    lines = ["### Beta proof bindings", ""]
+    if not manifest.bindings:
+        lines.append("No Beta proof bindings are declared yet.")
+        return lines
+    rows = [
+        [
+            _cell(binding.role, "-"),
+            _cell(binding.port, "-"),
+            _cell(binding.adapter, "-"),
+            _cell(binding.contract_version, "-"),
+        ]
+        for binding in manifest.bindings
+    ]
+    return lines + _render_table(["Role", "Port", "Named binding", CONTRACT_VERSION_HEADER], rows)
+
+
 def _render_capabilities(manifest: VersionManifest) -> list[str]:
     lines = ["### Adapter capability manifests", ""]
     if not manifest.capabilities:
@@ -174,7 +306,7 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
             ]
             for entry in manifest.capabilities
         ]
-        lines.extend(_render_table(["Port", "Adapter", "Contract version", "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
+        lines.extend(_render_table(["Port", "Adapter", CONTRACT_VERSION_HEADER, "Required capabilities", "Optional capabilities", "Status", "Proof / pending reason"], rows))
     lines.extend(["", "### Capability deltas", ""])
     if not manifest.capability_deltas:
         lines.append("No capability deltas are recorded yet.")
@@ -194,16 +326,40 @@ def _render_capabilities(manifest: VersionManifest) -> list[str]:
     return lines
 
 
+def _render_ci_matrix(manifest: VersionManifest) -> list[str]:
+    lines = ["### CI cell matrix base cell", ""]
+    cell = manifest.ci_matrix.base_cell
+    rows = [
+        [
+            _cell(cell.name, cell.id),
+            _cell(cell.id, "-"),
+            _cell(cell.stack, "-"),
+            _cell(cell.packaging_shape, "-"),
+        ]
+    ]
+    return lines + _render_table(["Cell", "ID", "Stack", "Packaging shape"], rows)
+
+
 def render_generated_block(manifest: VersionManifest) -> str:
     """Render the complete generated markdown block, markers included."""
     lines: list[str] = [GENERATED_BEGIN, ""]
-    lines.extend(_render_supported_stacks(manifest.supported_stacks))
+    lines.extend(_render_reference_stack(manifest))
+    lines.append("")
+    lines.extend(_render_supported_stacks(manifest))
+    lines.append("")
+    lines.extend(_render_supported_tuple_table(manifest))
     lines.append("")
     lines.extend(_render_declared_stacks(manifest.supported_stacks))
     lines.append("")
+    lines.extend(_render_proof_cells(manifest))
+    lines.append("")
     lines.extend(_render_components(manifest))
     lines.append("")
+    lines.extend(_render_bindings(manifest))
+    lines.append("")
     lines.extend(_render_capabilities(manifest))
+    lines.append("")
+    lines.extend(_render_ci_matrix(manifest))
     lines.extend(["", GENERATED_END])
     return "\n".join(lines)
 
@@ -225,9 +381,9 @@ def generated_block_problems(docs_text: str, manifest: VersionManifest) -> list[
     """Return drift problems for *docs_text* against *manifest*; empty means current."""
     try:
         current = extract_generated_block(docs_text)
+        expected = render_generated_block(manifest)
     except VersionManifestError as exc:
         return [str(exc)]
-    expected = render_generated_block(manifest)
     if current != expected:
         return [("docs/version-manifest.md generated tables are out of date with the version manifest; regenerate with `python scripts/generate_version_manifest_tables.py --write`")]
     return []

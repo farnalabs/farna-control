@@ -6,25 +6,37 @@ a Docker-less install can run sandboxed work on the host operating system. This
 directory owns the pin for that build and the contract for where the binaries
 live inside an installed bundle.
 
-**Status: the build does not yet feed the bundles.** The pinned source build,
-its telemetry, licence and toolchain gates and the per-platform artefacts are
-delivered here and run in CI. Wiring the artefacts into the Linux, macOS and
-Windows native bundles is a separate slice, and its remaining edits are listed
-under [Bundle integration follow-ups](#bundle-integration-follow-ups). The
-FAR-3279 product adapter implements the executor resolver and fails closed;
-until bundle wiring lands an installed bundle has no `mxc/` directory, so
-unless an operator populates `<install_root>/mxc/`, the resolver finds an
-executor only through `FARNA_CONTROL_MXC_EXECUTOR` or `PATH`.
+**Status: the pinned build feeds all three native bundles.** The build is a
+reusable workflow (`workflow_call`) called by the Linux bundle build, the macOS
+installer build and the Windows payload build in the SAME run, for the matching
+platform(s). Each caller downloads the `mxc-<platform>` artefact, re-verifies it
+against this pin with `scripts/mxc_bundle_stage.py` (the ONE shared
+`mxc_gates.verify_platform_directory` contract) and stages it into the bundle's
+`mxc/` directory; `scripts/mxc_bundle_smoke.py` then proves the product resolver
+finds the bundled executor and that it answers the shared probe contract. The
+FAR-3279 product adapter implements the executor resolver and fails closed: a
+missing or non-executable executor is refused, never silently downgraded to
+unsandboxed execution.
+
+**Trust anchor and reproducibility limit.** This pin fixes the upstream commit,
+toolchain and expected shape, NOT the output bytes: the Rust build is not
+byte-reproducible, so `PIN.json` carries no fixed digests and two builds of the
+same commit can differ. The trust anchor for a shipped executor is therefore the
+build-provenance attestation on the downloaded artefact (when one was produced -
+see "Provenance and signing"), the build's fail-closed telemetry/licence/smoke
+gates and the reviewable build log, plus the digests recorded in the artefact's
+`build-info.json`/`SHA256SUMS` from the verified bytes - not an independent
+rebuild.
 
 | File | What it is |
 |---|---|
 | `deploy/mxc/PIN.json` | The single source of truth: upstream commit, toolchain file/channel, licence file and required MIT notice text, telemetry posture to assert, and the per-platform containment type and asset list. |
-| `.github/workflows/mxc-build.yml` | Builds every platform from the pin, runs the gates, smoke-tests the result, attests build provenance and uploads one artefact per platform. |
-| `scripts/mxc_gates.py` | The gate implementation the workflow calls. Stdlib only; exit 0 pass, 1 gate failure, 2 could not run. |
+| `.github/workflows/mxc-build.yml` | Builds every (or the caller-selected) platform from the pin, runs the gates, smoke-tests the result, attests build provenance (when the checked-out commit is the run's source commit) and uploads one artefact per platform; reusable via `workflow_call` (`platforms`, `ref` inputs; `matrix`, `platforms`, `artefacts` outputs). |
+| `scripts/mxc_gates.py` | The gate implementation the workflow calls. Stdlib only; exit 0 pass, 1 gate failure, 2 could not run. Supports `--platforms` on `matrix`/`verify-artefacts`/`attest-subjects`, the single `verify_platform_directory` contract (manifest identity, digests, provider_def, licence, component/endpoint scans, safe SHA256SUMS paths, symlink rejection; with `exact_file_set` enabled for staged bundle and Windows payload trees it also rejects unlisted files outside the SHA256SUMS-covered set and the two manifests, while `verify-artefacts` tolerates accompanying build logs/evidence in a downloaded artefact that staging never copies), and `refresh-after-sign` (recompute post-sign manifests while retaining pre-sign digests and gate evidence, then re-verify). `refresh-after-sign` requires the explicit `--method` and `--signed-assets` list and a signature proof for each listed asset (Windows Authenticode via Get-AuthenticodeSignature, macOS `codesign --verify --strict`); it hashes every on-disk file against the prior manifest first and refuses any changed file that is not a declared signed asset, so tampered bytes cannot be laundered by rewriting the manifests. |
 | `backend/src/farna/core/runtime_provider/mxc_request.py` | The ONE stdlib-only request and probe contract: request builder, per-platform command quoting, environment allowlists and per-platform probe argv/parse. Shared by the product adapter and the CI smoke. |
 | `scripts/mxc_request.py` | CI CLI that loads the shared contract module by path; builds requests and runs the shared probe contract. Stdlib only. |
-| `backend/tests/unit/scripts/test_mxc_gates.py` | Proves each gate fails when the thing it guards is broken. |
-| `backend/tests/unit/scripts/test_mxc_request.py` | Proves the shared request builder equals the product adapter's `build_sandbox_request` for every pin platform, the probe contract matches, and the workflow uses the shared CLI. |
+| `scripts/mxc_bundle_stage.py` | Bundle staging helper used by all three bundle builds: calls the shared verifier on the downloaded artefact, copies the verified tree (assets, `LICENSE`, `SHA256SUMS`, `build-info.json`, `provider-def/`) into the bundle `mxc/`, sets the POSIX executable bits and re-runs the same verifier on the copy. |
+| `scripts/mxc_bundle_smoke.py` | Bundle smoke: resolves the bundled executor through the product resolver (no PATH fallback accepted), checks the MIT licence and runs the shared probe contract. Windows also executes a real sandboxed `cmd.exe` command and requires a `tier` in the probe JSON. The only unsupported-host classification is the STRUCTURED Linux capability response (valid `--available-backends` JSON with no usable `bubblewrap` backend), explicit `mxc_bundle_smoke=unsupported` (exit 3) only with `--allow-unsupported`; executor stderr never classifies as unsupported and Windows has no unsupported downgrade. |
 
 ## The pin
 
@@ -119,26 +131,82 @@ must `chmod 0755` the Linux and macOS binaries after download.
 
 The build job attests every staged artefact file (assets, `LICENSE`, notice
 files, `provider_def.rs` copies, `SHA256SUMS` and `build-info.json`) with GitHub
-build-provenance attestations (`actions/attest-build-provenance`). The
-`artefacts` job verifies each downloaded subject with `gh attestation verify`
-pinned to this repository (`--repo`), the exact signing workflow path
-(`--signer-workflow farnalabs/farna-control/.github/workflows/mxc-build.yml`),
-the triggering commit digest (`--source-digest ${GITHUB_SHA}`) and the full git
-ref (`--source-ref ${GITHUB_REF}`, e.g. `refs/heads/main`). That proves the
-downloaded bytes carry a GitHub-issued attestation signed by this workflow in
-this repository for that source commit and ref; it does NOT prove the binary is
-code-signed, and the artefact upload/download transport is not by itself tamper
-detection. `verify-artefacts` additionally re-runs the substantive gates on the
-downloaded bytes rather than trusting the manifest. The verification step keeps
-`set -euo pipefail` and has no `|| true` or other swallow: a failed or missing
-attestation fails the job.
+build-provenance attestations (`actions/attest-build-provenance`) ONLY when the
+checked-out commit equals the run's own source commit (`GITHUB_SHA`). A called
+workflow sees the caller's `GITHUB_SHA`/`GITHUB_REF`, so when a caller passes a
+different `ref` (for example a release RC tag that does not point at the run's
+source commit) the job does NOT mint provenance for the wrong commit: the
+attestation step is skipped explicitly with a warning and a job-summary note,
+and the staged `build-info.json` records the true checked-out source commit/ref
+under `build_source` (`repository`, `commit`, `ref`). The `artefacts` job applies
+the same rule to verification and skips it with an explicit warning for the same
+reason. A `pull_request` validation run also skips attestation (no OIDC identity,
+unmerged commit).
 
-**Signing gap (explicit): the binaries are unsigned.** macOS code signing and
-notarization, and Windows code signing, are release-time steps that this
-workflow does not perform; MXC's own `build-mac.sh` states the same for its
-output. The bundle integration slice must put these assets through the existing
-signing paths, or the bundle must record the gap. Treat the artefacts here as
-build inputs, not as shippable signed files.
+When attestation runs, the `artefacts` job verifies each downloaded subject with
+`gh attestation verify` pinned to this repository (`--repo`), the exact signing
+workflow path (`--signer-workflow farnalabs/farna-control/.github/workflows/mxc-build.yml`),
+the run's source commit digest (`--source-digest ${GITHUB_SHA}`) and the run's
+full git ref (`--source-ref ${GITHUB_REF}`, e.g. `refs/heads/main`). What that
+proves, exactly: the attested subject bytes were produced by a run of that
+workflow in this repository at that source commit and ref. It does NOT prove the
+binary is code-signed, does not make the build reproducible, and the artefact
+upload/download transport is not by itself tamper detection. `verify-artefacts`
+additionally re-runs the substantive gates on the downloaded bytes rather than
+trusting the manifest. The verification step keeps `set -euo pipefail` and has
+no `|| true` or other swallow: a failed or missing attestation fails the job.
+
+**Signing status.** The artefacts this workflow uploads are build inputs and
+are not code-signed here: the bundle builds perform the platform signing.
+
+- **macOS:** `scripts/macos/build-native-bundle.sh` stages the verified tree at
+  `Contents/Resources/bundle/mxc/`; the existing macOS signing step proves the
+  staged tree still matches its pre-sign manifest (`mxc_bundle_stage.py verify`)
+  BEFORE any binary is handed to codesign, discovers every Mach-O under
+  `Contents` (including `mxc/mxc-exec-mac`, `mxc/unix-test-proxy` and
+  `mxc/libmxc_ffi.dylib`), signs each with the Developer ID identity, hardened
+  runtime and secure timestamp, and deep-signs the app. It then proves each
+  signed MXC asset with `codesign --verify --strict` and runs
+  `scripts/mxc_gates.py refresh-after-sign --method macos-codesign --signed-assets <the manifest asset
+  list>` on the SIGNED tree. Refresh re-hashes every file against the prior
+  manifest, refuses any changed non-signed file, re-verifies the signatures,
+  recomputes `mxc/SHA256SUMS` and the asset digests (and sizes) in
+  `mxc/build-info.json` from the signed bytes while retaining the pre-sign
+  digests (`pre_sign_sha256`) and the pre-sign gate evidence (`gates`), records
+  the explicit `signed_assets` and both digest sets in a `signing` block with
+  `post_sign_verified: true`, and re-runs the full pin contract on the signed
+  tree. Because the refresh
+  rewrites sealed bundle resources, the app seal is then re-applied WITHOUT
+  `--deep` (nested Mach-O signatures and their bytes stay as refreshed) and
+  verified deep-strict, followed by the macho-inventory audit, notarisation and
+  stapling. The signed manifests are what the app seal, macho-inventory audit,
+  notarisation and stapling cover. `scripts/macos/install.sh` verifies the app
+  seal (`codesign --verify --deep --strict`), explicitly verifies
+  `mxc/mxc-exec-mac` with `codesign --verify --strict`, and requires the
+  executor and `mxc/LICENSE`.
+- **Windows:** `windows-installer.yml` re-stages the verified payload
+  (`{app}\mxc\`), verifies each `.exe` asset's SHA-256 against the pre-sign
+  manifest BEFORE copying it out to the signer, and signs the `.exe` assets
+  listed in the build-info with the existing Azure Trusted Signing
+  account/profile before compiling the Inno installer. It verifies each signed
+  binary's Authenticode signature with `Get-AuthenticodeSignature`, then runs
+  `scripts/mxc_gates.py refresh-after-sign --method azure-trusted-signing --signed-assets <the verified
+  signed-asset list>` on the signed tree (recomputing `mxc/SHA256SUMS` and
+  `mxc/build-info.json` from the signed bytes, keeping the pre-sign digests and
+  gate evidence, re-verifying each signed asset's Authenticode signature and
+  refusing any changed non-signed file), regenerates the Windows payload
+  `manifest.json` in the extracted `windows-native-payload` directory from the
+  refreshed signed build-info, and re-runs the payload contract gate and the MXC verifier on
+  the signed tree. The installer itself is then signed through the existing
+  sign job. `windows-artifacts.yml` still uploads unsigned payload binaries
+  (validation/PR builds): that unsigned payload's `manifest.json`/`mxc/`
+  digests describe the pre-sign bytes; release signing happens in
+  `windows-installer.yml`, which replaces them with the signed manifests.
+- **Linux:** the executables are unsigned ELF files (there is no platform code
+  signing convention for these bundled binaries); integrity comes from the
+  signed release manifest, the bundle `SHA256SUMS`, the `mxc/SHA256SUMS`
+  artefact manifest and, when produced, the GitHub build-provenance attestation
+  verified for the downloaded `mxc-<platform>` artefact.
 
 ## Telemetry posture
 
@@ -227,6 +295,8 @@ the LXC containment backend fetches a container rootfs on first use
 <install_root>/mxc/<companions>      the other assets for that platform
 <install_root>/mxc/SHA256SUMS        digests of the assets as built
 <install_root>/mxc/LICENSE           MXC's MIT licence text, staged in the artefact
+<install_root>/mxc/build-info.json   pinned commit, digests, licence and gate record
+<install_root>/mxc/provider-def/     generated provider_def.rs copies (provenance)
 ```
 
 `<install_root>` for the resolver is the single value
@@ -235,16 +305,45 @@ the LXC containment backend fetches a container rootfs on first use
 | Source | `<install_root>` |
 |---|---|
 | `FARNA_CONTROL_INSTALL_ROOT` (`INSTALL_ROOT_ENV`) set and non-empty | that path, with `~` expanded |
-| unset / empty | `~/.local/opt/farna-control` (the launcher default) |
+| unset / empty | `~/.local/opt/farna-control` (the default) |
 
-The adapter reads no other install-root variable. `scripts/install.sh` exports
-`FARNA_CONTROL_INSTALL_ROOT` as its `INSTALL_ROOT` (default
-`~/.local/opt/farna-control`); the active release is symlinked under
-`${INSTALL_ROOT}/current`, while the resolver's bundled executor path is
-`<install_root>/mxc/<executor>`. Any other installer or launcher must export
-`FARNA_CONTROL_INSTALL_ROOT` to the directory that contains `mxc/` for the
-bundled lookup to resolve. The resolver fails closed when none of the three
-steps below resolves.
+The adapter reads no other install-root variable. Each native bundle makes the
+resolver land on its staged tree:
+
+| Platform | Bundle location | Launcher exports / installer publishes |
+|---|---|---|
+| Linux (tarball + `.deb`) | bundle root `mxc/`; `install.sh` copies the verified tree to `<install_root>/mxc/` | `install.sh` sets `INSTALL_ROOT` (default `~/.local/opt/farna-control`) and exports `FARNA_CONTROL_INSTALL_ROOT`. The launcher resolves its own PHYSICAL path (`cd -P -- ... && pwd -P`), so invoked as `<root>/current/launcher` the symlink resolves to `<root>/versions/<version>` and the install root is `<root>` (two levels up from the physical location). |
+| macOS | `FarnaControl.app/Contents/Resources/bundle/mxc/` | the compiled launcher sets `FARNA_CONTROL_INSTALL_ROOT` to the app's `Contents/Resources/bundle`; `scripts/macos/install.sh` verifies the app seal (`codesign --verify --deep --strict`), verifies `mxc/mxc-exec-mac` with `codesign --verify --strict`, and requires the executor + `mxc/LICENSE` |
+| Windows | `{app}\mxc\` | the compiled launcher appends `FARNA_CONTROL_INSTALL_ROOT=<bundle root>` to the child environment; the installer copies the verified tree to `{app}\mxc` |
+
+For a bundle that carries `mxc/` (or declares it in the bundle `SHA256SUMS`),
+the Linux installer verifies both the bundle `SHA256SUMS` and the MXC tree's
+own `mxc/SHA256SUMS`, requires the `lxc-exec` executor executable and
+`mxc/LICENSE`. A pre-MXC bundle without `mxc/` still installs, leaving any
+existing `<install_root>/mxc/` untouched. Ordering on install/upgrade: the new
+tree is copied to a staging sibling and verified BEFORE any live path changes;
+it is then swapped into `<install_root>/mxc` immediately before the `current`
+symlink swap, and if the symlink swap fails the previous MXC tree is restored.
+The two renames are not a single atomic operation, so a process killed in
+between leaves `current` on the old version with the new `mxc/` tree in place;
+re-running the installer (or `farna-control upgrade`) re-publishes the matching
+tree and repairs the pair. A missing or tampered executor (in a bundle that
+carries or declares `mxc/`) fails before `current` is touched. The same
+ordering and rollback apply to the in-app upgrade (`farna-control upgrade`),
+whose manual-rollback guidance also restores the matching MXC tree from the
+previous version directory (or removes a newly installed one when the previous
+version predates MXC). The `.deb` package mirrors the same layout at
+`/opt/farna-control/mxc/`; its NEEDED/glibc and bundled-soname scans include
+that tree. On macOS/Windows, code signing changes the asset bytes, so the
+shipped `mxc/SHA256SUMS` and `build-info.json` are refreshed from the SIGNED
+bytes (keeping the pre-sign digests and pre-sign gate evidence in `build-info.json`)
+before the app seal / installer compile; the app signature seal plus explicit
+executor signature check, and Authenticode verification plus the payload
+contract gate, verify the installed bytes. The Windows payload check, bundle
+staging and `create-windows-launcher.ps1 -BundleRoot` all call the ONE shared
+verifier (`mxc_gates.verify_platform_directory`), deriving required asset names
+from the pin/build-info; the Windows Inno Setup script keeps only a minimal
+compile-time existence guard (`mxc/build-info.json`).
 
 Binary names are the ones in the table above and the pin: `wxc-exec.exe` on
 Windows, `lxc-exec` on both Linux architectures, `mxc-exec-mac` on both macOS
@@ -285,16 +384,22 @@ not downgraded to unsandboxed execution.
   (Tier 1) needs a 25H2+ process-model contract, and AppContainer + BFS (Tier 2)
   is compiled out of shipping builds because `bfscfg.exe` can deadlock a 25H2
   host. `wxc-exec --probe` reports what the host can actually enforce.
-- **Elevated host prep is a one-time host-wide step.** `wxc-host-prep.exe`
+- **Elevated host prep is a one-time, documented manual step.** `wxc-host-prep.exe`
   carries `requireAdministrator` in its manifest and its subcommands refuse to
   run without an elevated token. On a Tier 3 host the relevant ones are
   `prepare-system-drive` (adds non-inheriting ACEs for the AppContainer SIDs to
   the system-drive root) and `prepare-null-device` (the null device's security
   descriptor resets at every boot). `wxc-exec --probe` recommends them when they
   are missing and suppresses the recommendation once detected. `wxc-exec.exe`
-  never elevates itself, so an install must either run the prep as an
-  administrator during setup or surface the probe's recommendation to the
-  operator.
+  never elevates itself, and the installer is per-user (`PrivilegesRequired=lowest`)
+  and never runs an elevated command silently: `deploy/windows/INSTALLER-INFO.txt`
+  and `deploy/windows/BUNDLE-BUILD.md` document the manual step. When the probe
+  recommends it, an administrator runs the two commands from the app's `mxc`
+  folder:
+  ```
+  wxc-host-prep.exe prepare-system-drive
+  wxc-host-prep.exe prepare-null-device
+  ```
 - **The UI subsystem is locked down by default.** `ui.disable` defaults to
   `true`, which blocks Win32k system calls and isolates the atom table, so a
   program that needs the GUI subsystem fails to initialise inside the sandbox:
@@ -346,9 +451,10 @@ not downgraded to unsandboxed execution.
 - The `network.ingress.hostLoopback` and `runtimeConfig.networkProxy` surface is
   loopback-only on Seatbelt; there is no supported equivalent for a remote proxy
   URL. LXC rejects `runtimeConfig.networkProxy` outright.
-- The binary this workflow produces is unsigned. Signing with the Developer ID
-  and notarizing is required before it can run on a customer machine, and belongs
-  to the bundle integration slice.
+- The binary this workflow produces is unsigned; the macOS bundle build signs
+  every Mach-O under `Contents` (including the staged `mxc/` assets) with the
+  Developer ID identity and hardened runtime, audits the signatures, and
+  includes them in the notarised DMG.
 
 ## Licence
 
@@ -356,12 +462,26 @@ MXC is MIT licensed (Microsoft Corporation). The workflow stages the upstream
 licence text from the pinned source commit (`PIN.json` `licence_file`,
 `LICENSE.md` at v1.0.0) into every artefact as `LICENSE`, gates it for the MIT
 copyright and permission notice phrases, and records its digest in
-`build-info.json`. The bundle integration slices must place that staged file at
-`<install_root>/mxc/LICENSE` and include MXC in the bundle's third-party
-notices.
+`build-info.json`. The bundle integration places that staged file at
+`<install_root>/mxc/LICENSE` in each native bundle (the bundle's third-party
+notice for MXC); `scripts/mxc_bundle_stage.py` refuses an artefact without it.
 
 ## CI behaviour
 
+- Reusable entry point: `workflow_call` with `platforms` (empty = all pin
+  platforms) and `ref` (empty = triggering ref), exposing `matrix`,
+  `platforms` and `artefacts` outputs. Called in the same run by
+  `.github/workflows/bundle-release.yml` (`linux-x64`),
+  `.github/workflows/macos-installer.yml` (`macos-arm64`/`macos-x64`) and
+  `.github/workflows/windows-artifacts.yml` (`windows-x64`). Every caller job
+  requests the `contents: read`, `actions: read`, `id-token: write`,
+  `attestations: write` permission ceiling the reusable workflow declares.
+- Concurrency: the group is `mxc-build-${{ github.run_id }}-${{ inputs.platforms || 'all' }}`
+  with `cancel-in-progress: false`. A reusable workflow sees the CALLER's
+  `github` context, so `github.event_name` is never `workflow_call` there and
+  keying on it would cancel concurrent callers; the per-run + per-platform-set
+  group keeps same-run per-platform calls from colliding and never cancels
+  another caller's build (a newer run queues instead).
 - Triggers: `workflow_dispatch`, and a push touching `deploy/mxc/**`,
   `scripts/mxc_gates.py`, `scripts/mxc_request.py`,
   `backend/src/farna/core/runtime_provider/mxc_request.py` or the workflow
@@ -381,8 +501,8 @@ notices.
     `scripts/mxc_request.py probe`, which uses the shared per-platform argv and
     parse helpers and fails on a non-zero executor exit, invalid output or a
     missing marker):
-    - Windows `wxc-exec.exe`: `--probe` must exit 0 and emit a JSON object (the
-      capability object); the smoke additionally asserts a `tier` property.
+    - Windows `wxc-exec.exe`: `--probe` must exit 0 and emit a JSON object the
+      shared parser accepts - it must carry a non-empty `tier` string.
     - Linux `lxc-exec`: `--available-backends` must exit 0 and emit a JSON array
       containing a usable `bubblewrap` backend entry, followed by a trivial
       `--config` execution probe (`/bin/sh -c "printf %s MXC_PROBE_OK"`) that
@@ -414,14 +534,25 @@ notices.
     refusal marker; a write to the read-only path is refused; a host secret is
     unreadable; and egress is denied with a successful host control.
 - The `pin` job also asserts the pinned tag still resolves to the pinned commit.
-- The final `artefacts` job downloads every artefact, re-verifies it against the
-  pin (names, sizes, digests, commit, licence, provider_def records) and re-runs
-  the provider_def, component, endpoint and licence gates on the downloaded
-  bytes; it then verifies every subject's GitHub build-provenance attestation
-  with `gh attestation verify --repo ... --signer-workflow
-  farnalabs/farna-control/.github/workflows/mxc-build.yml --source-digest
-  ${GITHUB_SHA} --source-ref ${GITHUB_REF}`. It runs even when a platform
-  failed.
+  Attestation (build and verify) is skipped, explicitly and with a warning +
+  summary note, on a `pull_request` call (no OIDC identity, unmerged commit)
+  and whenever the checked-out source commit differs from the run's source
+  commit `GITHUB_SHA` (a caller passed another `ref`). In the latter case the
+  true source commit/ref is recorded in `build-info.json`'s `build_source`; the
+  telemetry/licence/smoke gates and the downloaded-byte verification still run.
+- The final `artefacts` job downloads every selected artefact, re-verifies it
+  against the pin (names, sizes, digests, commit, licence, provider_def records)
+  and re-runs the provider_def, component, endpoint and licence gates on the
+  downloaded bytes; when eligible it then verifies every subject's GitHub
+  build-provenance attestation with `gh attestation verify --repo ...
+  --signer-workflow farnalabs/farna-control/.github/workflows/mxc-build.yml
+  --source-digest ${GITHUB_SHA} --source-ref ${GITHUB_REF}`. It runs even when
+  a platform failed. `scripts/mxc_bundle_stage.py` and
+  `scripts/mxc_bundle_smoke.py` run on each bundle build: the former
+  re-verifies the downloaded bytes, the latter proves the bundled executor
+  resolves at `<install_root>/mxc/<executor>` and answers the shared probe
+  (on Windows that includes a real sandboxed command; no unsupported
+  downgrade).
 
 ## Bumping MXC
 
@@ -437,32 +568,55 @@ notices.
 4. Push. The push trigger builds every platform and re-proves the posture. The
    tests load the real pin, so no test edits are needed for a plain bump.
 
-## Bundle integration follow-ups
+## Bundle integration (delivered)
 
-Not in this slice, and each one is required before a bundle can claim a working
-Local OS-sandboxed runner. The executor resolver itself is already implemented
-by the FAR-3279 adapter (using `FARNA_CONTROL_INSTALL_ROOT` and the launcher's
-`default_install_root()`):
+The bundle integration is delivered in this slice; the artefacts are built in
+the same run as each bundle and verified by its staging/smoke helpers. The
+tests for these contracts live with the pin-owning modules under
+`backend/tests/unit/` (the scripts and launcher suites; no static list is
+restated here).
 
-1. `scripts/install.sh` (Linux): download the `mxc-<platform>` release asset,
-   verify it against the published digests, extract to `<install_root>/mxc/`
-   where `<install_root>` is the value exported as
-   `FARNA_CONTROL_INSTALL_ROOT` (the resolver reads `<install_root>/mxc/`),
-   `chmod 0755` the executables, and place the staged MIT licence text at
-   `<install_root>/mxc/LICENSE`. Size: S.
-2. `scripts/macos/build-native-bundle.sh`: stage the `macos-arm64` and
-   `macos-x64` assets into `${BUNDLE_ROOT}/mxc/`, sign each Mach-O with the
-   Developer ID and hardened runtime, and include them in the notarization and
-   the escaping-symlink assertion. Size: S.
-3. The Windows installer script under `deploy/windows/` and its bundle staging:
-   stage `wxc-exec.exe`, `wxc-host-prep.exe`, `winhttp-proxy-shim.exe` and
-   `plm.exe` into `{app}\mxc\`, sign them through the existing signing path, and
-   run `wxc-host-prep prepare-system-drive` / `prepare-null-device` from the
-   elevated installer, reporting the probe's recommendation when skipped. Size:
-   M.
-4. The bundle integrity/upgrade machinery: add the `mxc/` tree to the bundled-file
-   manifest so an upgrade replaces it and a digest mismatch is caught. Size: S.
-
-Together these are comfortably more than one further slice: item 3 alone needs
-installer work and signing. A reasonable split is (1 + 2 + 4) as the next slice
-and (3) after it.
+1. **Linux:** `.github/workflows/bundle-release.yml` calls the reusable MXC
+   build for `linux-x64`, re-verifies the downloaded artefact and stages it
+   into the bundle `mxc/` (executable bits set, `LICENSE`, `SHA256SUMS`,
+   `build-info.json`, `provider-def/`). `scripts/linux/build-deb.sh` packages
+   the same tree at `/opt/farna-control/mxc/` and includes that tree in its
+   NEEDED/glibc/bundled-soname scans. `scripts/install.sh` verifies both
+   checksum manifests, stages the verified tree before any live swap, publishes
+   it paired with the `current` swap (rolling it back if the swap fails) and
+   requires `mxc/lxc-exec` executable and `mxc/LICENSE`. The bundle job
+   smoke-tests the staged tree (`mxc_bundle_smoke.py`) with bubblewrap
+   installed. The in-app upgrade publishes the new bundle's `mxc/` tree the
+   same way; its manual-rollback guidance restores the matching MXC tree.
+2. **macOS:** `.github/workflows/macos-installer.yml` calls the reusable MXC
+   build for the selected architecture, downloads and stages the artefact into
+   `Contents/Resources/bundle/mxc/` via `scripts/macos/build-native-bundle.sh`,
+   proves the launcher's `FARNA_CONTROL_INSTALL_ROOT` export resolves the
+   executor (bundle contract gate, reusing `mxc_gates`' Mach-O parser), runs
+   the bundle smoke, signs every Mach-O, refreshes `mxc/SHA256SUMS` +
+   `build-info.json` from the SIGNED bytes (keeping the pre-sign digests and
+   gate evidence) and re-verifies the pin contract before sealing the app, then
+   runs notarisation/stapling and macho-inventory over the tree.
+   `scripts/macos/install.sh` checks the app seal, explicitly verifies the
+   signed executor and requires the executor and licence before installing.
+3. **Windows:** `.github/workflows/windows-artifacts.yml` calls the reusable MXC
+   build for `windows-x64`, stages the verified tree into the payload's `mxc/`,
+   records it in the payload `manifest.json` and gates it in
+   `check_windows_bundle_payload.py` (which delegates the MXC tree to the ONE
+   shared verifier). `windows-installer.yml` signs the `.exe` assets listed in
+   the build-info through Azure Trusted Signing before compiling the Inno
+   installer, verifies Authenticode, refreshes `mxc/SHA256SUMS` +
+   `mxc/build-info.json` from the signed bytes, regenerates the payload
+   `manifest.json`, re-runs the payload contract gate on the signed tree, and
+   smoke-tests it (resolver + probe JSON with `tier` + a real sandboxed
+   `cmd.exe` command; no unsupported downgrade). The Windows Inno Setup script
+   keeps only a minimal compile-time existence guard (`mxc/build-info.json`).
+   The elevated `wxc-host-prep.exe prepare-system-drive` / `prepare-null-device`
+   step is documented as a manual administrator action, never run silently by
+   the per-user installer.
+4. **Integrity/upgrade:** each platform's bundle manifest/checksum tree includes
+   `mxc/` (outer `SHA256SUMS` on Linux, `mxc/SHA256SUMS` + `build-info.json` on
+   all three - refreshed from the signed bytes on macOS/Windows - code-signature
+   seal on macOS, `manifest.json` + `SHA256SUMS` + the verifier on Windows), so
+   a missing or modified executor fails closed and an upgrade replaces the tree
+   at `<install_root>/mxc/`.

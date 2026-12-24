@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from farna.capability_delta import CapabilityDelta
 from farna.core.capability_manifest.conformance import (
     CapabilityProbeResult,
     contract_reference_manifest,
@@ -16,14 +17,17 @@ from farna.core.capability_manifest.contracts import (
     ContractVersion,
     Port,
     PortContract,
+    contract_versions_compatible,
     port_contract,
     registered_ports,
     validate_contract_version,
 )
 from farna.core.capability_manifest.errors import (
+    AdapterFactSpecError,
     CapabilityDeltaError,
     CapabilityManifestError,
     CapabilityProbeMismatchError,
+    CollapsedProvenanceError,
     ConfigurationSchemaError,
     DegradedModeError,
     DuplicateCapabilityError,
@@ -32,7 +36,10 @@ from farna.core.capability_manifest.errors import (
     IncompatibleContractVersionError,
     ManifestDigestMismatchError,
     PortContractError,
+    ProvenanceRecordError,
     RequiredCapabilityMissingError,
+    RequiredFactMissingError,
+    UnknownAdapterFactError,
     UnknownCapabilityError,
     UnknownContractVersionError,
     UnknownGovernanceEventError,
@@ -41,7 +48,6 @@ from farna.core.capability_manifest.errors import (
 from farna.core.capability_manifest.manifest import (
     AdapterIdentity,
     BundledComponent,
-    CapabilityDelta,
     CapabilityManifest,
     CredentialRequirement,
     DegradedMode,
@@ -54,12 +60,20 @@ from farna.core.capability_manifest.manifest import (
     prepare_manifest_for_mint,
     verify_manifest_digest,
 )
+from farna.core.capability_manifest.provenance import (
+    AdapterFactSpec,
+    ProvenanceClass,
+    ProvenanceRecord,
+    mint_adapter_facts,
+)
 
 __all__ = [
     "CLOSED_PORT_SET",
     "CURRENT_CONTRACT_VERSION",
     "CURRENT_KIT_CONTRACT_VERSION",
     "PORT_CONTRACTS",
+    "AdapterFactSpec",
+    "AdapterFactSpecError",
     "AdapterIdentity",
     "BundledComponent",
     "CapabilityDelta",
@@ -68,6 +82,7 @@ __all__ = [
     "CapabilityManifestError",
     "CapabilityProbeMismatchError",
     "CapabilityProbeResult",
+    "CollapsedProvenanceError",
     "ConfigurationSchemaError",
     "ContractVersion",
     "CredentialRequirement",
@@ -83,16 +98,23 @@ __all__ = [
     "PortContract",
     "PortContractError",
     "ProofReference",
+    "ProvenanceClass",
+    "ProvenanceRecord",
+    "ProvenanceRecordError",
     "RequiredCapabilityMissingError",
+    "RequiredFactMissingError",
+    "UnknownAdapterFactError",
     "UnknownCapabilityError",
     "UnknownContractVersionError",
     "UnknownGovernanceEventError",
     "UnknownPortError",
     "capability_delta",
     "contract_reference_manifest",
+    "contract_versions_compatible",
     "dump_capability_manifest",
     "load_capability_manifest",
     "manifest_json_schema",
+    "mint_adapter_facts",
     "port_contract",
     "prepare_manifest_for_mint",
     "registered_ports",

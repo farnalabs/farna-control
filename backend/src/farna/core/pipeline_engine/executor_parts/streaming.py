@@ -22,7 +22,7 @@ or would have no meaning.
 Host contract
 -------------
 This mixin calls methods from groups that have not been split, or that are split
-into sibling mixins it does not inherit (``_intercept_node_output_and_run_evals``
+into sibling mixins it does not inherit (``_intercept_node_output_and_run_checks``
 in governance, ``_log_accumulation_state`` in telemetry, ``_handle_graph_interrupt``
 in ``.hitl``), plus the seven instance attributes it reads. They are declared on
 :class:`_ExecutorHost` so the type checker sees them; the declaration is
@@ -41,11 +41,13 @@ from typing import TYPE_CHECKING, Any, cast
 from langgraph.errors import GraphInterrupt, NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+from farna.core.check_engine import CheckBlockedError
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
-from farna.core.eval_engine import EvalBlockedError
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
+from farna.core.pipeline_engine.error_codes import exception_error_code, is_check_blocked_code
 from farna.core.pipeline_engine.errors import RouterNoMatchError
-from farna.core.pipeline_engine.eval_persist_order import EvalDefDTO
 from farna.core.pipeline_engine.event_broker import RunEventBroker
 from farna.core.pipeline_engine.node_runner import (
     ApprovalRevisionStaleError,
@@ -90,7 +92,7 @@ if TYPE_CHECKING:
             ctx: _StreamContext,
         ) -> tuple[str, str | None, str | None, dict[str, Any] | None]: ...
 
-        async def _intercept_node_output_and_run_evals(
+        async def _intercept_node_output_and_run_checks(
             self,
             *,
             name: str,
@@ -213,7 +215,7 @@ class StreamingMixin(_ExecutorHost):
     ) -> None:
         """Dispatch the notification for a terminal status that carries its own event.
 
-        ``run_stalled``, ``budget_exceeded`` and ``eval_blocked`` were declared
+        ``run_stalled``, ``budget_exceeded`` and ``check_blocked`` were declared
         constants with full in-app render configs but NO ``dispatch_event`` call
         site, so an operator could subscribe to (``run_stalled`` /
         ``budget_exceeded`` are webhook-subscribable) or opt out of them and no
@@ -235,8 +237,8 @@ class StreamingMixin(_ExecutorHost):
             return
         error_code = getattr(final_run, "error_code", None)
         event_type = _ref("_TERMINAL_STATUS_EVENTS").get(status)
-        if event_type is None and status == "eval_failed" and error_code == "eval_blocked":
-            event_type = _ref("EVENT_EVAL_BLOCKED")
+        if event_type is None and status == "check_failed" and is_check_blocked_code(error_code):
+            event_type = _ref("EVENT_CHECK_BLOCKED")
         if event_type is None:
             return
         payload: dict[str, Any] = {"run_id": str(run_id)}
@@ -301,7 +303,7 @@ class StreamingMixin(_ExecutorHost):
 
         Extracted from ``_stream_graph``'s event loop (pure refactor) so the
         loop body stays small and single-responsibility. Also fires the
-        FAR-305 standalone post-node eval path against the node's contract
+        FAR-305 standalone post-node check path against the node's contract
         output. ``ctx.completed_node_outputs`` / ``state`` are mutated in place.
         """
         name = lg_event.get("name", "")
@@ -339,22 +341,22 @@ class StreamingMixin(_ExecutorHost):
         # interception rewrites it) — the wrapper's ``no_output_reason`` is the
         # only place the killing provider error (e.g. HTTP 402) survives.
         session_lost_text = _ref("_node_output_sandbox_session_lost_text")(output) if session_lost else None
-        # FAR-305: standalone post-node eval path — run any node-scoped evals
+        # FAR-305: standalone post-node check path — run any node-scoped checks
         # for this node against its inner output dict. This is independent of
-        # HITL gates: a plain node (no gate) now gets its node-scoped evals
-        # evaluated too. If a ``block`` eval fails, ``EvalBlockedError``
-        # propagates and the existing ``except EvalBlockedError`` below
-        # transitions the run to ``eval_failed`` with ``error_code="eval_blocked"``.
-        # If this node ALSO feeds a HITL gate with eval-before-interrupt,
-        # the evals run twice (once here post-node, once in the gate) —
-        # acceptable for now, the gate's eval is a separate node.
+        # HITL gates: a plain node (no gate) now gets its node-scoped checks
+        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
+        # propagates and the existing ``except CheckBlockedError`` below
+        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
+        # If this node ALSO feeds a HITL gate with check-before-interrupt,
+        # the checks run twice (once here post-node, once in the gate) —
+        # acceptable for now, the gate's check is a separate node.
         #
         # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
-        # here — they are interception-owned, not eval-owned. Output-point
+        # here — they are interception-owned, not check-owned. Output-point
         # ones intercept THIS envelope; anything else would raise
-        # GuardrailMisroutedError inside the eval engine and crash the run.
-        if ctx.eval_definitions_by_node:
-            output = await self._intercept_node_output_and_run_evals(name=name, output=output, ctx=ctx)
+        # GuardrailMisroutedError inside the check engine and crash the run.
+        if ctx.check_definitions_by_node:
+            output = await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx)
         if stall_reason:
             state.stall_reason = stall_reason
         if agent_failure:
@@ -435,17 +437,17 @@ class StreamingMixin(_ExecutorHost):
         state: _StreamState,
         node_token_usage: dict[str, Any] | None,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None] | None:
-        """Terminal mappings for eval / output / cancellation / compensation errors.
+        """Terminal mappings for check / output / cancellation / compensation errors.
 
         Tried BEFORE ``_stream_operational_outcome``; ``None`` = not this
         exception. Order within each helper mirrors the original isinstance
         chain — first match wins.
         """
-        if isinstance(exc, EvalBlockedError):
+        if isinstance(exc, CheckBlockedError):
             return _terminal_outcome(
                 broker,
-                "eval_failed",
-                "eval_blocked",
+                "check_failed",
+                "check.blocked",
                 _ref("_sanitize_detail")(exc, limit=None),
                 node_token_usage,
             )
@@ -601,6 +603,23 @@ class StreamingMixin(_ExecutorHost):
                 error_detail,
                 node_token_usage,
             )
+        if isinstance(exc, EnvironmentProfilePinMismatchError):
+            # FAR-3512: the sandbox dispatch seam raises this during streaming,
+            # so `_stream_graph` catches it BEFORE execute()'s generic handler.
+            # Persist the canonical non-retryable pin-mismatch code here, never
+            # the raw exception class name.
+            error_detail = _ref("_sanitize_detail")(str(exc), limit=None)
+            _log.warning(
+                "pipeline.environment_profile_pin_mismatch",
+                extra={"run_id": str(run_id), "node_id": getattr(exc, "node_id", None)},
+            )
+            return _terminal_outcome(
+                broker,
+                "failed",
+                exc.error_code,
+                error_detail,
+                node_token_usage,
+            )
         return None
 
     async def _stream_exception_outcome(
@@ -649,10 +668,14 @@ class StreamingMixin(_ExecutorHost):
             extra={"run_id": str(run_id), "exc_type": type(exc).__name__},
             exc_info=exc,
         )
+        # Resolve through the exception-aware helper (own error_code / full
+        # MRO) so an unaliased RuntimeProviderError subclass uses the same
+        # canonical code as exception_error_code rather than the generic
+        # harness fallback from its raw class name.
         return _terminal_outcome(
             broker,
             "failed",
-            type(exc).__name__,
+            exception_error_code(exc),
             _ref("_failure_reason")(exc),
             state.node_token_usage or None,
         )
@@ -671,7 +694,7 @@ class StreamingMixin(_ExecutorHost):
         completed_node_outputs: dict[str, Any] | None = None,
         guard: RunawayGuard | None = None,
         node_token_budgets: dict[str, int] | None = None,
-        eval_definitions_by_node: dict[str, list[EvalDefDTO]] | None = None,
+        check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
         node_type_map: dict[str, str] | None = None,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream graph execution, mapping events to broker publishes.
@@ -700,7 +723,7 @@ class StreamingMixin(_ExecutorHost):
             pipeline_id=pipeline_id,
             org_id=org_id,
             node_token_budgets=node_token_budgets,
-            eval_definitions_by_node=eval_definitions_by_node,
+            check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}

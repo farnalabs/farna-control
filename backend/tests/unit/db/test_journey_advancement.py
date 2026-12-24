@@ -56,6 +56,7 @@ from farna.db.models.base import Base
 from farna.db.models.journey import Journey
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.models.organisation import Organisation
+from farna.db.models.policy_decision import PolicyDecisionRecord
 from farna.db.models.run import Run
 from farna.db.models.run_daily_facts import JourneyFact
 from farna.db.models.run_node_outputs import RunNodeOutput
@@ -87,6 +88,7 @@ _TABLES: list[Table] = cast(
         Journey.__table__,
         LifecycleMapStage.__table__,
         Run.__table__,
+        PolicyDecisionRecord.__table__,
         RunNodeOutput.__table__,
         Organisation.__table__,
         JourneyFact.__table__,
@@ -499,16 +501,16 @@ class TestTerminalAdvancingStatuses:
         assert journey.latest_status == "failed"
         assert journey.run_count == 2
 
-    async def test_eval_failed_advances(self, session: AsyncSession) -> None:
+    async def test_check_failed_advances(self, session: AsyncSession) -> None:
         await _seed_journey(session, latest_terminal_run_id=uuid.uuid4(), run_count=1, updated_at=_T1)
 
-        eval_failed_run = uuid.uuid4()
-        advanced = await _advance(session, run_id=eval_failed_run, status="eval_failed", completed_at=_T2)
+        check_failed_run = uuid.uuid4()
+        advanced = await _advance(session, run_id=check_failed_run, status="check_failed", completed_at=_T2)
         assert advanced == 1
 
         journey = await _read_journey(session)
         assert journey is not None
-        assert journey.latest_status == "eval_failed"
+        assert journey.latest_status == "check_failed"
         assert journey.run_count == 2
 
 
@@ -1362,9 +1364,9 @@ class TestStaleRunSweepJourneyAdvance:
         result, advanced = await self._run_sweep(
             monkeypatch,
             terminal_rows={
-                "never_dispatched": nd_run,
+                "claim_count = 0": nd_run,
                 "queue.expired": qx_run,
-                "error_code = 'worker_lost'": wl_run,
+                "claim_count >= 5": wl_run,
             },
         )
         assert result["never_dispatched_swept"] == 1
@@ -1391,7 +1393,7 @@ class TestStaleRunSweepJourneyAdvance:
         # The sweep wires the helper for every terminalised run even when the
         # run has no refs — the helper no-ops on empty refs (fail-open).
         nd_run = uuid.uuid4()
-        result, advanced = await self._run_sweep(monkeypatch, terminal_rows={"never_dispatched": nd_run})
+        result, advanced = await self._run_sweep(monkeypatch, terminal_rows={"claim_count = 0": nd_run})
         assert result["never_dispatched_swept"] == 1
         assert advanced.await_count == 1
 

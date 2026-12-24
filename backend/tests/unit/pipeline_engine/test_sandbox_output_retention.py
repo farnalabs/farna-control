@@ -143,6 +143,13 @@ class _RetentionResult:
     def scalar_one_or_none(self) -> _FakeRunRow | None:
         return self._row
 
+    def scalars(self) -> SimpleNamespace:
+        # KEYS-04 token-mint gate: no run-linked API keys in this fixture.
+        return SimpleNamespace(all=list)
+
+    def one_or_none(self) -> None:
+        return None
+
     def all(self) -> list[Any]:
         # The batched run_node_outputs SELECT serves the fake's captured
         # marker rows (B2b: markers live ONLY on the new table now).
@@ -387,6 +394,12 @@ async def test_persist_failure_never_blocks_the_raise():
 
     class _BoomSession(_RetentionSession):
         async def execute(self, stmt: object, params: dict | None = None) -> _RetentionResult:
+            statement = str(stmt)
+            # Let the KEYS-04 token-mint gate read the (empty) key state so the
+            # node reaches the retention write; this test injects the failure
+            # into the RETENTION path, not into the gate.
+            if "org_api_keys" in statement or "runs.account_id" in statement:
+                return await super().execute(stmt, params)
             raise RuntimeError("db down")
 
     def _boom_factory() -> _BoomSession:
@@ -969,7 +982,7 @@ async def test_cancelled_node_capture_of_delivery_sentinel_flushed_during_the_gr
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._CANCEL_DELIVERY_GRACE_SECONDS", 0.05),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._CANCEL_DELIVERY_GRACE_SECONDS", 0.05),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -995,7 +1008,7 @@ async def test_bounded_final_drain_logs_an_awaited_failure() -> None:
         raise RuntimeError("drain failed")
 
     sequencer = _BoundedFinalDrain(_drain, timeout=1.0)
-    with patch("farna.core.pipeline_engine.node_runner._log") as mock_log:
+    with patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._log") as mock_log:
         await sequencer.run_once()
 
     mock_log.exception.assert_called_once()
@@ -1025,7 +1038,7 @@ async def test_bounded_final_drain_logs_a_failure_on_the_timeout_boundary() -> N
         raise RuntimeError("boundary drain failure")
 
     sequencer = _BoundedFinalDrain(_drain, timeout=0.0)
-    with patch("farna.core.pipeline_engine.node_runner._log") as mock_log:
+    with patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._log") as mock_log:
         await sequencer.run_once()
 
     mock_log.error.assert_called_once()
@@ -1054,7 +1067,7 @@ async def test_bounded_final_drain_logs_a_late_failure() -> None:
         raise RuntimeError("late drain failure")
 
     sequencer = _BoundedFinalDrain(_drain, timeout=0.01)
-    with patch("farna.core.pipeline_engine.node_runner._log") as mock_log:
+    with patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._log") as mock_log:
         await sequencer.run_once()
         await started.wait()
         mock_log.warning.assert_called_once()
@@ -1099,7 +1112,7 @@ async def test_cancelled_node_with_no_grace_skips_the_second_look():
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._CANCEL_DELIVERY_GRACE_SECONDS", 0),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._CANCEL_DELIVERY_GRACE_SECONDS", 0),
         pytest.raises(asyncio.CancelledError),
     ):
         await fn(_run_state())
@@ -1149,7 +1162,7 @@ async def test_cancelled_during_the_post_cancel_grace_still_retains_the_marker()
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._CANCEL_DELIVERY_GRACE_SECONDS", 30),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._CANCEL_DELIVERY_GRACE_SECONDS", 30),
     ):
         task = asyncio.create_task(fn(_run_state()))
         # Well past the (mocked, instant) first drain: the node is parked in
@@ -1439,7 +1452,7 @@ async def test_cancelled_node_persist_failure_fail_open_reraises():
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
         patch(
-            "farna.core.pipeline_engine.node_runner._persist_raw_output_marker",
+            "farna.core.pipeline_engine.sandbox_agent.entrypoint._persist_raw_output_marker",
             persist_mock,
         ),
         pytest.raises(asyncio.CancelledError),
@@ -1803,7 +1816,7 @@ async def test_streaming_writer_success_path_over_cap_emits_full_artifact(tmp_pa
         # _MAX_DRAIN_WINDOW (512KB), so the full 4096-byte log is drained and the
         # over-cap branch fires.
         patch(
-            "farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG",
+            "farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG",
             new=cap,
         ),
         patch("farna.core.artifacts.store.get_store", return_value=store),
@@ -1943,7 +1956,7 @@ async def test_streaming_writer_finalize_is_source_of_stdout_artifact_prove_the_
         # _MAX_DRAIN_WINDOW (512KB), so the full 4096-byte log is drained and
         # stdout_truncated fires — which is the branch that prefers the streaming
         # writer's finalize() over the fallback.
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=store),
         patch.object(StreamingArtifactWriter, "finalize", new=_spy_finalize),
     ):
@@ -2039,8 +2052,8 @@ async def test_far844_exc_path_streaming_writer_finalize_emits_pointer(tmp_path)
     the streaming writer (created during drain) is finalised and its pointer is
     attached as _exc_stdout_artifact rather than falling through to the
     one-shot fallback."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     store = LocalArtifactStore(tmp_path)
     cap = 2048  # small retention cap so over-cap stdout triggers the exc path
@@ -2058,9 +2071,9 @@ async def test_far844_exc_path_streaming_writer_finalize_emits_pointer(tmp_path)
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=store),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
     ):
         result = await fn(_run_state())
 
@@ -2094,7 +2107,7 @@ async def test_far844_streaming_writer_init_failure_logs_and_falls_back(tmp_path
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=LocalArtifactStore(tmp_path)),
         patch.object(StreamingArtifactWriter, "__init__", side_effect=RuntimeError("boom-init")),
     ):
@@ -2120,7 +2133,7 @@ async def test_far844_drain_write_failure_logs(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=LocalArtifactStore(tmp_path)),
         patch.object(StreamingArtifactWriter, "write", side_effect=RuntimeError("boom-write")),
     ):
@@ -2145,7 +2158,7 @@ async def test_far844_success_finalize_failure_logs_and_falls_back(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=LocalArtifactStore(tmp_path)),
         patch.object(StreamingArtifactWriter, "finalize", side_effect=RuntimeError("boom-finalize")),
     ):
@@ -2160,9 +2173,9 @@ async def test_far844_exc_finalize_and_teardown_cleanup_failure_logs(tmp_path):
     failure (``sandbox_agent.streaming_writer_finalize_failed``) and the later
     teardown cleanup failure (``sandbox_agent.streaming_writer_cleanup_failed``)
     are both logged and do not crash the run."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
     from farna.core.artifacts.streaming import StreamingArtifactWriter
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     cap = 2048
     log_content = "z" * 700_000
@@ -2175,9 +2188,9 @@ async def test_far844_exc_finalize_and_teardown_cleanup_failure_logs(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=LocalArtifactStore(tmp_path)),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
         patch.object(StreamingArtifactWriter, "finalize", side_effect=RuntimeError("boom-finalize")),
         patch.object(StreamingArtifactWriter, "cleanup", side_effect=RuntimeError("boom-cleanup")),
     ):
@@ -2238,8 +2251,8 @@ async def test_far879_exc_path_over_cap_stderr_emits_pointer(tmp_path):
     """FAR-879 / FAR-1315 coverage: on the generic exception path with over-cap
     stderr, the stderr artifact pointer is persisted — the stderr parity of the
     stdout exception-path arm."""
-    import farna.core.pipeline_engine.node_runner as _nr
     from farna.core.artifacts.store import LocalArtifactStore
+    from farna.core.pipeline_engine.sandbox_agent import interpretation as sandbox_interpretation
 
     store = LocalArtifactStore(tmp_path)
     cap = 2048
@@ -2255,9 +2268,9 @@ async def test_far879_exc_path_over_cap_stderr_emits_pointer(tmp_path):
 
     with (
         patch("e2b.AsyncSandbox.create", new=AsyncMock(return_value=sandbox)),
-        patch("farna.core.pipeline_engine.node_runner._MAX_ARTIFACT_LOG", new=cap),
+        patch("farna.core.pipeline_engine.sandbox_agent.entrypoint._MAX_ARTIFACT_LOG", new=cap),
         patch("farna.core.artifacts.store.get_store", return_value=store),
-        patch.object(_nr, "_is_sandbox_session_lost_echo", _boom),
+        patch.object(sandbox_interpretation, "_is_sandbox_session_lost_echo", _boom),
     ):
         result = await fn(_run_state())
 

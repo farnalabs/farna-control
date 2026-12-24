@@ -26,7 +26,7 @@ class FakeGh:
     """In-memory stand-in for ``gh api`` used as the ``GhClient`` runner."""
 
     def __init__(self) -> None:
-        self.workflow_runs: dict[str, list[dict[str, Any]]] = {"ci.yml": [], "merge-queue.yml": []}
+        self.workflow_runs: dict[str, list[dict[str, Any]]] = {"ci.yml": [], "merge-validate.yml": []}
         self.latest_jobs: dict[int, list[dict[str, Any]]] = {}
         self.attempt_conclusions: dict[tuple[int, int], str] = {}
         self.attempt_jobs: dict[tuple[int, int], list[dict[str, Any]]] = {}
@@ -180,7 +180,7 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
             workflow="train",
             run_id=8,
             event="schedule",
-            attempts=(_attempt(1, "success", (_job("Merge train: build", "success", 2.0), _job("Merge train: merge", "success", 3.0))),),
+            attempts=(_attempt(1, "success", (_job("Validation: backend unit (shard 1/6)", "success", 2.0), _job("Validation: summary", "success", 3.0))),),
         ),
         # Train: active but merge failed (5 min)
         _run(
@@ -188,14 +188,14 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
             run_id=9,
             event="schedule",
             conclusion="failure",
-            attempts=(_attempt(1, "failure", (_job("Merge train: build", "success", 2.0), _job("Merge train: merge", "failure", 3.0))),),
+            attempts=(_attempt(1, "failure", (_job("Validation: backend unit (shard 1/6)", "success", 2.0), _job("Validation: summary", "failure", 3.0))),),
         ),
         # Train: no-op (build skipped; eligibility gate only)
         _run(
             workflow="train",
             run_id=10,
             event="schedule",
-            attempts=(_attempt(1, "success", (_job("Merge-train eligibility gate", "success", 1.0), _job("Merge train: build", "skipped", 0.0))),),
+            attempts=(_attempt(1, "success", (_job("Validation: train shard timing plan", "success", 1.0), _job("Validation: backend unit (shard 1/6)", "skipped", 0.0))),),
         ),
         # Train: cancelled (2 min)
         _run(
@@ -203,7 +203,7 @@ def test_compute_metrics_classifies_retries_noops_skips_cancellations_and_missin
             run_id=11,
             event="schedule",
             conclusion="cancelled",
-            attempts=(_attempt(1, "cancelled", (_job("Merge train: build", "cancelled", 2.0),)),),
+            attempts=(_attempt(1, "cancelled", (_job("Validation: backend unit (shard 1/6)", "cancelled", 2.0),)),),
         ),
     ]
     since = datetime(2026, 12, 14, 0, 0, tzinfo=UTC)
@@ -430,7 +430,7 @@ def test_measure_fetches_bounded_window_paginates_and_reports_retries() -> None:
     fake.latest_jobs[102] = [_raw_job("Test (Backend) affected")]
     fake.attempt_conclusions[(101, 1)] = "failure"
     fake.attempt_jobs[(101, 1)] = [_raw_job("Test (Backend) affected", "failure")]
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.merged_prs = 3
 
     client = ci_efficiency.GhClient(runner=fake)
@@ -470,7 +470,7 @@ def test_measure_paginates_a_full_first_page_into_the_second_page() -> None:
     for index in range(101):
         runs.append(_raw_run(1000 + index, created_at="2026-12-14T10:00:00Z"))
     fake.workflow_runs["ci.yml"] = runs
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.latest_jobs[1000] = [_raw_job("Test (Backend) affected")]
 
     client = ci_efficiency.GhClient(runner=fake)
@@ -495,7 +495,7 @@ def test_measure_records_truncation_when_page_budget_is_exhausted() -> None:
     """Reaching max_pages on a full page marks the listing truncated, not complete."""
     fake = FakeGh()
     fake.workflow_runs["ci.yml"] = [_raw_run(2000 + index, created_at="2026-12-14T10:00:00Z") for index in range(101)]
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.latest_jobs[2000] = [_raw_job("Test (Backend) affected")]
 
     client = ci_efficiency.GhClient(runner=fake)
@@ -517,7 +517,7 @@ def test_measure_tolerates_jobs_api_failure_as_missing_data() -> None:
     """A jobs API failure is tallied and does not crash the measurement."""
     fake = FakeGh()
     fake.workflow_runs["ci.yml"] = [_raw_run(301)]
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.fail_job_runs.add(301)
 
     client = ci_efficiency.GhClient(runner=fake)
@@ -560,7 +560,7 @@ def test_measure_without_retries_does_not_call_attempts_endpoint() -> None:
     """Attempt-1 runs fetch only their jobs endpoint."""
     fake = FakeGh()
     fake.workflow_runs["ci.yml"] = [_raw_run(401)]
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.latest_jobs[401] = [_raw_job("Test (Backend) affected")]
 
     client = ci_efficiency.GhClient(runner=fake)
@@ -768,66 +768,6 @@ def test_merge_validate_train_shards_repeat_is_classified_intentional(tmp_path: 
     assert checks["script:train_shards.py"]["rationale"] == ci_efficiency._KNOWN_INTENTIONAL_REPEATS[(ci_efficiency.VALIDATE_WORKFLOW, "script:train_shards.py")]
 
 
-def test_merged_train_workflow_repeats_are_all_explained_guards(tmp_path: Path) -> None:
-    """The merged merge-train workflows' deliberate repeats classify as guards, not duplicates."""
-    workflows = tmp_path / "workflows"
-    workflows.mkdir()
-    _write_workflow(
-        workflows / "merge-queue.yml",
-        "Queue",
-        {
-            "eligibility-gate": {"steps": [{"run": "python3 .github/scripts/merge_train_eligibility.py"}]},
-            "freeze-gate": {"steps": [{"run": "python3 .github/scripts/release-freeze-check.py"}]},
-            "admit": {"steps": [{"run": "python3 .github/scripts/merge_train_admit.py --out /tmp/train_manifest.json\npython3 .github/scripts/merge_train_triage.py --out /tmp/triage.json"}]},
-            "build": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py \\\n  --asset scripts/train_evidence.py \\\n  --asset .github/scripts/merge_train_admit.py \\\n  --asset .github/scripts/merge_train_eligibility.py \\\n  --asset .github/scripts/merge_train_triage.py"}]},
-            "merge": {
-                "steps": [
-                    {"run": "python3 .github/scripts/merge_train_build.py --verify-composed-tree"},
-                    {"run": "python3 .github/scripts/merge_train_triage.py --out /tmp/triage.json"},
-                    {"run": "python3 .github/scripts/release-freeze-check.py"},
-                ]
-            },
-        },
-    )
-    validate_jobs = {
-        job: {"steps": [{"run": f"python3 ../scripts/train_evidence.py collect --shard {job}"}]}
-        for job in (
-            "backend-non-unit",
-            "backend-unit",
-            "bdd",
-            "frontend",
-            "frontend-unit-parity",
-            "integration",
-            "tier1b",
-        )
-    }
-    validate_jobs["frontend"]["steps"].append({"run": "pnpm exec vitest run src --coverage"})
-    validate_jobs["frontend"]["steps"].append({"run": "pnpm run build"})
-    validate_jobs["frontend-unit-parity"]["steps"].append({"run": "pnpm exec vitest run src"})
-    validate_jobs["bdd"]["steps"].append({"run": "pnpm run build"})
-    _write_workflow(workflows / "merge-validate.yml", "Validate", validate_jobs)
-
-    audit = ci_efficiency.audit_workflows(workflows)
-    checks = {entry["check"]: entry for entry in audit["checks"]}
-
-    assert not audit["errors"]
-    assert not audit["within_workflow_duplicates"]
-    expected_guards = (
-        "frontend-build",
-        "frontend-unit-tests",
-        "script:merge_train_admit.py",
-        "script:merge_train_build.py",
-        "script:merge_train_eligibility.py",
-        "script:merge_train_triage.py",
-        "script:release-freeze-check.py",
-        "script:train_evidence.py",
-    )
-    assert sorted(audit["within_workflow_guards"]) == sorted(expected_guards)
-    for check in expected_guards:
-        assert checks[check]["classification"] == "intentional-parity"
-        assert checks[check]["rationale"].strip()
-
-
 # ---------------------------------------------------------------------------
 # Argument validation and CLI error paths
 # ---------------------------------------------------------------------------
@@ -922,7 +862,7 @@ def test_measure_writes_json_and_summary(tmp_path: Path, capsys: pytest.CaptureF
     """A successful measure writes the JSON report and appends to --summary-file."""
     fake = FakeGh()
     fake.workflow_runs["ci.yml"] = [_raw_run(501)]
-    fake.workflow_runs["merge-queue.yml"] = []
+    fake.workflow_runs["merge-validate.yml"] = []
     fake.latest_jobs[501] = [_raw_job("Test (Backend) affected")]
     fake.merged_prs = 2
     real_client_cls = ci_efficiency.GhClient
@@ -1146,15 +1086,7 @@ def test_audit_workflows_does_not_auto_parity_multiple_workflows_and_keeps_expli
     workflows = tmp_path / "wf"
     workflows.mkdir()
     _write_workflow(workflows / "ci.yml", "CI", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
-    _write_workflow(workflows / "merge-validate.yml", "Train", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
-    _write_workflow(
-        workflows / "merge-queue.yml",
-        "Queue",
-        {
-            "build": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py --manifest x"}]},
-            "merge": {"steps": [{"run": "python3 .github/scripts/merge_train_build.py --verify-composed-tree"}]},
-        },
-    )
+    _write_workflow(workflows / "merge-validate.yml", "Validate", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
 
     audit = ci_efficiency.audit_workflows(workflows)
     checks = {entry["check"]: entry for entry in audit["checks"]}
@@ -1163,17 +1095,13 @@ def test_audit_workflows_does_not_auto_parity_multiple_workflows_and_keeps_expli
     assert "backend-ruff" not in audit["within_workflow_guards"]
     assert checks["backend-ruff"]["classification"] == "multiple-workflow-occurrences"
     assert checks["backend-ruff"]["scope"] == "multiple-workflow"
-    assert "script:merge_train_build.py" not in audit["multiple_workflow_occurrences"]
-    assert "script:merge_train_build.py" in audit["within_workflow_guards"]
-    assert checks["script:merge_train_build.py"]["classification"] == "intentional-parity"
-    assert checks["script:merge_train_build.py"]["scope"] == "within-workflow-guard"
 
 
 def test_audit_workflows_does_not_call_a_two_workflow_check_single(tmp_path: Path) -> None:
     workflows = tmp_path / "wf"
     workflows.mkdir()
     _write_workflow(workflows / "ci.yml", "CI", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
-    _write_workflow(workflows / "merge-queue.yml", "Queue", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
+    _write_workflow(workflows / "merge-validate.yml", "Validate", {"lint": {"steps": [{"run": "uv run ruff check ."}]}})
 
     audit = ci_efficiency.audit_workflows(workflows)
     checks = {entry["check"]: entry for entry in audit["checks"]}
@@ -1181,7 +1109,7 @@ def test_audit_workflows_does_not_call_a_two_workflow_check_single(tmp_path: Pat
     assert checks["backend-ruff"]["classification"] == "multiple-workflow-occurrences"
     assert checks["backend-ruff"]["scope"] == "multiple-workflow"
     assert "ci.yml" in checks["backend-ruff"]["rationale"]
-    assert "merge-queue.yml" in checks["backend-ruff"]["rationale"]
+    assert "merge-validate.yml" in checks["backend-ruff"]["rationale"]
 
 
 def test_capped_sample_suppresses_unmatched_ratios_and_labels_denominators() -> None:
@@ -1260,8 +1188,8 @@ def test_train_genuine_first_attempt_is_separate_from_merge_job_proxy() -> None:
                     1,
                     conclusion,
                     (
-                        _job("Merge train: build", "success", 2.0),
-                        _job("Merge train: merge", merge_conclusion, 2.0),
+                        _job("Validation: backend unit (shard 1/6)", "success", 2.0),
+                        _job("Validation: summary", merge_conclusion, 2.0),
                     ),
                 ),
             ),

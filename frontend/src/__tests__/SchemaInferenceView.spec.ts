@@ -3,22 +3,60 @@ import { mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { setActivePinia, createPinia } from 'pinia'
+import type { components } from '../lib/api/schema'
+import type { ApiCall, ApiResponse } from './helpers/pipelineEditorViewApi'
+
+const apiGetMock = vi.hoisted(() => vi.fn<ApiCall>())
+const apiPostMock = vi.hoisted(() => vi.fn<ApiCall>())
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn(),
+    GET: apiGetMock,
+    POST: apiPostMock,
   },
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
-import { api } from '../lib/api/client'
 import SchemaInferenceView from '../views/SchemaInferenceView.vue'
 
-type Connector = {
-  id: string
+type Connector = Pick<
+  components['schemas']['ConnectorResponse'],
+  'id' | 'name' | 'connector_type_id'
+>
+
+type SchemaInferResponse = components['schemas']['SchemaInferResponse']
+
+interface DraftSchema {
   name: string
-  connector_type_id: string
+  description: string | null
+  fields: Array<{ name: string; type: string; required: boolean; description: string | null }>
+}
+
+interface SchemaInferenceVm {
+  connectors: Connector[]
+  selectedConnectorId: string
+  draftSchema: DraftSchema | null
+  showRawJson: boolean
+}
+
+function isSchemaInferenceVm(value: unknown): value is SchemaInferenceVm {
+  if (typeof value !== 'object' || value === null) return false
+  if (!('connectors' in value) || !Array.isArray(value.connectors)) return false
+  if (!('selectedConnectorId' in value) || typeof value.selectedConnectorId !== 'string') return false
+  if (!('showRawJson' in value) || typeof value.showRawJson !== 'boolean') return false
+  return (
+    'draftSchema' in value &&
+    (value.draftSchema === null ||
+      (typeof value.draftSchema === 'object' && value.draftSchema !== null))
+  )
+}
+
+function viewVm(wrapper: { vm: unknown }): SchemaInferenceVm {
+  const vm = wrapper.vm
+  if (!isSchemaInferenceVm(vm)) {
+    throw new Error('mounted instance does not expose the SchemaInferenceView bindings')
+  }
+  return vm
 }
 
 const CONNECTORS: Connector[] = [
@@ -26,7 +64,7 @@ const CONNECTORS: Connector[] = [
   { id: 'conn-2', name: 'Jira', connector_type_id: 'jira' },
 ]
 
-const INFER_OK = {
+const INFER_OK: SchemaInferResponse = {
   definition_json: {
     type: 'object',
     properties: {
@@ -45,8 +83,8 @@ describe('SchemaInferenceView', () => {
     vi.clearAllMocks()
     // PageTabs resolves tier-locked state via the plan store (FAR-47).
     setActivePinia(createPinia())
-    ;(api.GET as any).mockResolvedValue({ data: { items: [] }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: [] }, error: undefined })
+    apiPostMock.mockResolvedValue({ data: null, error: undefined })
   })
 
   async function mountView() {
@@ -69,9 +107,9 @@ describe('SchemaInferenceView', () => {
   })
 
   it('loads connectors on mount and populates the dropdown list', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
     const wrapper = await mountView()
-    const connectors = (wrapper.vm as any).connectors as Connector[]
+    const connectors = viewVm(wrapper).connectors
     expect(connectors).toHaveLength(2)
     expect(connectors.map((c) => c.name)).toEqual(['GitHub', 'Jira'])
   })
@@ -82,54 +120,54 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows an error message when connector loading fails', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: undefined, error: { detail: 'connector fetch exploded' } })
+    apiGetMock.mockResolvedValue({ data: undefined, error: { detail: 'connector fetch exploded' } })
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('Failed to load connectors')
     expect(wrapper.text()).toContain('connector fetch exploded')
   })
 
   it('offers Retry on a failed connectors load and re-fetches on click (FAR-1655)', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: undefined, error: { detail: 'connector fetch exploded' } })
+    apiGetMock.mockResolvedValue({ data: undefined, error: { detail: 'connector fetch exploded' } })
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('connector fetch exploded')
 
     const retry = wrapper.find('[data-testid="error-alert-retry"]')
     expect(retry.exists()).toBe(true)
 
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
     await retry.trigger('click')
     await nextTick()
     await nextTick()
 
-    const connectors = (wrapper.vm as any).connectors as Connector[]
+    const connectors = viewVm(wrapper).connectors
     expect(connectors).toHaveLength(2)
     expect(wrapper.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
   })
 
   it('disables the infer button until a connector and resource type are selected', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
     const wrapper = await mountView()
     const button = wrapper.find('[data-testid="schema-inference-infer-schema"]')
     expect(button.attributes('disabled')).toBeDefined()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await nextTick()
     expect(wrapper.find('[data-testid="schema-inference-infer-schema"]').attributes('disabled')).toBeUndefined()
   })
 
   it('calls the infer endpoint with the sample_query body and renders the draft fields', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({ data: INFER_OK, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockResolvedValue({ data: INFER_OK, error: undefined })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
     await nextTick()
 
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/schemas/infer', {
+    expect(apiPostMock).toHaveBeenCalledWith('/api/v1/schemas/infer', {
       body: {
         connector_instance_id: 'conn-1',
         sample_query: { resource: 'issues', filters: {}, limit: 200, query: undefined },
@@ -141,8 +179,8 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the no-fields hint when the inferred definition has no properties', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockResolvedValue({
       data: {
         definition_json: { type: 'object', properties: {} },
         sample_count: 0,
@@ -153,7 +191,7 @@ describe('SchemaInferenceView', () => {
     })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -164,11 +202,11 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the inference error message when the API call fails', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({ data: undefined, error: { detail: 'LLM returned garbage' } })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockResolvedValue({ data: undefined, error: { detail: 'LLM returned garbage' } })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -179,15 +217,15 @@ describe('SchemaInferenceView', () => {
   })
 
   it('publishes the draft as a schema envelope + version and navigates to the library', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any)
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock
       .mockResolvedValueOnce({ data: INFER_OK, error: undefined })
       .mockResolvedValueOnce({ data: { id: 'schema-1', name: 'Inferred from GitHub' }, error: undefined })
       .mockResolvedValueOnce({ data: {}, error: undefined })
     const router = useRouter()
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -197,10 +235,10 @@ describe('SchemaInferenceView', () => {
     await nextTick()
     await nextTick()
 
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/schemas', {
+    expect(apiPostMock).toHaveBeenCalledWith('/api/v1/schemas', {
       body: { name: 'Inferred from GitHub', description: 'Auto-inferred schema from GitHub (issues, 2 samples)' },
     })
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/schemas/{schema_id}/versions', {
+    expect(apiPostMock).toHaveBeenCalledWith('/api/v1/schemas/{schema_id}/versions', {
       params: { path: { schema_id: 'schema-1' } },
       body: {
         version: 'v1',
@@ -215,13 +253,13 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the publish error when creating the schema envelope fails', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any)
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock
       .mockResolvedValueOnce({ data: INFER_OK, error: undefined })
       .mockResolvedValueOnce({ data: undefined, error: { detail: 'name already exists' } })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -236,9 +274,9 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the loading skeleton while connectors are being fetched', async () => {
-    let resolveGet: (value: unknown) => void = () => {}
-    ;(api.GET as any).mockReturnValue(
-      new Promise((resolve) => {
+    let resolveGet: (value: ApiResponse) => void = () => {}
+    apiGetMock.mockReturnValue(
+      new Promise<ApiResponse>((resolve) => {
         resolveGet = resolve
       }),
     )
@@ -257,33 +295,37 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows an error message when the connector request throws', async () => {
-    ;(api.GET as any).mockRejectedValue(new Error('network down'))
+    apiGetMock.mockRejectedValue(new Error('network down'))
     const wrapper = await mountView()
     expect(wrapper.text()).toContain('Failed to load connectors')
     expect(wrapper.text()).toContain('network down')
   })
 
   it('renders an em dash when the inferred schema has no description', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({ data: { ...INFER_OK, suggestion_description: null }, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockResolvedValue({ data: { ...INFER_OK, suggestion_description: null }, error: undefined })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    const vm = viewVm(wrapper)
+    vm.selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
     await nextTick()
 
-    expect((wrapper.vm as any).draftSchema.description).toBeNull()
+    const draft = vm.draftSchema
+    if (!draft) throw new Error('draftSchema was not populated after inference')
+    expect(draft.description).toBeNull()
     expect(wrapper.text()).toContain('—')
   })
 
   it('toggles the raw JSON viewer', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockResolvedValue({ data: INFER_OK, error: undefined })
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockResolvedValue({ data: INFER_OK, error: undefined })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    const vm = viewVm(wrapper)
+    vm.selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -291,12 +333,12 @@ describe('SchemaInferenceView', () => {
 
     const toggle = wrapper.find('[data-testid="schema-inference-toggle-raw-json"]')
     expect(toggle.attributes('aria-expanded')).toBe('false')
-    expect((wrapper.vm as any).showRawJson).toBe(false)
+    expect(vm.showRawJson).toBe(false)
 
     await toggle.trigger('click')
     await nextTick()
     expect(toggle.attributes('aria-expanded')).toBe('true')
-    expect((wrapper.vm as any).showRawJson).toBe(true)
+    expect(vm.showRawJson).toBe(true)
     expect(wrapper.find('#schema-inference-raw-json').exists()).toBe(true)
 
     await toggle.trigger('click')
@@ -305,11 +347,11 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the inference error message when the infer request throws', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any).mockRejectedValue(new Error('socket hangup'))
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock.mockRejectedValue(new Error('socket hangup'))
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -320,13 +362,13 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the publish error when creating the schema returns no data', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any)
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock
       .mockResolvedValueOnce({ data: INFER_OK, error: undefined })
       .mockResolvedValueOnce({ data: null, error: undefined })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -340,14 +382,14 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the publish error when creating the schema version fails', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any)
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock
       .mockResolvedValueOnce({ data: INFER_OK, error: undefined })
       .mockResolvedValueOnce({ data: { id: 'schema-1', name: 'Inferred from GitHub' }, error: undefined })
       .mockResolvedValueOnce({ data: undefined, error: { detail: 'version conflict' } })
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()
@@ -362,13 +404,13 @@ describe('SchemaInferenceView', () => {
   })
 
   it('shows the publish error when the publish request throws', async () => {
-    ;(api.GET as any).mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
-    ;(api.POST as any)
+    apiGetMock.mockResolvedValue({ data: { items: CONNECTORS }, error: undefined })
+    apiPostMock
       .mockResolvedValueOnce({ data: INFER_OK, error: undefined })
       .mockRejectedValueOnce(new Error('server exploded'))
     const wrapper = await mountView()
 
-    ;(wrapper.vm as any).selectedConnectorId = 'conn-1'
+    viewVm(wrapper).selectedConnectorId = 'conn-1'
     await wrapper.find('[data-testid="schema-inference-resource-type"]').setValue('issues')
     await wrapper.find('[data-testid="schema-inference-infer-schema"]').trigger('click')
     await nextTick()

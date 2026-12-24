@@ -309,7 +309,7 @@ const STATUS_LABEL_KEY: Record<string, string> = {
   [RUN_STATUS.COMPLETE]: 'views.RunsListView.status_complete',
   [RUN_STATUS.FAILED]: 'views.RunsListView.status_failed',
   [RUN_STATUS.CANCELLED]: 'views.RunsListView.status_cancelled',
-  [RUN_STATUS.EVAL_FAILED]: 'views.RunsListView.status_eval_failed',
+  [RUN_STATUS.CHECK_FAILED]: 'views.RunsListView.status_check_failed',
   [RUN_STATUS.STALLED]: 'views.RunsListView.status_stalled',
   [RUN_STATUS.CLAIMED]: 'views.RunsListView.status_claimed',
   [RUN_STATUS.UNKNOWN]: 'views.RunsListView.status_unknown',

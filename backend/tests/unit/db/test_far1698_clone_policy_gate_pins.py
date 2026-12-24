@@ -5,9 +5,9 @@
 (FAR-967 F10). That rationale holds for the guardrail pin pair — those are
 self-contained serialised definitions — but the policy-gate pins are built by
 ``_build_policy_gate_pins`` from the SOURCE pipeline's ``PolicyGate`` rows
-(``policy_gate_id`` / ``eval_id`` / ``action`` / ``node_id`` /
+(``policy_gate_id`` / ``check_id`` / ``action`` / ``node_id`` /
 ``evaluation_mode``). A clone has
-NO gate rows (evals and gates are never cloned; declared gate blocks are
+NO gate rows (checks and gates are never cloned; declared gate blocks are
 stripped per FAR-1666), so a carried pin set references foreign gates AND
 declares a "pinned universe" under which the clone's OWN gates are unpinned —
 every clone gate block silently downgraded to warn.
@@ -41,7 +41,7 @@ from farna.db.crud.pipeline import (
     _snapshot_to_dict,
     clone_pipeline,
 )
-from farna.db.models.eval import Eval
+from farna.db.models.check import Check
 from farna.db.models.policy_gate import PolicyGate
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -55,9 +55,9 @@ _CLONE_PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
 _SOURCE_NODE = "00000000-0000-0000-0000-0000000000b1"
 _CLONE_NODE = "00000000-0000-0000-0000-0000000000b2"
 
-_SOURCE_EVAL_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440111")
+_SOURCE_CHECK_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440111")
 _SOURCE_GATE_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440112")
-_CLONE_EVAL_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440222")
+_CLONE_CHECK_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440222")
 _CLONE_GATE_ID = uuid.UUID("660e8400-e29b-41d4-a716-446655440223")
 
 
@@ -94,7 +94,7 @@ def _source_pins() -> list[dict[str, Any]]:
     return [
         {
             "policy_gate_id": str(_SOURCE_GATE_ID),
-            "eval_id": str(_SOURCE_EVAL_ID),
+            "check_id": str(_SOURCE_CHECK_ID),
             "action": "block",
             "node_id": _SOURCE_NODE,
         }
@@ -112,6 +112,7 @@ def _source_snapshot_row() -> _Row:
         snapshot_version=7,
         account_id=_ACCOUNT_ID,
         environment_profile_id=None,
+        environment_profile_pins_json={"schemaVersion": 1, "leaves": {"00000000-0000-0000-0000-0000000000b1": {"effective_profile_id": None, "scope_source": None, "profile_runtime_digest": None}}},
         graph_json={"nodes": [{"id": _SOURCE_NODE, "node_type": "agent"}], "edges": []},
         connector_bindings_json=[],
         schema_pins_json=[],
@@ -179,28 +180,28 @@ def _main_session() -> AsyncMock:
     return session
 
 
-def _clone_eval_and_gate() -> tuple[Eval, PolicyGate]:
-    clone_eval = Eval(
-        id=_CLONE_EVAL_ID,
+def _clone_check_and_gate() -> tuple[Check, PolicyGate]:
+    clone_check = Check(
+        id=_CLONE_CHECK_ID,
         organisation_id=_ORG_ID,
         pipeline_id=_CLONE_PIPELINE_ID,
         node_id=uuid.UUID(_CLONE_NODE),
         account_id=_ACCOUNT_ID,
-        eval_type="model_judge",
+        check_type="model_judge",
         config_json={},
         version=1,
     )
     clone_gate = PolicyGate(
         id=_CLONE_GATE_ID,
         organisation_id=_ORG_ID,
-        eval_id=_CLONE_EVAL_ID,
+        check_id=_CLONE_CHECK_ID,
         node_id=uuid.UUID(_CLONE_NODE),
         action="block",
         version=3,
         enabled=True,
         enabled_at=datetime.now(UTC),
     )
-    return clone_eval, clone_gate
+    return clone_check, clone_gate
 
 
 async def _clone(snapshot_row: _Row) -> tuple[AsyncMock, Any]:
@@ -277,23 +278,23 @@ class TestCloneRunGateResolution:
         """With the fix the clone's snapshot carries NO pins, so the clone's own
         live gate governs the run (block). Against the pre-fix carry, the
         source's foreign pin set declares a pinned universe in which the clone
-        eval is unpinned — the gate silently degrades to warn and no
+        check is unpinned — the gate silently degrades to warn and no
         PolicyGateDecision can be written.
         """
         with caplog.at_level(logging.WARNING, logger="farna.db.crud.pipeline"):
             main_session, _ = await _clone(_source_snapshot_row())
         cloned_snapshot = _cloned_snapshot(main_session)
 
-        clone_eval, clone_gate = _clone_eval_and_gate()
+        clone_check, clone_gate = _clone_check_and_gate()
 
-        eval_defs = PipelineExecutor._build_eval_defs_by_node(
-            [(clone_eval, clone_gate)],
+        check_defs = PipelineExecutor._build_check_defs_by_node(
+            [(clone_check, clone_gate)],
             _ORG_ID,
             _CLONE_PIPELINE_ID,
             cloned_snapshot.policy_gate_pins_json,
         )
 
-        defs = eval_defs[str(uuid.UUID(_CLONE_NODE))]
+        defs = check_defs[str(uuid.UUID(_CLONE_NODE))]
         assert len(defs) == 1
         assert defs[0].failure_behaviour == "block"
         assert defs[0].policy_gate_id == _CLONE_GATE_ID
@@ -305,16 +306,16 @@ class TestForeignPinCarrySuppressesGate:
         carry) into the same build downgrades the clone gate to an ungoverned
         warn — the bug this ticket removes.
         """
-        clone_eval, clone_gate = _clone_eval_and_gate()
+        clone_check, clone_gate = _clone_check_and_gate()
 
-        eval_defs = PipelineExecutor._build_eval_defs_by_node(
-            [(clone_eval, clone_gate)],
+        check_defs = PipelineExecutor._build_check_defs_by_node(
+            [(clone_check, clone_gate)],
             _ORG_ID,
             _CLONE_PIPELINE_ID,
             _source_pins(),
         )
 
-        defs = eval_defs[str(uuid.UUID(_CLONE_NODE))]
+        defs = check_defs[str(uuid.UUID(_CLONE_NODE))]
         assert len(defs) == 1
         assert defs[0].failure_behaviour == "warn"
         assert defs[0].policy_gate_id is None
@@ -389,3 +390,17 @@ class TestCloneSnapshotsWriterStripsPins:
         assert cloned_snapshot.policy_gate_pins_fingerprint is None
         assert cloned_snapshot.guardrail_pins_json == _guardrail_pins()
         assert "policy_gate pin(s) dropped on clone of pipeline" in caplog.text
+
+
+@_ASYNCIO
+class TestClonePreservesEnvironmentProfilePins:
+    async def test_clone_deep_copies_environment_profile_pins(self, caplog: pytest.LogCaptureFixture) -> None:
+        source = _source_snapshot_row()
+        pin_payload = {"schemaVersion": 1, "leaves": {"leaf-1": {"effective_profile_id": "p1", "scope_source": "node", "profile_runtime_digest": "abc"}}}
+        source.environment_profile_pins_json = pin_payload
+        with caplog.at_level(logging.WARNING, logger="farna.db.crud.pipeline"):
+            main_session, _ = await _clone(source)
+        cloned_snapshot = _cloned_snapshot(main_session)
+        assert cloned_snapshot.environment_profile_pins_json == pin_payload
+        assert cloned_snapshot.environment_profile_pins_json is not pin_payload
+        assert _snapshot_to_dict(source, [])["environment_profile_pins_json"] == pin_payload

@@ -5,6 +5,7 @@ import copy
 import json
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -172,7 +173,7 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
     guardrail_row.pipeline_id = pipeline_id
     guardrail_row.node_id = None
     guardrail_row.name = "no-secrets"
-    guardrail_row.eval_type = "guardrail"
+    guardrail_row.check_type = "guardrail"
     guardrail_row.config_json = {
         "action": "block",
         "type": "regex",
@@ -257,7 +258,7 @@ async def test_live_graph_becomes_executable_snapshot_with_dependency_pins() -> 
             "pipeline_id": str(pipeline_id),
             "node_id": None,
             "name": "no-secrets",
-            "eval_type": "guardrail",
+            "check_type": "guardrail",
             "config_json": guardrail_row.config_json,
             "failure_behaviour": "warn",
             "pass_threshold": None,
@@ -1150,7 +1151,7 @@ async def test_programming_error_after_the_version_read_propagates() -> None:
         _scalars_result([edge]),
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(0),  # the version read completes ...
-        ProgrammingError("SELECT evals", {}, Exception("relation does not exist")),  # ... then a later read fails
+        ProgrammingError("SELECT checks", {}, Exception("relation does not exist")),  # ... then a later read fails
     ]
 
     with _bind_lock_connection(session, _lock_attempt_result(True)), pytest.raises(ProgrammingError):
@@ -1386,10 +1387,30 @@ def _binding_snapshot_setup(bound_profile_id: uuid.UUID | None) -> tuple[AsyncMo
     edge.hitl_review_config = None
     edge.condition_expression = None
 
+    profile = (
+        SimpleNamespace(
+            id=bound_profile_id,
+            organisation_id=pipeline.organisation_id,
+            visibility="org",
+            owner_team_id=None,
+            provider_type="e2b",
+            image_ref=None,
+            capabilities_json=[],
+            config_json={},
+            network_policy="outbound",
+            max_node_seconds=3300,
+            secret_refs_json=[],
+            persistence_policy="ephemeral",
+            initialisation_strategy="git_clone",
+        )
+        if bound_profile_id is not None
+        else None
+    )
     session = AsyncMock(spec=AsyncSession)
     session.execute.side_effect = [
         _scalar_result(pipeline),  # _load_pipeline_and_edges -> Pipeline
         _scalars_result([edge]),  # _load_pipeline_and_edges -> PipelineEdge
+        *([_scalars_result([profile])] if profile is not None else []),  # environment profile pin lookup
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(1),  # snapshot_version max -> version 2
         _scalars_result([]),  # guardrail rows (none bound)
@@ -1459,6 +1480,7 @@ def _model_class_mint_setup(
     session.execute.side_effect = [
         _scalar_result(pipeline),  # _load_pipeline_and_edges -> Pipeline
         _scalars_result([]),  # _load_pipeline_and_edges -> PipelineEdge
+        _scalar_result(None),  # node_environment_profile_binding org override
         _allocation_lock_result(),  # FAR-1625 allocation row lock (result ignored)
         _scalar_result(0),  # snapshot_version max -> version 1
         _scalars_result([]),  # guardrail rows (none bound)

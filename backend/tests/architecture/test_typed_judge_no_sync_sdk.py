@@ -9,7 +9,7 @@ This guard walks the code with ``ast`` (not a text grep), so docstrings that
 *name* a forbidden pattern are ignored while real calls are caught:
 
 * the whole ``typed_judge/`` package tree, recursively (subpackages included);
-* ``pipeline_engine/llm_judge.py`` and ``eval_engine/__init__.py`` — the judge
+* ``pipeline_engine/llm_judge.py`` and ``check_engine/__init__.py`` — the judge
   entry points where the sync bridge and the engine's compute path live.
 
 It rejects blocking/synchronous network clients by IMPORT (so aliased imports
@@ -26,10 +26,10 @@ from tests.unit._source_scan import iter_source_text
 
 _BACKEND = Path(__file__).resolve().parents[2]
 _SOURCE = _BACKEND / "src" / "farna"
-_TYPED_JUDGE_DIR = _SOURCE / "core" / "eval_engine" / "typed_judge"
+_TYPED_JUDGE_DIR = _SOURCE / "core" / "check_engine" / "typed_judge"
 _JUDGE_MODULES = (
     _SOURCE / "core" / "pipeline_engine" / "llm_judge.py",
-    _SOURCE / "core" / "eval_engine" / "__init__.py",
+    _SOURCE / "core" / "check_engine" / "__init__.py",
 )
 
 #: Module roots that would put a blocking/sync transport (or a third-party judge
@@ -137,7 +137,7 @@ def test_the_guard_covers_the_judge_entry_points_and_subpackages() -> None:
 
     assert {"bridge.py", "config.py", "transport.py"} <= names
     assert _SOURCE / "core" / "pipeline_engine" / "llm_judge.py" in targets
-    assert _SOURCE / "core" / "eval_engine" / "__init__.py" in targets
+    assert _SOURCE / "core" / "check_engine" / "__init__.py" in targets
     assert all(path.is_file() for path in targets)
 
 

@@ -23,19 +23,19 @@ describe('OutputValidationTab', () => {
   it('renders without crashing', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [],
+        checkDefinitions: [],
         maxValidationRetries: 0,
       },
     })
     await nextTick()
     expect(wrapper.exists()).toBe(true)
-    expect(wrapper.text()).toContain('eval')
+    expect(wrapper.text()).toContain('check')
   })
 
-  it('displays eval definition count', async () => {
+  it('displays check definition count', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [
+        checkDefinitions: [
           {
             id: 'e1',
             name: 'check_score',
@@ -48,13 +48,13 @@ describe('OutputValidationTab', () => {
       },
     })
     await nextTick()
-    expect(wrapper.text()).toContain('1 eval')
+    expect(wrapper.text()).toContain('1 check')
   })
 
-  it('adds a new eval definition on button click', async () => {
+  it('adds a new check definition on button click', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [],
+        checkDefinitions: [],
         maxValidationRetries: 0,
       },
     })
@@ -62,13 +62,13 @@ describe('OutputValidationTab', () => {
 
     const btn = wrapper.find('button')
     expect(btn.exists()).toBe(true)
-    expect(btn.text()).toContain('Add Eval')
+    expect(btn.text()).toContain('Add Check')
   })
 
-  it('removes an eval definition', async () => {
+  it('removes an check definition', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [
+        checkDefinitions: [
           {
             id: 'e1',
             name: 'check',
@@ -81,24 +81,24 @@ describe('OutputValidationTab', () => {
       },
     })
     await nextTick()
-    expect(wrapper.text()).toContain('Eval #1')
+    expect(wrapper.text()).toContain('Check #1')
   })
 
-  it('displays empty state when no evals configured', async () => {
+  it('displays empty state when no checks configured', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [],
+        checkDefinitions: [],
         maxValidationRetries: 0,
       },
     })
     await nextTick()
-    expect(wrapper.text()).toContain('No output validation evals configured')
+    expect(wrapper.text()).toContain('No output validation checks configured')
   })
 
   it('renders retry count slider', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [],
+        checkDefinitions: [],
         maxValidationRetries: 3,
       },
     })
@@ -109,7 +109,7 @@ describe('OutputValidationTab', () => {
   it('renders regex config when type is regex', async () => {
     const wrapper = mount(OutputValidationTab, {
       props: {
-        evalDefinitions: [
+        checkDefinitions: [
           {
             id: 'e1',
             name: 'r1',

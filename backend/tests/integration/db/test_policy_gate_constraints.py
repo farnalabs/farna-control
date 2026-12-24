@@ -43,45 +43,45 @@ async def _setup_org(engine: AsyncEngine):
     return org_id, acc_id, pipe_id
 
 
-async def _insert_eval(engine, org_id, pipe_id, acc_id, node_id, eval_type="regex"):
-    eval_id = uuid.uuid4()
+async def _insert_check(engine, org_id, pipe_id, acc_id, node_id, check_type="regex"):
+    check_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, node_id, eval_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :et, '{}'::json, 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, node_id, check_type, config_json, version) VALUES (:id, :oid, :pid, :aid, :nid, :et, '{}'::json, 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipe_id),
                 "aid": str(acc_id),
                 "nid": str(node_id),
-                "et": eval_type,
+                "et": check_type,
             },
         )
-    return eval_id
+    return check_id
 
 
-async def _insert_gate(engine, org_id, eval_id, node_id, action="warn"):
+async def _insert_gate(engine, org_id, check_id, node_id, action="warn"):
     review_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :a, 1)"),
-            {"id": str(review_id), "oid": str(org_id), "eid": str(eval_id), "nid": str(node_id), "a": action},
+            text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, :a, 1)"),
+            {"id": str(review_id), "oid": str(org_id), "eid": str(check_id), "nid": str(node_id), "a": action},
         )
     return review_id
 
 
-async def _insert_decision(engine, org_id, review_id, eval_id):
+async def _insert_decision(engine, org_id, review_id, check_id):
     decision_id = uuid.uuid4()
     async with engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id) VALUES (:id, :oid, :pgid, :eid)"),
-            {"id": str(decision_id), "oid": str(org_id), "pgid": str(review_id), "eid": str(eval_id)},
+            text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id) VALUES (:id, :oid, :pgid, :eid)"),
+            {"id": str(decision_id), "oid": str(org_id), "pgid": str(review_id), "eid": str(check_id)},
         )
     return decision_id
 
 
 # ---------------------------------------------------------------------------
-# C4: Partial unique index (at most one live gate per eval_id)
+# C4: Partial unique index (at most one live gate per check_id)
 # ---------------------------------------------------------------------------
 
 
@@ -90,23 +90,23 @@ class TestC4PartialUniqueIndex:
     async def test_second_live_insert_rejected(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-        await _insert_gate(db_engine, org_id, eval_id, node_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+        await _insert_gate(db_engine, org_id, check_id, node_id)
         with pytest.raises(IntegrityError):
-            await _insert_gate(db_engine, org_id, eval_id, node_id)
+            await _insert_gate(db_engine, org_id, check_id, node_id)
 
     @pytest.mark.asyncio
     async def test_soft_delete_allows_reinsert(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-        review_id = await _insert_gate(db_engine, org_id, eval_id, node_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+        review_id = await _insert_gate(db_engine, org_id, check_id, node_id)
         async with db_engine.begin() as conn:
             await conn.execute(
                 text("UPDATE policy_gates SET deleted_at = now() WHERE id = :gid"),
                 {"gid": str(review_id)},
             )
-        new_gate = await _insert_gate(db_engine, org_id, eval_id, node_id)
+        new_gate = await _insert_gate(db_engine, org_id, check_id, node_id)
         assert new_gate is not None
 
 
@@ -121,17 +121,17 @@ class TestActionVocabulary:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         for action in ("warn", "block", "escalate"):
             node_id = uuid.uuid4()
-            eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-            gate_id = await _insert_gate(db_engine, org_id, eval_id, node_id, action=action)
+            check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+            gate_id = await _insert_gate(db_engine, org_id, check_id, node_id, action=action)
             assert gate_id is not None
 
     @pytest.mark.asyncio
     async def test_unknown_action_rejected(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
         with pytest.raises(IntegrityError):
-            await _insert_gate(db_engine, org_id, eval_id, node_id, action="explode")
+            await _insert_gate(db_engine, org_id, check_id, node_id, action="explode")
 
 
 # ---------------------------------------------------------------------------
@@ -141,54 +141,54 @@ class TestActionVocabulary:
 
 class TestC12CrossOrgFKRejection:
     @pytest.mark.asyncio
-    async def test_gate_cross_org_eval_fk(self, db_engine: AsyncEngine) -> None:
+    async def test_gate_cross_org_check_fk(self, db_engine: AsyncEngine) -> None:
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
         org_b, _, _ = await _setup_org(db_engine)
         node_a = uuid.uuid4()
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, node_a)
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, node_a)
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO policy_gates (id, organisation_id, eval_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, 'warn', 1)"),
-                    {"id": str(uuid.uuid4()), "oid": str(org_b), "eid": str(eval_a), "nid": str(node_a)},
+                    text("INSERT INTO policy_gates (id, organisation_id, check_id, node_id, action, version) VALUES (:id, :oid, :eid, :nid, 'warn', 1)"),
+                    {"id": str(uuid.uuid4()), "oid": str(org_b), "eid": str(check_a), "nid": str(node_a)},
                 )
 
     @pytest.mark.asyncio
     async def test_decision_cross_org_gate_fk_only(self, db_engine: AsyncEngine) -> None:
-        """Violates ONLY the (policy_gate_id, org) FK -- eval FK is valid."""
+        """Violates ONLY the (policy_gate_id, org) FK -- check FK is valid."""
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
         org_b, acc_b, pipe_b = await _setup_org(db_engine)
         node_a = uuid.uuid4()
         node_b = uuid.uuid4()
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, node_a)
-        gate_a = await _insert_gate(db_engine, org_a, eval_a, node_a)
-        # org_b has its own valid eval -- so the eval FK is satisfied.
-        eval_b = await _insert_eval(db_engine, org_b, pipe_b, acc_b, node_b)
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, node_a)
+        gate_a = await _insert_gate(db_engine, org_a, check_a, node_a)
+        # org_b has its own valid check -- so the check FK is satisfied.
+        check_b = await _insert_check(db_engine, org_b, pipe_b, acc_b, node_b)
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id) VALUES (:id, :oid, :pgid, :eid)"),
+                    text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id) VALUES (:id, :oid, :pgid, :eid)"),
                     # gate_a belongs to org_a -- invalid for org_b's organisation_id.
-                    {"id": str(uuid.uuid4()), "oid": str(org_b), "pgid": str(gate_a), "eid": str(eval_b)},
+                    {"id": str(uuid.uuid4()), "oid": str(org_b), "pgid": str(gate_a), "eid": str(check_b)},
                 )
 
     @pytest.mark.asyncio
-    async def test_decision_cross_org_eval_fk_only(self, db_engine: AsyncEngine) -> None:
-        """Violates ONLY the (eval_id, org) FK -- gate FK is valid."""
+    async def test_decision_cross_org_check_fk_only(self, db_engine: AsyncEngine) -> None:
+        """Violates ONLY the (check_id, org) FK -- gate FK is valid."""
         org_a, acc_a, pipe_a = await _setup_org(db_engine)
         org_b, acc_b, pipe_b = await _setup_org(db_engine)
         node_a = uuid.uuid4()
         node_b = uuid.uuid4()
-        eval_a = await _insert_eval(db_engine, org_a, pipe_a, acc_a, node_a)
+        check_a = await _insert_check(db_engine, org_a, pipe_a, acc_a, node_a)
         # org_b has its own valid gate -- so the gate FK is satisfied.
-        eval_b = await _insert_eval(db_engine, org_b, pipe_b, acc_b, node_b)
-        gate_b = await _insert_gate(db_engine, org_b, eval_b, node_b)
+        check_b = await _insert_check(db_engine, org_b, pipe_b, acc_b, node_b)
+        gate_b = await _insert_gate(db_engine, org_b, check_b, node_b)
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(
-                    text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, eval_id) VALUES (:id, :oid, :pgid, :eid)"),
-                    # eval_a belongs to org_a -- invalid for org_b's organisation_id.
-                    {"id": str(uuid.uuid4()), "oid": str(org_b), "pgid": str(gate_b), "eid": str(eval_a)},
+                    text("INSERT INTO policy_gate_decisions (id, organisation_id, policy_gate_id, check_id) VALUES (:id, :oid, :pgid, :eid)"),
+                    # check_a belongs to org_a -- invalid for org_b's organisation_id.
+                    {"id": str(uuid.uuid4()), "oid": str(org_b), "pgid": str(gate_b), "eid": str(check_a)},
                 )
 
 
@@ -248,37 +248,37 @@ class TestC13FkDeleteActions:
         assert confdeltype == "r", f"Expected RESTRICT (confdeltype='r') for FK -> policy_gates, got '{confdeltype}'"
 
     @pytest.mark.asyncio
-    async def test_eval_fk_is_restrict(self, db_engine: AsyncEngine) -> None:
+    async def test_check_fk_is_restrict(self, db_engine: AsyncEngine) -> None:
         async with db_engine.connect() as conn:
             confdeltype = await _get_fk_confdeltype(
                 conn,
                 child_table="policy_gate_decisions",
-                child_columns=("eval_id", "organisation_id"),
-                parent_table="evals",
+                child_columns=("check_id", "organisation_id"),
+                parent_table="checks",
             )
-        assert confdeltype == "r", f"Expected RESTRICT (confdeltype='r') for FK -> evals, got '{confdeltype}'"
+        assert confdeltype == "r", f"Expected RESTRICT (confdeltype='r') for FK -> checks, got '{confdeltype}'"
 
     @pytest.mark.asyncio
     async def test_delete_gate_rejected_when_decision_exists(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-        review_id = await _insert_gate(db_engine, org_id, eval_id, node_id)
-        await _insert_decision(db_engine, org_id, review_id, eval_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+        review_id = await _insert_gate(db_engine, org_id, check_id, node_id)
+        await _insert_decision(db_engine, org_id, review_id, check_id)
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await conn.execute(text("DELETE FROM policy_gates WHERE id = :gid"), {"gid": str(review_id)})
 
     @pytest.mark.asyncio
-    async def test_delete_eval_rejected_when_decision_exists(self, db_engine: AsyncEngine) -> None:
+    async def test_delete_check_rejected_when_decision_exists(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-        review_id = await _insert_gate(db_engine, org_id, eval_id, node_id)
-        await _insert_decision(db_engine, org_id, review_id, eval_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+        review_id = await _insert_gate(db_engine, org_id, check_id, node_id)
+        await _insert_decision(db_engine, org_id, review_id, check_id)
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
-                await conn.execute(text("DELETE FROM evals WHERE id = :eid"), {"eid": str(eval_id)})
+                await conn.execute(text("DELETE FROM checks WHERE id = :eid"), {"eid": str(check_id)})
 
 
 # ---------------------------------------------------------------------------
@@ -288,14 +288,14 @@ class TestC13FkDeleteActions:
 
 class TestC15aPreVersionRawIntegration:
     @pytest.mark.asyncio
-    async def test_eval_pre_version_raw_null_on_insert(self, db_engine: AsyncEngine) -> None:
+    async def test_check_pre_version_raw_null_on_insert(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
         async with db_engine.connect() as conn:
             result = await conn.execute(
-                text("SELECT pre_version_raw FROM evals WHERE id = :eid"),
-                {"eid": str(eval_id)},
+                text("SELECT pre_version_raw FROM checks WHERE id = :eid"),
+                {"eid": str(check_id)},
             )
             row = result.fetchone()
         assert row is not None
@@ -305,8 +305,8 @@ class TestC15aPreVersionRawIntegration:
     async def test_policy_gate_pre_version_raw_null_on_insert(self, db_engine: AsyncEngine) -> None:
         org_id, acc_id, pipe_id = await _setup_org(db_engine)
         node_id = uuid.uuid4()
-        eval_id = await _insert_eval(db_engine, org_id, pipe_id, acc_id, node_id)
-        review_id = await _insert_gate(db_engine, org_id, eval_id, node_id)
+        check_id = await _insert_check(db_engine, org_id, pipe_id, acc_id, node_id)
+        review_id = await _insert_gate(db_engine, org_id, check_id, node_id)
         async with db_engine.connect() as conn:
             result = await conn.execute(
                 text("SELECT pre_version_raw FROM policy_gates WHERE id = :gid"),
@@ -318,17 +318,17 @@ class TestC15aPreVersionRawIntegration:
 
 
 # ---------------------------------------------------------------------------
-# C16: evals columns match ORM model (reflection contract)
+# C16: checks columns match ORM model (reflection contract)
 # ---------------------------------------------------------------------------
 
 
-class TestC16EvalSchemaContract:
+class TestC16CheckSchemaContract:
     @pytest.mark.asyncio
-    async def test_evals_columns_match_orm(self, db_engine: AsyncEngine) -> None:
-        from farna.db.models.eval import Eval
+    async def test_checks_columns_match_orm(self, db_engine: AsyncEngine) -> None:
+        from farna.db.models.check import Check
 
         async with db_engine.connect() as connection:
-            db_columns = await connection.run_sync(lambda sync_conn: {column["name"] for column in inspect(sync_conn).get_columns("evals")})
-        orm_columns = {column.name for column in Eval.__table__.columns}
+            db_columns = await connection.run_sync(lambda sync_conn: {column["name"] for column in inspect(sync_conn).get_columns("checks")})
+        orm_columns = {column.name for column in Check.__table__.columns}
         missing_in_db = orm_columns - db_columns
         assert not missing_in_db, f"ORM columns absent from migrated schema: {sorted(missing_in_db)}. ORM: {sorted(orm_columns)}; DB: {sorted(db_columns)}"

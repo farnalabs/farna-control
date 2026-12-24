@@ -100,7 +100,7 @@ _SYSTEM_MAPS_HTTP_ERROR_CODES: dict[int, str] = {
 }
 
 
-_SYSTEM_MAPS_AI_ERROR_CODES = frozenset({"model_backend_unauthorised", "eval_definition_unauthorised", "eval_gate_failed"})
+_SYSTEM_MAPS_AI_ERROR_CODES = frozenset({"model_backend_unauthorised", "check_definition_unauthorised", "check_gate_failed"})
 
 #: Log message and audit-scope tag for the System Maps overview tool. Each is
 #: emitted from three error arms, so they are named once (SonarCloud S1192)
@@ -127,7 +127,7 @@ def _system_maps_http_error_payload(exc: StarletteHTTPException) -> dict[str, An
                 "error": ai_code,
                 "detail": ai_detail.get("message", _MSG_UNEXPECTED_ERROR),
             }
-            if ai_code == "eval_gate_failed" and verdict in {"fail", "error"}:
+            if ai_code == "check_gate_failed" and verdict in {"fail", "error"}:
                 payload["verdict"] = verdict
             return payload
     detail = route_detail if isinstance(route_detail, str) else _MSG_UNEXPECTED_ERROR
@@ -262,7 +262,7 @@ async def discover_system_map(
     name: str = "Discovered System Map",
     description: str | None = None,
     model_backend_id: uuid.UUID | None = None,
-    eval_definition_id: uuid.UUID | None = None,
+    check_definition_id: uuid.UUID | None = None,
 ) -> dict[str, Any]:
     """Trigger System Maps discovery over MCP (FAR-2288).
 
@@ -310,7 +310,7 @@ async def discover_system_map(
                 name=name,
                 description=description,
                 model_backend_id=model_backend_id,
-                eval_definition_id=eval_definition_id,
+                check_definition_id=check_definition_id,
             )
         except _PydanticValidationError as exc:
             return {

@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 
-from farna.core.eval_engine import EvalDefinition, EvalType
+from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.feedback_manager import FeedbackManager
 from farna.core.guardrails.correction import (
     CorrectionDefinition,
@@ -85,19 +85,19 @@ def _guardrail(
     detection_type: str = "regex",
     pattern: str = r"(?i)secret[:=]\s*\S+",
     field: str = "body",
-) -> EvalDefinition:
+) -> CheckDefinition:
     config: dict[str, Any] = {
         "interception_point": "input",
         "action": action,
         "detection": {"type": detection_type, "pattern": pattern, "field": field},
     }
-    return EvalDefinition(
+    return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG,
         pipeline_id=uuid.uuid4(),
         node_id="node_a",
         name=name,
-        eval_type=EvalType.GUARDRAIL,
+        check_type=CheckType.GUARDRAIL,
         config=config,
         failure_behaviour="warn",
     )
@@ -159,8 +159,8 @@ async def _run_scenario(
     *,
     backend: Any,
     correction: CorrectionDefinition,
-    guardrail: EvalDefinition,
-    bound_guardrails: list[EvalDefinition] | None = None,
+    guardrail: CheckDefinition,
+    bound_guardrails: list[CheckDefinition] | None = None,
     session: AsyncMock | None = None,
     node_input: dict[str, Any] | None = None,
     active_corrections: int = 0,

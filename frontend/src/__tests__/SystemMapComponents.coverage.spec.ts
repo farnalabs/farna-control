@@ -30,7 +30,7 @@ function node(overrides: Partial<SystemMapNode> = {}): SystemMapNode {
     pipeline_id: null,
     connector_instance_id: null,
     owner_team_id: null,
-    eval_id: null,
+    check_id: null,
     position_x: '0',
     position_y: '0',
     deleted_at: null,
@@ -376,12 +376,12 @@ describe('SystemMapDiscoveryPanel provenance', () => {
     })
   }
 
-  it('shows AI provenance and blocks saving until the eval gate passes', () => {
+  it('shows AI provenance and blocks saving until the check gate passes', () => {
     const wrapper = mountWith(
       {
         ai_assisted: true,
-        eval_gate_passed: false,
-        eval_gate_verdict: 'fail',
+        check_gate_passed: false,
+        check_gate_verdict: 'fail',
         provenance: {
           selected_backend_id: 'backend-1',
           prompt_version: 'p1',
@@ -391,7 +391,7 @@ describe('SystemMapDiscoveryPanel provenance', () => {
           output_hash: 'out-hash',
         },
       },
-      { backendNames: { 'backend-1': 'Primary Backend' }, evalIdentity: 'Judge (v3)' },
+      { backendNames: { 'backend-1': 'Primary Backend' }, checkIdentity: 'Judge (v3)' },
     )
 
     expect(wrapper.text()).toContain('AI-assisted')
@@ -402,26 +402,26 @@ describe('SystemMapDiscoveryPanel provenance', () => {
     expect(wrapper.text()).toContain('e1')
     expect(wrapper.text()).toContain('in-hash')
     expect(wrapper.text()).toContain('out-hash')
-    expect(wrapper.text()).toContain('Blocked: the eval gate returned fail')
+    expect(wrapper.text()).toContain('Blocked: the check gate returned fail')
     expect(wrapper.text()).toContain('Choose deterministic discovery explicitly')
-    expect(wrapper.find('[data-testid="system-map-discovery-eval-blocked"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="system-map-discovery-check-blocked"]').exists()).toBe(true)
     expect(wrapper.get('[data-testid="system-map-discovery-save"]').attributes('disabled')).toBeDefined()
     expect(wrapper.get('[data-testid="system-map-accept-node-pipeline:a"]').attributes('disabled')).toBeDefined()
   })
 
   it('shows the passed gate and enables saving', () => {
     const wrapper = mountWith(
-      { ai_assisted: true, eval_gate_passed: true, eval_gate_verdict: 'pass', provenance: { selected_backend_id: 'backend-1' } },
-      { backendNames: { 'backend-1': 'Primary Backend' }, evalIdentity: 'Judge (v3)' },
+      { ai_assisted: true, check_gate_passed: true, check_gate_verdict: 'pass', provenance: { selected_backend_id: 'backend-1' } },
+      { backendNames: { 'backend-1': 'Primary Backend' }, checkIdentity: 'Judge (v3)' },
     )
 
-    expect(wrapper.text()).toContain('Eval gate passed')
-    expect(wrapper.find('[data-testid="system-map-discovery-eval-blocked"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('Check gate passed')
+    expect(wrapper.find('[data-testid="system-map-discovery-check-blocked"]').exists()).toBe(false)
     expect(wrapper.get('[data-testid="system-map-discovery-save"]').attributes('disabled')).toBeUndefined()
   })
 
   it('falls back to unavailable when the provenance identity is missing', () => {
-    const wrapper = mountWith({ ai_assisted: true, eval_gate_passed: true, eval_gate_verdict: 'pass', provenance: {} })
+    const wrapper = mountWith({ ai_assisted: true, check_gate_passed: true, check_gate_verdict: 'pass', provenance: {} })
 
     expect(wrapper.text()).toContain('Unavailable')
     expect(wrapper.text()).not.toContain('Prompt version')
@@ -429,11 +429,11 @@ describe('SystemMapDiscoveryPanel provenance', () => {
   })
 
   it('renders deterministic results without AI-only provenance and ignores a not-requested gate', () => {
-    const wrapper = mountWith({ eval_gate_verdict: 'not_requested' })
+    const wrapper = mountWith({ check_gate_verdict: 'not_requested' })
 
     expect(wrapper.text()).toContain('Deterministic')
-    expect(wrapper.find('[data-testid="system-map-discovery-eval-blocked"]').exists()).toBe(false)
-    expect(wrapper.text()).not.toContain('Blocked: the eval gate')
+    expect(wrapper.find('[data-testid="system-map-discovery-check-blocked"]').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('Blocked: the check gate')
     expect(wrapper.get('[data-testid="system-map-discovery-save"]').attributes('disabled')).toBeUndefined()
   })
 
@@ -680,7 +680,7 @@ describe('mergeDiscoverySelections edge cases', () => {
     expect(merged.nodes[0].pipeline_id).toBeNull()
     expect(merged.nodes[0].connector_instance_id).toBeNull()
     expect(merged.nodes[0].owner_team_id).toBeNull()
-    expect(merged.nodes[0].eval_id).toBeNull()
+    expect(merged.nodes[0].check_id).toBeNull()
     expect(merged.relationships[0].config_json).toEqual({})
   })
 })

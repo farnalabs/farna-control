@@ -594,9 +594,9 @@ def _map_errors(error_stats: dict[str, Any]) -> list[dict[str, Any]]:
 
 async def _count_entities(session: AsyncSession, org_ids: list[uuid.UUID]) -> dict[str, int]:
     from farna.db.models.agent import Agent
+    from farna.db.models.check import Check
     from farna.db.models.connector_instance import ConnectorInstance
     from farna.db.models.environment_profile import EnvironmentProfile
-    from farna.db.models.eval import Eval
     from farna.db.models.model_backend import ModelBackend
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.schema import Schema
@@ -626,12 +626,12 @@ async def _count_entities(session: AsyncSession, org_ids: list[uuid.UUID]) -> di
     result = await session.execute(select(func.count()).select_from(Trigger).where(Trigger.organisation_id.in_(org_ids)))
     counts["triggers"] = result.scalar_one() or 0
 
-    # FAR-1729: count the live ``evals`` table — the frozen ``eval_definitions``
+    # FAR-1729: count the live ``checks`` table — the frozen ``check_definitions``
     # snapshot stops at the cutover, so counting it under-reports every
-    # post-cutover definition. The ``eval_definitions`` KEY is retained as the
+    # post-cutover definition. The ``check_definitions`` KEY is retained as the
     # analytics contract name for this metric.
-    result = await session.execute(select(func.count()).select_from(Eval).where(Eval.organisation_id.in_(org_ids), Eval.deleted_at.is_(None)))
-    counts["eval_definitions"] = result.scalar_one() or 0
+    result = await session.execute(select(func.count()).select_from(Check).where(Check.organisation_id.in_(org_ids), Check.deleted_at.is_(None)))
+    counts["check_definitions"] = result.scalar_one() or 0
 
     result = await session.execute(select(func.count()).select_from(EnvironmentProfile).where(EnvironmentProfile.organisation_id.in_(org_ids)))
     counts["environment_profiles"] = result.scalar_one() or 0

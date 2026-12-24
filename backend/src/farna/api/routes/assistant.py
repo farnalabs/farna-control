@@ -48,8 +48,9 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR_PLEASE_TRY,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import _feature_required_detail, get_db_session, get_plan_context, require_permission
 from farna.api.mcp_tool_registry import build_tool_registry, get_mcp_tool_definitions
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import validate_page
 from farna.api.permission_router import permission_gated_router
 from farna.auth.dependencies import get_current_tenant_user
@@ -59,6 +60,16 @@ from farna.auth.secret_storage import decode_stored_secret_scoped
 from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.assistant.skill_loader import SkillLoader
 from farna.core.audit_coverage import audited
+from farna.core.feature_flags import (
+    ASSISTANT_CAPABILITY_CHAT,
+    ASSISTANT_CAPABILITY_EDIT,
+    ASSISTANT_CAPABILITY_UI_READ,
+    ASSISTANT_FLAG_NAME,
+    PlanContext,
+    assistant_capabilities_for_plan,
+    assistant_capability_enabled,
+    assistant_capability_tier_for_plan,
+)
 from farna.core.runtime_config.key_bridge import get_public_url
 from farna.core.ssrf import pinned_async_client
 from farna.db.models.assistant_message import ChatMessage
@@ -76,7 +87,61 @@ _SSE_ERROR_PREFIX = "event: error\ndata: "
 
 logger = logging.getLogger(__name__)
 
-router = permission_gated_router(require_permission(ASSISTANT_USE_PERMISSION), prefix="/api/v1/assistant", tags=["assistant"])
+# FAR-3443: fail-closed default for a stream request without a valid plan
+# context: no capabilities are granted (no UI reading, no edits).
+_EMPTY_ASSISTANT_CAPABILITIES: frozenset[str] = frozenset()
+
+
+def _resolve_stream_capabilities(plan_ctx: Any) -> frozenset[str]:
+    """Resolve the assistant capabilities for one stream request, failing closed.
+
+    A missing or invalid plan context (no callable ``feature_enabled``) grants
+    no capabilities rather than full access.
+    """
+    if plan_ctx is None or not callable(getattr(plan_ctx, "feature_enabled", None)):
+        return _EMPTY_ASSISTANT_CAPABILITIES
+    try:
+        return assistant_capabilities_for_plan(plan_ctx)
+    except Exception:
+        logger.warning("assistant.stream_capability_resolution_failed", exc_info=True)
+        return _EMPTY_ASSISTANT_CAPABILITIES
+
+
+def require_assistant_capability(capability: str) -> Any:
+    """FastAPI dependency factory — require an assistant capability tier grant.
+
+    FAR-3443: capability tiers are enforced server-side, never only by hiding a
+    UI control. A denial for ``chat`` (or when the assistant feature itself is
+    off for the plan) answers the existing 402 FEATURE_REQUIRED problem shape so
+    the feature gate keeps its wire contract; a denial for a higher capability
+    answers 403 naming the missing capability, because the assistant is enabled
+    but this capability tier does not include it.
+    """
+
+    def _check(plan_ctx: PlanContext = Depends(get_plan_context)) -> None:
+        if assistant_capability_enabled(plan_ctx, capability):
+            return
+        if capability == ASSISTANT_CAPABILITY_CHAT or not plan_ctx.feature_enabled(ASSISTANT_FLAG_NAME):
+            raise ProblemException(
+                ProblemType.FEATURE_REQUIRED,
+                detail=_feature_required_detail(ASSISTANT_FLAG_NAME, plan_ctx.tier()),
+                instance=ASSISTANT_FLAG_NAME,
+            )
+        tier = assistant_capability_tier_for_plan(plan_ctx)
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Assistant capability '{capability}' is not enabled at the current capability tier ('{tier}').",
+        )
+
+    return Depends(_check)
+
+
+router = permission_gated_router(
+    require_permission(ASSISTANT_USE_PERMISSION),
+    prefix="/api/v1/assistant",
+    tags=["assistant"],
+    dependencies=[require_assistant_capability(ASSISTANT_CAPABILITY_CHAT)],
+)
 
 # Removed navigation and browser-driving tool names. They are never advertised
 # to the model and a call for one is refused without being executed.
@@ -415,8 +480,14 @@ async def _get_owned_session(
     return chat_session
 
 
-def _get_all_tool_definitions() -> list[dict[str, Any]]:
-    """Return MCP tool definitions that are safe to advertise to the LLM."""
+def _get_all_tool_definitions(include_mcp: bool = True) -> list[dict[str, Any]]:
+    """Return MCP tool definitions that are safe to advertise to the LLM.
+
+    FAR-3440 removed all navigation and UI-driving tools. FAR-3443 gates the
+    remaining MCP tool definitions on the ``edit`` capability via ``include_mcp``.
+    """
+    if not include_mcp:
+        return []
     return [tool for tool in get_mcp_tool_definitions() if tool.get("function", {}).get("name") not in REMOVED_TOOL_NAMES]
 
 
@@ -427,6 +498,7 @@ class _StreamContext:
     """Per-request state shared by the stream helpers (reduces arg passing)."""
 
     __slots__ = (
+        "capabilities",
         "chat_session",
         "db_session",
         "mcp_base_url",
@@ -445,6 +517,7 @@ class _StreamContext:
         req: StreamRequest,
         settings: Settings,
         chat_session: ChatSession,
+        capabilities: frozenset[str] | None = None,
     ) -> None:
         self.db_session = db_session
         self.principal = principal
@@ -452,6 +525,8 @@ class _StreamContext:
         self.req = req
         self.settings = settings
         self.chat_session = chat_session
+        # Fail closed: omitted capabilities grant nothing (no UI reading, no edits).
+        self.capabilities = frozenset(capabilities) if capabilities is not None else _EMPTY_ASSISTANT_CAPABILITIES
         self.session_id_str = str(session_id)
         self.mcp_base_url = get_public_url(settings).rstrip("/")
 
@@ -510,13 +585,16 @@ def _build_stream_backend(req: StreamRequest, api_key: str) -> tuple[ModelBacken
 
 
 async def _build_stream_system_prompt(ctx: _StreamContext) -> str:
+    # FAR-3443: below the ui_read capability tier the page context is ignored
+    # server-side (never sent to the model), not merely hidden in the UI.
+    page_context = ctx.req.page_context if ASSISTANT_CAPABILITY_UI_READ in ctx.capabilities else None
     async with ctx.db_session.begin():
         await set_rls_org(ctx.db_session, ctx.principal.organisation_id)
         skill_loader = SkillLoader(ctx.db_session)
         return await skill_loader.build_system_prompt(
             org_id=ctx.principal.organisation_id,
             user_id=ctx.principal.account_id,
-            page_context=ctx.req.page_context,
+            page_context=page_context,
             system_prompt_override=ctx.req.system_prompt,
         )
 
@@ -537,10 +615,13 @@ async def _save_stream_user_message(ctx: _StreamContext) -> uuid.UUID:
 
 async def _build_stream_tools_param(
     backend: ModelBackendBase,
+    ctx: _StreamContext | None = None,
 ) -> list[dict[str, Any]] | None:
     if not getattr(backend, "supports_tools", False):
         return None
     await build_tool_registry()
+    if ctx is not None and ASSISTANT_CAPABILITY_EDIT not in ctx.capabilities:
+        return []
     return _get_all_tool_definitions()
 
 
@@ -852,20 +933,33 @@ async def _resolve_provider_model(
     if provider is not None and model is not None:
         return provider, model
 
-    mb_result = await session.execute(
-        select(ModelBackend)
-        .where(
-            ModelBackend.organisation_id == principal.organisation_id,
-            ModelBackend.credentials_ciphertext != b"",
+    config = await AssistantConfigService(session).get_config(principal.organisation_id)
+    mb: ModelBackend | None = None
+    if config.model_backend_id is not None:
+        # FAR-3443: the system-wide configured model backend wins over the
+        # first-backend fallback when the caller did not choose one.
+        configured_result = await session.execute(
+            select(ModelBackend).where(
+                ModelBackend.id == config.model_backend_id,
+                ModelBackend.organisation_id == principal.organisation_id,
+                ModelBackend.credentials_ciphertext != b"",
+            )
         )
-        .limit(1)
-    )
-    mb = mb_result.scalar_one_or_none()
+        mb = configured_result.scalar_one_or_none()
+    if mb is None:
+        mb_result = await session.execute(
+            select(ModelBackend)
+            .where(
+                ModelBackend.organisation_id == principal.organisation_id,
+                ModelBackend.credentials_ciphertext != b"",
+            )
+            .limit(1)
+        )
+        mb = mb_result.scalar_one_or_none()
     if mb:
         provider = provider or mb.provider
         model = model or mb.model_id
     else:
-        config = await AssistantConfigService(session).get_config(principal.organisation_id)
         provider = provider or config.default_provider
         model = model or config.default_model
 
@@ -1234,16 +1328,32 @@ async def _stream_tool_events(
     ctx: _StreamContext,
     tool_results: list[dict[str, Any]],
 ) -> AsyncGenerator[str, None]:
-    """Execute MCP tool calls, refusing any removed navigation or UI-driving tool."""
+    """Execute MCP tool calls, refusing any removed navigation or UI-driving tool.
+
+    FAR-3443: MCP edits also require the ``edit`` capability; a call emitted
+    below that tier is refused with a denied ``tool_call`` event (and a failed
+    tool result so the conversation remains well-formed for the next turn).
+    """
     for tool_call in tool_calls:
         if tool_call["name"] in REMOVED_TOOL_NAMES:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Tool '{tool_call['name']}' is not available: the assistant cannot navigate or interact with the UI.",
             )
-    async for tr in _run_mcp_tool_calls(tool_calls, ctx.req, ctx.mcp_base_url):
-        tool_results.append(tr)
-        yield _sse_tool_call_event(tr)
+    if ASSISTANT_CAPABILITY_EDIT in ctx.capabilities:
+        async for tr in _run_mcp_tool_calls(tool_calls, ctx.req, ctx.mcp_base_url):
+            tool_results.append(tr)
+            yield _sse_tool_call_event(tr)
+    else:
+        for tc in tool_calls:
+            denied = {
+                "tool_call_id": tc["id"],
+                "tool_name": tc["name"],
+                "success": False,
+                "error": "Assistant edits are not enabled at the current capability tier",
+            }
+            tool_results.append(denied)
+            yield _sse_tool_call_event(denied)
 
 
 def _append_turn_messages(
@@ -1277,7 +1387,7 @@ async def _run_stream_loop(
     """Multi-turn agentic loop: stream tokens, execute tools, persist, ping."""
     while True:
         tool_call_buffers: dict[int, dict[str, Any]] = {}
-        tools_param = await _build_stream_tools_param(backend)
+        tools_param = await _build_stream_tools_param(backend, ctx)
 
         async for event in _stream_backend_tokens(backend, langchain_messages, tools_param, request, tool_call_buffers, state):
             yield event
@@ -1312,6 +1422,7 @@ async def _stream_event_generator(
     req: StreamRequest,
     settings: Settings,
     chat_session: ChatSession,
+    capabilities: frozenset[str] | None = None,
 ) -> AsyncGenerator[str, None]:
     """SSE event generator — agentic loop with multi-turn LLM + MCP tools."""
     msg_id: str | None = None
@@ -1321,7 +1432,7 @@ async def _stream_event_generator(
         # triggers a refresh would raise InvalidRequestError (the defect class
         # behind FAR-808/FAR-820) and be swallowed as a silent stream failure.
         async with AsyncSession(session.bind, expire_on_commit=False, autobegin=False) as db_session:
-            ctx = _StreamContext(db_session, principal, session_id, req, settings, chat_session)
+            ctx = _StreamContext(db_session, principal, session_id, req, settings, chat_session, capabilities=capabilities)
 
             # 1-7. Resolve API key → build backend → system prompt →
             # save user message → reconstruct → prepend → prune.
@@ -1380,7 +1491,12 @@ async def stream_chat(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
     settings: Annotated[Settings, Depends(get_settings)],
+    plan_ctx: Annotated[PlanContext | None, Depends(get_plan_context)] = None,
 ) -> StreamingResponse:
+    # FAR-3443: resolve the capability tier for this stream. A missing or invalid
+    # plan context (including a direct caller that omits it) fails closed to no
+    # capabilities.
+    capabilities = _resolve_stream_capabilities(plan_ctx)
     # Validate the session exists and belongs to user
     try:
         async with session.begin():
@@ -1411,7 +1527,7 @@ async def stream_chat(
     )
 
     return StreamingResponse(
-        _stream_event_generator(session, request, principal, session_id, req, settings, chat_session),
+        _stream_event_generator(session, request, principal, session_id, req, settings, chat_session, capabilities=capabilities),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

@@ -183,11 +183,38 @@ jobs:
           fi
           echo "parity OK: postgres ${PG_MAJOR}, redis ${REDIS_MAJOR} (bundle == docker-compose)"
 
+  mxc:
+    # Build the pinned MXC Linux executor for the bundle from the single pin
+    # (deploy/mxc/PIN.json) in THIS run. The reusable mxc-build workflow owns
+    # the build, telemetry/licence gates, smoke, attestation and verification;
+    # bundle-release never duplicates any of that.
+    name: Build pinned MXC executor for Linux ${{ matrix.arch }}
+    needs: [version-parity, existing-release]
+    if: >-
+      always() &&
+      needs.version-parity.result == 'success' &&
+      needs.existing-release.outputs.exists != 'true'
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            mxc_platform: linux-x64
+    uses: ./.github/workflows/mxc-build.yml
+    with:
+      platforms: ${{ matrix.mxc_platform }}
+      ref: ${{ inputs.ref }}
+
   bundle:
     # linux-amd64 only for now; the matrix structure below is where linux-arm64
     # slots in (scripts/bundle-versions.env already carries the arm64 pins).
     name: Bundle linux-${{ matrix.arch }}
-    needs: [version-parity, existing-release]
+    needs: [version-parity, existing-release, mxc]
     # FAR-3105: a publish run never rebuilds an already-published version; it
     # verifies it instead (verify-published-release). `always()` keeps the
     # build running on the cut/recut path, where existing-release is skipped,
@@ -196,7 +223,8 @@ jobs:
     if: >-
       always() &&
       needs.version-parity.result == 'success' &&
-      needs.existing-release.outputs.exists != 'true'
+      needs.existing-release.outputs.exists != 'true' &&
+      needs.mxc.result == 'success'
     # Ubuntu 22.04 (glibc 2.35) build baseline -- see scripts/bundle-versions.env. Do NOT change without re-checking the glibc floor.
     runs-on: ubuntu-22.04
     # The caller supplies the workflow token, but this reusable job only checks
@@ -211,6 +239,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
+            mxc_platform: linux-x64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -248,6 +277,25 @@ jobs:
             echo "BUNDLE_ROOT=farna-control-${VERSION_NUM}-linux-${{ matrix.arch }}"
             echo "TARBALL_NAME=farna-control-${VERSION_NUM}-linux-${{ matrix.arch }}.tar.gz"
           } >> "$GITHUB_ENV"
+
+      - name: Download the pinned MXC artifact for linux-${{ matrix.arch }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mxc-${{ matrix.mxc_platform }}
+          path: mxc-artefact/${{ matrix.mxc_platform }}
+
+      - name: Verify and stage the pinned MXC executor into the bundle
+        env:
+          MXC_PLATFORM: ${{ matrix.mxc_platform }}
+        run: |
+          set -euo pipefail
+          python3 scripts/mxc_bundle_stage.py stage \
+            --pin deploy/mxc/PIN.json \
+            --platform "${MXC_PLATFORM}" \
+            --artifact-dir "mxc-artefact/${MXC_PLATFORM}" \
+            --destination "build/${BUNDLE_ROOT}/mxc"
+          test -x "build/${BUNDLE_ROOT}/mxc/lxc-exec"
+          test -s "build/${BUNDLE_ROOT}/mxc/LICENSE"
 
       - name: Define verified external download helper
         run: |
@@ -581,17 +629,23 @@ jobs:
             */*) launcher_dir=${0%/*} ;;
             *) launcher_dir=. ;;
           esac
-          BUNDLE_ROOT=$(CDPATH= cd -- "$launcher_dir" && pwd)
+          # Resolve the PHYSICAL path: invoked as <root>/current/launcher, $0
+          # is the `current` symlink, so a logical `pwd` would report
+          # <root>/current and `../..` would be the PARENT of <root>. `cd -P`
+          # + `pwd -P` resolves the symlink to <root>/versions/<version>, so
+          # the bundle root and the install root derived below are correct for
+          # both `versions/<version>/launcher` and `current/launcher`.
+          BUNDLE_ROOT=$(CDPATH= cd -P -- "$launcher_dir" && pwd -P)
           # FAR-2571: the per-user install root (<root>/versions/<version> holds
           # this launcher), exported so `farna-control upgrade` resolves the
           # SAME root install.sh laid the bundle out under. farna.launcher.
           # upgrade's default_install_root() reads this name; the generated PATH
           # shim exports it too, but a direct `current/launcher` invocation (the
           # form the docs use for stop/start) has no shim in the way, so the
-          # launcher states the root itself. Deriving it from $0 keeps a
-          # relocated or custom-root install correct. An explicit caller value
-          # wins: the :- default only supplies one.
-          export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -- "$BUNDLE_ROOT/../.." && pwd)}"
+          # launcher states the root itself. Deriving it from the physical $0
+          # keeps a relocated or custom-root install correct. An explicit
+          # caller value wins: the :- default only supplies one.
+          export FARNA_CONTROL_INSTALL_ROOT="${FARNA_CONTROL_INSTALL_ROOT:-$(CDPATH= cd -P -- "$BUNDLE_ROOT/../.." && pwd -P)}"
           SITE_PACKAGES="$BUNDLE_ROOT/backend/.venv/lib/python3.12/site-packages"
           export PATH="$BUNDLE_ROOT/runtime/bin:$BUNDLE_ROOT/pg/bin:$BUNDLE_ROOT/redis${PATH:+:$PATH}"
           export PYTHONPATH="$BUNDLE_ROOT/backend/src:$SITE_PACKAGES"
@@ -677,9 +731,12 @@ jobs:
                   ;;
               esac
             done < <(readelf -d "$binary" | sed -nE '/\(NEEDED\)/s/.*\[([^]]*)\].*/\1/p')
-          done < <(find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0)
+          done < <(
+            find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0
+            find "$BUNDLE/mxc" -type f \( -perm /111 -o -name '*.so*' \) -print0
+          )
           if [ "$checked" -eq 0 ]; then
-            echo "::error::no shipped executable ELF files found under pg/bin or redis" >&2
+            echo "::error::no shipped executable ELF files found under pg/bin, redis or mxc" >&2
             exit 1
           fi
           exit "$fail"
@@ -710,7 +767,10 @@ jobs:
           }
           while IFS= read -r -d '' binary; do
             check_binary "$binary"
-          done < <(find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0)
+          done < <(
+            find "$BUNDLE/pg/bin" "$BUNDLE/redis" -type f -perm /111 -print0
+            find "$BUNDLE/mxc" -type f \( -perm /111 -o -name '*.so*' \) -print0
+          )
           if [ "$checked" -eq 0 ]; then
             echo "::error::no executable ELF files found for glibc validation" >&2
             exit 1
@@ -876,7 +936,7 @@ jobs:
       - name: Set up Node + pnpm (pinned to match frontend/package.json)
         uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
         with:
-          version: 12.29.0
+          version: 12.30.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "26"
@@ -914,12 +974,39 @@ jobs:
             echo "::warning::this RC predates the standalone evidence verifier; the release will not carry it"
           fi
 
+      - name: Install bubblewrap for the bundled executor smoke
+        run: |
+          set -euo pipefail
+          if ! command -v bwrap >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq bubblewrap
+          fi
+          bwrap --version
+
+      - name: Smoke the bundled MXC executor
+        env:
+          MXC_PLATFORM: ${{ matrix.mxc_platform }}
+        run: |
+          set -euo pipefail
+          BUNDLE="$(cd "build/${BUNDLE_ROOT}" && pwd)"
+          # The smoke imports the product resolver, and the product requires
+          # Python >=3.12 (product source uses 3.12-only syntax). The ubuntu-22.04
+          # host `python3` is 3.10, so run it through uv's pinned 3.12 - no
+          # project deps are needed (the smoke contract is stdlib-only).
+          uv run --no-project --python 3.12 python scripts/mxc_bundle_smoke.py \
+            --pin deploy/mxc/PIN.json \
+            --platform "${MXC_PLATFORM}" \
+            --install-root "${BUNDLE}" \
+            --out "${RUNNER_TEMP}/mxc-bundle-smoke-probe.out"
+
       - name: Generate SHA256SUMS over every shipped file
         run: |
           set -euo pipefail
           cd "build/${BUNDLE_ROOT}"
           TMP_SUMS="$(mktemp)"
-          find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$TMP_SUMS"
+          # Exclude only the root manifest itself: every shipped file, including
+          # mxc/SHA256SUMS (the MXC tree's own manifest), must be covered.
+          find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$TMP_SUMS"
           mv "$TMP_SUMS" SHA256SUMS
           wc -l SHA256SUMS
 
@@ -1253,6 +1340,7 @@ jobs:
           mkdir -p "$smoke_root/bundle" "$smoke_root/scripts/linux"
           cp -a smoke-bundle/. "$smoke_root/bundle/"
           cp scripts/native-stack-assertions.sh "$smoke_root/scripts/"
+          cp scripts/install.sh "$smoke_root/scripts/"
           cp scripts/linux/native-firstrun-smoke.sh "$smoke_root/scripts/linux/"
           chown -R fc-smoke "$smoke_root"
           # A cwd the smoke user may enter but neither read nor write: the
@@ -1476,6 +1564,7 @@ jobs:
       needs.native-firstrun-smoke.result == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    environment: release
     permissions:
       contents: write
       id-token: write

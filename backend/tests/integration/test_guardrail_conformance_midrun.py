@@ -31,7 +31,7 @@ from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.decorator import set_model_backend_hub
 from farna.model_backends.base import ModelBackendBase
 from farna.model_backends.stub.backend import StubModelBackend
-from tests.integration.conftest import EvalFixture, insert_eval
+from tests.integration.conftest import CheckFixture, insert_check
 
 pytestmark = [
     pytest.mark.integration,
@@ -167,27 +167,27 @@ async def _seed_guardrail(
     action: str,
     required_capabilities: list[str] | None = None,
 ) -> uuid.UUID:
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     config: dict[str, Any] = {"action": action, "interception_point": "input"}
     if required_capabilities is not None:
         config["required_capabilities"] = required_capabilities
     async with engine.connect() as conn, conn.begin():
-        # The conformance reader's guardrail load reads ``evals``; seed the row
+        # The conformance reader's guardrail load reads ``checks``; seed the row
         # there directly or the mid-run re-check sees no bound guardrail and
         # fails open. The action is carried in ``config_json``.
-        await insert_eval(
+        await insert_check(
             conn,
-            EvalFixture(
-                id=eval_id,
+            CheckFixture(
+                id=check_id,
                 organisation_id=org_id,
                 pipeline_id=pipeline_id,
                 name=name,
-                eval_type="guardrail",
+                check_type="guardrail",
                 account_id=account_id,
                 config=config,
             ),
         )
-    return eval_id
+    return check_id
 
 
 async def _seed_environment_profile(

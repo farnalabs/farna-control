@@ -55,36 +55,36 @@
           <template #icon><PauseCircle class="h-4 w-4" aria-hidden="true" /></template>
         </StatCard>
       </div>
-      <!-- Eval pass rate + Token spend -->
+      <!-- Check pass rate + Token spend -->
       <div class="grid gap-4 sm:grid-cols-2">
-        <!-- Eval pass rate card -->
+        <!-- Check pass rate card -->
         <StatCard
-          to="/eval-editor"
-          data-testid="dashboard-eval-rate"
-          :label="$t('views.DashboardView.eval_pass_rate')"
-          :value="hasEvalData ? evalRateDisplay : undefined"
+          to="/check-editor"
+          data-testid="dashboard-check-rate"
+          :label="$t('views.DashboardView.check_pass_rate')"
+          :value="hasCheckData ? checkRateDisplay : undefined"
         >
           <template #content>
-           <div v-if="hasEvalData" class="mt-1">
+           <div v-if="hasCheckData" class="mt-1">
              <div class="flex items-center gap-2 mt-1">
-               <span v-if="evalPeriodDelta?.delta_pct != null" :class="evalDeltaClass" class="inline-flex items-center text-sm font-medium">
-                 <span aria-hidden="true">{{ evalDeltaArrow }}</span>{{ evalDeltaPctText }}
+               <span v-if="checkPeriodDelta?.delta_pct != null" :class="checkDeltaClass" class="inline-flex items-center text-sm font-medium">
+                 <span aria-hidden="true">{{ checkDeltaArrow }}</span>{{ checkDeltaPctText }}
                </span>
-               <span v-else :class="evalTrendClass" class="inline-flex items-center text-sm font-medium">
-                 <ChevronUp v-if="evalTrend === 'up'" class="h-3.5 w-3.5" aria-hidden="true" />
+               <span v-else :class="checkTrendClass" class="inline-flex items-center text-sm font-medium">
+                 <ChevronUp v-if="checkTrend === 'up'" class="h-3.5 w-3.5" aria-hidden="true" />
                  <ChevronDown v-else class="h-3.5 w-3.5" aria-hidden="true" />
-                 {{ evalTrendLabel }}
+                 {{ checkTrendLabel }}
                </span>
-               <span class="text-xs text-muted-foreground">{{ summary.eval_pass_rate?.total_evals }} {{ $t('views.DashboardView.total_evals_all_time') }}</span>
+               <span class="text-xs text-muted-foreground">{{ summary.check_pass_rate?.total_checks }} {{ $t('views.DashboardView.total_checks_all_time') }}</span>
              </div>
-              <Sparkline v-if="hasEvalChartData" class="mt-2 h-12 w-full" :data="evalSparklineData" :labels="summaryTrendLabels" unit="%" color="hsl(var(--primary-text))" :show-y-axis="true" />
+              <Sparkline v-if="hasCheckChartData" class="mt-2 h-12 w-full" :data="checkSparklineData" :labels="summaryTrendLabels" unit="%" color="hsl(var(--primary-text))" :show-y-axis="true" />
               <div v-else class="mt-2 flex h-12 items-center justify-center rounded-md border border-dashed border-border text-xs text-muted-foreground" aria-live="polite">
                 {{ $t('components.Sparkline.no_data') }}
               </div>
            </div>
            <div v-else class="flex flex-col items-center justify-center gap-1 py-6 text-sm text-muted-foreground" aria-live="polite">
              <span class="font-semibold">{{ $t('common.na') }}</span>
-             <span>{{ $t('views.DashboardView.no_eval_data_yet') }}</span>
+             <span>{{ $t('views.DashboardView.no_check_data_yet') }}</span>
            </div>
           </template>
         </StatCard>
@@ -141,7 +141,7 @@
               <th class="table-header table-cell-numeric">{{ $t('views.DashboardView.completed') }}</th>
               <th class="table-header table-cell-numeric">{{ $t('views.DashboardView.running') }}</th>
               <th class="table-header table-cell-numeric">{{ $t('views.DashboardView.failed') }}</th>
-              <th class="table-header table-cell-numeric">{{ $t('views.DashboardView.eval_pass') }}</th>
+              <th class="table-header table-cell-numeric">{{ $t('views.DashboardView.check_pass') }}</th>
               <th class="table-header table-cell-numeric w-8"></th>
             </tr>
           </thead>
@@ -164,7 +164,7 @@
               <td class="table-cell-numeric text-success-text">{{ team.completed_runs ?? team.run_counts_by_status?.completed ?? 0 }}</td>
               <td class="table-cell-numeric text-success-text">{{ team.run_counts_by_status?.running ?? 0 }}</td>
               <td class="table-cell-numeric text-destructive">{{ team.run_counts_by_status?.failed ?? 0 }}</td>
-                <td class="table-cell-numeric">{{ team.eval_pass_rate?.total_evals ? team.eval_pass_rate.pass_rate + '%' : $t('common.na') }}</td>
+                <td class="table-cell-numeric">{{ team.check_pass_rate?.total_checks ? team.check_pass_rate.pass_rate + '%' : $t('common.na') }}</td>
               <td class="table-cell-numeric">
                 <ChevronUp v-if="expandedTeam === team.id" class="h-3.5 w-3.5" aria-hidden="true" />
                 <ChevronDown v-else class="h-3.5 w-3.5" aria-hidden="true" />
@@ -176,8 +176,8 @@
                   <p>{{ $t('views.DashboardView.pipelines') }}: <span class="font-medium text-foreground">{{ expandedTeamData.active_pipelines }}</span></p>
                   <p>{{ $t('views.DashboardView.awaiting_human') }}: <span class="font-medium text-foreground">{{ expandedTeamData.run_counts_by_status.awaiting_human }}</span></p>
                   <p>{{ $t('views.DashboardView.idle') }}: <span class="font-medium text-foreground">{{ expandedTeamData.run_counts_by_status.idle }}</span></p>
-                  <p v-if="expandedTeamData.eval_pass_rate">
-                    {{ $t('views.DashboardView.evals') }}: <span class="font-medium text-foreground">{{ expandedTeamData.eval_pass_rate.passed_evals }} / {{ expandedTeamData.eval_pass_rate.total_evals }} {{ $t('views.DashboardView.passed') }}</span>
+                  <p v-if="expandedTeamData.check_pass_rate">
+                    {{ $t('views.DashboardView.checks') }}: <span class="font-medium text-foreground">{{ expandedTeamData.check_pass_rate.passed_checks }} / {{ expandedTeamData.check_pass_rate.total_checks }} {{ $t('views.DashboardView.passed') }}</span>
                   </p>
                 </div>
               </td>
@@ -199,8 +199,8 @@
             <Sparkline class="h-16 w-full" :data="trendRunCounts" :labels="trendLabels" missing-data="zero" :unit="$t('views.DashboardView.runs')" color="hsl(var(--primary-text))" :show-y-axis="true" :show-x-ticks="true" />
           </div>
           <div>
-            <p class="text-xs font-medium text-muted-foreground mb-1">{{ $t('views.DashboardView.eval_pass_rate_label') }}</p>
-            <Sparkline class="h-16 w-full" :data="trendEvalRates" :labels="trendLabels" unit="%" color="hsl(var(--success-text))" :show-y-axis="true" :show-x-ticks="true" />
+            <p class="text-xs font-medium text-muted-foreground mb-1">{{ $t('views.DashboardView.check_pass_rate_label') }}</p>
+            <Sparkline class="h-16 w-full" :data="trendCheckRates" :labels="trendLabels" unit="%" color="hsl(var(--success-text))" :show-y-axis="true" :show-x-ticks="true" />
           </div>
           <div>
             <p class="text-xs font-medium text-muted-foreground mb-1">{{ $t('views.DashboardView.token_spend') }}</p>
@@ -309,7 +309,7 @@ const summary = computed(() => dashboardStore.summary)
 const totalSpend = computed(() => dashboardStore.totalSpend)
 // Spend is only meaningful once the ledger has recorded something. A zero
 // total (no runs, or a window with no billable activity) renders the same
-// compact empty state as the eval chart rather than a misleading "$0.00".
+// compact empty state as the check chart rather than a misleading "$0.00".
 const hasSpendData = computed(() => totalSpend.value > 0)
 const periodRefreshing = computed(() => dashboardStore.periodRefreshing)
 
@@ -366,12 +366,12 @@ const recentRunColumns = computed<Column[]>(() => [
   { key: 'trigger_type', label: t('views.DashboardView.trigger') },
 ])
 
-const hasEvalData = computed(() => {
+const hasCheckData = computed(() => {
   if (!summary.value) return false;
   if (selectedWindow.value != null && summary.value.period) {
-    return summary.value.period.metrics?.eval_pass_rate?.current != null;
+    return summary.value.period.metrics?.check_pass_rate?.current != null;
   }
-  return summary.value.eval_pass_rate != null && summary.value.eval_pass_rate.total_evals > 0;
+  return summary.value.check_pass_rate != null && summary.value.check_pass_rate.total_checks > 0;
 })
 
 const expandedTeam = ref<string | null>(null)
@@ -385,24 +385,24 @@ const expandedTeamData = computed(() => {
   return summary.value.teams.find(t => t.id === expandedTeam.value) ?? null
 })
 
-const evalSparklineData = computed((): Array<number | null> => {
+const checkSparklineData = computed((): Array<number | null> => {
   if (!summary.value?.trend) return [];
   // The summary trend is a fixed backend trend, not an all-time series. Finite
   // windows use the dashboard trends request; All time has no chart source.
   if (selectedWindow.value == null) return [];
-  const windowedRates = dashboardStore.trends?.eval_pass_rates ?? [];
+  const windowedRates = dashboardStore.trends?.check_pass_rates ?? [];
   return trendData.value.map((entry) => windowedRates.find((rate) => rate.date === entry.date)?.pass_rate ?? null);
 })
 
-const lastEvalRates = computed(() => evalSparklineData.value.filter((r): r is number => r !== null && Number.isFinite(r)))
+const lastCheckRates = computed(() => checkSparklineData.value.filter((r): r is number => r !== null && Number.isFinite(r)))
 
 // Sparkline only draws once it has two real observations. Keep the meaningful
 // summary value visible above that threshold, but avoid mounting the primitive
 // (and its full-width empty plot) when there is nothing to chart.
-const hasEvalChartData = computed(() => lastEvalRates.value.length >= 2)
+const hasCheckChartData = computed(() => lastCheckRates.value.length >= 2)
 
-const evalTrend = computed(() => {
-  const rates = lastEvalRates.value
+const checkTrend = computed(() => {
+  const rates = lastCheckRates.value
   if (selectedWindow.value != null && !summary.value?.period) return 'flat'
   if (rates.length < 2) return 'flat'
   const firstHalf = rates.slice(0, Math.floor(rates.length / 2))
@@ -414,15 +414,15 @@ const evalTrend = computed(() => {
   return 'flat'
 })
 
-const evalTrendClass = computed(() => {
-  if (evalTrend.value === 'up') return 'text-success-text'
-  if (evalTrend.value === 'down') return 'text-destructive'
+const checkTrendClass = computed(() => {
+  if (checkTrend.value === 'up') return 'text-success-text'
+  if (checkTrend.value === 'down') return 'text-destructive'
   return 'text-muted-foreground'
 })
 
-const evalTrendLabel = computed(() => {
-  if (evalTrend.value === 'up') return t('views.DashboardView.improving')
-  if (evalTrend.value === 'down') return t('views.DashboardView.declining')
+const checkTrendLabel = computed(() => {
+  if (checkTrend.value === 'up') return t('views.DashboardView.improving')
+  if (checkTrend.value === 'down') return t('views.DashboardView.declining')
   return t('views.DashboardView.stable')
 })
 
@@ -513,29 +513,29 @@ function cardValue(periodCurrent: number | null | undefined, allTime: number | u
 // --- Period-scoped metrics (same-source/same-window value AND arrow) ---
 const periodMetrics = computed(() => selectedWindow.value == null ? null : summary.value?.period?.metrics ?? null)
 
-const evalPeriodDelta = computed(() => periodMetrics.value?.eval_pass_rate ?? null)
-const evalRateDisplay = computed(() => {
-  const period = evalPeriodDelta.value
+const checkPeriodDelta = computed(() => periodMetrics.value?.check_pass_rate ?? null)
+const checkRateDisplay = computed(() => {
+  const period = checkPeriodDelta.value
   if (selectedWindow.value != null && period) {
     const current = period.current
     return current == null ? t('common.na') : `${current}%`
   }
-  const allTime = summary.value?.eval_pass_rate?.overall_pass_rate
+  const allTime = summary.value?.check_pass_rate?.overall_pass_rate
   return allTime == null ? t('common.na') : `${allTime}%`
 })
-const evalDeltaDirection = computed(() => deltaDirection(evalPeriodDelta.value?.delta_pct ?? null))
-const evalDeltaArrow = computed(() => {
-  if (evalDeltaDirection.value === 'up') return '▲'
-  if (evalDeltaDirection.value === 'down') return '▼'
+const checkDeltaDirection = computed(() => deltaDirection(checkPeriodDelta.value?.delta_pct ?? null))
+const checkDeltaArrow = computed(() => {
+  if (checkDeltaDirection.value === 'up') return '▲'
+  if (checkDeltaDirection.value === 'down') return '▼'
   return '→'
 })
-const evalDeltaClass = computed(() => {
-  if (evalDeltaDirection.value === 'up') return 'text-success-text'
-  if (evalDeltaDirection.value === 'down') return 'text-destructive'
+const checkDeltaClass = computed(() => {
+  if (checkDeltaDirection.value === 'up') return 'text-success-text'
+  if (checkDeltaDirection.value === 'down') return 'text-destructive'
   return 'text-muted-foreground'
 })
-const evalDeltaPctText = computed(() => {
-  const d = evalPeriodDelta.value?.delta_pct
+const checkDeltaPctText = computed(() => {
+  const d = checkPeriodDelta.value?.delta_pct
   return typeof d === 'number' && Number.isFinite(d) ? `${Math.abs(d).toFixed(1)}%` : ''
 })
 
@@ -588,8 +588,8 @@ const trendsRaw = computed(() => dashboardStore.trends)
 const trendData = computed(() => {
   const tr = trendsRaw.value
   if (!tr) return []
-  const items: Array<{ date: string; run_count: number; eval_pass_rate: number | null; token_spend_usd: number; avg_time_to_approve_ms: number | null; rejection_rate: number | null }> = []
-  const evalMap = new Map(tr.eval_pass_rates.map(r => [r.date, r.pass_rate]))
+  const items: Array<{ date: string; run_count: number; check_pass_rate: number | null; token_spend_usd: number; avg_time_to_approve_ms: number | null; rejection_rate: number | null }> = []
+  const checkMap = new Map(tr.check_pass_rates.map(r => [r.date, r.pass_rate]))
   const spendMap = new Map(tr.token_spend.map(r => [r.date, r.total_spend_usd]))
   const hitlMap = new Map(tr.hitl_volume.map(h => [h.date, h.avg_time_to_approve_ms]))
   const rejectionMap = new Map(tr.rejection_trend.map(r => [r.date, r.rolling_rejection_rate]))
@@ -598,7 +598,7 @@ const trendData = computed(() => {
     items.push({
       date: entry.date,
       run_count: entry.run_count,
-      eval_pass_rate: evalMap.get(entry.date) ?? null,
+      check_pass_rate: checkMap.get(entry.date) ?? null,
       token_spend_usd: spendMap.get(entry.date) ?? 0,
       avg_time_to_approve_ms: hitlMap.get(entry.date) ?? null,
       rejection_rate: rejectionMap.get(entry.date) ?? null,
@@ -608,7 +608,7 @@ const trendData = computed(() => {
 })
 
 const trendRunCounts = computed(() => trendData.value.map(d => d.run_count))
-const trendEvalRates = computed((): Array<number | null> => trendData.value.map(d => d.eval_pass_rate))
+const trendCheckRates = computed((): Array<number | null> => trendData.value.map(d => d.check_pass_rate))
 const trendSpendData = computed(() => trendData.value.map(d => d.token_spend_usd))
 const trendHitlWaitMs = computed((): Array<number | null> => trendData.value.map(d => d.avg_time_to_approve_ms))
 const trendRejectionRate = computed((): Array<number | null> => trendData.value.map(d => d.rejection_rate))

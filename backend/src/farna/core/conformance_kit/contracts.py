@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
@@ -15,14 +15,18 @@ from farna.core.capability_manifest import (
     port_contract,
 )
 from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY
+from farna.provenance_classes import PROVENANCE_CLASS_LABELS, ProvenanceClass
 
 KIT_CONTRACT_VERSION = CURRENT_KIT_CONTRACT_VERSION
 GOVERNANCE_ENVELOPE_SCHEMA = "farna.governance-envelope/1.0"
 GOVERNANCE_POLICY_DECISIONS = ("allow", "deny")
 GOVERNANCE_AUDIT_EVENTS = ("audit.event.recorded", "audit.policy_decision.recorded")
-GOVERNANCE_PROVENANCE_LABELS = ("observed", "derived", "reported", "unavailable")
+GOVERNANCE_PROVENANCE_LABELS = PROVENANCE_CLASS_LABELS
 GOVERNANCE_REDACTION_MARKERS = ("redacted", "tombstone")
 MISSING_REQUIRED_CAPABILITY_ERROR_CODE = REFUSAL_MISSING_REQUIRED_CAPABILITY
+# Seeded credential value carried by the contract reference adapter so negative
+# controls and registration proofs can assert it never persists in adapter output.
+SEEDED_CONFORMANCE_CREDENTIAL = "ghp_" + "s" * 36
 
 
 class KitComponent(StrEnum):
@@ -34,19 +38,11 @@ class KitComponent(StrEnum):
     FAULT_BATTERY = "fault_battery"
     EDGE_BATTERY = "edge_battery"
     CAPTURED_WIRE_FIXTURES = "captured_wire_fixtures"
+    REDACTION_AND_CREDENTIAL = "redaction_and_credential"
     NEGATIVE_CONTROLS = "negative_controls"
 
 
 KIT_COMPONENTS: tuple[KitComponent, ...] = tuple(KitComponent)
-
-
-class ProvenanceClass(StrEnum):
-    """Closed provenance classes; a field's class never collapses to another."""
-
-    OBSERVED = "observed"
-    DERIVED = "derived"
-    REPORTED = "reported"
-    UNAVAILABLE = "unavailable"
 
 
 class FaultScenario(StrEnum):
@@ -114,10 +110,17 @@ class GovernanceEnvelope:
         }
 
 
-def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
-    """Build the canonical governance envelope for a registered port contract."""
-    contract = port_contract(port)
-    names = sorted(contract.governance_events)
+def build_governance_envelope(port: Port, event_names: Iterable[str]) -> GovernanceEnvelope:
+    """Build the canonical governance envelope for *port* from governance event names.
+
+    The only normalization applied is supplied event-name order: the event names
+    supplied to the builder are sorted into canonical contract order, event
+    identifiers are the deterministic ``<port>:event:<ordinal>`` names, the causal
+    chain links each event to the preceding canonical event and every event has
+    the canonical ``governance`` type. Every other envelope field is built from
+    the closed contract vocabulary; no field is dropped or merged.
+    """
+    names = tuple(sorted(event_names))
     identifiers = tuple(f"{port.value}:event:{index:02d}" for index in range(len(names)))
     events = tuple(
         GovernanceEnvelopeEvent(
@@ -138,6 +141,11 @@ def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
         causal_order=identifiers,
         redaction_markers=GOVERNANCE_REDACTION_MARKERS,
     )
+
+
+def contract_reference_envelope(port: Port) -> GovernanceEnvelope:
+    """Build the canonical governance envelope for a registered port contract."""
+    return build_governance_envelope(port, port_contract(port).governance_events)
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +207,8 @@ class AdapterUnderTest:
     edge_outcomes: Mapping[EdgeScenario, EdgeOutcome]
     wire_fixtures: tuple[WireFixture, ...]
     wire_replays: Mapping[str, WireReplayResult]
+    seeded_credentials: tuple[str, ...] = ()
+    observed_fields: tuple[str, ...] | None = None
 
     def fault_outcome(self, scenario: FaultScenario) -> FaultOutcome:
         """Return the recorded outcome for a fault scenario."""
@@ -295,6 +305,8 @@ def contract_reference_adapter(port: Port) -> AdapterUnderTest:
         wire_replays={
             fixture.name: WireReplayResult(request=fixture.request, response=fixture.response),
         },
+        seeded_credentials=(SEEDED_CONFORMANCE_CREDENTIAL,),
+        observed_fields=("event.name",),
     )
 
 
@@ -307,6 +319,7 @@ __all__ = [
     "KIT_COMPONENTS",
     "KIT_CONTRACT_VERSION",
     "MISSING_REQUIRED_CAPABILITY_ERROR_CODE",
+    "SEEDED_CONFORMANCE_CREDENTIAL",
     "AdapterUnderTest",
     "EdgeOutcome",
     "EdgeScenario",
@@ -319,6 +332,7 @@ __all__ = [
     "ProvenanceClass",
     "WireFixture",
     "WireReplayResult",
+    "build_governance_envelope",
     "contract_reference_adapter",
     "contract_reference_envelope",
 ]
