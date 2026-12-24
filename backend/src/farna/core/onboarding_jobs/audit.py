@@ -64,7 +64,7 @@ REQUIRED_DETAIL_FIELDS: dict[AuditEventType, frozenset[str]] = {
     AuditEventType.REFUSAL: frozenset({"refusal_reason"}),
     AuditEventType.RECOVERY: frozenset({"recovery_action"}),
 }
-_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._/-])/(?:home|Users|root|etc|var|opt|tmp)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"']*""")
+_HOST_PATH = re.compile(r"""(?:(?<![A-Za-z0-9._-])/(?:home|Users|root|etc|var|opt|tmp|srv|mnt|private)/|(?<![A-Za-z0-9])[A-Za-z]:[\\/]|(?<![A-Za-z0-9\\])\\\\[A-Za-z0-9._-]+\\[A-Za-z0-9._$-]+)[^\s"'<>()\[\]{},;]*""")
 
 
 @dataclass(frozen=True, slots=True)

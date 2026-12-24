@@ -29,8 +29,8 @@ _TOKEN_PREFIXES = re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_|github_pat_|sk-|xox
 
 def _neutralise_markers(value: str) -> str:
     return re.sub(
-        r"(?i)</?untrusted-data>",
-        lambda match: "<\\/untrusted-data>" if match.group(0).lower().startswith("</") else "<\\untrusted-data>",
+        r"(?i)<\s*/?\s*untrusted-data\b[^>]*>",
+        lambda match: "<\\/untrusted-data>" if re.match(r"(?i)<\s*/", match.group(0)) else "<\\untrusted-data>",
         value,
     )
 

@@ -111,13 +111,28 @@ def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
                 "/var/log/app.log",
                 "/opt/tool/bin",
                 "/tmp/scratch",
+                "file:///home/dev/repo/a.py",
+                "(/mnt/data/x)",
+                "/srv/app",
+                "/private/var/db",
             ),
         },
         occurred_at=_AWARE,
     )
     details = dict(event.details)
     assert details["target"] == "src/home/app.py"
-    assert details["credential_scopes"] == ("feature/Users/x", "docs/root/guide.md", "<host-path>", "<host-path>", "<host-path>", "<host-path>")
+    assert details["credential_scopes"] == (
+        "feature/Users/x",
+        "docs/root/guide.md",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "<host-path>",
+        "file://<host-path>",
+        "(<host-path>)",
+        "<host-path>",
+        "<host-path>",
+    )
 
 
 def test_audit_accepts_frozenset_scopes_from_validator() -> None:

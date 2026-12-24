@@ -10,6 +10,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict, Unpack
@@ -1018,7 +1019,6 @@ class _CloneSourceSnapshot:
     # FAR-1883: nullable per-pipeline capacity-queue timeout (NULL = never).
     queue_timeout_seconds: int | None
     run_context_defaults: dict[str, Any]
-    config_json: dict[str, Any]
     graph_nodes_json: list[dict[str, Any]]
     default_autonomy_level: str
     max_autonomy_level: str | None
@@ -1029,6 +1029,7 @@ class _CloneSourceSnapshot:
     # FAR-1182: a copy keeps the source's spend safety limit (never its
     # tripped state - the clone starts with a fresh, untripped breaker).
     circuit_breaker_threshold: Decimal | None = None
+    config_json: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
 async def clone_pipeline(
