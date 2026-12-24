@@ -173,8 +173,26 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_retries": {
+    "51613549990::job:Validation: backend non-unit suites": {
+      "agent_returncode": -9,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "",
+        "agent_stdout": ""
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend non-unit suites",
+      "last_failure_at": "2026-12-24T15:51:08Z",
+      "last_reason": "repair_failed_agent_exit",
+      "run_id": 51613549990,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 51613549990,
-  "updated_at": "2026-12-24T15:45:02Z",
+  "updated_at": "2026-12-24T15:51:08Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4713,
   "version": 1
