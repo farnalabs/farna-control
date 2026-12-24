@@ -66,7 +66,7 @@ class AgentCatalogueBundleResponse(BaseModel):
     agent_commands: list[str] | None
     required_environment_capabilities: list[str]
     connector_type_refs: list[dict[str, Any]]
-    supported_stack_tuple: str
+    target_stack_tuple: str
     required_capabilities: list[str]
 
 

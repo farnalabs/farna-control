@@ -81,7 +81,7 @@ def test_bundle_api_payload_exposes_the_bundle_without_commerce_fields() -> None
     assert payload["identifier"] == bundle.identifier
     assert payload["kind"] == BUNDLE_KIND_RUNTIME
     assert payload["digest"] == bundle_digest(bundle)
-    assert payload["supported_stack_tuple"] == "python-uv-pytest"
+    assert payload["target_stack_tuple"] == "python-uv-pytest"
     assert payload["required_capabilities"] == [
         "workspace.create",
         "workspace.exec",

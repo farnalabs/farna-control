@@ -34,7 +34,7 @@ class AgentCatalogueBundle:
     agent_commands: tuple[str, ...] = ()
     required_environment_capabilities: tuple[str, ...] = ()
     connector_type_refs: tuple[dict[str, Any], ...] = ()
-    supported_stack_tuple: str = ""
+    target_stack_tuple: str = ""
     required_capabilities: tuple[CatalogueCapabilityRequirement, ...] = ()
 
 
@@ -58,7 +58,7 @@ def _catalogue_bundle(
         prompt_template=prompt_template,
         agent_commands=agent_commands,
         required_environment_capabilities=required_environment_capabilities,
-        supported_stack_tuple=requirements.supported_stack_tuple,
+        target_stack_tuple=requirements.target_stack_tuple,
         required_capabilities=requirements.required_capabilities,
     )
 
@@ -205,7 +205,7 @@ def agent_catalogue_bundle_payload(bundle: AgentCatalogueBundle) -> dict[str, An
         "agent_commands": content["agent_commands"],
         "required_environment_capabilities": content["required_environment_capabilities"],
         "connector_type_refs": content["connector_type_refs"],
-        "supported_stack_tuple": bundle.supported_stack_tuple,
+        "target_stack_tuple": bundle.target_stack_tuple,
         "required_capabilities": [requirement.capability for requirement in bundle.required_capabilities],
     }
 

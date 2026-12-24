@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 
 from farna.catalogue_bundle_requirements import (
-    BETA_SUPPORTED_STACK_TUPLE,
+    BETA_REFERENCE_STACK_TUPLE,
     CATALOGUE_BUNDLE_REQUIRED_CAPABILITY_MISSING_CODE,
     CATALOGUE_BUNDLE_REQUIREMENTS,
     CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE,
@@ -46,17 +46,17 @@ def test_every_catalogue_bundle_declares_its_support_contract() -> None:
     for bundle in list_agent_catalogue_bundles():
         requirements = CATALOGUE_BUNDLE_REQUIREMENTS.get(bundle.identifier)
         assert requirements is not None
-        assert bundle.supported_stack_tuple == requirements.supported_stack_tuple
+        assert bundle.target_stack_tuple == requirements.target_stack_tuple
         assert bundle.required_capabilities == requirements.required_capabilities
 
 
 def test_declared_stack_tuples_are_named_in_the_version_manifest() -> None:
     manifest = load_manifest()
     declared_stack_ids = {stack.id for stack in manifest.supported_stacks}
-    assert BETA_SUPPORTED_STACK_TUPLE in declared_stack_ids
-    assert manifest.reference_stack.stack_tuple == BETA_SUPPORTED_STACK_TUPLE
+    assert BETA_REFERENCE_STACK_TUPLE in declared_stack_ids
+    assert manifest.reference_stack.stack_tuple == BETA_REFERENCE_STACK_TUPLE
     for requirements in CATALOGUE_BUNDLE_REQUIREMENTS.values():
-        assert requirements.supported_stack_tuple in declared_stack_ids
+        assert requirements.target_stack_tuple in declared_stack_ids
 
 
 def test_required_capabilities_use_the_closed_port_capability_vocabulary() -> None:

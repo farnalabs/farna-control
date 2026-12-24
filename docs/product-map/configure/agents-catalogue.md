@@ -53,11 +53,14 @@ and `Agent` editor; the copy keeps the immutable "based on" source provenance
 Adding a bundle to a pipeline creates the existing `Agent` entity and appends an
 existing-agent node to the pipeline graph through the shared graph write path.
 
-Each bundle declares the named supported stack tuple it targets and the closed
+Each bundle declares the named stack tuple it targets (the pinned
+reference-stack tuple `python-uv-pytest`, which the version manifest records as
+`not_yet_supported` until its base proof cell passes) and the closed
 capability-manifest capabilities it needs. At run mint a catalogue-sourced
-Agent's declarations are checked against the run's stack tuple (the pinned
-reference-stack tuple) and the resolved capabilities of the run's bound slots; an unsupported stack tuple or an absent required capability fails
-closed with a named error, while a satisfied bundle mints normally.
+Agent's declarations are checked against the run's stack tuple and the resolved
+capabilities of the run's bound slots; an incompatible stack tuple or an absent
+required capability fails closed with a named error, while a satisfied bundle
+mints normally.
 
 ## Behaviors
 
@@ -82,10 +85,10 @@ closed with a named error, while a satisfied bundle mints normally.
 - [x] The catalogue UI copies a bundle into the existing Agent editor and adds a
       selected bundle to a chosen pipeline, then opens that pipeline editor.
       <!-- behaviour: agents-catalogue-05 | tests: frontend/src/__tests__/AgentCatalogueView.spec.ts::copies a bundle and opens the existing Agent editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::adds a catalogue bundle to a selected pipeline and opens the pipeline editor, frontend/src/__tests__/AgentCatalogueView.spec.ts::reports a copy failure without navigating and retries the failed bundle -->
-- [x] AGT-04: every catalogue bundle declares the named supported stack tuple
+- [x] AGT-04: every catalogue bundle declares the named stack tuple it targets
       and the closed-manifest required capabilities it needs; at mint a
       catalogue-sourced Agent is refused with a named error when the run's
-      stack tuple does not match the bundle's declared stack tuple or a
+      stack tuple does not match the bundle's declared target stack tuple or a
       declared capability is absent from the bound adapter, and a satisfied
       bundle mints normally.
       <!-- behaviour: agents-catalogue-06 | tests: backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_every_catalogue_bundle_declares_its_support_contract, backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_unsupported_stack_tuple_fails_closed_with_a_named_error, backend/tests/unit/core/test_catalogue_bundle_requirements.py::test_absent_required_capability_fails_closed_naming_port_capability_and_adapter, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_unsupported_stack_fails_at_mint_with_named_error, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_absent_required_capability_fails_at_mint_with_named_error, backend/tests/integration/test_catalogue_bundle_mint.py::test_catalogue_satisfied_bundle_mints_normally, backend/tests/unit/db/test_run_binding_snapshot.py::test_catalogue_satisfied_bundle_mints_normally -->
@@ -94,11 +97,12 @@ closed with a named error, while a satisfied bundle mints normally.
 
 - AGT-05 (version pinning, deprecation notices and compatibility declarations)
   is a later requirement and is not delivered here.
-- The Beta reference stack exposes only the `python-uv-pytest` stack tuple, so
-  a real run cannot select a different stack tuple yet; the stack-tuple
-  mismatch refusal is wired and proven against a simulated run on the
-  alternative declared `typescript-pnpm-vitest` tuple. Per-run or
-  per-installation stack selection is later supported-stack work.
+- The Beta reference stack exposes only the `python-uv-pytest` stack tuple
+  (which the version manifest records as `not_yet_supported` until its base
+  proof cell passes), so a real run cannot select a different stack tuple yet;
+  the stack-tuple mismatch refusal is wired and proven against a simulated run
+  on the alternative declared `typescript-pnpm-vitest` tuple. Per-run or
+  per-installation stack selection is later stack-selection work.
 - The catalogue bundles carry no input/output schemas or model backend; a fresh
   copy is editable configuration and must be bound to a model backend before it
   can run, which the pipeline runtime already fails closed on.
@@ -116,9 +120,10 @@ closed with a named error, while a satisfied bundle mints normally.
   journey that adds a bundle through the UI and verifies the persisted Agent
   node through the graph API.
 - 2026-12-24: Delivered AGT-04. Every shipped catalogue bundle records its
-  named supported stack tuple (`python-uv-pytest`) and closed-manifest required
-  capabilities; mint validates each catalogue-sourced Agent against the run's
-  stack tuple and resolved slot capabilities, failing closed with named
+  named target stack tuple (`python-uv-pytest`, which the version manifest
+  records as `not_yet_supported`) and closed-manifest required capabilities;
+  mint validates each catalogue-sourced Agent against the run's stack tuple and
+  resolved slot capabilities, failing closed with named
   `catalogue_bundle.stack_tuple_mismatch` and
   `catalogue_bundle.required_capability_missing` refusals (also mapped to 409
   through the existing mint-refusal handling), and malformed catalogue

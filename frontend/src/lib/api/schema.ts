@@ -12456,8 +12456,8 @@ export interface components {
             connector_type_refs: {
                 [key: string]: unknown;
             }[];
-            /** Supported Stack Tuple */
-            supported_stack_tuple: string;
+            /** Target Stack Tuple */
+            target_stack_tuple: string;
             /** Required Capabilities */
             required_capabilities: string[];
         };

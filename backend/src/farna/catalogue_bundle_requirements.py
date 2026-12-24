@@ -1,12 +1,12 @@
 """Catalogue bundle support contract declarations and mint-time enforcement (AGT-04).
 
-Every shipped Agents catalogue bundle declares the named supported stack tuple
-it targets and the closed capability-manifest capabilities it needs. At run
-mint the frozen binding snapshot's resolved capabilities and the run's named
-stack tuple must satisfy every catalogue-sourced Agent in the run graph; an
-unsupported stack tuple or absent required capability fails closed with a named
-refusal naming the bundle, the tuple requirement or the port, capability and
-adapter.
+Every shipped Agents catalogue bundle declares the named stack tuple it
+targets and the closed capability-manifest capabilities it needs. At run mint
+the frozen binding snapshot's resolved capabilities and the run's named stack
+tuple must satisfy every catalogue-sourced Agent in the run graph; an
+incompatible stack tuple or absent required capability fails closed with a
+named refusal naming the bundle, the tuple requirement or the port, capability
+and adapter.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ CATALOGUE_BUNDLE_REQUIRED_CAPABILITY_MISSING_CODE: Final[str] = "catalogue_bundl
 CATALOGUE_BUNDLE_UNKNOWN_CODE: Final[str] = "catalogue_bundle.unknown_bundle"
 
 CATALOGUE_BUNDLE_REFUSAL_PORT: Final[str] = "catalogue_bundle"
-BETA_SUPPORTED_STACK_TUPLE: Final[str] = "python-uv-pytest"
+BETA_REFERENCE_STACK_TUPLE: Final[str] = "python-uv-pytest"
 
 EXECUTION_ENVIRONMENT_PORT: Final[str] = "execution_environment"
 SOURCE_HOST_PORT: Final[str] = "source_host"
@@ -58,7 +58,7 @@ class CatalogueBundleRequirements:
     """The support contract one shipped catalogue bundle declares."""
 
     identifier: str
-    supported_stack_tuple: str
+    target_stack_tuple: str
     required_capabilities: tuple[CatalogueCapabilityRequirement, ...]
 
 
@@ -69,17 +69,17 @@ def _workspace_requirements() -> tuple[CatalogueCapabilityRequirement, ...]:
 CATALOGUE_BUNDLE_REQUIREMENTS: Final[Mapping[str, CatalogueBundleRequirements]] = {
     "runtime-repository": CatalogueBundleRequirements(
         identifier="runtime-repository",
-        supported_stack_tuple=BETA_SUPPORTED_STACK_TUPLE,
+        target_stack_tuple=BETA_REFERENCE_STACK_TUPLE,
         required_capabilities=_workspace_requirements(),
     ),
     "runtime-review-workspace": CatalogueBundleRequirements(
         identifier="runtime-review-workspace",
-        supported_stack_tuple=BETA_SUPPORTED_STACK_TUPLE,
+        target_stack_tuple=BETA_REFERENCE_STACK_TUPLE,
         required_capabilities=tuple(requirement for requirement in _workspace_requirements() if requirement.capability != CAPABILITY_WORKSPACE_FILE_WRITE),
     ),
     "persona-pull-request-reviewer": CatalogueBundleRequirements(
         identifier="persona-pull-request-reviewer",
-        supported_stack_tuple=BETA_SUPPORTED_STACK_TUPLE,
+        target_stack_tuple=BETA_REFERENCE_STACK_TUPLE,
         required_capabilities=(
             CatalogueCapabilityRequirement(port=EXECUTION_ENVIRONMENT_PORT, capability=CAPABILITY_WORKSPACE_EXEC),
             CatalogueCapabilityRequirement(port=EXECUTION_ENVIRONMENT_PORT, capability=CAPABILITY_WORKSPACE_FILE_READ),
@@ -88,7 +88,7 @@ CATALOGUE_BUNDLE_REQUIREMENTS: Final[Mapping[str, CatalogueBundleRequirements]] 
     ),
     "persona-specification-implementer": CatalogueBundleRequirements(
         identifier="persona-specification-implementer",
-        supported_stack_tuple=BETA_SUPPORTED_STACK_TUPLE,
+        target_stack_tuple=BETA_REFERENCE_STACK_TUPLE,
         required_capabilities=_workspace_requirements(),
     ),
 }
@@ -125,14 +125,14 @@ class CatalogueBundleRefusalError(BindingRefusedError):
 
 
 class CatalogueBundleStackMismatchError(CatalogueBundleRefusalError):
-    """The run's stack tuple does not satisfy the bundle's supported stack tuple."""
+    """The run's stack tuple does not satisfy the bundle's target stack tuple."""
 
     def __init__(self, *, bundle_identifier: str, required_stack_tuple: str, run_stack_tuple: str) -> None:
         self.bundle_identifier = bundle_identifier
         self.required_stack_tuple = required_stack_tuple
         self.run_stack_tuple = run_stack_tuple
         super().__init__(
-            detail=(f"Catalogue bundle '{bundle_identifier}' requires supported stack tuple '{required_stack_tuple}' but this run's stack tuple is '{run_stack_tuple}' ({CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE})."),
+            detail=(f"Catalogue bundle '{bundle_identifier}' targets stack tuple '{required_stack_tuple}' but this run's stack tuple is '{run_stack_tuple}' ({CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE})."),
             refusal_code=CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE,
             port=CATALOGUE_BUNDLE_REFUSAL_PORT,
             adapter_identity=bundle_identifier,
@@ -215,10 +215,10 @@ def validate_catalogue_bundle_requirements(
         requirements = get_catalogue_bundle_requirements(identifier)
         if requirements is None:
             raise CatalogueBundleUnknownError(bundle_identifier=identifier)
-        if requirements.supported_stack_tuple != resolved_stack:
+        if requirements.target_stack_tuple != resolved_stack:
             raise CatalogueBundleStackMismatchError(
                 bundle_identifier=identifier,
-                required_stack_tuple=requirements.supported_stack_tuple,
+                required_stack_tuple=requirements.target_stack_tuple,
                 run_stack_tuple=resolved_stack,
             )
         for requirement in requirements.required_capabilities:
@@ -235,7 +235,7 @@ def validate_catalogue_bundle_requirements(
 
 
 __all__ = [
-    "BETA_SUPPORTED_STACK_TUPLE",
+    "BETA_REFERENCE_STACK_TUPLE",
     "CATALOGUE_BUNDLE_REQUIRED_CAPABILITY_MISSING_CODE",
     "CATALOGUE_BUNDLE_REQUIREMENTS",
     "CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE",
