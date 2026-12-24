@@ -797,7 +797,7 @@ opentelemetry-exporter-otlp = ["opentelemetry"]
 # DEP001 - imported but not declared. These two are OPTIONAL runtime integrations,
 # guarded by try/except ImportError, that must not be forced onto every install.
 DEP001 = [
-    "hvac",        # optional HashiCorp Vault secrets backend (farna.core.secrets_backend.vault)
+    "hvac",        # optional Vault-compatible secrets backends (farna.core.secrets_backend.vault / openbao)
     "sentry_sdk",  # optional Sentry error forwarder (farna.core.error_tracking.forwarders.sentry)
 ]
 

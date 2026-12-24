@@ -1369,7 +1369,7 @@ class Settings(BaseSettings):
     plugin_discovery: bool = Field(True, validation_alias="FARNA_CONTROL_PLUGIN_DISCOVERY")
 
     # Secrets backend — determines how connector/backend credentials are stored.
-    # Options: "fernet" (default), "vault", "aws". Env var: FARNA_CONTROL_SECRETS_BACKEND.
+    # Options: "fernet" (default), "vault", "openbao", "aws". Env var: FARNA_CONTROL_SECRETS_BACKEND.
     secrets_backend: str = Field("fernet", validation_alias="FARNA_CONTROL_SECRETS_BACKEND")
 
     # Vault configuration (used when FARNA_CONTROL_SECRETS_BACKEND=vault)
@@ -1377,6 +1377,13 @@ class Settings(BaseSettings):
     vault_token: str = Field("")
     vault_role_id: str = Field("")
     vault_secret_id: str = Field("")
+
+    # OpenBao configuration (used when FARNA_CONTROL_SECRETS_BACKEND=openbao)
+    openbao_addr: str = Field("")
+    openbao_token: str = Field("", repr=False)
+    openbao_role_id: str = Field("")
+    openbao_secret_id: str = Field("", repr=False)
+    openbao_namespace: str = Field("")
 
     # AWS Secrets Manager configuration (used when FARNA_CONTROL_SECRETS_BACKEND=aws)
     aws_access_key_id: str = Field("")
