@@ -3356,7 +3356,7 @@ def _run_restore_protocol_step(
         return
     if step == "credential_reencryption":
         _resume_credential_reencryption(data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, marker=marker)
-        if (backup_dir / _DB_SQL_FILE).exists():
+        if (backup_dir / _DB_SQL_FILE).exists():  # NOSONAR S6549 - fixed archive database dump filename under the validated backup dir
             _check_collation_versions_sync(raw_url)
         return
     if step == "posture_rerun":
