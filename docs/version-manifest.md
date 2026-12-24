@@ -25,7 +25,7 @@ The same drift check runs in CI through the backend architecture suite in `backe
 - A proof cell records its kind, stack and status. A passed proof cell must record evidence; a not-run or failed proof cell must state why no passing proof is recorded and must not record evidence.
 - A component boundary must be one of the reference stack boundaries: control plane, worker, PostgreSQL, queue, runner service, per-run job container, enforcement sidecar and the bundled Farna Router gateway. A present component must record a literal version, a version source or a digest. A recorded digest must be `sha256:` followed by 64 lowercase hexadecimal characters. A component without a recorded digest is shown as not pinned.
 - The CI cell matrix declaration must name its single base end-to-end cell with an id, a name, a packaging shape and a stack tuple id that resolves to a declared stack tuple in the manifest.
-- A Beta proof binding must name a port from the closed port set, an adapter and a contract version. The manifest must name the Beta proof tracker and source-host bindings; a duplicate port binding or an unknown port fails validation.
+- A Beta proof binding must name a port from the closed port set, an adapter and a contract version. The manifest must name the Beta proof tracker, source-host and rules-projection bindings; a duplicate port binding or an unknown port fails validation.
 - A capability delta must record its port, adapter, capability, requirement (`required` or `optional`), reason and effect. An entry missing any field fails validation.
 - An adapter capability manifest must record its port, adapter and contract version. A supported entry must record a proof reference; a pending entry must state why it is pending.
 
@@ -108,6 +108,7 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 | --- | --- | --- | --- |
 | beta_proof | tracker | linear | 1.0 |
 | beta_proof | source_host | github | 1.0 |
+| beta_proof | rules_projection | python-workspace-rules | 1.0 |
 
 ### Adapter capability manifests
 
@@ -115,6 +116,7 @@ No supported-stack tuple versions are recorded yet. A tuple is listed here only 
 | --- | --- | --- | --- | --- | --- | --- |
 | tracker | linear | 1.0 | ticket.link, ticket.read, ticket.write | - | supported | conformance-kit:tracker:sha256:8f9b1b34b70c0661f0e754b09ddf8363f0c1be34f7418646776ad74970271a8c:1.0 |
 | source_host | github | 1.0 | branch.create, commit.create, pull_request.create, pull_request.read, repo.read | repo.write | supported | conformance-kit:source_host:sha256:1140c2079c225733fb25491975e82efe5b29315860bd34f311b315be198417d5:1.0 |
+| rules_projection | python-workspace-rules | 1.0 | rules.compile, rules.digest.pin, rules.drift.detect, rules.project | - | supported | conformance-kit:rules_projection:sha256:56d20906102ad7a54679a072ea84a30bcf9f829d4e6fa83a90eb63a47d5542f5:1.0 |
 
 ### Capability deltas
 

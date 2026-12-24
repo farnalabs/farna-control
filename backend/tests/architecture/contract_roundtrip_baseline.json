@@ -209,7 +209,6 @@
     "get /api/v1/runs/{run_id}/nodes/{node_id}/output",
     "get /api/v1/runs/{run_id}/schema-enforcement",
     "get /api/v1/runs/{run_id}/work-items/enrichment",
-    "get /api/v1/runs/{run_id}/workspace-events",
     "get /api/v1/schema-folders",
     "get /api/v1/schemas",
     "get /api/v1/schemas/counts",
