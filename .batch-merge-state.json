@@ -146,8 +146,8 @@
       "title": "fix(FAR-3456): pin the schema after a restore and refuse to migrate above it"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T15:14:36Z",
+  "updated_at": "2026-12-24T15:14:41Z",
   "version": 1
 }
