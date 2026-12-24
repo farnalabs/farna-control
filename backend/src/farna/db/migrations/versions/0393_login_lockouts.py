@@ -31,21 +31,12 @@ one index. No existing table is touched and no row is rewritten or backfilled.
 
 Downgrade
 ---------
-Drops ``login_lockouts``. **DATA LOSS** for every failure record and active
-lockout at downgrade time.
+Drops ``login_lockouts`` when present. **DATA LOSS** for every failure record
+and active lockout at downgrade time.
 
 Revision ID: 0393_login_lockouts
 Revises: 0392_agent_catalogue_source
 Create Date: 2026-12-22
-
-Rechain note
-------------
-This migration appends to the existing head instead of being inserted between
-already-applied revisions. A database that recorded ``0391_scim_deleted_at``
-before this migration existed would skip an inserted ancestor on upgrade and
-miss ``login_lockouts`` while reporting the chain at head (staging login 501).
-The table-exists guard also keeps fresh databases built from the earlier
-inserted chain safe when this revision runs.
 """
 
 from __future__ import annotations
@@ -80,7 +71,7 @@ def _grant(table: str) -> None:
 
 def _table_exists() -> bool:
     # migration-gate: data-only
-    return op.get_bind().execute(sa.text("SELECT to_regclass('public.login_lockouts')::text")).scalar() is not None
+    return op.get_bind().execute(sa.text("SELECT to_regclass('login_lockouts')::text")).scalar() is not None
 
 
 def upgrade() -> None:
