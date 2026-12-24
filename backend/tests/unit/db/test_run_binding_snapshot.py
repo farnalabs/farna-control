@@ -259,7 +259,7 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.adapter_identifier
         assert row.adapter_digest.startswith("sha256:")
         assert row.manifest_digest.startswith("sha256:")
-        if row.slot in {"model_endpoint", "execution_environment"}:
+        if row.slot in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
             assert row.resolved_capabilities
         else:
             assert not row.resolved_capabilities

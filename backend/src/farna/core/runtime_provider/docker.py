@@ -31,8 +31,8 @@ from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
 _log = logging.getLogger(__name__)
 
 _DEFAULT_IMAGE = "python:3.13-slim"
-# The container-name prefix is the shared workspace prefix owned by the local
-# provider module (one definition for both tiers' workspace naming).
+# The container-name prefix is the shared workspace prefix owned by the
+# runtime_provider package (one definition for both tiers' workspace naming).
 _WORKSPACE_PREFIX = WORKSPACE_DIR_PREFIX
 _UUID_TRUNC_LEN = 12
 _CLOSE_DESTROY_TIMEOUT_S = 30
