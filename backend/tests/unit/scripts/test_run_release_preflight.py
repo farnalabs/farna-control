@@ -29,6 +29,7 @@ _loader.exec_module(mod)
 
 ReleasePreflightChecker = mod.ReleasePreflightChecker
 PreflightCheckResult = mod.PreflightCheckResult
+_REPO_ROOT = script_path.parent.parent
 
 
 def _make_dummy_repo(tmp_path: Path) -> Path:
@@ -39,7 +40,10 @@ def _make_dummy_repo(tmp_path: Path) -> Path:
 
     (tmp_path / ".github" / "workflows").mkdir(parents=True, exist_ok=True)
     (tmp_path / ".github" / "workflows" / "macos-installer.yml").write_text("name: macOS\n", encoding="utf-8")
-    (tmp_path / ".github" / "workflows" / "windows-installer.yml").write_text("name: Windows\n# Find-Iscc probe\n", encoding="utf-8")
+    (tmp_path / ".github" / "workflows" / "windows-installer.yml").write_text(
+        "name: Windows\n# pinned Inno Setup proof\nsteps:\n  - run: |\n      . ./scripts/windows/inno-setup.ps1\n      Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
     (tmp_path / ".github" / "workflows" / "release-unified.yml").write_text(
         "outputs:\n  rc_tag: ${{ steps.rc-output.outputs.rc_tag }}\nid: rc-output\nrc_tag: ${{ needs.release.outputs.rc_tag }}\n",
         encoding="utf-8",
@@ -372,6 +376,159 @@ def test_inno_setup_availability_passes_with_valid_iss_and_workflow(tmp_path: Pa
     checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
     res = checker.check_inno_setup_availability()
     assert res.passed
+    assert "pinned install" in res.details
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_fails_when_pinned_install_missing(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+    assert "scripts/bundle-versions-windows.env" in res.details
+
+
+def test_inno_setup_availability_fails_when_pinned_install_omits_pins_path(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_ignores_commented_out_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  # Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_fails_when_require_iscc_missing(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_rejects_inline_comment_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: echo ok # Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_rejects_inline_comment_require_iscc(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: echo ok # ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_rejects_block_comment_install_proof(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: |\n      <# Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env' #>\n      ./scripts/test-windows-installer.ps1 -RequireIscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "Install-PinnedInnoSetup" in res.details
+
+
+def test_inno_setup_availability_rejects_block_comment_require_iscc(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: |\n      <#\n      ./scripts/test-windows-installer.ps1 -RequireIscc\n      #>\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+@pytest.mark.parametrize("flag", ["-RequireIscc:$False", "-RequireIscc:$FALSE", "-RequireIscc:false"])
+def test_inno_setup_availability_rejects_require_iscc_false_values(tmp_path: Path, flag: str):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        f"name: Windows\nsteps:\n  - run: Install-PinnedInnoSetup -PinsPath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 {flag}\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert not res.passed
+    assert "-RequireIscc" in res.details
+
+
+def test_inno_setup_availability_accepts_case_insensitive_powershell_commands(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        "name: Windows\nsteps:\n  - run: install-pinnedinnosetup -pinspath 'scripts/bundle-versions-windows.env'\n  - run: ./scripts/test-windows-installer.ps1 -requireiscc\n",
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+
+
+def test_inno_setup_availability_preserves_hashes_inside_quoted_proofs(tmp_path: Path):
+    repo = _make_dummy_repo(tmp_path)
+    workflow = repo / ".github" / "workflows" / "windows-installer.yml"
+    workflow.write_text(
+        'name: Windows\nsteps:\n  - run: Write-Host "note #1"; Install-PinnedInnoSetup -PinsPath \'scripts/bundle-versions-windows.env\'\n  - run: Write-Host \'it\'\'s #2\'; Write-Host "escaped `" #3"; Write-Host "say ""hi"" #4"; ./scripts/test-windows-installer.ps1 -RequireIscc\n',
+        encoding="utf-8",
+    )
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=repo)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+
+
+def test_inno_setup_availability_passes_for_repo_windows_workflow():
+    checker = ReleasePreflightChecker(mode="dry-run", version="0.1.0", include_windows=True, repo_root=_REPO_ROOT)
+    res = checker.check_inno_setup_availability()
+    assert res.passed
+    assert "pinned install" in res.details
+    assert "-RequireIscc" in res.details
 
 
 def test_inno_setup_availability_is_skipped_when_windows_not_included(tmp_path: Path):

@@ -16,6 +16,8 @@
 nameOverride: ""
 fullnameOverride: ""
 
+saqRunnerOnly: false
+
 # -- Image Pull Secrets -----------------------------------------------------
 # Required for private GHCR images (ghcr.io/farnalabs/farna-control/*).
 # Example: imagePullSecrets: [{name: ghcr-secret}]
