@@ -51,7 +51,10 @@ from verify_helm_runner_replicas import (
     DOCKER_TLS_SERVICE,
     MACHINE_ID,
     WORKSPACE_NETWORK,
+    ChartImages,
+    ChartSecrets,
     HarnessError,
+    RunnerChartOptions,
     RunnerReplicaHarness,
     parse_args,
     preflight_cluster_name,
@@ -256,14 +259,18 @@ def test_wait_for_workspace_cleanup_api_error_raises_instead_of_passing() -> Non
 def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="farna-helm-runner-proof/backend",
-        backend_tag="proof",
-        frontend_repository="farna-helm-runner-proof/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="farna-helm-runner-proof/backend",
+            backend_tag="proof",
+            frontend_repository="farna-helm-runner-proof/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
     )
     values = yaml.safe_load(rendered)
@@ -291,14 +298,18 @@ def test_chart_values_request_two_antiaffine_runners_and_filtered_proxy_endpoint
 def test_chart_values_keep_tls_disabled_by_default() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="example/backend",
-        backend_tag="proof",
-        frontend_repository="example/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="proof",
+            frontend_repository="example/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
     )
     values = yaml.safe_load(rendered)
@@ -426,14 +437,18 @@ def test_chart_tls_values_require_existing_secret_when_enabled() -> None:
 def test_chart_values_support_non_default_ports() -> None:
     rendered = render_chart_values(
         namespace="alpha",
-        backend_repository="example/backend",
-        backend_tag="t1",
-        frontend_repository="example/frontend",
-        frontend_tag="t1",
-        db_password="p",
-        secret_key="s",
-        fernet_key="f",
-        saq_password="q",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="t1",
+            frontend_repository="example/frontend",
+            frontend_tag="t1",
+        ),
+        secrets=ChartSecrets(
+            db_password="p",
+            secret_key="s",
+            fernet_key="f",
+            saq_password="q",
+        ),
         admin_users="a@example.com:p",
         postgres_port=5544,
         redis_port=6380,
@@ -1460,14 +1475,18 @@ def test_validate_tls_pod_spec_rejects_broken_chart_delivery(pod: dict[str, Any]
 def test_render_chart_values_tls_mode_uses_tls_endpoint_without_insecure_escape_hatch() -> None:
     rendered = render_chart_values(
         namespace=APP_NAMESPACE,
-        backend_repository="example/backend",
-        backend_tag="proof",
-        frontend_repository="example/frontend",
-        frontend_tag="proof",
-        db_password="db-password",
-        secret_key="s" * 40,
-        fernet_key="f" * 44,
-        saq_password="saq-password",
+        images=ChartImages(
+            backend_repository="example/backend",
+            backend_tag="proof",
+            frontend_repository="example/frontend",
+            frontend_tag="proof",
+        ),
+        secrets=ChartSecrets(
+            db_password="db-password",
+            secret_key="s" * 40,
+            fernet_key="f" * 44,
+            saq_password="saq-password",
+        ),
         admin_users="admin@proof.test:proof-password",
         docker_tls=True,
     )
@@ -1814,41 +1833,53 @@ def test_chart_values_render_distinct_engines_primary_and_runner_only_secondary(
     primary = yaml.safe_load(
         render_chart_values(
             namespace=APP_NAMESPACE,
-            backend_repository="farna-helm-runner-proof/backend",
-            backend_tag="proof",
-            frontend_repository="farna-helm-runner-proof/frontend",
-            frontend_tag="proof",
-            db_password="db-password",
-            secret_key="s" * 40,
-            fernet_key="f" * 44,
-            saq_password="saq-password",
+            images=ChartImages(
+                backend_repository="farna-helm-runner-proof/backend",
+                backend_tag="proof",
+                frontend_repository="farna-helm-runner-proof/frontend",
+                frontend_tag="proof",
+            ),
+            secrets=ChartSecrets(
+                db_password="db-password",
+                secret_key="s" * 40,
+                fernet_key="f" * 44,
+                saq_password="saq-password",
+            ),
             admin_users="admin@proof.test:proof-password",
-            saq_runner_replica_count=1,
-            machine_id=MACHINE_ID,
-            docker_host_override=distinct.DOCKER_HOST_PROXY,
-            extra_backend_env={distinct.PEER_DOCKER_HOST_ENV: distinct.PEER_ENGINE_ENDPOINT},
-            saq_worker_concurrency="1",
-            saq_runner_node_selector={"kubernetes.io/hostname": "worker1"},
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=distinct.DOCKER_HOST_PROXY,
+                extra_backend_env={distinct.PEER_DOCKER_HOST_ENV: distinct.PEER_ENGINE_ENDPOINT},
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": "worker1"},
+            ),
         )
     )
     secondary = yaml.safe_load(
         render_chart_values(
             namespace=APP_NAMESPACE,
-            backend_repository="farna-helm-runner-proof/backend",
-            backend_tag="proof",
-            frontend_repository="farna-helm-runner-proof/frontend",
-            frontend_tag="proof",
-            db_password="db-password",
-            secret_key="s" * 40,
-            fernet_key="f" * 44,
-            saq_password="saq-password",
+            images=ChartImages(
+                backend_repository="farna-helm-runner-proof/backend",
+                backend_tag="proof",
+                frontend_repository="farna-helm-runner-proof/frontend",
+                frontend_tag="proof",
+            ),
+            secrets=ChartSecrets(
+                db_password="db-password",
+                secret_key="s" * 40,
+                fernet_key="f" * 44,
+                saq_password="saq-password",
+            ),
             admin_users="",
-            saq_runner_replica_count=1,
-            machine_id=MACHINE_ID,
-            docker_host_override=distinct.DOCKER_HOST_PROXY,
-            saq_runner_only=True,
-            saq_worker_concurrency="1",
-            saq_runner_node_selector={"kubernetes.io/hostname": "worker2"},
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=distinct.DOCKER_HOST_PROXY,
+                saq_runner_only=True,
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": "worker2"},
+            ),
         )
     )
     assert "saqRunnerOnly" not in primary

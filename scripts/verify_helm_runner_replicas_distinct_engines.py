@@ -37,7 +37,10 @@ from verify_helm_runner_replicas import (
     CHART_DIR,
     MACHINE_ID,
     WORKSPACE_NETWORK,
+    ChartImages,
+    ChartSecrets,
     HarnessError,
+    RunnerChartOptions,
     RunnerReplicaHarness,
     _prefixed_uuid,
     preflight_cluster_name,
@@ -277,7 +280,7 @@ def _runner_placement_by_release(runners: list[dict[str, Any]]) -> dict[str, dic
     by_release = {str(runner["release"]): runner for runner in runners}
     if set(by_release) != {PRIMARY_RELEASE, SECONDARY_RELEASE}:
         raise HarnessError(f"runner pods did not map one-to-one to the two releases: {sorted(by_release)}")
-    nodes = sorted(str(runner["node"]) for runner in runners)
+    nodes = [str(runner["node"]) for runner in runners]
     if len(set(nodes)) != 2:
         raise HarnessError(f"expected two saq-runner pods on distinct nodes, got {runners}")
     for release, runner in by_release.items():
@@ -530,21 +533,27 @@ def _run_distinct_engines_phases(
     primary_values.write_text(
         render_chart_values(
             namespace=APP_NAMESPACE,
-            backend_repository=backend_repo,
-            backend_tag=image_tag,
-            frontend_repository=frontend_repo,
-            frontend_tag=image_tag,
-            db_password=db_password,
-            secret_key=secret_key,
-            fernet_key=fernet_key,
-            saq_password=saq_password,
+            images=ChartImages(
+                backend_repository=backend_repo,
+                backend_tag=image_tag,
+                frontend_repository=frontend_repo,
+                frontend_tag=image_tag,
+            ),
+            secrets=ChartSecrets(
+                db_password=db_password,
+                secret_key=secret_key,
+                fernet_key=fernet_key,
+                saq_password=saq_password,
+            ),
             admin_users=f"admin@proof.test:{admin_password}",
-            saq_runner_replica_count=1,
-            machine_id=MACHINE_ID,
-            docker_host_override=DOCKER_HOST_PROXY,
-            extra_backend_env={PEER_DOCKER_HOST_ENV: PEER_ENGINE_ENDPOINT},
-            saq_worker_concurrency="1",
-            saq_runner_node_selector={"kubernetes.io/hostname": workers[0]},
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=DOCKER_HOST_PROXY,
+                extra_backend_env={PEER_DOCKER_HOST_ENV: PEER_ENGINE_ENDPOINT},
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": workers[0]},
+            ),
         ),
         encoding="utf-8",
     )
@@ -552,21 +561,27 @@ def _run_distinct_engines_phases(
     secondary_values.write_text(
         render_chart_values(
             namespace=APP_NAMESPACE,
-            backend_repository=backend_repo,
-            backend_tag=image_tag,
-            frontend_repository=frontend_repo,
-            frontend_tag=image_tag,
-            db_password=db_password,
-            secret_key=secret_key,
-            fernet_key=fernet_key,
-            saq_password=saq_password,
+            images=ChartImages(
+                backend_repository=backend_repo,
+                backend_tag=image_tag,
+                frontend_repository=frontend_repo,
+                frontend_tag=image_tag,
+            ),
+            secrets=ChartSecrets(
+                db_password=db_password,
+                secret_key=secret_key,
+                fernet_key=fernet_key,
+                saq_password=saq_password,
+            ),
             admin_users="",
-            saq_runner_replica_count=1,
-            machine_id=MACHINE_ID,
-            docker_host_override=DOCKER_HOST_PROXY,
-            saq_runner_only=True,
-            saq_worker_concurrency="1",
-            saq_runner_node_selector={"kubernetes.io/hostname": workers[1]},
+            runner=RunnerChartOptions(
+                replica_count=1,
+                machine_id=MACHINE_ID,
+                docker_host_override=DOCKER_HOST_PROXY,
+                saq_runner_only=True,
+                worker_concurrency="1",
+                node_selector={"kubernetes.io/hostname": workers[1]},
+            ),
         ),
         encoding="utf-8",
     )

@@ -613,30 +613,46 @@ def _common_env_block(docker_host: str, machine_id: str = MACHINE_ID) -> list[st
     ]
 
 
+@dataclass(frozen=True)
+class ChartImages:
+    backend_repository: str
+    backend_tag: str
+    frontend_repository: str
+    frontend_tag: str
+
+
+@dataclass(frozen=True)
+class ChartSecrets:
+    db_password: str
+    secret_key: str
+    fernet_key: str
+    saq_password: str
+
+
+@dataclass(frozen=True)
+class RunnerChartOptions:
+    replica_count: int = 2
+    machine_id: str = MACHINE_ID
+    docker_host_override: str | None = None
+    saq_runner_only: bool = False
+    extra_backend_env: dict[str, str] | None = None
+    worker_concurrency: str = "3"
+    node_selector: dict[str, str] | None = None
+
+
 def render_chart_values(
     *,
     namespace: str,
-    backend_repository: str,
-    backend_tag: str,
-    frontend_repository: str,
-    frontend_tag: str,
-    db_password: str,
-    secret_key: str,
-    fernet_key: str,
-    saq_password: str,
+    images: ChartImages,
+    secrets: ChartSecrets,
     admin_users: str,
     postgres_port: int = 5432,
     redis_port: int = 6379,
     docker_tls: bool = False,
-    saq_runner_replica_count: int = 2,
-    machine_id: str = MACHINE_ID,
-    docker_host_override: str | None = None,
-    saq_runner_only: bool = False,
-    extra_backend_env: dict[str, str] | None = None,
-    saq_worker_concurrency: str = "3",
-    saq_runner_node_selector: dict[str, str] | None = None,
+    runner: RunnerChartOptions | None = None,
 ) -> str:
-    docker_host = docker_host_override or (DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT)
+    options = runner or RunnerChartOptions()
+    docker_host = options.docker_host_override or (DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT)
     lines = [
         "namespace:",
         "  create: false",
@@ -649,7 +665,7 @@ def render_chart_values(
         "  audit: privileged",
         "  warn: privileged",
     ]
-    if saq_runner_only:
+    if options.saq_runner_only:
         lines.append("saqRunnerOnly: true")
     lines.extend(
         [
@@ -660,7 +676,7 @@ def render_chart_values(
             "  username: farna_control_app",
             f"  adminUsername: {json.dumps(DB_USER)}",
             "  systemUsername: farna_control_system",
-            f"  password: {json.dumps(db_password)}",
+            f"  password: {json.dumps(secrets.db_password)}",
             "redis:",
             f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
             f"  port: {redis_port}",
@@ -668,24 +684,24 @@ def render_chart_values(
             "backend:",
             _VALUES_REPLICA_COUNT_ONE,
             _VALUES_IMAGE,
-            f"    repository: {json.dumps(backend_repository)}",
-            f"    tag: {json.dumps(backend_tag)}",
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
             "  admin:",
             f"    users: {json.dumps(admin_users)}",
             _VALUES_ENV,
-            f"    SECRET_KEY: {json.dumps(secret_key)}",
-            f"    FERNET_KEY: {json.dumps(fernet_key)}",
+            f"    SECRET_KEY: {json.dumps(secrets.secret_key)}",
+            f"    FERNET_KEY: {json.dumps(secrets.fernet_key)}",
             '    SAQ_AUTH_USERNAME: "proof"',
-            f"    SAQ_AUTH_PASSWORD: {json.dumps(saq_password)}",
-            *_common_env_block(docker_host, machine_id),
+            f"    SAQ_AUTH_PASSWORD: {json.dumps(secrets.saq_password)}",
+            *_common_env_block(docker_host, options.machine_id),
         ]
     )
-    for key, value in sorted((extra_backend_env or {}).items()):
+    for key, value in sorted((options.extra_backend_env or {}).items()):
         lines.append(f"    {key}: {json.dumps(value)}")
     runner_lines = [
         "saqRunner:",
-        f"  replicaCount: {saq_runner_replica_count}",
+        f"  replicaCount: {options.replica_count}",
         "  affinity:",
         "    podAntiAffinity:",
         "      requiredDuringSchedulingIgnoredDuringExecution:",
@@ -697,38 +713,38 @@ def render_chart_values(
         "                  - saq-runner",
         "          topologyKey: kubernetes.io/hostname",
     ]
-    if saq_runner_node_selector:
+    if options.node_selector:
         runner_lines.append("  nodeSelector:")
-        runner_lines.extend(f"    {key}: {json.dumps(value)}" for key, value in sorted(saq_runner_node_selector.items()))
+        runner_lines.extend(f"    {key}: {json.dumps(value)}" for key, value in sorted(options.node_selector.items()))
     lines.extend(
         [
             *runner_lines,
             _VALUES_IMAGE,
-            f"    repository: {json.dumps(backend_repository)}",
-            f"    tag: {json.dumps(backend_tag)}",
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
             _VALUES_ENV,
-            *_common_env_block(docker_host, machine_id),
-            f"    SAQ_WORKER_CONCURRENCY: {json.dumps(saq_worker_concurrency)}",
+            *_common_env_block(docker_host, options.machine_id),
+            f"    SAQ_WORKER_CONCURRENCY: {json.dumps(options.worker_concurrency)}",
             "saqSystem:",
             _VALUES_REPLICA_COUNT_ONE,
             _VALUES_IMAGE,
-            f"    repository: {json.dumps(backend_repository)}",
-            f"    tag: {json.dumps(backend_tag)}",
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
             _VALUES_ENV,
-            *_common_env_block(docker_host, machine_id),
+            *_common_env_block(docker_host, options.machine_id),
             "frontend:",
             _VALUES_REPLICA_COUNT_ONE,
             _VALUES_IMAGE,
-            f"    repository: {json.dumps(frontend_repository)}",
-            f"    tag: {json.dumps(frontend_tag)}",
+            f"    repository: {json.dumps(images.frontend_repository)}",
+            f"    tag: {json.dumps(images.frontend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
             "migration:",
-            _VALUES_ENABLED_FALSE if saq_runner_only else "  enabled: true",
+            _VALUES_ENABLED_FALSE if options.saq_runner_only else "  enabled: true",
             _VALUES_IMAGE,
-            f"    repository: {json.dumps(backend_repository)}",
-            f"    tag: {json.dumps(backend_tag)}",
+            f"    repository: {json.dumps(images.backend_repository)}",
+            f"    tag: {json.dumps(images.backend_tag)}",
             _VALUES_PULL_POLICY_NEVER,
         ]
     )
@@ -1495,14 +1511,18 @@ def _run_proof_phases(
     values_path.write_text(
         render_chart_values(
             namespace=APP_NAMESPACE,
-            backend_repository=backend_repo,
-            backend_tag=image_tag,
-            frontend_repository=frontend_repo,
-            frontend_tag=image_tag,
-            db_password=db_password,
-            secret_key=secret_key,
-            fernet_key=fernet_key,
-            saq_password=saq_password,
+            images=ChartImages(
+                backend_repository=backend_repo,
+                backend_tag=image_tag,
+                frontend_repository=frontend_repo,
+                frontend_tag=image_tag,
+            ),
+            secrets=ChartSecrets(
+                db_password=db_password,
+                secret_key=secret_key,
+                fernet_key=fernet_key,
+                saq_password=saq_password,
+            ),
             admin_users=f"admin@proof.test:{admin_password}",
             docker_tls=tls_mode,
         ),
