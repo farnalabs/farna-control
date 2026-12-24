@@ -911,8 +911,7 @@ function refreshPreview(): void {
   const versionId = previewVersionId.value
   if (!versionId) return
   if (isEdit.value || draftVersionId.value) {
-    const id = draftVersionId.value ? agentId.value : agentId.value
-    if (id) void loadPreview(id, versionId, previewIsBase.value)
+    if (agentId.value) void loadPreview(agentId.value, versionId, previewIsBase.value)
     return
   }
   if (selectedAgentId.value) void loadPreview(selectedAgentId.value, versionId, previewIsBase.value)
@@ -1039,7 +1038,7 @@ async function loadParentContext(
   parentChecked.value = true
   const parentVersion = versions.find((version) => version.id === versionIdParent) ?? null
   if (parentVersion) {
-    setParentNewerFromVersions(targetAgentName, versions, parentVersion.version_no ?? null)
+    recomputeParentNewer()
   }
   return parentVersion
 }

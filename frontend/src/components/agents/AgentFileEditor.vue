@@ -141,7 +141,7 @@ const emit = defineEmits<{
   (e: 'update:modelValue', value: AgentFileOperation[]): void
 }>()
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const { safePreview } = useAgentDisplay()
 
 const path = ref('')
@@ -149,7 +149,7 @@ const content = ref('')
 const error = ref<string | null>(null)
 const pathError = computed(() => {
   if (!path.value.trim()) return ''
-  return errorMessage(filePathError(path.value.trim()), 'file_path_unsafe')
+  return errorMessage(filePathError(path.value.trim()))
 })
 
 const inheritedPaths = computed(
@@ -157,10 +157,9 @@ const inheritedPaths = computed(
 )
 const localPaths = computed(() => new Set(props.modelValue.map((op) => op.path.toLowerCase())))
 
-function errorMessage(code: string, fallbackKey: string): string {
+function errorMessage(code: string): string {
   if (!code) return ''
-  const key = `components.agents.AgentFileEditor.${code}`
-  return te(key) ? t(key) : t(`components.agents.AgentFileEditor.${fallbackKey}`)
+  return t(`components.agents.AgentFileEditor.${code}`)
 }
 
 function addFile(): void {
@@ -172,7 +171,7 @@ function addFile(): void {
   }
   const code = filePathError(trimmedPath)
   if (code) {
-    error.value = errorMessage(code, 'file_path_unsafe')
+    error.value = errorMessage(code)
     return
   }
   if (inheritedPaths.value.has(trimmedPath.toLowerCase())) {

@@ -2,7 +2,12 @@ import { describe, expect, it } from 'vitest'
 import {
   asAgentPreviewView,
   findNewerPublishedParent,
+  originLabelKey,
+  provenanceOf,
+  resolvedFieldOrigins,
+  resolvedModelOf,
   summariseInheritance,
+  type AgentPreviewView,
 } from '../composables/useAgentInheritance'
 import {
   allowedPermissionValues,
@@ -11,6 +16,7 @@ import {
   isPermissionWidening,
   isValidCapability,
   normalizeAgentSecretReference,
+  permissionRank,
   targetEnvVarError,
   uniqueTargetKey,
 } from '../composables/useAgentResources'
@@ -31,6 +37,12 @@ describe('agent resource validation helpers', () => {
     expect(filePathError('command/check.txt')).toBe('file_path_unsafe')
     expect(filePathError('hook/audit.md')).toBe('file_path_unsafe')
     expect(filePathError('skill/Bad/SKILL.md')).toBe('file_path_identifier_invalid')
+    expect(filePathError('skill/only')).toBe('file_path_unsafe')
+    expect(filePathError('command/Bad.md')).toBe('file_path_identifier_invalid')
+    expect(filePathError('hook/Bad.jsonc')).toBe('file_path_identifier_invalid')
+    expect(filePathError('skill/review/\u0001x')).toBe('file_path_unsafe')
+    expect(filePathError('a'.repeat(513))).toBe('file_path_unsafe')
+    expect(filePathError('')).toBe('file_path_unsafe')
   })
 
   it('normalises secret references and rejects literal values', () => {
@@ -39,6 +51,7 @@ describe('agent resource validation helpers', () => {
     expect(normalizeAgentSecretReference('sk-live-123')).toBeNull()
     expect(normalizeAgentSecretReference('secretref://')).toBeNull()
     expect(normalizeAgentSecretReference('secretref://KEY WITH SPACE')).toBeNull()
+    expect(normalizeAgentSecretReference('   ')).toBeNull()
   })
 
   it('validates target environment variable names and reserves FARNA_CONTROL names', () => {
@@ -47,6 +60,8 @@ describe('agent resource validation helpers', () => {
     expect(targetEnvVarError('bad-name')).toBe('env_var_invalid')
     expect(targetEnvVarError('9KEY')).toBe('env_var_invalid')
     expect(targetEnvVarError('FARNA_CONTROL_URL')).toBe('env_var_reserved')
+    expect(targetEnvVarError('')).toBe('env_var_invalid')
+    expect(targetEnvVarError('A'.repeat(129))).toBe('env_var_invalid')
   })
 
   it('applies narrow-only permission rules and removable inherited allows only', () => {
@@ -59,6 +74,10 @@ describe('agent resource validation helpers', () => {
     expect(canRemoveInheritedPermission('allow')).toBe(true)
     expect(canRemoveInheritedPermission('ask')).toBe(false)
     expect(canRemoveInheritedPermission('deny')).toBe(false)
+    expect(permissionRank('allow')).toBe(1)
+    expect(permissionRank('ask')).toBe(2)
+    expect(permissionRank('deny')).toBe(3)
+    expect(allowedPermissionValues(null)).toEqual(['allow', 'ask', 'deny'])
   })
 
   it('validates capability tokens and uniquifies target keys', () => {
@@ -67,6 +86,8 @@ describe('agent resource validation helpers', () => {
     expect(uniqueTargetKey('Review Role', new Set())).toBe('review-role')
     expect(uniqueTargetKey('review-role', new Set(['review-role']))).toBe('review-role-2')
     expect(uniqueTargetKey('review-role', new Set(['review-role', 'review-role-2']))).toBe('review-role-3')
+    expect(uniqueTargetKey('', new Set())).toBe('snippet')
+    expect(uniqueTargetKey('Review Role', new Set())).toBe('review-role')
   })
 })
 
@@ -87,6 +108,70 @@ describe('agent inheritance helpers', () => {
     expect(findNewerPublishedParent(versions, 2)?.id).toBe('v3')
     expect(findNewerPublishedParent(versions, 3)).toBeNull()
     expect(findNewerPublishedParent(versions, null)).toBeNull()
+    const unordered = [
+      { id: 'v3', version_no: 3, status: 'published' },
+      { id: 'v2', version_no: 2, status: 'published' },
+      { id: 'v4', status: 'published' },
+    ]
+    expect(findNewerPublishedParent(unordered, 1)?.id).toBe('v3')
+    expect(originLabelKey('parent')).toBe('origin_inherited')
+    expect(originLabelKey('override')).toBe('origin_changed_here')
+    expect(originLabelKey('version')).toBe('origin_added_here')
+  })
+
+  it('handles sparse previews and resolves field origins', () => {
+    expect(provenanceOf(null)).toEqual({})
+    expect(provenanceOf({ resolved_json: { provenance: { parent: { depth: 1 } } } })).toEqual({
+      parent: { depth: 1 },
+    })
+    expect(resolvedModelOf(null)).toEqual({})
+    expect(resolvedModelOf({ resolved_json: null })).toEqual({})
+    expect(
+      resolvedModelOf({ resolved_json: 'not-an-object' } as unknown as AgentPreviewView),
+    ).toEqual({})
+
+    const sparse = summariseInheritance({
+      resolved_json: {
+        roleSnippets: [{}],
+        guidanceSnippets: [{}],
+        files: [{}],
+        mcpServers: [{}],
+        secretRefs: [{}],
+      },
+      provenance: {
+        snippet: [{ field: 'guidance' }, { field: 'role', targetKey: 'role-a', snippetVersionId: 'sv-1' }],
+        permission: [{}],
+        capability: [{}],
+        override: [{ field: 'modelClass', targetKey: 'modelClass' }],
+        removed: [{}],
+      },
+    })
+    expect(sparse.inherited.map((item) => item.key)).toContain('snippet-guidance-')
+    expect(sparse.inherited.map((item) => item.key)).toContain('file-')
+    expect(sparse.inherited.map((item) => item.key)).toContain('mcp-')
+    expect(sparse.inherited.map((item) => item.key)).toContain('secret-')
+    expect(sparse.inherited.map((item) => item.key)).toContain('permission-')
+    expect(sparse.inherited.map((item) => item.key)).toContain('capability-')
+    expect(sparse.changed.find((item) => item.key === 'override-model_class-modelClass')?.detail).toBe('')
+    expect(sparse.removed.map((item) => item.key)).toContain('removed--')
+
+    const direct: AgentPreviewView = {
+      resolved_json: {
+        provenance: {
+          permission: [{ targetKey: 'read', origin: 'override' }, {}],
+          capability: [{ targetKey: 'docker', origin: 'version' }, {}],
+          snippet: [{ targetKey: 'role-a', origin: 'parent' }, {}],
+        },
+      },
+    }
+    expect(provenanceOf(direct)).toEqual(direct.resolved_json?.provenance)
+    expect(resolvedFieldOrigins(direct)).toEqual({
+      'permission:read': 'override',
+      'capability:docker': 'version',
+      'snippet:role-a': 'parent',
+    })
+    expect(resolvedFieldOrigins({ resolved_json: { provenance: { permission: [{}], capability: [{}], snippet: [{}] } } })).toEqual({})
+    expect(resolvedFieldOrigins(null)).toEqual({})
   })
 
   it('splits resolved entries into inherited changed and removed lists', () => {

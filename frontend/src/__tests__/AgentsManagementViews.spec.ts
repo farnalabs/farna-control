@@ -784,6 +784,97 @@ describe('agent management views', () => {
     expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('Select two different versions')
     wrapper.unmount()
   })
+
+  it('recovers from a detail preview failure and handles a harness without a version', async () => {
+    let previewCalls = 0
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        previewCalls += 1
+        if (previewCalls === 1) return Promise.resolve({ data: undefined, error: { detail: 'preview failed' } })
+        return Promise.resolve({ data: { resolved_digest: 'detail-preview-digest', resolved_json: {}, provenance: {} } })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({ data: { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', harness: 'opencodev1', bundle_digest: 'digest' } })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'D',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 1,
+          current_version_status: 'published',
+          current_version_harness: 'opencodev1',
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').text()).toContain('preview failed')
+    await wrapper.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('detail-preview-digest')
+    wrapper.unmount()
+
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Bare harness',
+          description: 'D',
+          kind: 'harness',
+          current_version_id: null,
+          current_version_no: null,
+        },
+      })
+    })
+    const bare = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    await bare.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(bare.find('[data-testid="agent-resolved-preview-error"]').exists()).toBe(false)
+    bare.unmount()
+  })
+
+  it('surfaces compare preview errors for base and target requests', async () => {
+    let mode = 'base'
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd2', parent_version_no: 1 },
+              { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd1', parent_version_no: null },
+            ],
+            total: 2,
+            has_more: false,
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        const detail = mode === 'base' ? 'base preview failed' : 'target preview failed'
+        return Promise.resolve({ data: undefined, error: { detail } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-versions-compare-base"]').setValue('version-1')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-2')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('base preview failed')
+    mode = 'target'
+    await wrapper.find('[data-testid="agent-version-compare-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('target preview failed')
+    wrapper.unmount()
+  })
 })
 
 async function vmLoadMore(wrapper: ReturnType<typeof mountWithPinia>) {

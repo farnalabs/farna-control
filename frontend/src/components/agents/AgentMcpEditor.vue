@@ -201,7 +201,6 @@ const error = ref<string | null>(null)
 const approvedServers = computed(() => props.servers.filter((server) => server.approval_status === 'approved'))
 const selectedServer = computed(() => props.servers.find((server) => server.id === serverId.value) ?? null)
 const selectedToolNames = computed(() => toolNamesFor(selectedServer.value))
-const catalogIds = computed(() => new Set(props.servers.map((server) => server.id)))
 const localIds = computed(() => new Set(props.modelValue.map((op) => op.mcp_server_id)))
 
 function toolNamesFor(server: McpServerLite | null): string[] {
@@ -340,7 +339,7 @@ function serverName(id: string | undefined): string {
 function serverStatus(id: string | undefined): string {
   if (!id) return ''
   const server = props.servers.find((item) => item.id === id)
-  if (!server) return catalogIds.value.has(id) ? '' : t('components.agents.AgentMcpEditor.status_unknown')
+  if (!server) return t('components.agents.AgentMcpEditor.status_unknown')
   const key = `components.agents.AgentMcpEditor.status_${server.approval_status}`
   return te(key) ? t(key) : server.approval_status
 }

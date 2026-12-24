@@ -19,6 +19,27 @@ import AgentVersionCompare from '../components/agents/AgentVersionCompare.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import type { AgentPreviewView } from '../composables/useAgentInheritance'
 
+function serversWithTools() {
+  return [
+    {
+      id: 'mcp-approved',
+      name: 'Approved server',
+      transport: 'http',
+      approval_status: 'approved',
+      tools_hash: 'a'.repeat(64),
+      tools_json: [{ name: 'read_file' }, { name: 'write_file' }],
+    },
+    {
+      id: 'mcp-blocked',
+      name: 'Blocked server',
+      transport: 'stdio',
+      approval_status: 'blocked',
+      tools_hash: null,
+      tools_json: [],
+    },
+  ]
+}
+
 beforeEach(() => {
   vi.clearAllMocks()
   apiGET.mockResolvedValue({
@@ -500,5 +521,383 @@ describe('AgentVersionCompare', () => {
     await error.find('[data-testid="agent-version-compare-refresh"]').trigger('click')
     expect(onRetry).toHaveBeenCalled()
     error.unmount()
+  })
+})
+
+describe('AgentFileEditor branch coverage', () => {
+  it('validates empty required inherited duplicate and busy file operations', async () => {
+    const inherited = [
+      { content: 'orphan', origin: 'override' },
+      { path: 'skill/b/SKILL.md', content: 'B', origin: 'parent' },
+    ]
+    const modelValue = [
+      { path: 'skill/a/SKILL.md', mode: 'include' as const, content: 'A', sha256: null },
+    ]
+    const wrapper = mount(AgentFileEditor, { props: { modelValue, inherited } })
+    expect(wrapper.text()).toContain('Changed here')
+    await wrapper.find('[data-testid="agent-file-editor-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="agent-file-editor-error"]').text()).toContain('Enter a file path')
+    await wrapper.find('[data-testid="agent-file-editor-path"]').setValue('skill/b/SKILL.md')
+    await wrapper.find('[data-testid="agent-file-editor-content"]').setValue('X')
+    await wrapper.find('[data-testid="agent-file-editor-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="agent-file-editor-error"]').text()).toContain('inherited')
+    await wrapper.find('[data-testid="agent-file-editor-path"]').setValue('skill/a/SKILL.md')
+    await wrapper.find('[data-testid="agent-file-editor-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="agent-file-editor-error"]').text()).toContain('already declared')
+
+    await wrapper.setProps({
+      modelValue: [
+        { path: 'skill/b/SKILL.md', mode: 'override', content: 'Old', sha256: null },
+      ],
+    })
+    await wrapper.findAll('[data-testid="agent-file-editor-override-inherited"]')[1].trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { path: 'skill/b/SKILL.md', mode: 'override', content: 'B', sha256: null },
+    ])
+    await wrapper.findAll('[data-testid="agent-file-editor-remove-inherited"]')[1].trigger('click')
+    expect(wrapper.find('[data-testid="agent-file-editor-error"]').text()).toContain('Remove the existing local operation')
+    await wrapper.find('[data-testid="agent-file-editor-remove-local"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([])
+    wrapper.unmount()
+  })
+
+  it('guards incomplete inherited entries and edits content including null values', async () => {
+    const inherited = [{ content: 'orphan', origin: 'parent' }]
+    const wrapper = mount(AgentFileEditor, {
+      props: {
+        modelValue: [{ path: 'skill/a/SKILL.md', mode: 'include', content: 'A', sha256: null }],
+        inherited,
+      },
+    })
+    await wrapper.find('[data-testid="agent-file-editor-override-inherited"]').trigger('click')
+    await wrapper.find('[data-testid="agent-file-editor-remove-inherited"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    const textareas = wrapper.findAllComponents({ name: 'FormTextarea' })
+    textareas.at(-1)!.vm.$emit('update:modelValue', null)
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { path: 'skill/a/SKILL.md', mode: 'include', content: '', sha256: null },
+    ])
+    wrapper.unmount()
+  })
+})
+
+describe('AgentPermissionsEditor branch coverage', () => {
+  it('handles missing permissions missing target keys and select transitions', async () => {
+    const emptyPreview = { resolved_json: {} }
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: {
+        modelValue: { read: null, write: undefined },
+        preview: emptyPreview,
+      },
+    })
+    expect(wrapper.findAll('option').length).toBeGreaterThan(0)
+    await wrapper.find('[data-testid="agent-permission-read"]').setValue('')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ write: undefined })
+    await wrapper.find('[data-testid="agent-permission-write"]').setValue('deny')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null, write: 'deny' })
+    wrapper.unmount()
+
+    const withOrigin = mount(AgentPermissionsEditor, {
+      props: {
+        modelValue: {},
+        preview: {
+          resolved_json: { permissions: { read: 'allow' } },
+          provenance: { permission: [{ targetKey: 'read' }, {}] },
+        },
+      },
+    })
+    expect(withOrigin.find('[data-testid="agent-permission-read"]').text()).toContain('Inherit (allow)')
+    await withOrigin.find('[data-testid="agent-permission-read"]').setValue('__remove__')
+    expect(withOrigin.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ read: null })
+    withOrigin.unmount()
+  })
+})
+
+describe('AgentInheritanceSummary branch coverage', () => {
+  it('renders no-parent state unknown field labels custom rebase labels and read-only rebase', async () => {
+    const withNewer = mount(AgentInheritanceSummary, {
+      props: {
+        preview: {
+          provenance: {
+            override: [{ field: 'customThing', targetKey: 'x' }],
+            snippet: [{ field: 'guidance', targetKey: 'g' }],
+          },
+        },
+        parentNewerVersion: { id: 'p2', version_no: 2 },
+        canRebase: false,
+        rebaseLabel: 'Custom rebase',
+      },
+    })
+    expect(withNewer.find('[data-testid="agent-inheritance-no-parent"]').exists()).toBe(true)
+    expect(withNewer.find('[data-testid="agent-inheritance-rebase"]').text()).toBe('Custom rebase')
+    expect(withNewer.text()).toContain('customThing')
+    expect(withNewer.find('[data-testid="agent-inheritance-parent-newer"]').text()).toContain('requires edit permission')
+    withNewer.unmount()
+
+    const plain = mount(AgentInheritanceSummary, {
+      props: { preview: null, parentNewerVersion: null },
+    })
+    expect(plain.find('[data-testid="agent-inheritance-based-on"]').exists()).toBe(false)
+    expect(plain.find('[data-testid="agent-inheritance-inherited-empty"]').exists()).toBe(true)
+    expect(plain.find('[data-testid="agent-inheritance-changed-empty"]').exists()).toBe(true)
+    plain.unmount()
+  })
+})
+
+describe('AgentResolvedPreview branch coverage', () => {
+  it('renders sparse resolved entries and missing provenance without errors', () => {
+    const wrapper = mount(AgentResolvedPreview, {
+      props: {
+        preview: {
+          resolved_json: {
+            roleSnippets: [{ slug: 'slug-only' }, { targetKey: 'role-key' }, {}],
+            guidanceSnippets: [{ targetKey: 'guide-key' }, {}],
+            files: [{ path: 'skill/a/SKILL.md' }, {}],
+            mcpServers: [{ mcpServerId: 'mcp-1', allowedTools: [] }, { mcpServerId: 'mcp-2', allowedTools: ['read'] }],
+            secretRefs: [
+              { envVar: 'API_KEY', reference: 'secretref://API_KEY' },
+              { envVar: 'OTHER_KEY', vaultKey: '\u2022\u2022\u2022\u2022\u2022\u2022', purpose: 'api' },
+            ],
+            permissions: { read: 'ask' },
+            requiredEnvironmentCapabilities: ['docker'],
+          },
+          provenance: {},
+        },
+      },
+    })
+    expect(wrapper.find('[data-testid="agent-resolved-preview-role-list"]').text()).toContain('slug-only')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-guidance-list"]').text()).toContain('guide-key')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-files-list"]').text()).toContain('skill/a/SKILL.md')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-mcp-list"]').text()).toContain('read')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-secrets-list"]').text()).toContain('secretref://API_KEY')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-permissions"]').text()).toContain('ask')
+    wrapper.unmount()
+  })
+})
+
+describe('AgentVersionCompare branch coverage', () => {
+  it('renders sparse models missing digests and unknown field labels', () => {
+    const base = { resolved_json: { roleSnippets: [{}], files: [{}], mcpServers: [{}], secretRefs: [{}] } }
+    const compare = {
+      resolved_json: {
+        harness: 'opencodev1',
+        model: {},
+        roleSnippets: [{ targetKey: 'role-a', snippetVersionId: 'sv-1' }],
+        guidanceSnippets: [{}],
+        files: [{ path: 'skill/a/SKILL.md', content: 'C' }],
+        mcpServers: [{ mcpServerId: 'mcp-1' }],
+        secretRefs: [{ envVar: 'API_KEY', reference: 'secretref://API_KEY' }],
+        permissions: {},
+        requiredEnvironmentCapabilities: [],
+      },
+    }
+    const wrapper = mount(AgentVersionCompare, { props: { base, compare } })
+    expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('File')
+    expect(wrapper.find('[data-testid="agent-version-compare-target"]').text()).toContain('secretref://API_KEY')
+    expect(wrapper.find('[data-testid="agent-version-compare-added"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-version-compare-removed"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-version-compare-changed"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+describe('AgentMcpEditor branch coverage', () => {
+  it('covers no-hash tool toggles duplicate add local removal and statuses', async () => {
+    const servers = [
+      ...serversWithTools(),
+      { id: 'mcp-nullary', name: 'No Hash', transport: 'http', approval_status: 'approved', tools_hash: null, tools_json: [null, {}, { name: '' }, { name: 'run' }] },
+      { id: 'mcp-odd', name: 'Odd status', transport: 'stdio', approval_status: 'pending-approval', tools_hash: 'd'.repeat(64), tools_json: [] },
+    ]
+    const wrapper = mount(AgentMcpEditor, {
+      props: {
+        modelValue: [
+          { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: ['read_file'] },
+        ],
+        inherited: [{ mcpServerId: 'mcp-approved', transport: 'http', toolsHash: 'a'.repeat(64), origin: 'parent' }, {}],
+        servers,
+      },
+    })
+    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-nullary')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-mcp-editor-pin-display"]').text()).toContain('No observed tools hash')
+    const boxes = wrapper.findAllComponents(Checkbox)
+    const runBox = boxes.find((box) => box.text().includes('run'))
+    await runBox!.vm.$emit('update:modelValue', true)
+    await runBox!.vm.$emit('update:modelValue', false)
+    await runBox!.vm.$emit('update:modelValue', true)
+    await wrapper.find('[data-testid="agent-mcp-editor-add"]').trigger('click')
+    const afterAdd = [
+      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: ['read_file'] },
+      { mcp_server_id: 'mcp-nullary', mode: 'include', tools_hash: null, allowed_tools: ['run'] },
+    ]
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual(afterAdd)
+    await wrapper.setProps({ modelValue: afterAdd })
+    await wrapper.find('[data-testid="agent-mcp-editor-server"]').setValue('mcp-nullary')
+    await wrapper.find('[data-testid="agent-mcp-editor-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').text()).toContain('already has a local operation')
+    await wrapper.findAll('[data-testid="agent-mcp-editor-remove-inherited"]')[0].trigger('click')
+    expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').text()).toContain('already has a local operation')
+    await wrapper.findAll('[data-testid="agent-mcp-editor-remove-local"]')[1].trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: ['read_file'] },
+    ])
+    wrapper.unmount()
+  })
+
+  it('replaces an existing repin row and handles incomplete inherited entries', async () => {
+    const wrapper = mount(AgentMcpEditor, {
+      props: {
+        modelValue: [{ mcp_server_id: 'mcp-approved', mode: 'include', tools_hash: 'a'.repeat(64), allowed_tools: null }],
+        inherited: [{ mcpServerId: 'mcp-approved', toolsHash: 'a'.repeat(64), origin: 'parent' }, {}],
+        servers: serversWithTools(),
+      },
+    })
+    await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[0].trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { mcp_server_id: 'mcp-approved', mode: 'repin', tools_hash: 'a'.repeat(64), allowed_tools: null },
+    ])
+    await wrapper.findAll('[data-testid="agent-mcp-editor-repin-inherited"]')[1].trigger('click')
+    await wrapper.findAll('[data-testid="agent-mcp-editor-remove-inherited"]')[1].trigger('click')
+    expect(wrapper.find('[data-testid="agent-mcp-editor-error"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders unknown server statuses and handles empty tool lists', () => {
+    const wrapper = mount(AgentMcpEditor, {
+      props: {
+        modelValue: [{ mcp_server_id: 'mcp-odd', mode: 'include', tools_hash: null, allowed_tools: null }],
+        inherited: [{ mcpServerId: 'mcp-odd', origin: 'parent' }],
+        servers: [
+          { id: 'mcp-odd', name: 'Odd status', transport: 'stdio', approval_status: 'pending-approval', tools_hash: 'd'.repeat(64), tools_json: 'bad' as unknown as Array<Record<string, unknown>> },
+        ],
+      },
+    })
+    expect(wrapper.text()).toContain('pending-approval')
+    wrapper.unmount()
+  })
+})
+
+describe('AgentSecretEditor branch coverage', () => {
+  it('covers override preparation existing row replacement busy removal and local removal', async () => {
+    const wrapper = mount(AgentSecretEditor, {
+      props: {
+        modelValue: [
+          { env_var: 'API_KEY', mode: 'include', secret_key: 'secretref://OLD', purpose: 'old' },
+        ],
+        inherited: [
+          { envVar: 'API_KEY', vaultKey: '\u2022\u2022\u2022\u2022\u2022\u2022', purpose: 'api', origin: 'parent' },
+          { origin: 'parent' },
+        ],
+        canUseSecrets: true,
+      },
+    })
+    expect(wrapper.text()).toContain('api')
+    await wrapper.findAll('[data-testid="agent-secret-editor-override-inherited"]')[0].trigger('click')
+    expect((wrapper.find('[data-testid="agent-secret-editor-env-var"]').element as HTMLInputElement).value).toBe('API_KEY')
+    expect((wrapper.find('[data-testid="agent-secret-editor-purpose"]').element as HTMLInputElement).value).toBe('api')
+    await wrapper.findAll('[data-testid="agent-secret-editor-override-inherited"]')[1].trigger('click')
+    await wrapper.find('[data-testid="agent-secret-editor-env-var"]').setValue('api_key')
+    await wrapper.find('[data-testid="agent-secret-editor-reference"]').setValue('secretref://NEW')
+    await wrapper.find('[data-testid="agent-secret-editor-purpose"]').setValue('')
+    await wrapper.find('[data-testid="agent-secret-editor-add"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { env_var: 'API_KEY', mode: 'override', secret_key: 'secretref://NEW', purpose: null },
+    ])
+    await wrapper.findAll('[data-testid="agent-secret-editor-remove-inherited"]')[0].trigger('click')
+    expect(wrapper.find('[data-testid="agent-secret-editor-error"]').text()).toContain('Remove the existing local operation')
+    await wrapper.findAll('[data-testid="agent-secret-editor-remove-inherited"]')[1].trigger('click')
+    await wrapper.find('[data-testid="agent-secret-editor-remove-local"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([])
+    wrapper.unmount()
+  })
+})
+
+describe('AgentSnippetEditor branch coverage', () => {
+  const twoSnippets = [
+    { id: 's1', name: 'Review Role', slug: 'review-role', kind: 'role', latest_version: { id: 'sv-1', version_no: 1 } },
+    { id: 's2', name: 'Guide', slug: 'guide', kind: 'guidance' },
+  ]
+
+  it('auto-selects a single snippet and updates or preserves target keys', async () => {
+    const wrapper = mount(AgentSnippetEditor, { props: { modelValue: [], catalog: [] } })
+    await wrapper.setProps({ catalog: [twoSnippets[0]] })
+    await flushPromises()
+    expect((wrapper.find('[data-testid="agent-snippet-editor-picker"]').element as HTMLSelectElement).value).toBe('s1')
+    expect((wrapper.find('[data-testid="agent-snippet-editor-version"]').element as HTMLSelectElement).value).toBe('sv-2')
+    await wrapper.setProps({ catalog: twoSnippets })
+    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s2')
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-snippet-editor-target-key"]').setValue('custom-key')
+    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="agent-snippet-editor-target-key"]').element as HTMLInputElement).value).toBe('custom-key')
+    await wrapper.find('[data-testid="agent-snippet-editor-version"]').setValue('sv-2')
+    await wrapper.find('[data-testid="agent-snippet-editor-add"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('validates add selection duplicate target busy removal and replacement override', async () => {
+    const inherited = [
+      { targetKey: 'role-base', kind: 'role', name: 'Base', body: 'Body', snippetId: 's1', snippetVersionId: 'sv-1' },
+      { kind: 'guidance', name: 'No key' },
+    ]
+    const wrapper = mount(AgentSnippetEditor, {
+      props: {
+        modelValue: [
+          { mode: 'include', target_key: 'existing', snippet_version_id: 'sv-1', ordinal: 0 },
+          { mode: 'append', target_key: 'second', snippet_version_id: 'sv-2', ordinal: 1 },
+        ],
+        catalog: twoSnippets,
+        inherited,
+      },
+    })
+    expect(wrapper.text()).toContain('Guidance')
+    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-snippet-editor-target-key"]').setValue('role-base')
+    await wrapper.find('[data-testid="agent-snippet-editor-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="agent-snippet-editor-error"]').text()).toContain('already present')
+    await wrapper.findAll('[data-testid="agent-snippet-editor-override-inherited"]')[0].trigger('click')
+    const afterOverride = [
+      { mode: 'include', target_key: 'existing', snippet_version_id: 'sv-1', ordinal: 0 },
+      { mode: 'append', target_key: 'second', snippet_version_id: 'sv-2', ordinal: 1 },
+      { mode: 'override', target_key: 'role-base', snippet_version_id: 'sv-2', ordinal: 2 },
+    ]
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual(afterOverride)
+    await wrapper.setProps({ modelValue: afterOverride })
+    await wrapper.findAll('[data-testid="agent-snippet-editor-remove-inherited"]')[0].trigger('click')
+    expect(wrapper.find('[data-testid="agent-snippet-editor-error"]').text()).toContain('Remove the existing local operation')
+    await wrapper.find('[data-testid="agent-snippet-editor-remove-local"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toHaveLength(2)
+    await wrapper.setProps({ modelValue: afterOverride })
+    await wrapper.find('[data-testid="agent-snippet-editor-move-up"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual([
+      { mode: 'append', target_key: 'second', snippet_version_id: 'sv-2', ordinal: 0 },
+      { mode: 'include', target_key: 'existing', snippet_version_id: 'sv-1', ordinal: 1 },
+      { mode: 'override', target_key: 'role-base', snippet_version_id: 'sv-2', ordinal: 2 },
+    ])
+    await wrapper.find('[data-testid="agent-snippet-editor-remove-local"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toHaveLength(2)
+    await wrapper.findAll('[data-testid="agent-snippet-editor-remove-inherited"]')[1].trigger('click')
+    await wrapper.findAll('[data-testid="agent-snippet-editor-override-inherited"]')[1].trigger('click')
+    wrapper.unmount()
+  })
+
+  it('guards missing target keys and renders guidance entries sparsely', async () => {
+    const inherited = [{ kind: 'guidance', name: 'No key' }]
+    const wrapper = mount(AgentSnippetEditor, {
+      props: {
+        modelValue: [{ mode: 'include', target_key: 'a', snippet_version_id: undefined as unknown as string, ordinal: 0 }],
+        catalog: twoSnippets,
+        inherited,
+      },
+    })
+    await wrapper.find('[data-testid="agent-snippet-editor-picker"]').setValue('s1')
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-snippet-editor-override-inherited"]').trigger('click')
+    await wrapper.find('[data-testid="agent-snippet-editor-remove-inherited"]').trigger('click')
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+    wrapper.unmount()
   })
 })

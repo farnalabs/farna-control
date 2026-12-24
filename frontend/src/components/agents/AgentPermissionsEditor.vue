@@ -136,8 +136,8 @@ function onChange(category: AgentPermissionCategory, raw: string): void {
     delete next[category]
   } else if (raw === '__remove__') {
     next[category] = null
-  } else if (isPermissionValue(raw)) {
-    next[category] = raw
+  } else {
+    next[category] = raw as AgentPermissionValue
   }
   emit('update:modelValue', next)
 }

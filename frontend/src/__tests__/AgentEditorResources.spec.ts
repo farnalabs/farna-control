@@ -88,7 +88,12 @@ function draftVersion(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function seedDraftEdit(permissions: string[], versions: Record<string, unknown>[] = [draftVersion()]) {
+function seedDraftEdit(
+  permissions: string[],
+  versions: Record<string, unknown>[] = [draftVersion()],
+  preview: Record<string, unknown> = previewPayload,
+  currentVersionId = 'draft-1',
+) {
   apiGET.mockImplementation((url: string) => {
     if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions }, error: undefined })
     if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [{ id: 'mb-1', name: 'anthropic', display_name: 'Anthropic' }] }, error: undefined })
@@ -105,7 +110,7 @@ function seedDraftEdit(permissions: string[], versions: Record<string, unknown>[
           model_backend_id: 'mb-1',
           input_schema_id: 'schema-1',
           output_schema_id: 'schema-1',
-          current_version_id: 'draft-1',
+          current_version_id: currentVersionId,
           template_id: null,
           required_environment_capabilities: [],
           agent_commands: null,
@@ -115,7 +120,7 @@ function seedDraftEdit(permissions: string[], versions: Record<string, unknown>[
       })
     }
     if (url === VERSION_URL) return Promise.resolve({ data: { items: versions }, error: undefined })
-    if (url === PREVIEW_URL) return Promise.resolve({ data: previewPayload, error: undefined })
+    if (url === PREVIEW_URL) return Promise.resolve({ data: preview, error: undefined })
     if (url === '/api/v1/snippets') {
       return Promise.resolve({
         data: { items: [{ id: 's1', name: 'Guide', slug: 'guide', kind: 'guidance', latest_version: { id: 'sv-2', version_no: 2 } }] },
@@ -252,6 +257,9 @@ describe('AgentEditorView resource editors and inheritance', () => {
     await nextTick()
     expect(apiPATCH).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain('Enter the file content')
+    await wrapper.find('[data-testid="agent-editor-publish"]').trigger('click')
+    await nextTick()
+    expect(apiPOST).not.toHaveBeenCalled()
     wrapper.unmount()
   })
 
@@ -402,6 +410,404 @@ describe('AgentEditorView resource editors and inheritance', () => {
     expect(message.text()).toContain('parent versions unavailable')
     expect(message.attributes('aria-live')).toBe('assertive')
     expect(message.attributes('role')).toBe('alert')
+    wrapper.unmount()
+  })
+
+  it('normalises a published current version preview as the next version base', async () => {
+    const current = draftVersion({
+      id: 'draft-1',
+      version_no: 2,
+      status: 'published',
+      parent_version_id: null,
+      parent_version_no: null,
+    })
+    seedDraftEdit(['agent.update', 'agent.publish'], [current], previewPayload, 'draft-1')
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('role-base')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('skill/review/SKILL.md')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('mcp-1')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('API_KEY')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('harness:opencodev1')
+    const callsBefore = apiGET.mock.calls.length
+    await wrapper.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(apiGET.mock.calls.length).toBeGreaterThan(callsBefore)
+    wrapper.unmount()
+  })
+
+  it('normalises a sparse base preview without optional resource arrays', async () => {
+    const current = draftVersion({
+      id: 'draft-1',
+      version_no: 1,
+      status: 'published',
+      parent_version_id: null,
+      parent_version_no: null,
+    })
+    seedDraftEdit(
+      ['agent.update'],
+      [current],
+      {
+        resolved_digest: 'sparse-digest',
+        resolved_json: { permissions: { read: 'allow' }, requiredEnvironmentCapabilities: ['docker'] },
+        provenance: {
+          permission: [{ targetKey: 'read', origin: 'override' }],
+          capability: [{ targetKey: 'docker', origin: 'version' }],
+          snippet: [{ targetKey: 'role-x', origin: 'parent' }],
+        },
+      },
+      'draft-1',
+    )
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('read')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('sparse-digest')
+    wrapper.unmount()
+  })
+
+  it('shows a preview error and recovers when refreshed', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish'])
+    const base = apiGET.getMockImplementation() as (url: string, init?: unknown) => Promise<unknown>
+    let calls = 0
+    apiGET.mockImplementation((url: string, init?: unknown) => {
+      if (url === PREVIEW_URL) {
+        calls += 1
+        if (calls === 1) return Promise.resolve({ data: undefined, error: { detail: 'preview down' } })
+      }
+      return base(url, init)
+    })
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').text()).toContain('preview down')
+    await wrapper.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(calls).toBeGreaterThanOrEqual(2)
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('resolved-digest')
+    wrapper.unmount()
+  })
+
+  it('surfaces snippet and MCP catalog load failures without blocking the form', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish'])
+    const base = apiGET.getMockImplementation() as (url: string, init?: unknown) => Promise<unknown>
+    apiGET.mockImplementation((url: string, init?: unknown) => {
+      if (url === '/api/v1/snippets') return Promise.resolve({ data: undefined, error: { detail: 'snippets down' } })
+      if (url === '/api/v1/mcp-servers') return Promise.resolve({ data: undefined, error: { detail: 'mcp down' } })
+      return base(url, init)
+    })
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-editor-snippet-catalog-error"]').text()).toContain('snippets down')
+    expect(wrapper.find('[data-testid="agent-editor-mcp-catalog-error"]').text()).toContain('mcp down')
+    expect(wrapper.find('form').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('retries a failed parent lookup and reports the no-newer state', async () => {
+    const draft = draftVersion({
+      parent_version_id: 'source-v1',
+      parent_version_no: 1,
+      parent_agent_id: 'source-agent',
+      parent_agent_name: 'Base Agent',
+    })
+    seedDraftEdit(['agent.update'], [draft])
+    const base = apiGET.getMockImplementation() as (url: string, init?: { params?: { path?: { agent_id?: string } } }) => Promise<unknown>
+    let failing = true
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === VERSION_URL && init?.params?.path?.agent_id === 'source-agent') {
+        if (failing) return Promise.resolve({ data: undefined, error: { detail: 'lookup failed' } })
+        return Promise.resolve({
+          data: {
+            items: [draftVersion({ id: 'source-v1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null })],
+            has_more: false,
+          },
+        })
+      }
+      return base(url, init)
+    })
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-message"]').text()).toContain('lookup failed')
+    await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-message"]').attributes('aria-live')).toBe('assertive')
+    failing = false
+    await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
+    await flushPromises()
+    const message = wrapper.find('[data-testid="agent-inheritance-check-message"]')
+    expect(message.text()).toContain('No newer published parent version')
+    expect(message.attributes('aria-live')).toBe('polite')
+    expect(wrapper.find('[data-testid="agent-inheritance-check-parent"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('reports unresolved parents in the legacy scan when lookup fails', async () => {
+    const draft = draftVersion({ parent_version_id: 'missing-parent', parent_version_no: 1 })
+    seedDraftEdit(['agent.update'], [draft])
+    const base = apiGET.getMockImplementation() as (url: string, init?: { params?: { path?: { agent_id?: string } } }) => Promise<unknown>
+    let emptyList = false
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string } } }) => {
+      if (url === '/api/v1/agents') {
+        if (emptyList) return Promise.resolve({ data: { items: [], total: 0 } })
+        return Promise.resolve({ data: { items: [{ id: 'other-agent', name: 'Other' }], total: 1 } })
+      }
+      if (url === VERSION_URL && init?.params?.path?.agent_id === 'other-agent') {
+        return Promise.resolve({ data: undefined, error: { detail: 'other versions down' } })
+      }
+      return base(url, init)
+    })
+    const wrapper = await mountEdit()
+    await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-message"]').text()).toContain('could not be located')
+    emptyList = true
+    await wrapper.find('[data-testid="agent-inheritance-check-parent"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-check-message"]').text()).toContain('could not be located')
+    wrapper.unmount()
+  })
+
+  it('creates a new child version when rebasing a published version with no draft', async () => {
+    const versions = [
+      draftVersion({ id: 'ver-1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null, secret_refs: [] }),
+      draftVersion({ id: 'ver-2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null, secret_refs: [] }),
+    ]
+    seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'], versions, previewPayload, 'ver-1')
+    apiPOST.mockResolvedValue({ data: { id: 'draft-new', version_no: 3, status: 'draft', kind: 'harness' }, error: undefined })
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').text()).toContain('v2')
+    await wrapper.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
+    await vi.waitFor(() => expect(apiPOST).toHaveBeenCalled())
+    const [url, options] = apiPOST.mock.calls[0]
+    expect(url).toBe(VERSION_URL)
+    const body = options.body as Record<string, unknown>
+    expect(body.parent_version_id).toBe('ver-2')
+    expect('secret_refs' in body).toBe(false)
+    expect(wrapper.find('[data-testid="agent-inheritance-notice"]').text()).toContain('v2')
+    wrapper.unmount()
+  })
+
+  it('surfaces rebase create errors and missing response ids', async () => {
+    const versions = [
+      draftVersion({ id: 'ver-1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null }),
+      draftVersion({ id: 'ver-2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null }),
+    ]
+    seedDraftEdit(['agent.update', 'agent.publish'], versions, previewPayload, 'ver-1')
+    apiPOST.mockResolvedValueOnce({ data: undefined, error: { detail: 'create failed' } })
+    const first = await mountEdit()
+    await first.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
+    await flushPromises()
+    expect(first.find('[data-testid="agent-editor-submit-error"]').text()).toContain('create failed')
+    first.unmount()
+
+    seedDraftEdit(['agent.update', 'agent.publish'], versions, previewPayload, 'ver-1')
+    apiPOST.mockResolvedValueOnce({ data: {}, error: undefined })
+    const second = await mountEdit()
+    await second.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
+    await flushPromises()
+    expect(second.find('[data-testid="agent-editor-submit-error"]').text()).toContain('could not be saved')
+    second.unmount()
+  })
+
+  it('surfaces a draft rebase patch failure', async () => {
+    const versions = [
+      draftVersion({ parent_version_id: 'ver-1', parent_version_no: 1, version_no: 3 }),
+      draftVersion({ id: 'ver-2', version_no: 2, status: 'published', parent_version_id: null, parent_version_no: null }),
+      draftVersion({ id: 'ver-1', version_no: 1, status: 'published', parent_version_id: null, parent_version_no: null }),
+    ]
+    seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'], versions)
+    apiPATCH.mockImplementation((url: string) => {
+      if (url === VERSION_PATCH_URL) return Promise.resolve({ data: undefined, error: { detail: 'rebase failed' } })
+      return Promise.resolve({ data: {}, error: undefined })
+    })
+    const wrapper = await mountEdit()
+    await wrapper.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-editor-submit-error"]').text()).toContain('rebase failed')
+    wrapper.unmount()
+  })
+
+  it('rebases a new-agent source selection onto the newer parent and refreshes preview', async () => {
+    route.name = 'agent-create'
+    route.params = {}
+    route.query = { start_from: 'existing' }
+    const sourceV1 = draftVersion({
+      id: 'source-v1',
+      version_no: 1,
+      status: 'published',
+      parent_version_id: null,
+      parent_version_no: null,
+      prompt_template: 'V1 prompt',
+    })
+    const sourceV2 = draftVersion({
+      id: 'source-v2',
+      version_no: 2,
+      status: 'published',
+      parent_version_id: null,
+      parent_version_no: null,
+      prompt_template: 'V2 prompt',
+    })
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { agent_id?: string; version_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.create', 'agent.publish'] } })
+      if (url.includes('/model-backends')) return Promise.resolve({ data: { items: [] } })
+      if (url.includes('/schemas')) return Promise.resolve({ data: { items: [] } })
+      if (url === '/api/v1/agents') {
+        return Promise.resolve({
+          data: {
+            items: [
+              {
+                id: 'source-agent',
+                name: 'Base Agent',
+                description: 'Base desc',
+                kind: 'harness',
+                prompt_template: 'Base prompt',
+                model_backend_id: 'mb-1',
+                input_schema_id: 'schema-1',
+                output_schema_id: 'schema-1',
+              },
+            ],
+          },
+        })
+      }
+      if (url === VERSION_URL && init?.params?.path?.agent_id === 'source-agent') {
+        return Promise.resolve({ data: { items: [sourceV1, sourceV2], has_more: false } })
+      }
+      if (url === PREVIEW_URL) return Promise.resolve({ data: previewPayload })
+      if (url === '/api/v1/snippets' || url === '/api/v1/mcp-servers') return Promise.resolve({ data: { items: [] } })
+      return Promise.resolve({ data: { items: [] } })
+    })
+    const wrapper = mount(AgentEditorView, { global: { plugins: [createPinia()] } })
+    await vi.waitFor(() => expect(wrapper.find('[data-testid="agent-editor-start-agent"]').exists()).toBe(true))
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-editor-start-agent"]').setValue('source-agent')
+    await vi.waitFor(() => expect(wrapper.findAll('[data-testid="agent-editor-start-version"] option').length).toBe(3))
+    await wrapper.find('[data-testid="agent-editor-start-version"]').setValue('source-v1')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-parent-newer"]').text()).toContain('v2')
+    const previewCalls = apiGET.mock.calls.filter((call) => call[0] === PREVIEW_URL).length
+    await wrapper.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(apiGET.mock.calls.filter((call) => call[0] === PREVIEW_URL).length).toBeGreaterThan(previewCalls)
+    await wrapper.find('[data-testid="agent-inheritance-rebase"]').trigger('click')
+    await flushPromises()
+    expect((wrapper.find('[data-testid="agent-editor-prompt"]').element as HTMLTextAreaElement).value).toBe('V2 prompt')
+    expect(wrapper.find('[data-testid="agent-inheritance-notice"]').text()).toContain('v2')
+    wrapper.unmount()
+  })
+
+  it('loads rows with missing modes and remove operations and saves remove payloads', async () => {
+    const draft = draftVersion({
+      snippets: [
+        { snippet_version_id: 'sv-1', target_key: 'role-x' },
+        { mode: 'remove', target_key: 'old-role' },
+      ],
+      files: [
+        { path: 'skill/a/SKILL.md', content: 'A' },
+        { path: 'skill/b/SKILL.md', mode: 'remove' },
+      ],
+      mcp_servers: [
+        { mcp_server_id: 'mcp-1' },
+        { mcp_server_id: 'mcp-2', mode: 'remove' },
+      ],
+      secret_refs: [
+        { env_var: 'API_KEY', secret_key: '\u2022\u2022\u2022\u2022\u2022\u2022' },
+        { env_var: 'OLD_KEY', mode: 'remove' },
+      ],
+    })
+    seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'], [draft])
+    const wrapper = await mountEdit()
+    await wrapper.find('form').trigger('submit.prevent')
+    await vi.waitFor(() => expect(apiPATCH.mock.calls.some((call) => call[0] === VERSION_PATCH_URL)).toBe(true))
+    const patch = apiPATCH.mock.calls.find((call) => call[0] === VERSION_PATCH_URL)
+    const body = patch?.[1].body as Record<string, unknown>
+    expect(body.snippets).toEqual([
+      { mode: 'include', target_key: 'role-x', snippet_version_id: 'sv-1', ordinal: 0 },
+      { mode: 'remove', target_key: 'old-role', snippet_version_id: null, ordinal: 1 },
+    ])
+    expect(body.files).toEqual([
+      { path: 'skill/a/SKILL.md', mode: 'include', content: 'A', sha256: null },
+      { path: 'skill/b/SKILL.md', mode: 'remove', content: null, sha256: null },
+    ])
+    expect(body.mcp_servers).toEqual([
+      { mcp_server_id: 'mcp-1', mode: 'include', tools_hash: null, allowed_tools: null },
+      { mcp_server_id: 'mcp-2', mode: 'remove', tools_hash: null, allowed_tools: null },
+    ])
+    expect(body.secret_refs).toEqual([
+      { env_var: 'API_KEY', mode: 'include', secret_key: '\u2022\u2022\u2022\u2022\u2022\u2022', purpose: null },
+      { env_var: 'OLD_KEY', mode: 'remove', secret_key: null, purpose: null },
+    ])
+    wrapper.unmount()
+  })
+
+  it('shows validation errors for duplicate snippets MCP servers and invalid secret references', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'], [
+      draftVersion({
+        snippets: [
+          { snippet_version_id: 'sv-1', mode: 'include', target_key: 'dup', ordinal: 0 },
+          { snippet_version_id: 'sv-2', mode: 'include', target_key: 'dup', ordinal: 1 },
+        ],
+      }),
+    ])
+    const snippets = await mountEdit()
+    expect(snippets.find('[data-testid="agent-editor-resource-error"]').text()).toContain('already present')
+    snippets.unmount()
+
+    seedDraftEdit(['agent.update', 'agent.publish'], [
+      draftVersion({
+        mcp_servers: [
+          { mcp_server_id: 'mcp-1', mode: 'include', tools_hash: null, allowed_tools: null },
+          { mcp_server_id: 'mcp-1', mode: 'include', tools_hash: null, allowed_tools: null },
+        ],
+      }),
+    ])
+    const mcp = await mountEdit()
+    expect(mcp.find('[data-testid="agent-editor-resource-error"]').text()).toContain('already has a local operation')
+    mcp.unmount()
+
+    seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'], [
+      draftVersion({
+        secret_refs: [{ env_var: 'API_KEY', mode: 'include', secret_key: 'literal-value', purpose: null }],
+      }),
+    ])
+    const secret = await mountEdit()
+    expect(secret.find('[data-testid="agent-editor-resource-error"]').text()).toContain('Enter a reference')
+    secret.unmount()
+  })
+
+  it('shows validation errors for wildcard and widening permissions', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish'], [
+      draftVersion({ permissions_json: { '*': 'allow', read: 'deny' } }),
+    ])
+    const wildcard = await mountEdit()
+    expect(wildcard.find('[data-testid="agent-editor-resource-error"]').text()).toContain('wildcard permission')
+    wildcard.unmount()
+
+    const denyPreview = {
+      ...previewPayload,
+      resolved_json: { ...previewPayload.resolved_json, permissions: { shell: 'deny' } },
+      provenance: { ...previewPayload.provenance, permission: [{ targetKey: 'shell', value: 'deny', origin: 'parent' }] },
+    }
+    seedDraftEdit(['agent.update'], [draftVersion({ permissions_json: { shell: null } })], denyPreview)
+    const removal = await mountEdit()
+    expect(removal.find('[data-testid="agent-editor-resource-error"]').text()).toContain('cannot be widened')
+    removal.unmount()
+
+    const askPreview = {
+      ...previewPayload,
+      resolved_json: { ...previewPayload.resolved_json, permissions: { read: 'ask' } },
+      provenance: { ...previewPayload.provenance, permission: [{ targetKey: 'read', value: 'ask', origin: 'parent' }] },
+    }
+    seedDraftEdit(['agent.update'], [draftVersion({ permissions_json: { read: 'allow' } })], askPreview)
+    const widening = await mountEdit()
+    expect(widening.find('[data-testid="agent-editor-resource-error"]').text()).toContain('cannot be widened')
+    widening.unmount()
+  })
+
+  it('validates capability tokens before saving or publishing', async () => {
+    seedDraftEdit(['agent.update', 'agent.publish'])
+    const wrapper = await mountEdit()
+    await wrapper.find('[data-testid="agent-editor-capabilities"]').setValue('bad@cap')
+    await nextTick()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').text()).toContain('bad@cap')
+    await wrapper.find('form').trigger('submit.prevent')
+    await nextTick()
+    expect(apiPATCH).not.toHaveBeenCalled()
+    expect(wrapper.find('#agent-editor-capabilities-error').text()).toContain('bad@cap')
     wrapper.unmount()
   })
 })
