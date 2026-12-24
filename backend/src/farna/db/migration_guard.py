@@ -17,6 +17,7 @@ makes such drift visible before it causes runtime failures.
 from __future__ import annotations
 
 import logging
+import threading
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -32,6 +33,19 @@ _log = logging.getLogger(__name__)
 # probe is pure overhead.  Only successful (non-empty) loads are cached so a
 # transient parse failure is retried on the next probe.
 _REPO_REVISIONS: set[str] | None = None
+
+# FAR-3536: process-wide lock serialising the synchronous Alembic
+# migration-tree parses that readiness triggers (this module's cached
+# revision-set parse and the migration-head parse in ``api.routes.health``,
+# which shares this lock).  A parse imports and executes every migration
+# module — CPU + filesystem work that holds the GIL in bursts while it runs
+# in a worker thread.  Readiness runs several DB sub-checks concurrently on a
+# cold cache, and without this lock each one started its own full parse
+# (three concurrent parses on the first probe, and more when overlapping
+# polls hit an unwarmed cache), starving the API event loop for seconds on a
+# slow first boot.  Serialising them means one parse runs at a time and the
+# sibling callers then hit the populated cache.
+MIGRATION_TREE_PARSE_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -96,7 +110,10 @@ def _load_repo_revisions() -> set[str]:
 
     Uses Alembic's ``ScriptDirectory`` to parse each migration file's
     ``revision`` and ``down_revision`` attributes — more robust than
-    regex-based text scanning.  The result is memoized process-wide.
+    regex-based text scanning.  The result is memoized process-wide and the
+    cold parse is single-flight under :data:`MIGRATION_TREE_PARSE_LOCK`: a
+    concurrent caller waits for the in-flight parse and then reads the cache
+    instead of launching a second full parse.
 
     Returns an EMPTY set when the tree cannot be loaded (fail-open).
     """
@@ -104,14 +121,17 @@ def _load_repo_revisions() -> set[str]:
     if _REPO_REVISIONS is not None:
         return set(_REPO_REVISIONS)
 
-    try:
-        all_revisions = _revision_ids_from_script(_script_directory())
-        if all_revisions:
-            _REPO_REVISIONS = all_revisions
-        return set(all_revisions)
-    except Exception:
-        _log.exception("migration_guard._load_repo_revisions failed")
-        return set()
+    with MIGRATION_TREE_PARSE_LOCK:
+        if _REPO_REVISIONS is not None:
+            return set(_REPO_REVISIONS)
+        try:
+            all_revisions = _revision_ids_from_script(_script_directory())
+            if all_revisions:
+                _REPO_REVISIONS = all_revisions
+            return set(all_revisions)
+        except Exception:
+            _log.exception("migration_guard._load_repo_revisions failed")
+            return set()
 
 
 def check_migration_divergence(applied_revisions: set[str]) -> DivergenceCheckResult:

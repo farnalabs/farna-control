@@ -3573,13 +3573,12 @@ class GraphValidator:
         from farna.core.environment_profile_pinning import parse_environment_profile_pins
 
         pins = parse_environment_profile_pins(environment_profile_pins_json)
-        nodes = graph_json.get("nodes", []) if isinstance(graph_json, dict) else []
-        if not isinstance(nodes, list):
-            nodes = []
-        node_bindings = {str(n.get("id")): n.get("environment_profile_id") for n in nodes if isinstance(n, dict) and n.get("environment_profile_id") is not None}
-        if pins is None and environment_profile_id is None and not node_bindings:
+        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, dict) else None
+        nodes = raw_nodes if isinstance(raw_nodes, list) else []
+        has_node_bindings = any(isinstance(n, dict) and n.get("environment_profile_id") is not None for n in nodes)
+        if pins is None and environment_profile_id is None and not has_node_bindings:
             return
-        if pins is None and environment_profile_id is not None and not node_bindings:
+        if pins is None and environment_profile_id is not None and not has_node_bindings:
             await self._check_legacy_single_environment_profile(
                 environment_profile_id,
                 graph_json,
@@ -3593,7 +3592,6 @@ class GraphValidator:
             return
         await self._check_effective_environment_profiles(
             environment_profile_id=environment_profile_id,
-            graph_json=graph_json,
             nodes=nodes,
             pins=pins,
             session=session,
@@ -3630,7 +3628,6 @@ class GraphValidator:
         self,
         *,
         environment_profile_id: uuid.UUID | None,
-        graph_json: dict[str, Any],
         nodes: list[Any],
         pins: dict[str, Any] | None,
         session: AsyncSession,
@@ -3736,7 +3733,7 @@ class GraphValidator:
                 profiles[profile_id] = await session.get(EnvironmentProfile, parsed)
 
         owner_team_id = pipeline_owner_team_id
-        owner_team_resolved = False
+        owner_team_lookup_done = owner_team_id is not None or pipeline_id is None
         parsed_agent_pins = parse_agent_pins(agent_pins_json)
         capability_agent_ids: set[uuid.UUID] = set()
         version_ids: set[uuid.UUID] = set()
@@ -3778,10 +3775,9 @@ class GraphValidator:
                 continue
             visibility = getattr(profile, "visibility", None)
             if isinstance(visibility, str) and visibility == "team":
-                if not owner_team_resolved:
-                    if owner_team_id is None and pipeline_id is not None:
-                        owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
-                    owner_team_resolved = True
+                if not owner_team_lookup_done:
+                    owner_team_id = await self._resolve_pipeline_owner_team(session, pipeline_id, org_id=org_id)
+                    owner_team_lookup_done = True
                 if is_environment_profile_team_mismatch(profile, owner_team_id):
                     result.error(
                         "ENVIRONMENT_PROFILE_TEAM_MISMATCH",
@@ -3789,11 +3785,12 @@ class GraphValidator:
                         node_id,
                     )
             raw_max = getattr(profile, "max_node_seconds", None)
-            max_node_seconds: int | None
-            try:
-                max_node_seconds = int(raw_max) if raw_max is not None else None
-            except (TypeError, ValueError):
-                max_node_seconds = None
+            max_node_seconds: int | None = None
+            if raw_max is not None:
+                try:
+                    max_node_seconds = int(raw_max)
+                except (TypeError, ValueError):
+                    max_node_seconds = None
             if max_node_seconds is not None:
                 if max_node_seconds > transport_cap:
                     result.error(

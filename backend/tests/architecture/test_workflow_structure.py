@@ -1913,6 +1913,18 @@ def test_production_drain_clears_only_after_all_post_deploy_gates() -> None:
         assert "if" not in step or "rolled_back == 'false'" in str(step.get("if")), f"{name} must remain gated against a rollback"
 
 
+def test_production_drain_never_stalls_with_a_deploy() -> None:
+    """The production drain must be entered before the real pre-deploy
+    migrations, so the migration machine and deploy swap run with admission
+    frozen."""
+    production_steps = (_deploy_jobs().get("deploy-production") or {}).get("steps") or []
+    names = [step.get("name") for step in production_steps if isinstance(step, dict)]
+    required = ["Enter production sandbox drain", "Pre-deploy migrations (one-off machine)"]
+    missing = [name for name in required if name not in names]
+    assert not missing, f"deploy.yml production drain/migration steps missing: {missing}"
+    assert names.index(required[0]) < names.index(required[1]), "production sandbox drain must be entered before pre-deploy migrations"
+
+
 def test_production_drain_bootstrap_does_not_deadlock_the_deploy() -> None:
     """The drain control must tolerate the build that first ships it.
 

@@ -118,6 +118,10 @@
         <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('components.RunFieldProvenance.title') }}</h4>
         <RunFieldProvenance :records="fieldProvenance" />
       </div>
+      <div v-if="runRecord?.binding_snapshot" data-testid="first-run-wizard-receipt-binding-snapshot">
+        <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('components.RunBindingSnapshot.title') }}</h4>
+        <RunBindingSnapshot :snapshot="runRecord.binding_snapshot" />
+      </div>
 
       <div>
         <h4 class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_audit_label') }}</h4>
@@ -231,6 +235,7 @@ import type { components } from '@/lib/api/client'
 import Button from '../ui/Button.vue'
 import DataCard from '../ui/DataCard.vue'
 import Notice from '../shared/Notice.vue'
+import RunBindingSnapshot from '../runs/RunBindingSnapshot.vue'
 import RunEvidencePackExport from '../runs/RunEvidencePackExport.vue'
 import RunFieldProvenance from '../runs/RunFieldProvenance.vue'
 import RunnerPrerequisiteGate from './RunnerPrerequisiteGate.vue'

@@ -150,8 +150,9 @@ def test_the_compose_wires_the_system_database_url_the_system_worker_requires():
     from ``FARNA_CONTROL_SYSTEM_DATABASE_URL`` and FAILS CLOSED when it is unset
     (``core/cron_helpers.py::_get_system_engine`` raises ``RuntimeError``), so
     the cron never runs. ``/healthz/ready`` reports that cron ``unavailable``
-    and **gates** on it (FAR-199): the backend never becomes ready, even
-    though the API and both workers are up.
+    after the post-start warm-up grace and **gates** on it (FAR-199): the
+    backend is not ready once the grace ends, even though the API and both
+    workers are up.
 
     The prod compose never needed this before FAR-1509 because it never ran
     the system worker at all - observed on a live bring-up, not inferred: the
@@ -171,8 +172,8 @@ def test_the_compose_wires_the_system_database_url_the_system_worker_requires():
     assert value, (
         f"deploy/compose/docker-compose.prod.yml does not pass FARNA_CONTROL_SYSTEM_DATABASE_URL to "
         f"{_APP_SERVICE}: the system worker's dispatcher_reconcile cron fails closed without it, "
-        "so /healthz/ready never reports ready (the API + workers can all be up and the deployment is "
-        "still permanently 503) - see core/cron_helpers.py::_get_system_engine"
+        "so /healthz/ready stops reporting ready after the post-start warm-up grace (the API + workers "
+        "can all be up and the deployment stays 503) - see core/cron_helpers.py::_get_system_engine"
     )
     assert value.startswith("postgresql+asyncpg://"), f"FARNA_CONTROL_SYSTEM_DATABASE_URL must use the asyncpg dialect the app's engine builder expects, got {value!r}"
     assert "farna_control_system:" in value, f"FARNA_CONTROL_SYSTEM_DATABASE_URL must authenticate as the farna_control_system (BYPASSRLS) role, got {value!r} - the app role is NOBYPASSRLS and the cron refuses to fall back to it"

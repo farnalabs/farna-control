@@ -73,6 +73,26 @@ describe('AdminUpdateCheckView', () => {
     vi.clearAllMocks()
   })
 
+  it('renders the update-check toggle with the shared checkbox wrapper and control classes', async () => {
+    resolveGet(statusPayload())
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const control = wrapper.get('[data-testid="update-check-enabled-toggle"]')
+    const label = wrapper.get(`label[for="${control.attributes('id')}"]`)
+
+    expect(label.classes()).toContain('flex')
+    expect(label.classes()).toContain('items-center')
+    expect(label.classes()).toContain('gap-2')
+    expect(label.classes()).toContain('text-sm')
+    expect(label.classes()).toContain('cursor-pointer')
+    expect(control.classes()).toContain('h-4')
+    expect(control.classes()).toContain('w-4')
+    expect(control.classes()).toContain('rounded')
+    expect(control.classes()).toContain('border-input')
+  })
+
   it('renders the disabled state as "disabled, latest unknown" and never as up to date', async () => {
     resolveGet(statusPayload())
 

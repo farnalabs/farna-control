@@ -309,6 +309,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "get_air_gap_readiness_api_v1_admin_air_gap_readiness_get",
     },
+    {
+        "path": "/api/v1/runs/{run_id}",
+        "method": "get",
+        "operation_id": "get_run_status_api_v1_runs__run_id__get",
+        "seed": "run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -448,6 +454,31 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3497 added ``pipeline_count`` to the model backend read responses.
+        # The list route is only live-callable against an org with a seeded
+        # backend and the detail route needs a real backend id, so pin both
+        # wire shapes deterministically against ``ModelBackendResponse``.
+        "path": "/api/v1/model-backends",
+        "method": "get",
+        "operation_id": "list_model_backends_endpoint_api_v1_model_backends_get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
+        # added its first-readiness boot-timing emit. A live call needs a
+        # healthy Redis/worker/cron environment and answers 503 when any of them
+        # is unavailable, which a DB-only fixed-sample harness cannot guarantee,
+        # so the wire shape is pinned deterministically against
+        # ``ReadinessResponse``.
+        "path": "/healthz/ready",
+        "method": "get",
+        "operation_id": "readiness_healthz_ready_get",
+    },
+    {
         # FAR-3288 changed ``seed_examples`` (the legacy progress update was
         # retired). A live call needs a configured model backend, which the
         # fixed-sample harness does not seed, so the wire shape is pinned
@@ -482,14 +513,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/rotation/status",
         "method": "get",
         "operation_id": "rotation_status_api_v1_admin_rotation_status_get",
-    },
-    {
-        # FAR-3028 changed ``readiness`` (first-readiness boot-timing emit). A
-        # live call needs a fully healthy stack (SAQ workers, Redis, migrations)
-        # to answer 200, so pin its ReadinessResponse wire shape deterministically.
-        "path": "/healthz/ready",
-        "method": "get",
-        "operation_id": "readiness_healthz_ready_get",
     },
     {
         "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report",
@@ -611,6 +634,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "get_evidence_endpoint_api_v1_evidence__evidence_id__get",
     },
+    # ``/api/v1/runs/{run_id}`` is a LIVE sample (``SAMPLED_ROUTES``) after
+    # merging main, so it must not also appear here - the two sample sets are
+    # disjoint (``test_the_two_sample_sets_are_not_conflated``). Its wire shape
+    # (``capability_deltas`` + FAR-3413's ``binding_snapshot``) is pinned by the
+    # shared ``SAMPLE_PAYLOADS`` entry, which is validated for both sample sets.
     {
         # ADR 070 §4 changed this route (the check results are a run child
         # reached by the run id).
@@ -710,6 +738,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
         "method": "get",
         "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
+        # FAR-3512 re-validated the environment-profile binding on pipeline and
+        # composite writes. These routes need seeded rows, so their wire shapes
+        # are pinned deterministically against the named response models.
+        "path": "/api/v1/pipelines/{pipeline_id}",
+        "method": "patch",
+        "operation_id": "update_pipeline_endpoint_api_v1_pipelines__pipeline_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph",
+        "method": "put",
+        "operation_id": "replace_pipeline_graph_endpoint_api_v1_pipelines__pipeline_id__graph_put",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}",
+        "method": "patch",
+        "operation_id": "patch_pipeline_graph_node_endpoint_api_v1_pipelines__pipeline_id__graph_nodes__node_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/save-as-composite",
+        "method": "post",
+        "operation_id": "save_as_composite_endpoint_api_v1_pipelines__pipeline_id__save_as_composite_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots",
+        "method": "post",
+        "operation_id": "save_edit_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback",
+        "method": "post",
+        "operation_id": "rollback_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots__snapshot_id__rollback_post",
+    },
+    {
+        "path": "/api/v1/composite-templates",
+        "method": "post",
+        "operation_id": "create_composite_template_endpoint_api_v1_composite_templates_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "put",
+        "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
     },
     {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
@@ -1213,7 +1284,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "plan_bootstrap_api_v1_plan_get",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these handlers
+    # The check rename sweep (FAR-3306/FAR-3307) changed these handlers
     # (renamed modules, identifiers and route paths), so the ratchet requires a
     # deterministic round-trip case for each. They are contract-only samples:
     # the wire shapes are pinned against ``SAMPLE_PAYLOADS`` and the generated
@@ -1400,6 +1471,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_tag_endpoint_api_v1_tags_post",
         "status": "201",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/license",
+        "method": "get",
+        "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -1461,6 +1537,16 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
 }
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
+    # the sample carries every required ``ReadinessResponse`` key.
+    "/healthz/ready": {
+        "status": "ok",
+        "version": "1.0.0",
+        "uptime_seconds": 1.5,
+        "checks": {
+            "database": {"status": "ok", "latency_ms": 1.2, "detail": "connected"},
+        },
+    },
     "/api/v1/admin/update-check": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/config": _UPDATE_CHECK_STATUS_SAMPLE,
     "/api/v1/admin/update-check/run": _UPDATE_CHECK_STATUS_SAMPLE,
@@ -1480,12 +1566,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/rotation/status": {
         "rotation_in_progress": False,
         "last_rotation_result": None,
-    },
-    "/healthz/ready": {
-        "status": "ok",
-        "version": "1.0.0",
-        "uptime_seconds": 0,
-        "checks": {},
     },
     # FAR-3149 ``set_deployment_drain`` returns an inline ``{active}`` object;
     # the contract-only sample pins that shape.
@@ -1567,6 +1647,76 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    "/api/v1/pipelines/{pipeline_id}": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
+        "id": "00000000-0000-0000-0000-000000000031",
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "edit",
+        "created_kind": "edit",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 2,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "rollback",
+        "created_kind": "rollback",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/composite-templates": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
     # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
     # honest ``not_ready`` runner answer and no completed step.
@@ -1787,6 +1937,59 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+    },
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000010",
+        "status": "pending",
+        "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "declared degraded mode",
+                "effect": "work-item listing is unavailable",
+                "reference": "binding_snapshot.tracker:linear",
+            },
+        ],
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "gate_fired": False,
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
     },
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
@@ -2186,9 +2389,57 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/model-backends": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000a1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "contract-backend",
+                "display_name": "Contract Backend",
+                "provider": "openai",
+                "model_id": "gpt-4",
+                "has_credentials": True,
+                "base_url": None,
+                "default_params": {},
+                "visibility": "org",
+                "owner_team_id": None,
+                "tier": "native",
+                "fallback_backend_ids": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2025-01-01T00:00:00Z",
+                "updated_at": "2025-01-01T00:00:00Z",
+                "validation_level": None,
+                "pipeline_count": 2,
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/model-backends/{backend_id}": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "contract-backend",
+        "display_name": "Contract Backend",
+        "provider": "openai",
+        "model_id": "gpt-4",
+        "has_credentials": True,
+        "base_url": None,
+        "default_params": {},
+        "visibility": "org",
+        "owner_team_id": None,
+        "tier": "native",
+        "fallback_backend_ids": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2025-01-01T00:00:00Z",
+        "updated_at": "2025-01-01T00:00:00Z",
+        "validation_level": None,
+        "pipeline_count": 3,
+    },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
         "engine_configured": True,
+        "execution_engine_configured": True,
         "probe_interval_seconds": 30,
         "staleness_threshold_seconds": 120,
         "machines": [],
@@ -2753,7 +3004,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
-    # Deterministic response samples for the Eval -> Check rename sweep
+    # Deterministic response samples for the check rename sweep
     # (FAR-3306/FAR-3307). Every required wire key the OpenAPI schema and the
     # generated frontend type mark non-optional is present.
     "/api/v1/agents/{agent_id}/prompts": [],
@@ -5192,7 +5443,7 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_invitation",
     },
-    # The Eval -> Check rename sweep (FAR-3306/FAR-3307) changed these DELETE
+    # The check rename sweep (FAR-3306/FAR-3307) changed these DELETE
     # handlers; each answers 204 with no body, so they are shaped ``empty``
     # cases and the live case seeds the row through the same real API first.
     {
@@ -5262,6 +5513,17 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "delete_tag_endpoint_api_v1_tags__tag_id__delete",
         "response_shape": "empty",
         "seed": "tag",
+    },
+    {
+        # FAR-3512 extended the reference scan to graph nodes, composite
+        # templates and snapshot pins; the handler still answers 204 with no
+        # body, so it is a shaped ``empty`` case seeded through the same API.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "request_path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "delete",
+        "operation_id": "delete_profile_api_v1_environment_profiles__profile_id__delete",
+        "response_shape": "empty",
+        "seed": "environment_profile",
     },
 )
 
@@ -5818,6 +6080,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "environment_profile":
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-profile-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

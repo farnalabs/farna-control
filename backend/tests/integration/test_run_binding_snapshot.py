@@ -1,25 +1,34 @@
-"""SNAP-01/SNAP-04 integration proofs on real Postgres.
+"""SNAP-01/SNAP-02/SNAP-04 integration proofs on real Postgres.
 
 Covers: the base-cell run records populated snapshot rows for every closed
-slot; a minted snapshot row cannot be updated (DB trigger); and a paused run
+slot; a minted snapshot row cannot be updated (DB trigger); a paused run
 resumed after live configuration changed dispatches from the frozen snapshot
-for both the model endpoint and the execution-environment binding.
+for both the model endpoint and the execution-environment binding; and the
+historical run record, receipt source and evidence export keep rendering the
+original snapshot values after live binding configuration is changed and
+removed, without any live binding/config lookup.
 """
 
 from __future__ import annotations
 
+import base64
 import json
+import re
 import uuid
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 import farna.core.model_backend_hub as model_backend_hub
 import farna.core.pipeline_execution as pe
+from farna.api.routes import audit as audit_route
+from farna.api.routes import runs as runs_module
+from farna.auth.jwt import TenantPrincipal
 from farna.binding_snapshot import (
     clear_run_binding_snapshot,
     frozen_environment_profile,
@@ -28,14 +37,21 @@ from farna.binding_snapshot import (
 )
 from farna.core.bundled_runner import runner_dispatch
 from farna.core.bundled_runner.runner_dispatch import SandboxDispatchUnboundError
+from farna.core.evidence_pack.manifest import RUN_RECORD_FILE, sha256_hex
 from farna.core.pipeline_engine import node_runner
 from farna.core.pipeline_engine.decorator import set_model_backend_hub
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.release_evidence.collect import collect_release_records
+from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
+from farna.db.background import apply_background_grant
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
-from farna.settings import get_settings
+from farna.settings import Settings, get_settings
 
 pytestmark = pytest.mark.integration
+
+_RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
+_RAW_API_KEY = "sk-live-raw-binding-secret"
 
 
 async def _seed_org_account(engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
@@ -268,6 +284,9 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
                 "model_backend_id": str(backend_id),
                 "_model_origin": "node_model_class",
                 "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
             }
         ],
         "edges": [],
@@ -342,10 +361,16 @@ async def test_base_cell_run_snapshots_every_slot_and_rejects_update(
         model_row = next(row for row in rows if row["slot"] == "model_endpoint")
         assert model_row["model_requested_classes"] == ["builder"]
         assert model_row["model_requested_identities"] == ["planner-model"]
-        assert not model_row["model_served_identities"]
-        assert model_row["model_identity_origins"] == ["node_model_class"]
+        assert model_row["model_served_identities"] == ["planner-model"]
+        assert model_row["model_identity_origins"] == [
+            "gateway_served_class",
+            "graph_resolved_model",
+            "model_backend_pin",
+            "node_model_class",
+        ]
         assert model_row["model_identity_provenance"]["model_requested_classes"]["provenance_class"] == "derived"
-        assert model_row["model_identity_provenance"]["model_served_identities"]["provenance_class"] == "unavailable"
+        assert model_row["model_identity_provenance"]["model_served_identities"]["provenance_class"] == "derived"
+        assert model_row["model_identity_provenance"]["model_served_identities"]["method"] == "run_snapshot.node_model_served_identity_resolution"
         assert model_row["resolved_capabilities"] == ["completion.invoke", "completion.stream", "health.probe"]
         assert {delta["capability"] for delta in model_row["capability_deltas"]} == {
             "completion.structured",
@@ -742,7 +767,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
     db_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A distinct model-judge backend used by an eval is frozen and registered in the hub."""
+    """A distinct model-judge backend used by a check is frozen and registered in the hub."""
     org_id, account_id = await _seed_org_account(db_engine)
     pipeline_id, profile_id = await _seed_pipeline_and_profile(db_engine, org_id, account_id, provider_type="local")
     assert profile_id is not None
@@ -760,12 +785,12 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         model_id="judge-model",
         fixture_map={"Judge": json.dumps({"pass": True})},
     )
-    eval_id = uuid.uuid4()
+    check_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO evals (id, organisation_id, pipeline_id, account_id, eval_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
+            text("INSERT INTO checks (id, organisation_id, pipeline_id, account_id, check_type, name, config_json, version) VALUES (:id, :oid, :pid, :aid, 'model_judge', 'judge', CAST(:config AS json), 1)"),
             {
-                "id": str(eval_id),
+                "id": str(check_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "aid": str(account_id),
@@ -803,7 +828,7 @@ async def test_run_snapshot_freezes_model_judge_backend_for_hub(
         if hub is not None:
             await hub.__aexit__(None, None, None)
         async with db_engine.begin() as conn:
-            await conn.execute(text("DELETE FROM evals WHERE id = :id"), {"id": str(eval_id)})
+            await conn.execute(text("DELETE FROM checks WHERE id = :id"), {"id": str(check_id)})
             await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(judge_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, primary_id)
 
@@ -1048,4 +1073,331 @@ async def test_paused_run_runner_bindings_use_frozen_facts_after_live_profile_de
         clear_run_binding_snapshot()
         async with db_engine.begin() as conn:
             await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+        await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)
+
+
+async def _seed_historical_live_config(
+    engine: AsyncEngine,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    backend_id: uuid.UUID,
+) -> dict[str, uuid.UUID]:
+    """Seed the live agent, runner binding and connector rows a mint freezes."""
+    agent_id = uuid.uuid4()
+    binding_id = uuid.uuid4()
+    connector_id = uuid.uuid4()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text(
+                "INSERT INTO agents (id, organisation_id, name, prompt_template, account_id, is_executable, "
+                "prompt_always_visible, prompt_version_history, connector_type_refs, "
+                "required_environment_capabilities, retry_policy, model_backend_id) "
+                "VALUES (:id, :oid, :name, 't', :aid, true, false, '[]'::json, CAST(:refs AS json), "
+                "CAST(:caps AS json), '{}'::json, :bid)"
+            ),
+            {
+                "id": str(agent_id),
+                "oid": str(org_id),
+                "name": "snapshot-agent",
+                "aid": str(account_id),
+                "refs": json.dumps([{"type": "github"}]),
+                "caps": json.dumps(["workspace.exec"]),
+                "bid": str(backend_id),
+            },
+        )
+        await conn.execute(
+            text("INSERT INTO agent_runner_bindings (id, organisation_id, agent_id, model_backend_id, target_env_var, source_field, account_id) VALUES (:id, :oid, :aid, :bid, :target, :source, :uid)"),
+            {
+                "id": str(binding_id),
+                "oid": str(org_id),
+                "aid": str(agent_id),
+                "bid": str(backend_id),
+                "target": "OPENCODE_API_KEY",
+                "source": "api_key",
+                "uid": str(account_id),
+            },
+        )
+        await conn.execute(
+            text("INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, 'github', :aid, :cred, '{}'::json, CAST(:ops AS json), 'active')"),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "aid": str(account_id),
+                "name": "snapshot-connector",
+                "cred": b"not-a-real-secret",
+                "ops": json.dumps(["read"]),
+            },
+        )
+    return {"agent_id": agent_id, "binding_id": binding_id, "connector_id": connector_id}
+
+
+def _historical_settings(db_url: str) -> Settings:
+    return Settings(
+        database_url=db_url,
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        csrf_enabled=False,
+        auth_rate_limit_enabled=False,
+        redis_url="",
+        admin_password="",
+    )
+
+
+class _SqlRecorder:
+    """Collect every SQL statement executed on an engine during a block."""
+
+    def __init__(self) -> None:
+        self.statements: list[str] = []
+
+    def __call__(self, _conn: Any, _cursor: Any, statement: str, _parameters: Any, _context: Any, _executemany: bool) -> None:
+        self.statements.append(" ".join(statement.lower().split()))
+
+
+async def _historical_reads(
+    *,
+    run_id: uuid.UUID,
+    app_factory: async_sessionmaker[Any],
+    principal: TenantPrincipal,
+    settings: Settings,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None, dict[str, Any]]:
+    """Drive the real run-record and evidence-export read paths.
+
+    The run-detail response is the run record and the first-run receipt's data
+    source; the evidence pack's signed ``run-record.json`` carries the same
+    record for an offline auditor.
+    """
+    run_response = await runs_module.get_run_status(
+        run_id,
+        factory=app_factory,
+        principal=principal,
+    )
+    run_record_payload = run_response.model_dump(mode="json")["binding_snapshot"]
+    with patch.object(audit_route, "_audit_session_factory", lambda _settings: app_factory):
+        pack = await audit_route.evidence_pack_endpoint(
+            run_id=str(run_id),
+            settings=settings,
+            principal=principal,
+        )
+    record_bytes = base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"])
+    evidence_record = json.loads(record_bytes)
+    return run_record_payload, evidence_record["binding_snapshot"], pack
+
+
+async def test_historical_reads_resolve_from_snapshot_after_live_config_update_and_removal(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SNAP-02: historical reads render snapshot values after live config change/removal."""
+    org_id, account_id = await _seed_org_account(db_engine)
+    pipeline_id, profile_id = await _seed_pipeline_and_profile(
+        db_engine,
+        org_id,
+        account_id,
+        provider_type="e2b",
+        profile_config={"headers": {"Authorization": _RAW_AUTHORIZATION}, "api_key": _RAW_API_KEY},
+    )
+    assert profile_id is not None
+    backend_id = await _seed_model_backend(
+        db_engine,
+        org_id,
+        account_id,
+        model_id="snapshot-model",
+        fixture_map={"Hello": "hi"},
+    )
+    live = await _seed_historical_live_config(db_engine, org_id, account_id, backend_id)
+    agent_id = live["agent_id"]
+    binding_id = live["binding_id"]
+    connector_id = live["connector_id"]
+    graph = {
+        "nodes": [
+            {
+                "id": "n1",
+                "node_type": "sandbox_agent",
+                "agent_id": str(agent_id),
+                "model_backend_id": str(backend_id),
+                "model_class": "builder",
+                "_model_origin": "node_model_class",
+                "_resolved_model": "snapshot-model",
+                "connector_binding": {"instance_id": str(connector_id)},
+            }
+        ],
+        "edges": [],
+    }
+    pins = [{"agent_id": str(agent_id), "model_backend_id": str(backend_id), "model_id": "snapshot-model"}]
+    snapshot_id = await _seed_snapshot(
+        db_engine,
+        org_id,
+        pipeline_id,
+        graph,
+        environment_profile_id=profile_id,
+        model_pins=pins,
+    )
+    run_id = await _create_minted_run(
+        db_engine,
+        org_id,
+        account_id,
+        pipeline_id,
+        snapshot_id,
+        input_payload={},
+        monkeypatch=monkeypatch,
+        provider_type="e2b",
+    )
+    principal = TenantPrincipal(
+        username="snapshot-admin",
+        organisation_id=org_id,
+        account_id=account_id,
+        org_role="admin",
+    )
+    app_factory = async_sessionmaker(app_engine, expire_on_commit=False, autobegin=False)
+    settings = _historical_settings(db_url)
+    recorder = _SqlRecorder()
+    event.listen(app_engine.sync_engine, "before_cursor_execute", recorder)
+    try:
+        original_payload, original_evidence_snapshot, pack = await _historical_reads(
+            run_id=run_id,
+            app_factory=app_factory,
+            principal=principal,
+            settings=settings,
+        )
+        assert pack["manifest"]["run_record_file"] == RUN_RECORD_FILE
+        assert original_payload is not None
+        assert original_payload["schema_version"] == "1"
+        assert original_evidence_snapshot == original_payload
+        slots = {slot["slot"]: slot for slot in original_payload["slots"]}
+        assert len(slots) == 8
+        model_slot = slots["model_endpoint"]
+        assert model_slot["model_requested_classes"] == ["builder"]
+        assert model_slot["model_requested_identities"] == ["snapshot-model"]
+        model_backends = model_slot["binding_config"]["model_backends"]
+        assert len(model_backends) == 1
+        assert model_backends[0]["model_backend_id"] == str(backend_id)
+        assert model_backends[0]["name"] == f"snap-{backend_id.hex[:6]}"
+        assert model_backends[0]["provider"] == "custom"
+        assert model_backends[0]["model_id"] == "snapshot-model"
+        execution_slot = slots["execution_environment"]
+        assert execution_slot["adapter_identifier"] == "e2b"
+        execution_config = execution_slot["binding_config"]
+        assert execution_config["environment_profile"]["id"] == str(profile_id)
+        assert execution_config["environment_profile"]["name"] == f"SnapProfile {profile_id.hex[:6]}"
+        assert execution_config["environment_profile"]["provider_type"] == "e2b"
+        agent_entries = execution_config["conformance_agents"]
+        assert len(agent_entries) == 1
+        assert agent_entries[0]["agent_id"] == str(agent_id)
+        assert agent_entries[0]["name"] == "snapshot-agent"
+        assert agent_entries[0]["required_environment_capabilities"] == ["workspace.exec"]
+        assert agent_entries[0]["connector_type_refs"] == [{"type": "github"}]
+        assert agent_entries[0]["runner_bindings"] == [
+            {
+                "target_env_var": "OPENCODE_API_KEY",
+                "source_field": "api_key",
+                "model_backend_id": str(backend_id),
+            }
+        ]
+        connector_entries = execution_config["conformance_connectors"]
+        assert len(connector_entries) == 1
+        assert connector_entries[0]["connector_instance_id"] == str(connector_id)
+        assert connector_entries[0]["status"] == "active"
+        assert connector_entries[0]["connector_type_id"] == "github"
+        assert connector_entries[0]["allowed_operations"] == ["read"]
+        runner_backends = execution_config["runner_binding_backends"]
+        assert len(runner_backends) == 1
+        assert runner_backends[0]["model_backend_id"] == str(backend_id)
+        assert runner_backends[0]["model_id"] == "snapshot-model"
+        frozen_profile_config = execution_config["environment_profile"]["config_json"]
+        assert frozen_profile_config["headers"]["Authorization"] == f"Bearer {SENSITIVE_VALUE_MASK}"
+        assert frozen_profile_config["api_key"] == SENSITIVE_VALUE_MASK
+        for rendered in (original_payload, original_evidence_snapshot):
+            assert rendered is not None
+            rendered_text = json.dumps(rendered)
+            assert _RAW_AUTHORIZATION not in rendered_text
+            assert _RAW_API_KEY not in rendered_text
+        async with db_engine.connect() as conn:
+            stored_binding_config = (
+                await conn.execute(
+                    text("SELECT binding_config FROM run_binding_snapshots WHERE run_id = :rid AND slot = 'execution_environment'"),
+                    {"rid": str(run_id)},
+                )
+            ).scalar_one()
+        stored_profile_config = stored_binding_config["environment_profile"]["config_json"]
+        assert stored_profile_config["headers"]["Authorization"] == _RAW_AUTHORIZATION
+        assert stored_profile_config["api_key"] == _RAW_API_KEY
+        record_bytes = base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"])
+        async with app_factory() as session, session.begin():
+            await apply_background_grant(session, org_id)
+            collected = await collect_release_records(session, org_id=org_id, tickets=[], explicit_run_ids=[run_id])
+        assert len(collected.runs) == 1
+        assert collected.runs[0].record_sha256 == sha256_hex(record_bytes)
+
+        # Update every live binding/config row the snapshot froze.
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text("UPDATE model_backends SET name = 'changed-live-name', provider = 'openai', model_id = 'changed-live-model', default_params = '{}'::json WHERE id = :id"),
+                {"id": str(backend_id)},
+            )
+            await conn.execute(
+                text("UPDATE environment_profiles SET name = 'changed-live-profile', provider_type = 'local_docker', image_ref = 'changed:image', config_json = CAST(:cfg AS json) WHERE id = :id"),
+                {"id": str(profile_id), "cfg": json.dumps({"changed": True})},
+            )
+            await conn.execute(
+                text("UPDATE agents SET name = 'changed-live-agent', required_environment_capabilities = CAST(:caps AS json), connector_type_refs = CAST(:refs AS json), model_backend_id = NULL WHERE id = :id"),
+                {
+                    "id": str(agent_id),
+                    "caps": json.dumps(["changed.capability"]),
+                    "refs": json.dumps([{"changed": True}]),
+                },
+            )
+            await conn.execute(
+                text("UPDATE agent_runner_bindings SET target_env_var = 'CHANGED_ENV', source_field = 'changed_field' WHERE id = :id"),
+                {"id": str(binding_id)},
+            )
+            await conn.execute(
+                text("UPDATE connector_instances SET status = 'disabled', connector_type_id = 'changed-type', allowed_operations = CAST(:ops AS json) WHERE id = :id"),
+                {"id": str(connector_id), "ops": json.dumps(["changed.op"])},
+            )
+
+        updated_payload, updated_evidence_snapshot, _pack = await _historical_reads(
+            run_id=run_id,
+            app_factory=app_factory,
+            principal=principal,
+            settings=settings,
+        )
+        assert updated_payload == original_payload
+        assert updated_evidence_snapshot == original_payload
+
+        # Remove the live binding configuration entirely.
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
+            await conn.execute(text("DELETE FROM environment_profiles WHERE id = :id"), {"id": str(profile_id)})
+            await conn.execute(text("DELETE FROM model_backends WHERE id = :id"), {"id": str(backend_id)})
+
+        removed_payload, removed_evidence_snapshot, _pack = await _historical_reads(
+            run_id=run_id,
+            app_factory=app_factory,
+            principal=principal,
+            settings=settings,
+        )
+
+        assert removed_payload == original_payload
+        assert removed_evidence_snapshot == original_payload
+        # The snapshot itself was read; no live adapter/binding/config row was.
+        assert any("run_binding_snapshots" in statement for statement in recorder.statements)
+        forbidden_tables = (
+            "model_backends",
+            "environment_profiles",
+            "agents",
+            "connector_instances",
+            "agent_runner_bindings",
+        )
+        for table in forbidden_tables:
+            pattern = re.compile(rf"\b(?:from|join)\s+(?:public\.)?{re.escape(table)}\b")
+            matches = [statement for statement in recorder.statements if pattern.search(statement)]
+            assert not matches, f"historical read touched live table {table}: {matches}"
+    finally:
+        event.remove(app_engine.sync_engine, "before_cursor_execute", recorder)
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM agents WHERE id = :id"), {"id": str(agent_id)})
+            await conn.execute(text("DELETE FROM connector_instances WHERE id = :id"), {"id": str(connector_id)})
         await _cleanup(db_engine, org_id, account_id, pipeline_id, snapshot_id, profile_id, backend_id)

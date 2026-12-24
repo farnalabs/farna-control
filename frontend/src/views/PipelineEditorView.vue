@@ -485,60 +485,13 @@
                 data-testid="pipeline-editor-owner-team-status"
               >{{ ownerTeamStatus }}</output>
             </div>
-            <!-- FAR-1558: per-pipeline environment profile - the runtime provider
-                 this pipeline's runs dispatch on. Gated on the
-                 `environment_profiles` plan feature because the profile list
-                 endpoint is feature-gated (an ungated fetch would fail on plans
-                 without it). Change semantics: an untouched select sends
-                 nothing (the stored binding stays OMITTED/unchanged), choosing
-                 "None (default route)" sends an explicit `null` (clears the
-                 binding and restores the default route), choosing a profile
-                 sends its id. -->
-            <div
-              v-if="showEnvironmentProfileControl"
-              class="flex items-center gap-1"
-              v-tooltip.bottom="$t('views.PipelineEditorView.environment_profile_hint')"
-            >
-              <label
-                for="pipeline-environment-profile"
-                class="whitespace-nowrap text-[10px] text-muted-foreground"
-                :title="$t('views.PipelineEditorView.environment_profile_hint')"
-              >{{ $t('views.PipelineEditorView.environment_profile_label') }}:</label>
-              <AppSelect
-                id="pipeline-environment-profile"
-                :model-value="environmentProfileInput"
-                class="w-56"
-                size="small"
-                :options="environmentProfileSelectOptions"
-                option-label="label"
-                option-value="value"
-                :title="$t('views.PipelineEditorView.environment_profile_hint')"
-                :label="$t('views.PipelineEditorView.environment_profile_label')"
-                :pt="{ label: { 'aria-describedby': 'pipeline-environment-profile-help' } }"
-                :disabled="!canUpdatePipeline"
-                @update:model-value="updateEnvironmentProfile"
-                data-testid="pipeline-editor-environment-profile"
-              >
-                <template #option="{ option }">
-                  <span :data-value="option.value">{{ option.label }}</span>
-                </template>
-              </AppSelect>
-              <span id="pipeline-environment-profile-help" class="sr-only">{{ $t('views.PipelineEditorView.environment_profile_hint') }}</span>
-              <!-- A bind/clear write is async: announce its outcome, and fail
-                   LOUD on error (role="alert"), never silently. -->
-              <span
-                v-if="environmentProfileError"
-                role="alert"
-                class="max-w-56 truncate text-xs text-destructive"
-                :title="environmentProfileError"
-                data-testid="pipeline-editor-environment-profile-error"
-              >{{ environmentProfileError }}</span>
-              <output
-                v-else-if="environmentProfileStatus"
-                class="max-w-56 truncate text-[10px] text-muted-foreground"
-                data-testid="pipeline-editor-environment-profile-status"
-              >{{ environmentProfileStatus }}</output>
-            </div>
+            <PipelineEnvironmentProfileControl
+              ref="pipelineEnvironmentProfileControlRef"
+              :pipeline-id="pipelineId"
+              :pipeline="pipeline"
+              :can-update-pipeline="canUpdatePipeline"
+              @bound="setPipelineEnvironmentProfile"
+            />
             <!-- FAR-1257: per-pipeline HITL review window override. Empty =
                  clear the override (inherit the org default); the value is
                  seconds, the same envelope the API enforces (60..604800). -->
@@ -1750,6 +1703,34 @@
             </dd>
           </div>
           <!-- Runner (sandbox_agent): template, command, env, context -->
+          <NodeRunnerSection
+            v-if="showNodeRunnerControl && (selectedNodeData.node_type === 'sandbox_agent' || selectedNodeData.node_type === 'composite')"
+            :node-id="selectedNodeData.id"
+            :node-type="selectedNodeData.node_type"
+            :environment-profile-id="selectedNodeData.environment_profile_id ?? null"
+            :pipeline-default-profile-id="pipelineDefaultEnvironmentProfileId"
+            :profiles="environmentProfilesStore.profiles"
+            :read-only="graphReadOnly"
+            :save-error="saveGraphError"
+            :run-error="runError"
+            :validation-issues="graphValidationIssues"
+            :snapshot-pins="viewSnapshot?.environment_profile_pins_json ?? null"
+            @update:environment-profile-id="setSelectedNodeEnvironmentProfile"
+          />
+          <div v-if="!isViewing && selectedNodeData.node_type === 'composite' && selectedCompositeRef">
+            <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.composite_template_label') }}</dt>
+            <dd class="mt-1">
+              <Button
+                type="button"
+                variant="secondary-text"
+                size="xs"
+                data-testid="pipeline-editor-edit-composite-template"
+                @click="openCompositeTemplateEditor"
+              >
+                {{ $t('views.PipelineEditorView.edit_composite_template') }}
+              </Button>
+            </dd>
+          </div>
           <template v-if="selectedNodeData.node_type === 'sandbox_agent'">
             <div v-if="selectedNodeData.template_id">
               <dt class="text-muted-foreground text-xs uppercase tracking-wider">{{ $t('views.PipelineEditorView.template') }}</dt>
@@ -2561,7 +2542,6 @@ import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
-import { runnerTierLabelKeyForProvider } from '../lib/runnerTiers'
 import { currentSubstantiveVersion, NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
@@ -2569,14 +2549,25 @@ import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
+import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
+import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
   isPlainRecord, type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
   type EditableConnectorBinding, type EditorEdge, type EditorNode, type HitlReviewConfigWire, type ModelBackendRecord, type ParameterDefinition,
   type ParameterSchemaRecord, type ParameterSetRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
+import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { narrowValueMap, onTextInput, setValue, textValue, type ParameterValueMap } from './parameterValues'
-defineExpose({ convertBackendNode, convertBackendEdge })
+defineExpose({
+  convertBackendNode,
+  convertBackendEdge,
+  updateEnvironmentProfile,
+  buildNodePayload,
+  buildEdgePayload,
+  nodeCommandFields,
+})
 
 // `AppSelect` and the PrimeVue-shaped `Select` are the SAME component. It is
 // imported once, then aliased, rather than imported twice: the template keeps
@@ -4306,6 +4297,7 @@ async function loadGraph(preserveDraftOwnership = false): Promise<boolean> {
     }
     rawNodes.value = result.nodes || []
     rawEdges.value = result.edges || []
+    graphValidationIssues.value = result.validation_issues ?? []
     flowNodes.value = rawNodes.value.map(convertBackendNode)
     flowEdges.value = rawEdges.value.map(convertBackendEdge)
     // Ownership is read only after the backend graph has arrived. This avoids
@@ -5377,7 +5369,6 @@ async function loadPipeline() {
     maxAutonomyInput.value = data?.max_autonomy_level ?? null
     syncHitlReviewWindowFromPipeline()
     syncQueueTimeoutFromPipeline()
-    syncEnvironmentProfileFromPipeline()
     syncOwnerTeamFromPipeline()
     syncRetryPolicyFromPipeline()
   } catch (e) {
@@ -5689,78 +5680,54 @@ async function updateOwnerTeam(selected: unknown) {
   }
 }
 
-// FAR-1558 slice 2: per-pipeline environment profile - the runtime provider
-// this pipeline's runs dispatch on. The select is the ONLY send site, which
-// is what makes omit-vs-null unambiguous: an untouched control fires no
-// request at all (the stored binding stays OMITTED and therefore unchanged),
-// while choosing "None (default route)" sends an explicit `null` (clears the
-// binding and restores the default route).
 const environmentProfilesStore = useEnvironmentProfilesStore()
-const environmentProfileInput = ref('')
-const environmentProfileUpdateError = ref<string | null>(null)
-const environmentProfileStatus = ref<string | null>(null)
-
-// The profile list endpoint is feature-gated (`environment_profiles`), so
-// render + fetch only when the plan grants it - never a request we know fails.
 const showEnvironmentProfileControl = computed(() =>
   planStore.featureEnabled('environment_profiles'),
 )
-
-// Options are the org's profiles, PLUS a placeholder for a binding the list
-// cannot resolve (the list is team-scoped, so a profile bound by another team
-// may be invisible here). Rendering the bound id as an option keeps the
-// control from displaying "None" while a binding is actually stored - the
-// select never misrepresents the current state.
-const environmentProfileOptions = computed(() => {
-  const rows = environmentProfilesStore.profiles.map((p) => ({
-    id: p.id,
-    label: profileOptionLabel(p.name, p.provider_type),
-  }))
-  const bound = environmentProfileInput.value
-  if (bound && !rows.some((row) => row.id === bound)) {
-    rows.unshift({
-      id: bound,
-      label: t('views.PipelineEditorView.environment_profile_unavailable'),
-    })
-  }
-  return rows
+const showNodeRunnerControl = computed(
+  () => showEnvironmentProfileControl.value && planStore.featureEnabled('node_environment_profile_binding'),
+)
+const pipelineEnvironmentProfileControlRef = ref<{ updateEnvironmentProfile: (selected: unknown) => Promise<void> } | null>(null)
+async function updateEnvironmentProfile(selected: unknown): Promise<void> {
+  await pipelineEnvironmentProfileControlRef.value?.updateEnvironmentProfile(selected)
+}
+function setPipelineEnvironmentProfile(value: string | null) {
+  if (pipeline.value) pipeline.value.environment_profile_id = value
+}
+const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
+const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
+  if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
+  return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
 })
-
-const environmentProfileSelectOptions = computed(() => [
-  { value: '', label: t('views.PipelineEditorView.environment_profile_none') },
-  ...environmentProfileOptions.value.map((row) => ({ value: row.id, label: row.label })),
-])
-
-// Load failure (feature gate, network) surfaces alongside a write failure -
-// a profile list we could not load must not render as a silent empty menu.
-const environmentProfileError = computed(() => {
-  if (environmentProfileUpdateError.value) return environmentProfileUpdateError.value
-  const loadError = environmentProfilesStore.error
-  if (showEnvironmentProfileControl.value && loadError && canUpdatePipeline.value) {
-    return t('views.PipelineEditorView.environment_profile_load_failed', { error: loadError })
-  }
-  return null
+const selectedCompositeRef = computed(() => {
+  const raw = selectedNodeData.value?.composite_ref
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : ''
 })
-
-// Option/status text: "<profile name> — <provider tier>" (e.g. "Staging
-// Docker — Bundled Runner (Docker)"). A profile with no resolvable tier
-// renders its name alone rather than trailing a dangling separator.
-function profileOptionLabel(name: string, providerType?: string | null): string {
-  const labelKey = runnerTierLabelKeyForProvider(providerType)
-  return labelKey ? `${name} — ${t(labelKey)}` : name
+function openCompositeTemplateEditor() {
+  const ref = selectedCompositeRef.value
+  const node = selectedNodeData.value
+  if (!ref || !node) return
+  const query: Record<string, string> = {}
+  if (node.id) query.composite_node_id = node.id
+  if (typeof node.environment_profile_id === 'string' && node.environment_profile_id) {
+    query.composite_profile_id = node.environment_profile_id
+  }
+  const pipelineDefault = pipelineDefaultEnvironmentProfileId.value
+  if (pipelineDefault) query.pipeline_default_profile_id = pipelineDefault
+  void router.push({ path: `/composites/${encodeURIComponent(ref)}/editor`, query })
 }
-
-function profileLabelForId(id: string): string {
-  const profile = environmentProfilesStore.profiles.find((p) => p.id === id)
-  return profile ? profileOptionLabel(profile.name, profile.provider_type) : id
+function setSelectedNodeEnvironmentProfile(value: string | null) {
+  const node = selectedNodeData.value
+  if (!node || graphReadOnly.value) return
+  node.environment_profile_id = value
+  if (!node.id) return
+  graphValidationIssues.value = graphValidationIssues.value.filter((issue) => issue.node_id !== node.id)
+  if (saveGraphError.value?.includes(node.id)) saveGraphError.value = null
+  if (runError.value && isNodeRunnerServerMessage(runError.value)) {
+    runError.value = null
+    runErrorNeedsModelBackend.value = false
+  }
 }
-
-function syncEnvironmentProfileFromPipeline() {
-  const stored = (pipeline.value as { environment_profile_id?: string | null } | null)
-    ?.environment_profile_id
-  environmentProfileInput.value = stored ?? ''
-}
-
 watch(
   showEnvironmentProfileControl,
   (show) => {
@@ -5770,45 +5737,6 @@ watch(
   },
   { immediate: true },
 )
-
-async function updateEnvironmentProfile(selected: unknown) {
-  if (!canUpdatePipeline.value) return
-  // The control emits a profile id string (or null); narrow explicitly so an
-  // object can never stringify into "[object Object]" as a profile id.
-  const raw = typeof selected === 'string' ? selected : ''
-  // '' clears (explicit null on the wire); anything else binds that profile.
-  const val = raw === '' ? null : raw
-  environmentProfileInput.value = raw
-  environmentProfileUpdateError.value = null
-  environmentProfileStatus.value = null
-  try {
-    const { error } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { environment_profile_id: val },
-      signal,
-    }))
-    if (error) {
-      // A 422 is a refused bind (profile not visible to the pipeline's owner
-      // team, cross-org, ...) - never display a binding the server rejected.
-      environmentProfileUpdateError.value = t('views.PipelineEditorView.environment_profile_update_failed', {
-        error: formatApiError(error),
-      })
-      syncEnvironmentProfileFromPipeline()
-      return
-    }
-    if (pipeline.value) pipeline.value.environment_profile_id = val
-    environmentProfileStatus.value = val
-      ? t('views.PipelineEditorView.environment_profile_bound', { label: profileLabelForId(val) })
-      : t('views.PipelineEditorView.environment_profile_cleared')
-  } catch (e: unknown) {
-    // Timeout / network failure: same revert - the stored value was never
-    // updated, so the control must not keep showing the rejected choice.
-    environmentProfileUpdateError.value = t('views.PipelineEditorView.environment_profile_update_failed', {
-      error: formatApiError(e),
-    })
-    syncEnvironmentProfileFromPipeline()
-  }
-}
 
 function openRunDialog() {
   runPrompt.value = ''
@@ -5853,112 +5781,11 @@ onBeforeUnmount(() => {
   document.removeEventListener('keydown', onRunDialogKeydown)
 })
 
-// Sandbox command authoring ? graph-save payload. The graph save REPLACES
-// graph_nodes_json wholesale, so every command field must be serialised here
-// or it is wiped. Mirrors the backend contract (routes/pipelines.py +
-// sandbox_mode): sandbox_agent nodes carry ONLY the agent_commands list
-// (the scalar agent_command field was removed in FAR-820 — the backend
-// PipelineGraphNode no longer declares it, so any scalar save is silently
-// dropped and the runtime join would crash on a missing list). The joiner is
-// persisted as a non-empty string — a null joiner would crash the runtime
-// join (None.join), so an unset joiner saves the " && " default. Non-sandbox
-// nodes never gain command mutations here: the commands editor is
-// sandbox-gated and the spread round-trips whatever the graph already
-// carried (FAR-488a syncs a bound Agent's row from a node-level command —
-// the editor must not fabricate one).
-/** One command row as text: strings stay verbatim, a nullish row is empty, and
- * anything else (a structured row) is serialised so it round-trips. */
-function commandRowText(command: unknown): string {
-  if (typeof command === 'string') return command
-  if (command == null) return ''
-  return JSON.stringify(command)
-}
-
-function nodeCommandFields(n: EditorNode): {
-  agent_commands?: string[] | null
-  commands_concatenation_string?: string | null
-} {
-  if (n.node_type !== 'sandbox_agent') {
-    return {}
-  }
-  const rows = (Array.isArray(n.agent_commands) ? n.agent_commands : [])
-    .map(commandRowText)
-    .filter((c) => c.trim() !== '')
-  if (rows.length === 0) {
-    return { agent_commands: null, commands_concatenation_string: null }
-  }
-  const joiner = typeof n.commands_concatenation_string === 'string' && n.commands_concatenation_string.length > 0
-    ? n.commands_concatenation_string
-    : ' && '
-  return { agent_commands: rows, commands_concatenation_string: joiner }
-}
-
-// View-only / UI-only keys that must never leak into a graph-save payload.
-// rawNodes come from the GET /graph response (every key is a PipelineGraphNode
-// field) or addNode, so none occur in practice today — this block is durable
-// insurance against UI-state markers (VueFlow node fields like type/data/
-// selected/dragging/dimensions, editor conveniences like hasCapabilityScope)
-// ever being merged into rawNodes and silently persisted. model_backend_id is
-// an Agent-level field (convert-to-agent endpoint), not a PipelineGraphNode
-// field; the model tolerates extras, but it is omitted for hygiene.
-// agent_command is the removed scalar (FAR-820); PipelineGraphNode no longer
-// declares it, so any legacy value must never be persisted.
-const VIEW_ONLY_NODE_KEYS = new Set([
-  'type',
-  'data',
-  'selected',
-  'dragging',
-  'dimensions',
-  'hasCapabilityScope',
-  'model_backend_id',
-  'agent_command',
-])
-
-// Build one node's save payload by spreading the raw node data — the GET
-// response is typed by PipelineGraphNode, so every model-accepted field
-// (template_id, composite_*, schema pins, ports, egress/resource/sandbox
-// config, autonomy_recommendation, command/prompt fields, ...) survives the
-// save — then layering the command normalisation on top. Position flows
-// through the spread exactly as the previous hand-maintained map sent it
-// (n.position, the graph's {x, y} — VueFlow drag state is not synced).
-// The payload is a plain record: it is spread from the raw node and validated
-// against the canonical graph, not against the generated client's body type.
-function buildNodePayload(n: EditorNode): Record<string, unknown> {
-  const payload: Record<string, unknown> = {}
-  for (const [key, value] of Object.entries(n)) {
-    if (!VIEW_ONLY_NODE_KEYS.has(key)) payload[key] = value
-  }
-  payload.node_type = n.node_type || 'agent'
-  Object.assign(payload, nodeCommandFields(n))
-  return payload
-}
-
-function buildEdgePayload(e: EditorEdge): Record<string, unknown> {
-  // Start from the backend edge object so fields added to the graph contract
-  // (including masked HITL config) survive an editor round-trip. Only VueFlow
-  // coordinates/aliases are normalised here; routing metadata must not be
-  // reconstructed from edge_type because imported snapshots can carry it on
-  // any edge kind.
-  const payload: Record<string, unknown> = { ...e }
-  delete payload.source
-  delete payload.target
-  delete payload.type
-  delete payload.data
-  payload.id = e.id
-  payload.source_node_id = e.source_node_id || e.source
-  payload.target_node_id = e.target_node_id || e.target
-  payload.edge_type = e.edge_type || 'normal'
-  payload.condition_expression = e.condition_expression ?? null
-  payload.hitl_review_config = e.hitl_review_config ?? null
-  payload.source_port = e.source_port || 'out'
-  payload.target_port = e.target_port || 'in'
-  return payload
-}
-
 async function saveGraph() {
   if (graphReadOnly.value) return
   savingGraph.value = true
   saveGraphError.value = null
+  graphValidationIssues.value = []
   const ownershipToCommit = draftLayoutOwnership.value
   try {
     // Sync current param set + overrides into selected node data
@@ -5980,13 +5807,14 @@ async function saveGraph() {
     // openapi-fetch returns HTTP failures in `error` without rejecting. Treat
     // those responses like transport failures so local ownership is committed
     // only after the server has accepted the graph.
-    throwOnError(saveResponse)
+    const savedGraph = throwOnError(saveResponse)
     // The server write is the commit point for ownership. Keep the local draft
     // until the PUT succeeds; a failed PUT never changes the persisted cache.
     if (ownershipToCommit) commitLayoutOwnership(ownershipToCommit)
     // Reload graph to sync flowNodes with saved state. Preserve the ownership
     // just committed even though this read starts from the backend graph.
     await loadGraph(true)
+    graphValidationIssues.value = savedGraph?.validation_issues ?? []
   } catch (e: unknown) {
     saveGraphError.value = formatApiError(e)
   } finally {

@@ -114,8 +114,9 @@ org profile, and is the product-map home for user roles.
       `backend/tests/unit/api/test_triggers_routes_coverage.py`)
       <!-- behaviour: teams-07 | tests: backend/tests/unit/db/crud/test_team_scope.py, backend/tests/unit/mcp/test_team_scope_enforcement.py, backend/tests/unit/api/test_triggers_routes_coverage.py -->
 - [x] DB team RLS covers every team-scoped table (FAR-1514):
-      `lifecycle_maps`, `eval_datasets` and `eval_suites` joined the five 0124
-      tables, and the baseline RLS migration `0351_baseline_rls.py` applies the
+      `lifecycle_maps`, `check_datasets` and `check_suites` joined the five 0124
+      tables, and the RLS migrations (`0351_baseline_rls.py` for the baseline
+      tables, `0386_eval_to_check_rename.py` for the renamed check tables) apply the
       shared `rls_team_isolation` policy carrying the full visibility matrix
       (org AND - `visibility='org'`
       / NULL / no owner team / `owner_team_id IN my team_memberships` /

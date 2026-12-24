@@ -95,7 +95,7 @@ _ALLOWED_PAYLOADS: dict[str, dict[str, Any]] = {
         "policy_version": 1,
         "action": "block",
         "decided_at": "2026-12-15T09:00:03Z",
-        "evidence_ref": "eval-result-1",
+        "evidence_ref": "check-result-1",
         "provenance": "attested",
     },
 }

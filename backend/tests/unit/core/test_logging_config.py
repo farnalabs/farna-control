@@ -5,6 +5,8 @@ import logging
 import sys
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -174,10 +176,10 @@ def test_configure_logging_runs_without_error(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("FARNA_CONTROL_LOG_LEVEL", "INFO")
     root_logger = logging.getLogger()
     before_level = root_logger.level
-    before_handlers = set(root_logger.handlers)
+    before_handlers = list(root_logger.handlers)
     try:
         configure_logging()
-        assert root_logger.level == logging.DEBUG
+        assert root_logger.level == logging.INFO
         added = [h for h in root_logger.handlers if h not in before_handlers]
         assert added, "configure_logging() must attach handlers to the root logger"
         stream_handler = next(h for h in added if isinstance(h, logging.StreamHandler))
@@ -185,9 +187,181 @@ def test_configure_logging_runs_without_error(monkeypatch: pytest.MonkeyPatch) -
         assert any(isinstance(f, (CorrelationIdFilter, SensitiveFieldFilter)) for f in stream_handler.filters)
     finally:
         for handler in list(root_logger.handlers):
-            if handler not in before_handlers:
-                root_logger.removeHandler(handler)
+            root_logger.removeHandler(handler)
+        for handler in before_handlers:
+            root_logger.addHandler(handler)
         root_logger.setLevel(before_level)
+
+
+@contextmanager
+def isolated_root_logger() -> Iterator[logging.Logger]:
+    """Detach every root handler inside the test body and restore the exact set.
+
+    configure_logging() clears non-pytest root handlers, so tests that assert
+    the exact handler set detach pytest's own capture handlers first (pytest
+    re-attaches them when the call phase starts, so this must be entered inside
+    the test body). The finally block restores whatever was attached before.
+    """
+    root_logger = logging.getLogger()
+    before_handlers = list(root_logger.handlers)
+    before_level = root_logger.level
+    for handler in before_handlers:
+        root_logger.removeHandler(handler)
+    try:
+        yield root_logger
+    finally:
+        for handler in list(root_logger.handlers):
+            root_logger.removeHandler(handler)
+        for handler in before_handlers:
+            root_logger.addHandler(handler)
+        root_logger.setLevel(before_level)
+
+
+class TestConfigureLoggingPipeline:
+    def test_after_main_import_handlers_are_only_the_canonical_pipeline(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A RichHandler left on root (as mcp's basicConfig adds at import) is cleared."""
+        from rich.logging import RichHandler
+
+        monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        with isolated_root_logger() as root_logger:
+            # This test process already imported farna.api.main (conftest and
+            # other modules), so re-importing it is a no-op. Reproduce the
+            # handler the mcp SDK's logging.basicConfig leaves on root, so the
+            # cleanup assertion below is not vacuous.
+            root_logger.addHandler(RichHandler(show_time=False))
+            import farna.api.main  # noqa: F401
+
+            configure_logging()
+
+            handlers = list(root_logger.handlers)
+            assert len(handlers) == 2
+            stream_handlers = [h for h in handlers if type(h) is logging.StreamHandler]
+            assert len(stream_handlers) == 1
+            stream_handler = stream_handlers[0]
+            assert isinstance(stream_handler.formatter, JsonFormatter)
+            tracking_handlers = [h for h in handlers if isinstance(h, ErrorTrackingLogHandler)]
+            assert len(tracking_handlers) == 1
+            for handler in handlers:
+                assert not type(handler).__module__.startswith("rich")
+                assert any(isinstance(f, RedisMaintenanceNotificationFilter) for f in handler.filters)
+            assert any(isinstance(f, CorrelationIdFilter) for f in stream_handler.filters)
+            assert any(isinstance(f, SensitiveFieldFilter) for f in stream_handler.filters)
+
+    def test_replaces_preexisting_rich_handler(self) -> None:
+        """A pre-existing RichHandler on root is removed, not kept alongside JSON."""
+        from rich.logging import RichHandler
+
+        with isolated_root_logger() as root_logger:
+            root_logger.addHandler(RichHandler(show_time=False))
+            configure_logging()
+
+            handlers = list(root_logger.handlers)
+            assert len(handlers) == 2
+            assert not any(type(handler).__module__.startswith("rich") for handler in handlers)
+
+    def test_repeated_configure_replaces_instead_of_duplicating(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        with isolated_root_logger() as root_logger:
+            configure_logging()
+            assert len(root_logger.handlers) == 2
+            configure_logging()
+            assert len(root_logger.handlers) == 2
+
+    def test_preserves_pytest_capture_handler_and_keeps_caplog_working(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """configure_logging() must not detach pytest's capture handler, so caplog keeps working."""
+        monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        root_logger = logging.getLogger()
+        before_handlers = list(root_logger.handlers)
+        before_level = root_logger.level
+        try:
+            pytest_handlers = [h for h in root_logger.handlers if type(h).__module__.startswith("_pytest.")]
+            assert pytest_handlers, "pytest's capture handler must be attached to root"
+
+            configure_logging()
+            configure_logging()
+
+            for handler in pytest_handlers:
+                assert handler in root_logger.handlers
+            stream_handlers = [h for h in root_logger.handlers if type(h) is logging.StreamHandler]
+            assert len(stream_handlers) == 1
+            tracking_handlers = [h for h in root_logger.handlers if isinstance(h, ErrorTrackingLogHandler)]
+            assert len(tracking_handlers) == 1
+
+            logging.getLogger("farna.test.capture").warning("captured-after-configure")
+            assert any(record.getMessage() == "captured-after-configure" for record in caplog.records)
+        finally:
+            for handler in list(root_logger.handlers):
+                root_logger.removeHandler(handler)
+            for handler in before_handlers:
+                root_logger.addHandler(handler)
+            root_logger.setLevel(before_level)
+
+    @pytest.mark.parametrize(
+        ("env_value", "expected"),
+        [
+            (None, logging.INFO),
+            ("INFO", logging.INFO),
+            ("DEBUG", logging.DEBUG),
+            ("WARNING", logging.WARNING),
+            ("VERBOSE", logging.INFO),
+        ],
+    )
+    def test_root_level_respects_env(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        env_value: str | None,
+        expected: int,
+    ) -> None:
+        if env_value is None:
+            monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        else:
+            monkeypatch.setenv("FARNA_CONTROL_LOG_LEVEL", env_value)
+        with isolated_root_logger() as root_logger:
+            configure_logging()
+            assert root_logger.level == expected
+
+    def test_redis_debug_record_not_emitted_at_default_level(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """At the INFO default, redis DEBUG noise never reaches any root handler."""
+        monkeypatch.delenv("FARNA_CONTROL_LOG_LEVEL", raising=False)
+        stream = io.StringIO()
+        monkeypatch.setattr(sys, "stdout", stream)
+        with isolated_root_logger() as root_logger:
+            configure_logging()
+            assert root_logger.level == logging.INFO
+
+            async_logger = logging.getLogger("redis.asyncio.connection")
+            sync_logger = logging.getLogger("redis.connection")
+            before_async_level = async_logger.level
+            before_sync_level = sync_logger.level
+            async_logger.setLevel(logging.NOTSET)
+            sync_logger.setLevel(logging.NOTSET)
+            try:
+                async_logger.debug("Failed to enable maintenance notifications: unknown subcommand 'MAINT_NOTIFICATIONS'. Try CLIENT HELP.")
+                sync_logger.debug("connection failure detail: timeout")
+                async_logger.warning("redis readiness probe warning")
+            finally:
+                async_logger.setLevel(before_async_level)
+                sync_logger.setLevel(before_sync_level)
+
+            for handler in root_logger.handlers:
+                handler.flush()
+            output = stream.getvalue()
+            assert "MAINT_NOTIFICATIONS" not in output
+            assert "connection failure detail: timeout" not in output
+            assert "redis readiness probe warning" in output
 
 
 class TestRedisMaintenanceNotificationNoise:
@@ -207,14 +381,15 @@ class TestRedisMaintenanceNotificationNoise:
     def test_maintenance_debug_dropped_on_both_client_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
         root_logger = logging.getLogger()
         before_root_level = root_logger.level
-        before_handlers = set(root_logger.handlers)
+        before_handlers = list(root_logger.handlers)
         stream = io.StringIO()
         # configure_logging() binds its stream handler to sys.stdout, so point
         # stdout at the capture to read exactly what the production handler emits.
         monkeypatch.setattr(sys, "stdout", stream)
+        monkeypatch.setenv("FARNA_CONTROL_LOG_LEVEL", "DEBUG")
         try:
             configure_logging()
-            # The noise only exists because the root logger runs at DEBUG.
+            # The noise only exists when DEBUG logging is explicitly enabled.
             assert root_logger.level == logging.DEBUG
 
             for name in (self._ASYNC_LOGGER, self._SYNC_LOGGER):
@@ -233,8 +408,9 @@ class TestRedisMaintenanceNotificationNoise:
             assert output.count("connection failure detail: timeout") == 2
         finally:
             for handler in list(root_logger.handlers):
-                if handler not in before_handlers:
-                    root_logger.removeHandler(handler)
+                root_logger.removeHandler(handler)
+            for handler in before_handlers:
+                root_logger.addHandler(handler)
             root_logger.setLevel(before_root_level)
 
     def test_filter_drops_only_the_maintenance_record(self) -> None:

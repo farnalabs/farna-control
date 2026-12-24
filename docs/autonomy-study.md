@@ -77,7 +77,7 @@ Discovered by reading the codebase at implementation time:
 |---|---|---|
 | Pipeline autonomy **level *configured*** | ✅ | `pipeline.autonomy_level_changed` audit event (`api/routes/pipelines.py:_maybe_audit_autonomy_change`) |
 | HITL review **decisions** (claimed/approved/rejected/expired) | ✅ | `hitl_review_*` events; `core/hitl_manager` |
-| HITL review **eval result** (LLM-judge before interrupt) | ✅ | `hitl_review.eval_result` telemetry |
+| HITL review **check result** (LLM-judge before interrupt) | ✅ | `hitl_review.check_result` telemetry |
 | **Per-run effective autonomy** actually applied | ✅ | `run.autonomy_level_applied` (`core/run_context/autonomy_telemetry.py`) |
 | **Gate-fire** (human path taken vs bypassed) per run | ✅ | `gate_outcome` in the same event |
 | **Defect-escape** (autonomous change later reverted/fixed) | ❌ | Not yet – see §6 |
@@ -205,7 +205,7 @@ this document simply has not published a window yet.*
    *is* that record, now extended to per-run autonomy.
 2. **Cross-agent evidence is the moat.** Autonomy decisions in Farna Control are made
    by agents (context-setter recommends, pipeline defaults, hitl-gate
-   eval-before-interrupt). The evidence record spans *every* agent touchpoint,
+   check-before-interrupt). The evidence record spans *every* agent touchpoint,
    not a single CI job – so the learning signal is richer than a human-review
    log could ever be.
 3. **Progressive autonomy is measurable, therefore governable.** Because each

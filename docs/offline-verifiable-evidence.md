@@ -84,8 +84,14 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
-Raw node outputs and telemetry are deliberately excluded: they are large,
-potentially sensitive, and already represented in the run's audit events.
+When the run has a minted binding snapshot, the record also carries
+`binding_snapshot` — the frozen per-slot adapter identity, capabilities and
+deltas, model identity with per-field provenance and frozen binding
+configuration, rendered from the immutable `run_binding_snapshots` rows only
+(SNAP-02). Sensitive values in that frozen binding configuration are rendered
+through the same config mask as the source surfaces (never raw credentials).
+Raw node outputs and telemetry are deliberately excluded: they are
+large, potentially sensitive, and already represented in the run's audit events.
 
 Because the record travels as an entry in the signed file list, the offline
 verifier checks it exactly like `audit-events.ndjson`: a mutated record fails the
@@ -1033,7 +1039,7 @@ tampered record fails.
 Run-level packs compose into a **release evidence** manifest: a signed statement
 over an explicit git range (a tag pair or commit range) that aggregates the run
 packs the release covers — each referenced by the SHA-256 of the
-`run-record.json` inside its pack — plus the tickets in the range, the eval
+`run-record.json` inside its pack — plus the tickets in the range, the check
 outcomes, the skipped guardrail seams, every licence-gate waiver with its owner
 and expiry, and a release sign-off recording whether the signer authored a
 change in the window. It is signed with the same Ed25519 key and verified

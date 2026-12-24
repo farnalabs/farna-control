@@ -69,6 +69,36 @@ describe('canonical pipeline graph schema', () => {
     expect(parsed.nodes[0].licence_inventory_input_key).toBe('licence_inventory')
   })
 
+  it('accepts environment_profile_id on canonical nodes and preserves it', () => {
+    const sandbox = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: 'prof-node',
+    })
+    expect(sandbox.environment_profile_id).toBe('prof-node')
+
+    const composite = validateCanonicalGraph({
+      nodes: [
+        {
+          ...node,
+          id: TARGET_ID,
+          node_type: 'composite',
+          composite_ref: '00000000-0000-0000-0000-000000000005',
+          environment_profile_id: 'prof-scope',
+        },
+      ],
+      edges: [],
+    })
+    expect(composite.nodes[0].environment_profile_id).toBe('prof-scope')
+
+    const cleared = CanonicalPipelineGraphNodeSchema.parse({
+      ...node,
+      node_type: 'sandbox_agent',
+      environment_profile_id: null,
+    })
+    expect(cleared.environment_profile_id).toBeNull()
+  })
+
   it('accepts a canonical edge and applies port defaults', () => {
     const parsed = CanonicalPipelineGraphEdgeSchema.parse(edge)
 

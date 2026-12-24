@@ -5,6 +5,7 @@ from collections.abc import Callable, Generator
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from httpx import Response
 
@@ -12,6 +13,7 @@ from farna.api.main import app
 from farna.api.routes.scim import (
     _MSG_COULD_NOT_VERIFY_LAST,
     _MSG_NO_ACTIVE_ADMIN_EXISTS,
+    _resolve_group_member_ids,
     get_scim_audit_principal,
 )
 from farna.api.scim.patch import parse_member_uuid
@@ -386,12 +388,13 @@ class TestInputValidation:
         resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
         assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_create_group_invalid_member_ref_is_skipped(self, client: TestClient) -> None:
+    def test_create_group_invalid_member_ref_is_rejected(self, client: TestClient) -> None:
         body = {**GROUP_CREATE_BODY, "members": [{"value": "not-a-uuid", "type": "User"}]}
         with (
             patch("farna.api.routes.scim.get_team_by_name", return_value=None),
             patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
-            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM) as create_group,
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post(
@@ -399,7 +402,10 @@ class TestInputValidation:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 201
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert "not-a-uuid" in resp.json()["detail"]
+        create_group.assert_not_called()
+        add_member.assert_not_awaited()
 
 
 class TestReplaceValidation:
@@ -746,6 +752,143 @@ class TestPatchEdgeCases:
                 headers=AUTH_HEADERS,
             )
         assert resp.status_code == 200
+
+
+UUID_FOR_NON_HUMAN = uuid.UUID("00000000-0000-0000-0000-0000000000f1")
+
+
+def _tombstoned_membership() -> MagicMock:
+    membership = MagicMock()
+    membership.deactivated_at = object()
+    return membership
+
+
+def _live_membership() -> MagicMock:
+    membership = MagicMock()
+    membership.deactivated_at = None
+    return membership
+
+
+class TestGroupMemberResolution:
+    """FAR-3230: the one strict member resolver shared by create/replace/patch add.
+
+    It accepts only a valid UUID for a live human account with a live
+    (non-tombstoned) org membership, excluding service principals and
+    break-glass accounts. Every refusal is a generic 400 ``invalidValue`` naming
+    only the client-supplied value, so the category is never disclosed.
+    """
+
+    @staticmethod
+    async def _resolve_with(
+        values: list[str],
+        *,
+        account: object,
+        membership: object,
+    ) -> list[uuid.UUID]:
+        with (
+            patch("farna.db.crud.scim.get_account_by_id", new=AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_by_account_and_org", new=AsyncMock(return_value=membership)),
+        ):
+            return await _resolve_group_member_ids(make_mock_session(), ORG_ID, values)
+
+    async def test_valid_live_human_member_resolves(self) -> None:
+        resolved = await self._resolve_with(
+            [str(USER_ID)],
+            account=make_user(),
+            membership=_live_membership(),
+        )
+        assert resolved == [USER_ID]
+
+    async def test_duplicate_refs_collapse_to_one_member(self) -> None:
+        resolved = await self._resolve_with(
+            [str(USER_ID), str(USER_ID).upper()],
+            account=make_user(),
+            membership=_live_membership(),
+        )
+        assert resolved == [USER_ID]
+
+    async def test_non_uuid_is_rejected_without_a_lookup(self) -> None:
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock()) as lookup,
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await _resolve_group_member_ids(make_mock_session(), ORG_ID, ["not-a-uuid"])
+        detail = exc_info.value.detail
+        assert exc_info.value.status_code == 400
+        assert detail["scimType"] == "invalidValue"
+        assert "not-a-uuid" in detail["detail"]
+        lookup.assert_not_awaited()
+
+    @pytest.mark.parametrize(
+        ("account_factory", "membership_factory", "label"),
+        [
+            pytest.param(lambda: None, _live_membership, "unknown", id="unknown-account"),
+            pytest.param(make_user, lambda: None, "out-of-org", id="out-of-org"),
+            pytest.param(make_user, lambda: _tombstoned_membership(), "tombstoned", id="tombstoned-membership"),
+        ],
+    )
+    async def test_missing_or_tombstoned_membership_is_rejected(
+        self,
+        account_factory: Callable[[], object],
+        membership_factory: Callable[[], object],
+        label: str,
+    ) -> None:
+        value = str(uuid.uuid4())
+        with pytest.raises(HTTPException) as exc_info:
+            await self._resolve_with(
+                [value],
+                account=account_factory(),
+                membership=membership_factory(),
+            )
+        detail = exc_info.value.detail
+        assert exc_info.value.status_code == 400
+        assert detail["scimType"] == "invalidValue"
+        assert value in detail["detail"]
+        assert label not in detail["detail"].lower()
+        assert "break" not in detail["detail"].lower()
+
+    async def test_service_principal_is_rejected_generically(self) -> None:
+        value = str(UUID_FOR_NON_HUMAN)
+        with pytest.raises(HTTPException) as exc_info:
+            await self._resolve_with(
+                [value],
+                account=make_user(id=UUID_FOR_NON_HUMAN, kind="service"),
+                membership=_live_membership(),
+            )
+        detail = exc_info.value.detail
+        assert exc_info.value.status_code == 400
+        assert detail["scimType"] == "invalidValue"
+        assert value in detail["detail"]
+        assert "service" not in detail["detail"].lower()
+        assert "break" not in detail["detail"].lower()
+
+    async def test_break_glass_account_is_rejected_generically(self) -> None:
+        value = str(USER_ID)
+        with pytest.raises(HTTPException) as exc_info:
+            await self._resolve_with(
+                [value],
+                account=make_user(is_break_glass=True),
+                membership=_live_membership(),
+            )
+        detail = exc_info.value.detail
+        assert exc_info.value.status_code == 400
+        assert detail["scimType"] == "invalidValue"
+        assert value in detail["detail"]
+        assert "break" not in detail["detail"].lower()
+
+    async def test_mixed_valid_and_invalid_refs_are_rejected_as_a_whole(self) -> None:
+        invalid = str(uuid.uuid4())
+
+        async def _resolve_user(_session: object, _org_id: uuid.UUID, user_id: uuid.UUID) -> MagicMock | None:
+            return make_user(id=user_id) if user_id == USER_ID else None
+
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(side_effect=_resolve_user)),
+            pytest.raises(HTTPException) as exc_info,
+        ):
+            await _resolve_group_member_ids(make_mock_session(), ORG_ID, [str(USER_ID), invalid])
+        assert exc_info.value.status_code == 400
+        assert invalid in exc_info.value.detail["detail"]
 
 
 class TestParseMemberUuid:
@@ -1947,25 +2090,27 @@ class TestCreateGroup:
         assert resp.json()["id"] == str(created.id)
         assert create_mock.await_args.kwargs["external_id"] == "fresh-group-ext"
 
-    def test_two_members_iterates_the_member_loop(self, client: TestClient) -> None:
-        """A skippable member followed by a valid one exercises both loop arcs.
+    def test_create_group_with_unknown_member_rejects_every_member(self, client: TestClient) -> None:
+        """FAR-3230: validate every requested member before creating/adding any.
 
-        The first member is undisclosable (``scim_get_user`` returns ``None``)
-        so the create-group loop takes its skip branch and iterates again; the
-        second member is added.
+        A request mixing an unknown member and a valid one adds none: the whole
+        request is a 400 ``invalidValue`` naming the offending value.
         """
-        second = "00000000-0000-0000-0000-0000000000ab"
-        body = {**GROUP_CREATE_BODY, "members": [{"value": second}, {"value": str(USER_ID)}]}
+        unknown = "00000000-0000-0000-0000-0000000000ab"
+        body = {**GROUP_CREATE_BODY, "members": [{"value": unknown}, {"value": str(USER_ID)}]}
         with (
-            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM),
+            patch("farna.api.routes.scim.scim_create_group", return_value=_MOCK_TEAM) as create_group,
             patch("farna.api.routes.scim.get_team_by_name", return_value=None),
             patch("farna.api.routes.scim.list_memberships_for_org", return_value=[]),
             patch("farna.api.routes.scim.scim_get_user", side_effect=only_org_owns(USER_ID)),
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
-        assert resp.status_code == 201
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert unknown in resp.json()["detail"]
+        create_group.assert_not_called()
+        add_member.assert_not_awaited()
 
 
 class TestGetGroup:
@@ -2031,26 +2176,26 @@ class TestReplaceGroup:
         assert resp.json()["externalId"] == "idp-group-put"
         assert update.await_args.kwargs["external_id"] == "idp-group-put"
 
-    def test_two_members_iterates_the_member_loop(self, client: TestClient) -> None:
-        """A skippable member followed by a valid one exercises both loop arcs.
-
-        The first member is undisclosable (``scim_get_user`` returns ``None``)
-        so the replace-group loop takes its skip branch and iterates again; the
-        second member is added.
-        """
-        second = "00000000-0000-0000-0000-0000000000ac"
-        body = {**GROUP_CREATE_BODY, "members": [{"value": second}, {"value": str(USER_ID)}]}
+    def test_replace_group_with_unknown_member_rejects_without_mutating(self, client: TestClient) -> None:
+        """FAR-3230: replace validates all members before renaming/removing/adding."""
+        unknown = "00000000-0000-0000-0000-0000000000ac"
+        body = {**GROUP_CREATE_BODY, "members": [{"value": unknown}, {"value": str(USER_ID)}]}
         with (
             patch("farna.api.routes.scim.scim_get_group", return_value=_MOCK_TEAM),
-            patch("farna.api.routes.scim.scim_update_group", return_value=_MOCK_TEAM),
-            patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+            patch("farna.api.routes.scim.scim_update_group", return_value=_MOCK_TEAM) as update_group,
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[]) as list_members,
             patch("farna.api.routes.scim.scim_get_user", side_effect=only_org_owns(USER_ID)),
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None),
-            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True) as remove_member,
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
-        assert resp.status_code == 200
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert unknown in resp.json()["detail"]
+        update_group.assert_not_called()
+        list_members.assert_not_called()
+        add_member.assert_not_awaited()
+        remove_member.assert_not_called()
 
 
 class TestPatchGroup:
@@ -2071,9 +2216,8 @@ class TestPatchGroup:
         assert resp.status_code == 200
         assert resp.json()["displayName"] == "Engineering"
 
-    def test_add_member_foreign_org_user_is_skipped(self, client: TestClient) -> None:
-        # GH-1797: a PATCH add op must not add a user that is not a member of
-        # the caller's org — mirror the POST/PUT behaviour (skip, 200).
+    def test_add_member_foreign_org_user_is_rejected(self, client: TestClient) -> None:
+        """FAR-3230: PATCH add uses the same strict org-scoped member resolution."""
         mock_team = make_team()
         foreign_user_id = uuid.uuid4()
         body = {
@@ -2082,8 +2226,8 @@ class TestPatchGroup:
         }
         with (
             patch("farna.api.routes.scim.scim_get_group", return_value=mock_team),
-            patch("farna.api.routes.scim.scim_get_user", return_value=None),
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None) as mock_add,
+            patch("farna.api.routes.scim.scim_get_user", return_value=None) as mock_get_user,
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as mock_add,
             patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
@@ -2092,11 +2236,14 @@ class TestPatchGroup:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
-        mock_add.assert_not_called()
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert str(foreign_user_id) in resp.json()["detail"]
+        mock_add.assert_not_awaited()
+        # The lookup must run against the caller's org, never the client-supplied payload.
+        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id)
 
-    def test_add_member_mixed_foreign_and_same_org_only_same_org_lands(self, client: TestClient) -> None:
-        # GH-1797: the foreign-org member is skipped, the same-org member is added.
+    def test_add_member_mixed_foreign_and_same_org_adds_none(self, client: TestClient) -> None:
+        """FAR-3230: a mixed PATCH add validates every member before adding any."""
         mock_team = make_team()
         foreign_user_id = uuid.uuid4()
 
@@ -2115,7 +2262,7 @@ class TestPatchGroup:
         with (
             patch("farna.api.routes.scim.scim_get_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_get_user", side_effect=_fake_get_user) as mock_get_user,
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None) as mock_add,
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as mock_add,
             patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
             patch("farna.api.routes.scim.set_rls_org"),
         ):
@@ -2124,15 +2271,13 @@ class TestPatchGroup:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
-        mock_add.assert_called_once()
-        assert mock_add.call_args.kwargs["user_id"] == USER_ID
-        # The lookup must run against the caller's org, never the client-supplied payload.
-        mock_get_user.assert_any_call(ANY, ORG_ID, USER_ID)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert str(foreign_user_id) in resp.json()["detail"]
+        mock_add.assert_not_awaited()
+        mock_get_user.assert_any_call(ANY, ORG_ID, foreign_user_id)
 
-    def test_replace_members_foreign_org_user_is_skipped(self, client: TestClient) -> None:
-        # GH-1797: a PATCH replace op must not add a user that is not a member
-        # of the caller's org — mirror the PUT behaviour (skip, 200).
+    def test_replace_members_foreign_org_user_is_rejected(self, client: TestClient) -> None:
+        """FAR-3230: a PATCH replace with an invalid member mutates nothing."""
         mock_team = make_team()
         foreign_user_id = uuid.uuid4()
         body = {
@@ -2148,9 +2293,9 @@ class TestPatchGroup:
             patch("farna.api.routes.scim.scim_get_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_update_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_get_user", return_value=None),
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None) as mock_add,
-            patch("farna.api.routes.scim.scim_list_group_members", return_value=[_MOCK_MEMBERSHIP]),
-            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as mock_add,
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[_MOCK_MEMBERSHIP]) as list_members,
+            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True) as remove_member,
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(
@@ -2158,11 +2303,14 @@ class TestPatchGroup:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
-        mock_add.assert_not_called()
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert str(foreign_user_id) in resp.json()["detail"]
+        mock_add.assert_not_awaited()
+        list_members.assert_not_called()
+        remove_member.assert_not_called()
 
-    def test_replace_members_mixed_foreign_and_same_org_only_same_org_lands(self, client: TestClient) -> None:
-        # GH-1797: the foreign-org member is skipped, the same-org member is added.
+    def test_replace_members_mixed_foreign_and_same_org_adds_none(self, client: TestClient) -> None:
+        """FAR-3230: a mixed PATCH replace validates every member before mutating."""
         mock_team = make_team()
         foreign_user_id = uuid.uuid4()
         existing_member = make_membership(account_id=uuid.uuid4())
@@ -2185,9 +2333,9 @@ class TestPatchGroup:
             patch("farna.api.routes.scim.scim_get_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_update_group", return_value=mock_team),
             patch("farna.api.routes.scim.scim_get_user", side_effect=_fake_get_user),
-            patch("farna.api.routes.scim.scim_add_group_member", return_value=None) as mock_add,
-            patch("farna.api.routes.scim.scim_list_group_members", return_value=[existing_member]),
-            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as mock_add,
+            patch("farna.api.routes.scim.scim_list_group_members", return_value=[existing_member]) as list_members,
+            patch("farna.api.routes.scim.scim_remove_group_member", return_value=True) as remove_member,
             patch("farna.api.routes.scim.set_rls_org"),
         ):
             resp = client.patch(
@@ -2195,9 +2343,11 @@ class TestPatchGroup:
                 json=body,
                 headers=AUTH_HEADERS,
             )
-        assert resp.status_code == 200
-        mock_add.assert_called_once()
-        assert mock_add.call_args.kwargs["user_id"] == USER_ID
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert str(foreign_user_id) in resp.json()["detail"]
+        mock_add.assert_not_awaited()
+        list_members.assert_not_called()
+        remove_member.assert_not_called()
 
     def test_patch_group_external_id_persists_and_echoes_it(self, client: TestClient) -> None:
         team = make_team()

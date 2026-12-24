@@ -1,6 +1,6 @@
 {
   "frontend/src/router/index.ts": {
-    "lines": 1402
+    "lines": 1371
   },
   "frontend/src/views/CheckEditorView.vue": {
     "lines": 1842
@@ -9,7 +9,7 @@
     "lines": 1224
   },
   "frontend/src/views/PipelineEditorView.vue": {
-    "lines": 6681
+    "lines": 6580
   },
   "frontend/src/views/RunDetailView.vue": {
     "lines": 2572

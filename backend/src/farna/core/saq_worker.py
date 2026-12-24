@@ -71,8 +71,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, cast
 
+from croniter import croniter
 from redis import asyncio as aioredis
-from saq import CronJob, Worker
+from saq import CronJob, Job, Status, Worker
 from saq.queue.redis import RedisQueue
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -371,6 +372,79 @@ def _check_redis_connection(_redis_client: aioredis.Redis, max_retries: int = 3)
         sync_client.close()
 
 
+# Two-replica system-worker HA: atomically REPLACE one stale unique-cron
+# registration with the current cron expression, never touching a job a live
+# worker owns. A queued job is about to run, an active job is currently
+# executing (SAQ keeps an active job in ``incomplete`` with score 0 and in the
+# ``active`` list until ``_finish``), and a retrying job sits in ``incomplete``
+# with a future score (``RedisQueue._retry`` sets score=now+delay while the
+# stored job keeps attempts>=1 and its original ``scheduled``). Removing any of
+# those registrations would let the next ``schedule()`` enqueue a SECOND job
+# under the same key while the first still runs or retries.
+#
+# The replacement writes the current-expression job payload and its next
+# scheduled score in ONE Lua script, so there is no window in which the key is
+# absent for a peer still running the OLD expression's 1s ``schedule()`` loop
+# to re-add the stale schedule (SAQ's enqueue dedupes on the key, so the peer's
+# stale enqueue is refused once the refreshed registration exists). LPOS checks
+# run in the same script so a concurrent BLMOVE cannot move a job from
+# ``queued`` to ``active`` between a check and a write. A due registration
+# (incomplete score <= now, not yet promoted because the schedule lock is held)
+# is also kept so its epoch runs rather than being dropped.
+_RECONCILE_CRON_REGISTRATION_LUA = """
+local job_id = KEYS[1]
+if redis.call('LPOS', KEYS[2], job_id) or redis.call('LPOS', KEYS[3], job_id) then
+    return 0
+end
+local score = redis.call('ZSCORE', KEYS[4], job_id)
+if not score then
+    return 0
+end
+if tonumber(score) <= tonumber(ARGV[1]) then
+    return 0
+end
+local raw = redis.call('GET', job_id)
+if raw then
+    local ok, job = pcall(cjson.decode, raw)
+    if ok and type(job) == 'table' then
+        local attempts = tonumber(job['attempts'] or 0)
+        local job_scheduled = tonumber(job['scheduled'])
+        if attempts >= 1 or (job_scheduled and job_scheduled ~= tonumber(score)) then
+            return 0
+        end
+    end
+end
+redis.call('SET', job_id, ARGV[2])
+redis.call('ZADD', KEYS[4], ARGV[3], job_id)
+return 1
+"""
+
+
+def _cron_job_payload(queue: RedisQueue, cron_job: CronJob[Any], function_name: str, scheduled: int) -> bytes | str:
+    """Serialize the current-expression registration for a unique system cron.
+
+    Mirrors ``Worker.schedule()``'s ``queue.enqueue(function, scheduled=...,
+    **kwargs)`` job shape so the refreshed registration is identical to one a
+    worker would create, only at the CURRENT expression's next occurrence.
+    """
+    job_fields: dict[str, Any] = {
+        "function": function_name,
+        "key": f"cron:{function_name}",
+        "scheduled": scheduled,
+        "status": Status.QUEUED,
+        "queued": int(time.time() * 1000),
+        "queue": queue,
+    }
+    for field_name in ("timeout", "heartbeat", "retries", "ttl"):
+        value = getattr(cron_job, field_name, None)
+        if value is not None:
+            job_fields[field_name] = value
+    kwargs = getattr(cron_job, "kwargs", None)
+    if kwargs:
+        job_fields["kwargs"] = kwargs
+    return queue.serialize(Job(**job_fields))
+
+
 async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[CronJob[Any]]) -> None:
     """Self-heal stale unique-cron registrations on system-worker startup.
 
@@ -384,16 +458,30 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
     registered (as happened to ``metrics_dump``: ``0 1 * * *`` -> ``*/10 * * * *``),
     the stale schedule silently survives restarts and the job never re-aligns.
 
-    This runs ONCE on startup (before ``worker.start()``) and clears each
-    configured UNIQUE cron's persisted Redis registration (job hash + ``incomplete``
-    zset member + ``queued`` list member) so SAQ's ``schedule()`` loop re-enqueues
-    it with the CURRENT cron expression within ~1s at its correct next occurrence.
+    This runs ONCE on startup (before ``worker.start()``) and ATOMICALLY
+    replaces each configured UNIQUE cron's stale future-scheduled registration
+    with one for the CURRENT cron expression at its correct next occurrence.
+    Replacing in one Lua script (rather than clear-then-re-enqueue) means a peer
+    replica still running the old expression cannot re-add the stale schedule in
+    the gap: its enqueue dedupes against the refreshed ``incomplete`` entry.
+
+    Multi-replica safe: two system-worker replicas run this at the
+    same time, and a starting replica runs it while its peer may be mid-cron.
+    A registration that is in ``active`` (executing), in ``queued`` (due and
+    about to be dequeued), in a pending retry state (``incomplete`` with a
+    future score and a stored job whose ``attempts >= 1`` or whose ``scheduled``
+    differs from that score), or already due in ``incomplete`` (score <= now,
+    awaiting promotion) is LEFT ALONE — the Lua script checks all of these
+    atomically before replacing. Only a stale future-scheduled fresh
+    registration is refreshed; an owned/due/retry registration finishes and its
+    next ``schedule()`` tick computes from the current expression. Clearing an
+    active job's registration would delete its dedupe key and let the next
+    ``schedule()`` enqueue a duplicate concurrent execution, which is the exact
+    race HA must not have; deleting a retry registration would silently drop
+    that retry.
+
     It is idempotent and fail-open: a Redis hiccup must NEVER block worker boot, so
     a cron that errors during reconciliation is logged and skipped.
-
-    A cron that is CURRENTLY executing lives in ``active``, not ``incomplete`` — so
-    removing its incomplete/queued entries is a harmless no-op and it re-registers on
-    finish. ``active`` is intentionally untouched.
     """
     for cron_job in cron_jobs:
         if not getattr(cron_job, "unique", False):
@@ -401,17 +489,33 @@ async def reconcile_cron_registrations(queue: RedisQueue, cron_jobs: Collection[
         function = getattr(cron_job, "function", None)
         if function is None:
             continue
-        key = f"cron:{function.__qualname__}"
+        function_name = function.__qualname__
+        key = f"cron:{function_name}"
         job_id = queue.job_id(key)
-        incomplete = queue.namespace("incomplete")
+        active = queue.namespace("active")
         queued = queue.namespace("queued")
+        incomplete = queue.namespace("incomplete")
         try:
-            async with queue.redis.pipeline() as pipe:
-                pipe.delete(job_id)
-                pipe.zrem(incomplete, job_id)
-                pipe.lrem(queued, 0, job_id)
-                await pipe.execute()
-            _log.info("saq.reconcile_cron_registrations.cleared", extra={"key": key})
+            scheduled = int(croniter(cron_job.cron, datetime.now(UTC)).get_next())
+            payload = _cron_job_payload(queue, cron_job, function_name, scheduled)
+            refreshed = await queue.redis.eval(
+                _RECONCILE_CRON_REGISTRATION_LUA,
+                4,
+                job_id,
+                active,
+                queued,
+                incomplete,
+                time.time(),
+                payload,
+                scheduled,
+            )
+            if refreshed:
+                _log.info(
+                    "saq.reconcile_cron_registrations.refreshed",
+                    extra={"key": key, "scheduled": scheduled},
+                )
+            else:
+                _log.info("saq.reconcile_cron_registrations.skipped_owned_or_due", extra={"key": key})
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -2385,14 +2489,7 @@ def _runs_queue_name() -> str:
 
 
 def _system_queue_name() -> str:
-    """System worker queue — single-sourced from ``takeover_redispatch``.
-
-    Matches ``health._configured_queues`` (``runs_queue.replace("runs",
-    "system")``) so the readiness gate checks the queues the workers actually
-    listen on. ``takeover_redispatch`` enqueues the reconcile nudge onto this
-    same queue, so the derivation lives there and is imported here rather than
-    duplicated.
-    """
+    """System worker queue — single-sourced from ``takeover_redispatch``."""
     from farna.core.takeover_redispatch import system_queue_name
 
     return system_queue_name(get_settings().saq_runs_queue)
@@ -3346,6 +3443,18 @@ async def _start_system_worker(
         await worker.queue.connect()
         await reconcile_cron_registrations(cast(RedisQueue, worker.queue), worker.cron_jobs)
         await worker.start()
+        # SAQ's Worker.start installs its own SIGTERM handler (self.event.set)
+        # over aiohttp's graceful-exit handler, so when SIGTERM stops the
+        # worker the web app keeps serving forever and the process only dies
+        # at the kubelet/supervisor grace-period SIGKILL (180s in Helm —
+        # the real-image roll rehearsal measured the system worker stuck for
+        # the full grace period). Raise aiohttp's GracefulExit once the worker
+        # has drained so run_app tears the web app down and the process exits
+        # cleanly. A startup failure raises out of worker.start() instead and
+        # takes the except path below (non-zero exit, never a graceful exit).
+        from aiohttp.web import GracefulExit
+
+        raise GracefulExit
     except asyncio.CancelledError:
         raise
     except Exception as exc:

@@ -1561,32 +1561,21 @@ def _mask_graph_context_files_for_hash(context_files: dict[str, Any]) -> dict[st
 
 
 def _mask_graph_deep_config_for_hash(values: dict[str, Any], key: str | None = None) -> Any:
-    """CLI-local mirror of the middleware's ``mask_config_json``.
+    """Deep-dict masking for the CLI drift-hash view via the shared core masker.
 
-    Recursing deep-dict masking identical to
-    ``api.middleware.sensitive_mask._mask_config_value`` — a string leaf whose
-    LEAF key is sensitive gets the whole-value mask (falsy values left
-    unmasked, mirroring ``mask_sensitive_value``), and every OTHER string leaf
-    is value-compiled with :func:`mask_secret_values_in_text`, so a
-    secret-shaped value under a NON-sensitive deep key (an embedded token in
-    ``base_url``, a ``headers.Authorization``) is redacted on the desired side
-    exactly as the server redacts it on read. Non-string leaves pass through.
-    Replicated locally so the CLI never imports the FastAPI/DB-heavy
-    middleware module (same rationale as the ``_SENSITIVE_KEY_PATTERNS`` twin
-    above); the pairing is pinned by tests/unit/cli/test_apply_models.py.
+    Delegates to :func:`farna.core.secret_patterns.mask_config_value` — the one
+    implementation the server's :func:`mask_config_json` and
+    ``mask_binding_snapshot_payload`` also use — instead of keeping a local
+    copy: a string leaf whose key is sensitive (:func:`is_sensitive_key`) gets
+    the whole-value mask with falsy values left unmasked, and every other
+    string leaf is value-redacted with :func:`mask_secret_values_in_text`. The
+    helper lives in the ``farna.core`` leaf module (no FastAPI/DB imports), so
+    the CLI can call it directly without pulling in the API middleware. The
+    pairing is pinned by tests/unit/cli/test_apply_models.py.
     """
-    from farna.core.secret_patterns import SENSITIVE_VALUE_MASK, is_sensitive_key, mask_secret_values_in_text
+    from farna.core.secret_patterns import mask_config_value
 
-    if isinstance(values, dict):
-        return {k: _mask_graph_deep_config_for_hash(v, str(k)) for k, v in values.items()}
-    if isinstance(values, list):
-        return [_mask_graph_deep_config_for_hash(v, key) for v in values]
-    if isinstance(values, str):
-        if key is not None and is_sensitive_key(key):
-            # mask_sensitive_value: falsy values are left as-is.
-            return SENSITIVE_VALUE_MASK if values else values
-        return mask_secret_values_in_text(values)
-    return values
+    return mask_config_value(values, key)
 
 
 def _scrubbed_graph(graph: dict[str, Any]) -> dict[str, Any]:

@@ -88,7 +88,12 @@ def _effective_definition_fields(version: AgentVersionInput, ancestors: Mapping[
     return harness, model_class, capabilities
 
 
-def _validate_resolution_entry(version: AgentVersionInput, ancestors: Mapping[str, AgentVersionInput]) -> None:
+def _validate_resolution_entry(
+    version: AgentVersionInput,
+    ancestors: Mapping[str, AgentVersionInput],
+    *,
+    resolve_model_class: bool = True,
+) -> None:
     effective_harness, effective_model_class, capabilities = _effective_definition_fields(version, ancestors)
     validate_agent_version_definition(
         kind=version.kind,
@@ -96,6 +101,7 @@ def _validate_resolution_entry(version: AgentVersionInput, ancestors: Mapping[st
         model_class=effective_model_class,
         required_environment_capabilities=capabilities,
         subject=f"agent version '{version.id}'",
+        resolve_model_class=resolve_model_class,
     )
 
 
@@ -106,9 +112,10 @@ def resolve_agent_version(
     snippets: Mapping[str, SnippetVersionInput],
     identity: AgentIdentity,
     resolved_model_id: str,
+    resolve_model_class: bool = True,
 ) -> AgentResolution:
     """Resolve a version and its ancestors into resolved_json, bundle bytes and both digests."""
-    _validate_resolution_entry(version, ancestors)
+    _validate_resolution_entry(version, ancestors, resolve_model_class=resolve_model_class)
     composition = resolve_composition(version, ancestors, snippets=snippets)
     resolved_model, resolved_digest = build_resolved_model_with_digest(composition, identity, resolved_model_id)
     bundle = build_runner_bundle(composition, identity, resolved_model_id)
@@ -128,9 +135,17 @@ def preview_agent_version(
     snippets: Mapping[str, SnippetVersionInput],
     identity: AgentIdentity,
     resolved_model_id: str,
+    resolve_model_class: bool = True,
 ) -> AgentResolution:
     """Preview a draft or version using the same resolver, including version/parent/snippet/override/removed provenance."""
-    return resolve_agent_version(version, ancestors, snippets=snippets, identity=identity, resolved_model_id=resolved_model_id)
+    return resolve_agent_version(
+        version,
+        ancestors,
+        snippets=snippets,
+        identity=identity,
+        resolved_model_id=resolved_model_id,
+        resolve_model_class=resolve_model_class,
+    )
 
 
 def agent_version_node_compatible(node_type: str | None, version_kind: str | None) -> bool:

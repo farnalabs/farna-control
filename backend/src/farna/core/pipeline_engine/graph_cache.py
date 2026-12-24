@@ -822,7 +822,10 @@ def _compute_dag_ancestor_ids(
     return ancestry
 
 
-def _wrap_environment_profile_context(node_def: dict[str, Any], node_fn: Any) -> Any:
+def _wrap_environment_profile_context(  # NOSONAR S3776 - per-node profile context wrapper contract
+    node_def: dict[str, Any],
+    node_fn: Any,
+) -> Any:
     if node_def.get("node_type") != "sandbox_agent" or RESOLVED_ENVIRONMENT_PROFILE_FIELD not in node_def:
         return node_fn
     node_id = str(node_def.get("id"))
