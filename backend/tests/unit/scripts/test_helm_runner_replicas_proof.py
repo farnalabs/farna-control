@@ -2,17 +2,20 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import json
 import shutil
 import subprocess
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import verify_helm_runner_replicas as proof
 import verify_helm_runner_replicas_distinct_engines as distinct
+import verify_helm_runner_replicas_separate_hosts as separate
 import yaml
 from helm_runner_replicas_driver import (
     CRASH_EVIDENCE_PREFIX,
@@ -2059,3 +2062,636 @@ def test_distinct_placement_asserts_primary_release_components(monkeypatch: pyte
 def test_distinct_placement_rejects_unexpected_primary_components(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(HarnessError, match="primary release deployments were"):
         distinct._placement(_placement_harness(monkeypatch, ["backend", "frontend", "saq-runner"]))
+
+
+def _separate_host_a() -> separate.HostEndpoint:
+    return separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=2222, address="10.0.0.10", repo_root="/home/dev/Farna")
+
+
+def _separate_host_b() -> separate.HostEndpoint:
+    return separate.build_host_endpoint("b", "dev@host-b.example", ssh_port=22, address="10.0.0.11", repo_root="/home/dev/Farna")
+
+
+def _separate_plan() -> separate.SeparateHostsPlan:
+    return separate.build_separate_hosts_plan(_separate_host_a(), _separate_host_b(), "helm-runner-separate-proof")
+
+
+def _separate_identity(label: str, *, machine_id: str, docker_daemon_id: str) -> separate.HostIdentity:
+    return separate.HostIdentity(label=label, address="10.0.0.10" if label == "a" else "10.0.0.11", hostname=f"host-{label}", machine_id=machine_id, docker_daemon_id=docker_daemon_id)
+
+
+def _valid_separate_hosts_matrix() -> dict[str, Any]:
+    plan = _separate_plan()
+    driver = _valid_distinct_evidence()
+    driver["engine_endpoints"] = {"a": separate.DOCKER_HOST_PROXY, "b": plan.peer_docker_endpoint()}
+    return {
+        "shape": separate.SHAPE,
+        "mode": separate.MODE,
+        "passed": True,
+        "cluster_a": plan.cluster_a,
+        "cluster_b": plan.cluster_b,
+        "hosts": {
+            "a": {
+                "label": "a",
+                "address": plan.host_a.address,
+                "endpoint": plan.host_a.target,
+                "hostname": "host-a",
+                "machine_id": "mid-a",
+                "docker_daemon_id": "docker-a",
+                "cluster": plan.cluster_a,
+                "repo_root": plan.host_a.repo_root,
+            },
+            "b": {
+                "label": "b",
+                "address": plan.host_b.address,
+                "endpoint": plan.host_b.target,
+                "hostname": "host-b",
+                "machine_id": "mid-b",
+                "docker_daemon_id": "docker-b",
+                "cluster": plan.cluster_b,
+                "repo_root": plan.host_b.repo_root,
+            },
+        },
+        "host_identities_distinct": True,
+        "engine_ids": {"a": "engine-a", "b": "engine-b"},
+        "engine_placement": {
+            "a": {"host": "a", "cluster": plan.cluster_a, "engine_id": "engine-a", "proxy_endpoint": separate.DOCKER_HOST_PROXY},
+            "b": {"host": "b", "cluster": plan.cluster_b, "engine_id": "engine-b", "proxy_endpoint": separate.DOCKER_HOST_PROXY},
+        },
+        "runner_engine_probes": {
+            "a": {"docker_host": separate.DOCKER_HOST_PROXY, "engine_id": "engine-a"},
+            "b": {"docker_host": separate.DOCKER_HOST_PROXY, "engine_id": "engine-b"},
+        },
+        "runner_hosts_by_release": {separate.PRIMARY_RELEASE: "a", separate.SECONDARY_RELEASE: "b"},
+        "runner_machine_ids": {separate.PRIMARY_RELEASE: EXPECTED_MACHINE_ID, separate.SECONDARY_RELEASE: EXPECTED_MACHINE_ID},
+        "runner_docker_hosts": {separate.PRIMARY_RELEASE: separate.DOCKER_HOST_PROXY, separate.SECONDARY_RELEASE: separate.DOCKER_HOST_PROXY},
+        "runner_pods": {separate.PRIMARY_RELEASE: "primary-runner-pod", separate.SECONDARY_RELEASE: "secondary-runner-pod"},
+        "secondary_release_pods": ["saq-runner"],
+        "secondary_release_deployments": [separate.SECONDARY_DEPLOYMENT],
+        "primary_release_components": list(separate.PRIMARY_DEPLOYMENT_COMPONENTS),
+        "peer_docker_endpoint": plan.peer_docker_endpoint(),
+        "evidence": driver,
+        "orphan_recovery": {"engine_a": _valid_orphan_evidence(), "peer_engine_b": _valid_peer_orphan_evidence()},
+        "teardown": {"a": "deleted", "b": "deleted"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("dev@host-a", ("dev", "host-a")),
+        ("host-a.example", ("", "host-a.example")),
+        ("dev@10.0.0.10", ("dev", "10.0.0.10")),
+    ],
+)
+def test_parse_ssh_target_accepts_distinct_non_loopback_hosts(target: str, expected: tuple[str, str]) -> None:
+    assert separate.parse_ssh_target(target) == expected
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["", "   ", "localhost", "dev@localhost", "127.0.0.1", "dev@127.1.2.3", "::1", "dev@0.0.0.0", "dev@foo.localhost", "bad;host", "dev@-host", "user@@host"],
+    ids=("empty", "whitespace", "localhost", "user-at-localhost", "ipv4-loopback", "dev-ipv4-loopback", "ipv6-loopback", "unspecified", "localhost-suffix", "shell-metachar", "host-dash", "double-at"),
+)
+def test_parse_ssh_target_refuses_loopback_and_unsafe_endpoints(target: str) -> None:
+    with pytest.raises(HarnessError):
+        separate.parse_ssh_target(target)
+
+
+@pytest.mark.parametrize("address", ["", "localhost", "127.0.0.1", "::1", "0.0.0.0", "bad host", "bad;host"])  # noqa: S104
+def test_validate_advertised_address_refuses_loopback_and_unsafe_values(address: str) -> None:
+    with pytest.raises(HarnessError):
+        separate.validate_advertised_address(address, "a")
+
+
+def test_build_host_endpoint_defaults_address_to_host_and_rejects_bad_repo() -> None:
+    endpoint = separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="/home/dev/Farna")
+    assert endpoint.address == "host-a.example"
+    assert endpoint.user == "dev"
+    with pytest.raises(HarnessError, match="repo path"):
+        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=22, address="", repo_root="relative/path")
+    with pytest.raises(HarnessError, match="SSH port"):
+        separate.build_host_endpoint("a", "dev@host-a.example", ssh_port=0, address="", repo_root="/home/dev/Farna")
+
+
+def test_validate_distinct_host_endpoints_refuses_same_host_target_or_address() -> None:
+    same_host = separate.build_host_endpoint("b", "ops@host-a.example", ssh_port=22, address="10.0.0.11", repo_root="/home/dev/Farna")
+    with pytest.raises(HarnessError, match="same SSH host"):
+        separate.validate_distinct_host_endpoints(_separate_host_a(), same_host)
+    same_target = separate.HostEndpoint(label="b", target="dev@host-a.example", user="dev", host="host-c.example", ssh_port=2222, address="10.0.0.11", repo_root="/home/dev/Farna")
+    with pytest.raises(HarnessError, match="identical SSH targets"):
+        separate.validate_distinct_host_endpoints(_separate_host_a(), same_target)
+    same_address = separate.build_host_endpoint("b", "dev@host-b.example", ssh_port=22, address="10.0.0.10", repo_root="/home/dev/Farna")
+    with pytest.raises(HarnessError, match="same advertised address"):
+        separate.validate_distinct_host_endpoints(_separate_host_a(), same_address)
+    assert separate.validate_distinct_host_endpoints(_separate_host_a(), _separate_host_b()) is None
+
+
+def test_build_separate_hosts_plan_names_clusters_and_endpoints() -> None:
+    plan = _separate_plan()
+    assert plan.cluster_a == "helm-runner-separate-proof-a"
+    assert plan.cluster_b == "helm-runner-separate-proof-b"
+    assert plan.postgres_endpoint() == "10.0.0.10:15432"
+    assert plan.redis_endpoint() == "10.0.0.10:16379"
+    assert plan.peer_docker_endpoint() == "tcp://10.0.0.11:22375"
+    assert plan.host_a_extra_ports() == [
+        {"container_port": 30432, "host_port": 15432},
+        {"container_port": 30379, "host_port": 16379},
+    ]
+    assert plan.host_b_extra_ports() == [{"container_port": 30375, "host_port": 22375}]
+
+
+def test_build_separate_hosts_plan_refuses_invalid_cluster_name() -> None:
+    with pytest.raises(HarnessError):
+        separate.build_separate_hosts_plan(_separate_host_a(), _separate_host_b(), "Bad_Name")
+
+
+def test_parse_host_identity_reads_hostname_machine_id_and_docker_daemon_id() -> None:
+    identity = separate.parse_host_identity("HOSTNAME=host-a\nMACHINE_ID=mid-a\nDOCKER_ID=daemon-a\n", label="a", address="10.0.0.10")
+    assert identity.hostname == "host-a"
+    assert identity.machine_id == "mid-a"
+    assert identity.docker_daemon_id == "daemon-a"
+    with pytest.raises(HarnessError, match="DOCKER_ID"):
+        separate.parse_host_identity("HOSTNAME=host-a\nMACHINE_ID=mid-a\n", label="a", address="10.0.0.10")
+
+
+def test_validate_distinct_host_identities_refuses_same_machine_or_daemon() -> None:
+    identity_a = _separate_identity("a", machine_id="mid-a", docker_daemon_id="daemon-a")
+    identity_b = _separate_identity("b", machine_id="mid-b", docker_daemon_id="daemon-b")
+    assert separate.validate_distinct_host_identities(identity_a, identity_b) is None
+    with pytest.raises(HarnessError, match="same machine-id"):
+        separate.validate_distinct_host_identities(identity_a, _separate_identity("b", machine_id="mid-a", docker_daemon_id="daemon-b"))
+    with pytest.raises(HarnessError, match="same Docker daemon"):
+        separate.validate_distinct_host_identities(identity_a, _separate_identity("b", machine_id="mid-b", docker_daemon_id="daemon-a"))
+
+
+def test_ssh_argv_and_remote_shell_command_quote_targets_and_cwds() -> None:
+    endpoint = _separate_host_a()
+    argv = separate.build_ssh_argv(endpoint, "echo ok")
+    assert argv[0] == "ssh"
+    assert "BatchMode=yes" in argv
+    assert "ConnectTimeout=15" in argv
+    assert argv[argv.index("-p") + 1] == "2222"
+    assert endpoint.target in argv
+    assert argv[-1] == "echo ok"
+    command = separate.remote_shell_command(["kubectl", "get", "pods"], cwd="/home/dev/My Repo")
+    assert command == "cd '/home/dev/My Repo' && kubectl get pods"
+    assert separate.remote_shell_command(["sh", "-c", "echo a b"]) == "sh -c 'echo a b'"
+
+
+def test_remote_host_run_wraps_ssh_forwards_input_and_redacts_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[dict[str, Any]] = []
+
+    def fake_run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        captured.append({"argv": argv, **kwargs})
+        if kwargs.get("input") == b"fail":
+            return subprocess.CompletedProcess(argv, 3, b"", b"token secret-value leaked")
+        return subprocess.CompletedProcess(argv, 0, b"hello", b"")
+
+    monkeypatch.setattr(separate.subprocess, "run", fake_run)
+    host = separate.RemoteHost(endpoint=_separate_host_a(), context="kind-proof-a", timeout=5)
+    host.redactions.add("secret-value")
+    proc = host.run("sample", ["echo", "hi"], input_bytes=b"ok", timeout=4)
+    assert proc.stdout == b"hello"
+    assert captured[0]["argv"][0] == "ssh"
+    assert captured[0]["input"] == b"ok"
+    assert captured[0]["timeout"] == 4
+    assert host.steps[0]["name"] == "sample"
+    assert host.steps[0]["exit_code"] == 0
+    with pytest.raises(HarnessError, match="sample-fail exited 3") as excinfo:
+        host.run("sample-fail", ["echo", "hi"], input_bytes=b"fail", timeout=4)
+    message = str(excinfo.value)
+    assert "secret-value" not in message
+    assert "***" in message
+
+
+def test_teardown_refuses_unowned_cluster_and_raises_when_cluster_survives() -> None:
+    class _Host:
+        def __init__(self, *, owned: bool, clusters: set[str] | None = None) -> None:
+            self.endpoint = SimpleNamespace(label="a")
+            self.cluster_owned = owned
+            self.clusters = clusters or set()
+            self.commands: list[list[str]] = []
+
+        def redact(self, text: str) -> str:
+            return text
+
+        def run(self, name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            self.commands.append(argv)
+            if name == "kind-get-clusters":
+                listing = "\n".join(sorted(self.clusters))
+                return subprocess.CompletedProcess(argv, 0, listing.encode("utf-8"), b"")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    unowned = _Host(owned=False, clusters={"proof-a"})
+    assert separate.teardown_remote_cluster(unowned, "proof-a") == "not-created"
+    assert not unowned.commands
+    survivor = _Host(owned=True, clusters={"proof-a"})
+    with pytest.raises(HarnessError, match="still exists after deletion"):
+        separate.teardown_remote_cluster(survivor, "proof-a")
+    deleted = _Host(owned=True, clusters=set())
+    assert separate.teardown_remote_cluster(deleted, "proof-a") == "deleted"
+    assert ["kind", "delete", "cluster", "--name", "proof-a"] in deleted.commands
+
+
+def test_teardown_hosts_attempts_both_and_records_the_failed_host() -> None:
+    class _Host:
+        def __init__(self, label: str, *, fail_delete: bool) -> None:
+            self.endpoint = SimpleNamespace(label=label)
+            self.cluster_owned = True
+            self.fail_delete = fail_delete
+            self.deleted: list[str] = []
+
+        def redact(self, text: str) -> str:
+            return text
+
+        def run(self, name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            if name == "kind-delete-cluster":
+                if self.fail_delete:
+                    raise HarnessError("delete failed")
+                self.deleted.append(argv[argv.index("--name") + 1])
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    host_a = _Host("a", fail_delete=True)
+    host_b = _Host("b", fail_delete=False)
+    statuses, errors = separate.teardown_hosts({"a": host_a, "b": host_b}, {"a": "proof-a", "b": "proof-b"})
+    assert statuses == {"a": "failed", "b": "deleted"}
+    assert host_b.deleted == ["proof-b"]
+    assert len(errors) == 1
+    assert "teardown a failed" in errors[0]
+
+
+def test_claim_failed_create_uses_created_timestamps_and_refuses_foreign_clusters() -> None:
+    attempt_started = datetime(2026, 12, 24, 12, 0, tzinfo=UTC)
+
+    class _Host:
+        def __init__(self, outputs: list[str]) -> None:
+            self.endpoint = SimpleNamespace(label="a")
+            self.outputs = list(outputs)
+
+        def run(self, name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(argv, 0, self.outputs.pop(0).encode("utf-8"), b"")
+
+    assert separate._claim_failed_create(_Host([""]), "proof-a", attempt_started) is False
+    assert separate._claim_failed_create(_Host(["cid-1", "2026-12-24T12:05:00Z"]), "proof-a", attempt_started) is True
+    with pytest.raises(HarnessError, match="refusing to delete a foreign cluster"):
+        separate._claim_failed_create(_Host(["cid-1", "2026-12-24T11:59:00Z"]), "proof-a", attempt_started)
+    with pytest.raises(HarnessError, match="has no timezone"):
+        separate._claim_failed_create(_Host(["cid-1", "2026-12-24T12:05:00"]), "proof-a", attempt_started)
+    with pytest.raises(HarnessError, match="invalid container creation timestamp"):
+        separate._claim_failed_create(_Host(["cid-1", "not-a-timestamp"]), "proof-a", attempt_started)
+
+
+def test_render_kind_config_adds_host_port_mappings_for_cross_host_services() -> None:
+    plan = _separate_plan()
+    config = yaml.safe_load(render_kind_config(separate.HOST_WORKER_NODES, extra_port_mappings=plan.host_a_extra_ports()))
+    nodes = config["nodes"]
+    assert [node["role"] for node in nodes] == ["control-plane", "worker"]
+    mappings = nodes[0]["extraPortMappings"]
+    assert mappings == [
+        {"containerPort": 30432, "hostPort": 15432, "listenAddress": "0.0.0.0", "protocol": "TCP"},  # noqa: S104
+        {"containerPort": 30379, "hostPort": 16379, "listenAddress": "0.0.0.0", "protocol": "TCP"},  # noqa: S104
+    ]
+    default_config = yaml.safe_load(render_kind_config())
+    assert "extraPortMappings" not in default_config["nodes"][0]
+    with pytest.raises(HarnessError, match="port mapping out of range"):
+        render_kind_config(1, extra_port_mappings=[{"container_port": 70000, "host_port": 15432}])
+
+
+def test_render_dind_manifest_exposes_proxy_node_port_only_when_requested() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(separate.DIND_NAMESPACE_B, app_namespace=separate.SECONDARY_NAMESPACE, node_port=separate.PEER_PROXY_NODE_PORT)) if isinstance(doc, dict)]
+    services = [doc for doc in docs if doc.get("kind") == "Service"]
+    dind_service = next(doc for doc in services if doc["metadata"]["namespace"] == separate.DIND_NAMESPACE_B)
+    alias_service = next(doc for doc in services if doc["metadata"]["namespace"] == separate.SECONDARY_NAMESPACE)
+    assert dind_service["spec"]["type"] == "NodePort"
+    assert dind_service["spec"]["ports"][0]["nodePort"] == 30375
+    assert alias_service["spec"]["type"] == "ExternalName"
+    default_docs = [doc for doc in yaml.safe_load_all(render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE)) if isinstance(doc, dict)]
+    default_service = next(doc for doc in default_docs if doc.get("kind") == "Service" and doc["metadata"]["namespace"] == DIND_NAMESPACE)
+    assert "type" not in default_service["spec"]
+    with pytest.raises(HarnessError, match="node port out of range"):
+        render_dind_manifest(DIND_NAMESPACE, app_namespace=APP_NAMESPACE, node_port=29999)
+
+
+def test_render_dependencies_manifest_exposes_shared_postgres_and_redis_node_ports() -> None:
+    docs = [doc for doc in yaml.safe_load_all(render_dependencies_manifest(APP_NAMESPACE, db_password="db-password", node_ports={"postgres": separate.POSTGRES_NODE_PORT, "redis": separate.REDIS_NODE_PORT})) if isinstance(doc, dict)]
+    services = {doc["metadata"]["name"]: doc for doc in docs if doc.get("kind") == "Service"}
+    assert services["postgres"]["spec"]["type"] == "NodePort"
+    assert services["postgres"]["spec"]["ports"][0]["nodePort"] == 30432
+    assert services["redis"]["spec"]["type"] == "NodePort"
+    assert services["redis"]["spec"]["ports"][0]["nodePort"] == 30379
+    default_docs = [doc for doc in yaml.safe_load_all(render_dependencies_manifest(APP_NAMESPACE, db_password="db-password")) if isinstance(doc, dict)]
+    default_services = {doc["metadata"]["name"]: doc for doc in default_docs if doc.get("kind") == "Service"}
+    assert "type" not in default_services["postgres"]["spec"]
+    with pytest.raises(HarnessError, match="postgres node port out of range"):
+        render_dependencies_manifest(APP_NAMESPACE, db_password="db-password", node_ports={"postgres": 29999})
+
+
+def test_render_separate_hosts_values_wire_shared_dependencies_and_peer_endpoint() -> None:
+    plan = _separate_plan()
+    images = separate.build_chart_images("farna-helm-runner-proof/backend", "farna-helm-runner-proof/frontend", "proof")
+    tokens = separate.ProofTokens(db_password="db", secret_key="s" * 40, fernet_key="f" * 44, saq_password="saq", admin_password="Admin-1")
+    secrets = separate.build_chart_secrets(tokens)
+    primary = yaml.safe_load(separate.render_primary_values(plan, images=images, secrets=secrets, admin_users="admin@proof.test:Admin-1", worker_node="cluster-a-worker"))
+    secondary = yaml.safe_load(separate.render_secondary_values(plan, images=images, secrets=secrets, worker_node="cluster-b-worker"))
+    assert primary["postgres"]["host"] == f"postgres.{APP_NAMESPACE}.svc.cluster.local"
+    assert primary["backend"]["env"]["HELM_RUNNER_PEER_DOCKER_HOST"] == "tcp://10.0.0.11:22375"
+    assert primary["saqRunner"]["nodeSelector"] == {"kubernetes.io/hostname": "cluster-a-worker"}
+    assert "saqRunnerOnly" not in primary
+    assert secondary["saqRunnerOnly"] is True
+    assert secondary["postgres"]["host"] == "10.0.0.10"
+    assert secondary["postgres"]["port"] == 15432
+    assert secondary["redis"]["host"] == "10.0.0.10"
+    assert secondary["redis"]["port"] == 16379
+    assert secondary["migration"]["enabled"] is False
+    assert secondary["saqRunner"]["replicaCount"] == 1
+    assert secondary["saqRunner"]["nodeSelector"] == {"kubernetes.io/hostname": "cluster-b-worker"}
+    assert secondary["saqRunner"]["env"]["FARNA_CONTROL_DOCKER_HOST"] == separate.DOCKER_HOST_PROXY
+    assert secondary["saqRunner"]["env"]["FARNA_CONTROL_RUNNER_MACHINE_ID"] == EXPECTED_MACHINE_ID
+    assert "HELM_RUNNER_PEER_DOCKER_HOST" not in secondary["backend"]["env"]
+
+
+def test_render_secondary_values_template_points_at_shared_host_a_services(tmp_path: Path) -> None:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm is not installed, so the chart cannot be rendered here")
+    plan = _separate_plan()
+    images = separate.build_chart_images("farna-helm-runner-proof/backend", "farna-helm-runner-proof/frontend", "proof")
+    tokens = separate.ProofTokens(db_password="db", secret_key="s" * 40, fernet_key="f" * 44, saq_password="saq", admin_password="Admin-1")
+    values_path = tmp_path / "secondary-values.yaml"
+    values_path.write_text(separate.render_secondary_values(plan, images=images, secrets=separate.build_chart_secrets(tokens), worker_node="cluster-b-worker"), encoding="utf-8")
+    command = [helm, "template", "farna-control-runner-b", str(REPO_ROOT / "deploy" / "helm" / "farna-control"), "--namespace", separate.SECONDARY_NAMESPACE, "--values", str(values_path)]
+    result = subprocess.run(command, capture_output=True, check=False, text=True, timeout=120)  # noqa: S603 - fixed Helm argv against the checked-in chart
+    assert result.returncode == 0, result.stderr
+    docs = [doc for doc in yaml.safe_load_all(result.stdout) if isinstance(doc, dict)]
+    deployments = [doc for doc in docs if doc.get("kind") == "Deployment"]
+    assert [doc["metadata"]["name"] for doc in deployments] == ["farna-control-runner-b-saq-runner"]
+    assert deployments[0]["spec"]["replicas"] == 1
+    secret = next(doc for doc in docs if doc.get("kind") == "Secret" and doc["metadata"]["name"] == "farna-control-runner-b-secrets")
+    assert base64.b64decode(secret["data"]["DATABASE_URL"]).decode("utf-8").endswith("@10.0.0.10:15432/farna_proof")
+    assert base64.b64decode(secret["data"]["REDIS_URL"]).decode("utf-8") == "redis://10.0.0.10:16379/0"
+    assert "DATABASE_ADMIN_URL" not in secret["data"]
+    for doc in docs:
+        if doc.get("kind") == "Deployment":
+            labels = (doc.get("metadata") or {}).get("labels") or {}
+            assert labels.get("app.kubernetes.io/component") != "backend"
+
+
+def test_valid_separate_hosts_evidence_passes() -> None:
+    assert separate.validate_separate_hosts_evidence(_valid_separate_hosts_matrix()) is None
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("shape", "helm-runner-replicas-distinct-engines"),
+        ("mode", "distinct-engines"),
+        ("passed", False),
+        ("host_identities_distinct", False),
+        ("cluster_a", ""),
+        ("engine_ids", {"a": "engine-a"}),
+        ("engine_ids", {"a": "engine-a", "b": "engine-a"}),
+        ("engine_ids", {"a": "", "b": "engine-b"}),
+        ("runner_hosts_by_release", {separate.PRIMARY_RELEASE: "b", separate.SECONDARY_RELEASE: "a"}),
+        ("runner_machine_ids", {separate.PRIMARY_RELEASE: EXPECTED_MACHINE_ID, separate.SECONDARY_RELEASE: "other-machine"}),
+        ("runner_docker_hosts", {separate.PRIMARY_RELEASE: separate.DOCKER_HOST_PROXY, separate.SECONDARY_RELEASE: "tcp://other:2375"}),
+        ("secondary_release_pods", ["saq-runner", "saq-system"]),
+        ("secondary_release_deployments", ["farna-control-runner-b-saq-runner", "farna-control-runner-b-backend"]),
+        ("primary_release_components", ["backend", "frontend", "saq-runner"]),
+        ("runner_pods", {separate.PRIMARY_RELEASE: "pod-a"}),
+        ("runner_pods", {separate.PRIMARY_RELEASE: "", separate.SECONDARY_RELEASE: "pod-b"}),
+        ("peer_docker_endpoint", "tcp://10.0.0.11:2375"),
+        ("teardown", {"a": "deleted", "b": "failed"}),
+        ("teardown", {"a": "not-created", "b": "deleted"}),
+    ],
+    ids=(
+        "wrong-shape",
+        "wrong-mode",
+        "not-passed",
+        "identities-not-distinct-flag",
+        "missing-cluster",
+        "engine-ids-missing-host",
+        "engine-ids-identical",
+        "engine-id-empty",
+        "runner-hosts-swapped",
+        "runner-machine-id-mismatch",
+        "runner-docker-host-mismatch",
+        "secondary-pods-include-system",
+        "secondary-deployments-include-backend",
+        "primary-components-missing",
+        "runner-pods-missing-host",
+        "runner-pod-empty",
+        "peer-endpoint-mismatch",
+        "teardown-not-deleted",
+        "teardown-not-created",
+    ),
+)
+def test_broken_separate_hosts_evidence_dimension_is_rejected(key: str, value: Any) -> None:
+    broken = _mutate(_valid_separate_hosts_matrix(), key, value)
+    with pytest.raises(EvidenceError):
+        separate.validate_separate_hosts_evidence(broken)
+
+
+@pytest.mark.parametrize(
+    "mutator",
+    [
+        lambda matrix: matrix["hosts"]["a"].update({"endpoint": matrix["hosts"]["b"]["endpoint"]}),
+        lambda matrix: matrix["hosts"]["a"].update({"address": "127.0.0.1"}),
+        lambda matrix: matrix["hosts"]["b"].update({"address": matrix["hosts"]["a"]["address"]}),
+        lambda matrix: matrix["hosts"]["b"].update({"machine_id": matrix["hosts"]["a"]["machine_id"]}),
+        lambda matrix: matrix["hosts"]["b"].update({"docker_daemon_id": matrix["hosts"]["a"]["docker_daemon_id"]}),
+        lambda matrix: matrix["hosts"]["b"].pop("hostname"),
+        lambda matrix: matrix["engine_placement"]["a"].update({"host": "b"}),
+        lambda matrix: matrix["engine_placement"]["a"].update({"cluster": "wrong-cluster"}),
+        lambda matrix: matrix["engine_placement"]["b"].update({"engine_id": "wrong-engine"}),
+        lambda matrix: matrix["engine_placement"]["b"].update({"proxy_endpoint": "tcp://other-proxy:2375"}),
+        lambda matrix: matrix["runner_engine_probes"]["a"].update({"docker_host": "tcp://other-proxy:2375"}),
+        lambda matrix: matrix["runner_engine_probes"]["b"].update({"engine_id": "engine-a"}),
+        lambda matrix: matrix["evidence"].update({"engine_endpoints": {"a": "tcp://other-a:2375", "b": matrix["peer_docker_endpoint"]}}),
+        lambda matrix: matrix["orphan_recovery"]["engine_a"].update({"orphan_destroyed": False}),
+        lambda matrix: matrix["orphan_recovery"]["peer_engine_b"].update({"peer_orphan_survived": False}),
+    ],
+    ids=(
+        "same-endpoint",
+        "loopback-address",
+        "same-address",
+        "same-machine-id",
+        "same-docker-daemon-id",
+        "missing-hostname",
+        "engine-placement-wrong-host",
+        "engine-placement-wrong-cluster",
+        "engine-placement-wrong-engine",
+        "engine-placement-wrong-proxy",
+        "probe-wrong-docker-host",
+        "probe-wrong-engine",
+        "driver-endpoint-mismatch",
+        "orphan-not-destroyed",
+        "peer-orphan-not-survived",
+    ),
+)
+def test_broken_nested_separate_hosts_evidence_is_rejected(mutator: Callable[[dict[str, Any]], Any]) -> None:
+    broken = _valid_separate_hosts_matrix()
+    mutator(broken)
+    with pytest.raises(EvidenceError):
+        separate.validate_separate_hosts_evidence(broken)
+
+
+def test_valid_separate_hosts_evidence_rejects_invalid_driver_evidence() -> None:
+    broken = _valid_separate_hosts_matrix()
+    broken["evidence"] = _mutate(_valid_distinct_evidence(), "cap", 3)
+    with pytest.raises(EvidenceError, match="cap"):
+        separate.validate_separate_hosts_evidence(broken)
+
+
+def test_separate_hosts_cleanup_engine_containers_runs_docker_rm_and_reports_failures() -> None:
+    class _Host:
+        def __init__(self, *, fail: bool) -> None:
+            self.fail = fail
+            self.calls: list[tuple[str, tuple[str, ...], dict[str, Any]]] = []
+
+        def redact(self, text: str) -> str:
+            return text
+
+        def kube(self, name: str, *args: str, **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            self.calls.append((name, args, kwargs))
+            if self.fail:
+                raise HarnessError("boom")
+            return subprocess.CompletedProcess(["kubectl"], 0, b"", b"")
+
+    ok_host = _Host(fail=False)
+    assert separate._cleanup_engine_containers(ok_host, "dind", "dind-pod", ("cid-1", "cid-2")) is None
+    args = ok_host.calls[0][1]
+    assert args == ("-n", "dind", "exec", "dind-pod", "-c", "dind", "--", "docker", "rm", "-f", "cid-1", "cid-2")
+    failing_host = _Host(fail=True)
+    error = separate._cleanup_engine_containers(failing_host, "dind", "dind-pod", ("cid-1",))
+    assert error is not None
+    assert "cleanup engine containers" in error
+    assert separate._cleanup_engine_containers(failing_host, "dind", "dind-pod", ()) is None
+
+
+def test_parse_args_and_cli_refuse_loopback_and_same_host_separate_hosts_proofs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    parsed = parse_args(
+        [
+            "--mode",
+            "separate-hosts",
+            "--host-a",
+            "dev@host-a.example",
+            "--host-b",
+            "dev@host-b.example",
+            "--host-a-address",
+            "10.0.0.10",
+            "--host-b-address",
+            "10.0.0.11",
+            "--host-a-ssh-port",
+            "2222",
+            "--host-b-ssh-port",
+            "22",
+            "--host-a-repo",
+            "/home/dev/Farna",
+            "--host-b-repo",
+            "/home/dev/Farna",
+        ]
+    )
+    assert parsed.mode == "separate-hosts"
+    assert parsed.host_a == "dev@host-a.example"
+    assert parsed.host_b_repo == "/home/dev/Farna"
+    assert parsed.host_a_ssh_port == 2222
+    base = ["--mode", "separate-hosts", "--host-a-repo", "/home/dev/Farna", "--host-b-repo", "/home/dev/Farna", "--evidence-dir", str(tmp_path)]
+    loopback_code = proof.main([*base, "--host-a", "dev@localhost", "--host-b", "dev@host-b.example"])
+    assert loopback_code == 1
+    assert "refusing loopback" in capsys.readouterr().err
+    same_host_code = proof.main([*base, "--host-a", "dev@host-a.example", "--host-b", "ops@host-a.example"])
+    assert same_host_code == 1
+    assert "same SSH host" in capsys.readouterr().err
+    same_address_code = proof.main([*base, "--host-a", "dev@host-a.example", "--host-b", "dev@host-b.example", "--host-a-address", "10.0.0.10", "--host-b-address", "10.0.0.10"])
+    assert same_address_code == 1
+    assert "same advertised address" in capsys.readouterr().err
+    assert not (tmp_path / "matrix.json").exists()
+
+
+def test_workflow_declares_separate_hosts_dispatch_job_with_refusal_and_evidence() -> None:
+    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on", workflow.get(True))
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    for name in ("host_a", "host_b", "host_a_address", "host_b_address", "host_a_repo", "host_b_repo", "host_a_ssh_port", "host_b_ssh_port", "cluster_name"):
+        assert name in inputs
+    job = workflow["jobs"]["runner-separate-hosts"]
+    assert job["if"] == "github.event_name == 'workflow_dispatch'"
+    assert job["timeout-minutes"] == 120
+    steps = job["steps"]
+    names = [step.get("name", "") for step in steps]
+    assert "Refuse a dispatch without two host checkouts" in names
+    assert "Install the separate-hosts SSH key" in names
+    assert "Run the separate-hosts Helm runner proof" in names
+    assert "Upload separate-hosts evidence" in names
+    assert "Summarise the separate-hosts proof" in names
+    assert "Delete separate-hosts kind clusters if still present" in names
+    refusal = next(step for step in steps if step.get("name") == "Refuse a dispatch without two host checkouts")
+    assert refusal["env"]["HOST_A"] == "${{ inputs.host_a }}"
+    assert "missing=1" in refusal["run"]
+    assert "exit 1" in refusal["run"]
+    key_step = next(step for step in steps if step.get("name") == "Install the separate-hosts SSH key")
+    assert key_step["env"]["SSH_PRIVATE_KEY"] == "${{ secrets.SEPARATE_HOSTS_SSH_KEY }}"
+    assert "::error::SEPARATE_HOSTS_SSH_KEY" in key_step["run"]
+    proof_step = next(step for step in steps if step.get("name") == "Run the separate-hosts Helm runner proof")
+    assert proof_step["timeout-minutes"] == 110
+    assert "deploy/kind/verify_helm_runner_replicas.py --mode separate-hosts" in proof_step["run"]
+    assert '"$HOST_A"' in proof_step["run"]
+    assert '"$HOST_B"' in proof_step["run"]
+    assert "--evidence-dir evidence-separate-hosts" in proof_step["run"]
+    upload = next(step for step in steps if step.get("uses", "").startswith("actions/upload-artifact@"))
+    assert upload.get("if") == "always()"
+    assert upload["with"]["name"] == "helm-runner-separate-hosts-evidence"
+    summary = next(step for step in steps if step.get("name") == "Summarise the separate-hosts proof")
+    assert summary.get("if") == "always()"
+    assert "evidence-separate-hosts/report.txt" in summary["run"]
+    cleanup = next(step for step in steps if step.get("name") == "Delete separate-hosts kind clusters if still present")
+    assert cleanup.get("if") == "always()"
+    assert "${CLUSTER_NAME}-a" in cleanup["run"]
+    assert "${CLUSTER_NAME}-b" in cleanup["run"]
+    for step in steps:
+        uses = step.get("uses")
+        if uses is not None:
+            _, _, ref = uses.partition("@")
+            assert len(ref) == 40
+            int(ref, 16)
+
+
+def test_separate_hosts_docs_state_unproven_status_and_documented_flags() -> None:
+    readme = (REPO_ROOT / "deploy" / "helm" / "farna-control" / "README.md").read_text(encoding="utf-8")
+    deployment_doc = (REPO_ROOT / "docs" / "deployment.md").read_text(encoding="utf-8")
+    for token in ("--mode separate-hosts", "--host-a", "--host-b", "--host-a-repo", "--host-b-repo", "SEPARATE_HOSTS_SSH_KEY"):
+        assert token in readme
+    assert "has **not yet been run live**" in readme
+    assert "Observed blocker for the live separate-host proof" in deployment_doc
+    assert "--mode separate-hosts" in deployment_doc
+
+
+def test_finalize_separate_hosts_marks_invalid_evidence_as_failed(tmp_path: Path) -> None:
+    class _FinalizeHost:
+        def __init__(self, label: str) -> None:
+            self.endpoint = SimpleNamespace(label=label)
+            self.cluster_owned = True
+            self.steps: list[dict[str, Any]] = []
+            self.temp_files: list[str] = []
+
+        def redact(self, text: str) -> str:
+            return text
+
+        def remove_temp_files(self) -> str | None:
+            return None
+
+        def run(self, name: str, argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+            if name == "kind-get-clusters":
+                return subprocess.CompletedProcess(argv, 0, b"", b"")
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+
+    hosts = {"a": _FinalizeHost("a"), "b": _FinalizeHost("b")}
+    matrix = _valid_separate_hosts_matrix()
+    matrix["engine_ids"] = {"a": "same-engine", "b": "same-engine"}
+    separate._finalize_separate_hosts(hosts, {"a": "proof-a", "b": "proof-b"}, matrix, tmp_path, cleanup_targets=[], started=separate.time.monotonic())
+    written = json.loads((tmp_path / "matrix.json").read_text(encoding="utf-8"))
+    assert written["passed"] is False
+    assert "evidence validation failed" in written["error"]
+    assert written["teardown"] == {"a": "deleted", "b": "deleted"}

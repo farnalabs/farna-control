@@ -83,7 +83,7 @@ class HarnessError(RuntimeError):
     pass
 
 
-def render_kind_config(worker_nodes: int = WORKER_NODES) -> str:
+def render_kind_config(worker_nodes: int = WORKER_NODES, extra_port_mappings: list[dict[str, Any]] | None = None) -> str:
     if worker_nodes < 1:
         raise HarnessError("a multi-node kind cluster requires at least one worker node")
     lines = [
@@ -92,6 +92,23 @@ def render_kind_config(worker_nodes: int = WORKER_NODES) -> str:
         "nodes:",
         "  - role: control-plane",
     ]
+    mappings = extra_port_mappings or []
+    if mappings:
+        lines.append("    extraPortMappings:")
+    for mapping in mappings:
+        container_port = int(mapping["container_port"])
+        host_port = int(mapping["host_port"])
+        if not 1 <= container_port <= 65535 or not 1 <= host_port <= 65535:
+            raise HarnessError(f"kind port mapping out of range: {mapping!r}")
+        listen_address = str(mapping.get("listen_address", "0.0.0.0"))  # noqa: S104
+        lines.extend(
+            [
+                f"      - containerPort: {container_port}",
+                f"        hostPort: {host_port}",
+                f"        listenAddress: {json.dumps(listen_address)}",
+                "        protocol: TCP",
+            ]
+        )
     lines.extend("  - role: worker" for _ in range(worker_nodes))
     return "\n".join(lines) + "\n"
 
@@ -104,7 +121,12 @@ def render_dind_manifest(
     proxy_image: str = SOCKET_PROXY_LOCAL_REF,
     engine_name: str = "docker-engine",
     service_name: str = "docker-socket-proxy",
+    node_port: int | None = None,
 ) -> str:
+    if node_port is not None and not 30000 <= node_port <= 32767:
+        raise HarnessError(f"dind proxy node port out of range: {node_port!r}")
+    proxy_type = "  type: NodePort\n" if node_port is not None else ""
+    proxy_node_port = f"      nodePort: {node_port}\n" if node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
@@ -200,13 +222,13 @@ metadata:
   name: {service_name}
   namespace: {namespace}
 spec:
-  selector:
+{proxy_type}  selector:
     app: {engine_name}
   ports:
     - name: docker-proxy
       port: 2375
       targetPort: 2375
----
+{proxy_node_port}---
 apiVersion: v1
 kind: Service
 metadata:
@@ -506,7 +528,17 @@ def validate_tls_pod_spec(component: str, pod: dict[str, Any]) -> dict[str, Any]
     }
 
 
-def render_dependencies_manifest(namespace: str, *, db_password: str) -> str:
+def render_dependencies_manifest(namespace: str, *, db_password: str, node_ports: dict[str, int] | None = None) -> str:
+    ports = node_ports or {}
+    postgres_node_port = ports.get("postgres")
+    redis_node_port = ports.get("redis")
+    for service_name, value in (("postgres", postgres_node_port), ("redis", redis_node_port)):
+        if value is not None and not 30000 <= value <= 32767:
+            raise HarnessError(f"{service_name} node port out of range: {value!r}")
+    postgres_type = "  type: NodePort\n" if postgres_node_port is not None else ""
+    postgres_node = f"      nodePort: {postgres_node_port}\n" if postgres_node_port is not None else ""
+    redis_type = "  type: NodePort\n" if redis_node_port is not None else ""
+    redis_node = f"      nodePort: {redis_node_port}\n" if redis_node_port is not None else ""
     return f"""\
 apiVersion: apps/v1
 kind: Deployment
@@ -549,13 +581,13 @@ metadata:
   name: postgres
   namespace: {namespace}
 spec:
-  selector:
+{postgres_type}  selector:
     app: postgres
   ports:
     - name: postgres
       port: 5432
       targetPort: 5432
----
+{postgres_node}---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -591,13 +623,13 @@ metadata:
   name: redis
   namespace: {namespace}
 spec:
-  selector:
+{redis_type}  selector:
     app: redis
   ports:
     - name: redis
       port: 6379
       targetPort: 6379
-"""
+{redis_node}"""
 
 
 def _common_env_block(docker_host: str, machine_id: str = MACHINE_ID) -> list[str]:
@@ -648,11 +680,15 @@ def render_chart_values(
     admin_users: str,
     postgres_port: int = 5432,
     redis_port: int = 6379,
+    postgres_host: str | None = None,
+    redis_host: str | None = None,
     docker_tls: bool = False,
     runner: RunnerChartOptions | None = None,
 ) -> str:
     options = runner or RunnerChartOptions()
     docker_host = options.docker_host_override or (DOCKER_TLS_ENDPOINT if docker_tls else DOCKER_HOST_ENDPOINT)
+    effective_postgres_host = postgres_host or f"postgres.{namespace}.svc.cluster.local"
+    effective_redis_host = redis_host or f"redis.{namespace}.svc.cluster.local"
     lines = [
         "namespace:",
         "  create: false",
@@ -670,7 +706,7 @@ def render_chart_values(
     lines.extend(
         [
             "postgres:",
-            f"  host: {json.dumps(f'postgres.{namespace}.svc.cluster.local')}",
+            f"  host: {json.dumps(effective_postgres_host)}",
             f"  port: {postgres_port}",
             f"  database: {json.dumps(DB_NAME)}",
             "  username: farna_control_app",
@@ -678,7 +714,7 @@ def render_chart_values(
             "  systemUsername: farna_control_system",
             f"  password: {json.dumps(secrets.db_password)}",
             "redis:",
-            f"  host: {json.dumps(f'redis.{namespace}.svc.cluster.local')}",
+            f"  host: {json.dumps(effective_redis_host)}",
             f"  port: {redis_port}",
             "  db: 0",
             "backend:",
@@ -1638,15 +1674,34 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Live multi-node kind proof for two Helm saq-runner replicas behind one filtered Docker socket proxy, a TLS-only remote Docker endpoint, or two distinct Docker engines.")
     parser.add_argument("--cluster-name", default="", help="kind cluster name (blank = unique generated name)")
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
-    parser.add_argument("--mode", choices=("socket-proxy", "tls", "distinct-engines"), default="socket-proxy", help="Docker endpoint topology: filtered socket proxy (includes crash orphan proof), TLS-only remote engine, or two distinct filtered socket-proxy engines across two runner releases")
+    parser.add_argument(
+        "--mode",
+        choices=("socket-proxy", "tls", "distinct-engines", "separate-hosts"),
+        default="socket-proxy",
+        help="Docker endpoint topology: filtered socket proxy (includes crash orphan proof), TLS-only remote engine, two distinct filtered socket-proxy engines across two runner releases, or two releases on two explicit SSH hosts",
+    )
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")
     parser.add_argument("--keep", action="store_true", help="leave the kind cluster in place for debugging")
+    parser.add_argument("--host-a", default="", help="SSH target for the primary host, for example user@host")
+    parser.add_argument("--host-b", default="", help="SSH target for the secondary host, for example user@host")
+    parser.add_argument("--host-a-address", default="", help="address of host A reachable from host B (default: host part of --host-a)")
+    parser.add_argument("--host-b-address", default="", help="address of host B reachable from host A (default: host part of --host-b)")
+    parser.add_argument("--host-a-ssh-port", type=int, default=22, help="SSH port for host A")
+    parser.add_argument("--host-b-ssh-port", type=int, default=22, help="SSH port for host B")
+    parser.add_argument("--host-a-repo", default="", help="path of the repository checkout on host A")
+    parser.add_argument("--host-b-repo", default="", help="path of the repository checkout on host B")
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
+        if args.mode == "separate-hosts":
+            if shutil.which("ssh") is None:
+                raise HarnessError("required tool 'ssh' is not on PATH")
+            from verify_helm_runner_replicas_separate_hosts import run_separate_hosts
+
+            return run_separate_hosts(args)
         require_tools(tls=args.mode == "tls")
         if args.mode == "distinct-engines":
             from verify_helm_runner_replicas_distinct_engines import run_distinct_engines
