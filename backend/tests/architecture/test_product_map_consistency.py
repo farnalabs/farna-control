@@ -446,6 +446,7 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
+    "/workspace-rules": "frontend/src/views/WorkspaceRulesView.vue",
     "/system-maps": (
         "frontend/src/views/SystemMapsView.vue",
         "frontend/src/components/shared/PageHeader.vue",

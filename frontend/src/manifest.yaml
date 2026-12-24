@@ -74,6 +74,18 @@ routes:
         deprecated: false
         exact: true
 
+    /workspace-rules:
+        name: workspace-rules
+        breadcrumb: Workspace rules
+        parent: /
+        product_map: [feat-core-workspace-rules]
+        sidebar_group: controls
+        sidebar_order: 15
+        type: page
+        <<: *community
+        deprecated: false
+        exact: true
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -1961,6 +1973,94 @@ elements:
         type: element
         dynamic_testid: false
       - testid: lock-icon
+        type: element
+        dynamic_testid: false
+    /workspace-rules:
+      - testid: workspace-rules
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-unavailable
+        type: alert
+        dynamic_testid: false
+      - testid: workspace-rules-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspace-rules-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-detection-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-provenance-author
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-disclosure
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-card
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-drift-state
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-drift-detail
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-repository-source
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-source-link
+        type: link
+        dynamic_testid: false
+      - testid: workspace-rules-source-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-source-files
+        type: list
+        dynamic_testid: false
+      - testid: workspace-rules-source-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-compiled-artefact
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-read-only-label
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-digest
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-document-content
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-artefact-missing
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-files
+        type: section
+        dynamic_testid: false
+      - testid: workspace-rules-projected-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-file
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-provenance
+        type: element
+        dynamic_testid: false
+      - testid: workspace-rules-projected-detection-only
         type: element
         dynamic_testid: false
     /library/collections/:id:
@@ -9110,6 +9210,13 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+    feat-core-workspace-rules:
+        description: Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
+        status: covered
+        behaviours:
+            - "[x] RULES-01: The Workspace rules page renders the read-only compiled rule artefact and links its repository source; the API does not accept edit attempts to the compiled artefact and answers 405 (backend/src/farna/api/routes/workspace_rules.py, backend/src/farna/composition_root/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-02: The four named drift states (in sync, source changed, compiled stale, source missing) are displayed by the interface and computed by the rules-projection port; the compiled artefact digest is recorded in the run snapshot and historical reads resolve from that snapshot (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/binding_snapshot/build.py, backend/src/farna/binding_snapshot/mint.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-03: Projected rule files and hook outputs carry reported provenance and detection-only wording in interface and API, and a prevention claim attached to projected rules or hooks fails the copy and audit checks (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/architecture/test_workspace_rules_copy.py, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
     feat-core-run-binding-snapshot:
         description: Immutable per-run binding snapshot with its identity and provenance rendered on the run record, first-run receipt and signed evidence record
         status: covered

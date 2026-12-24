@@ -211,6 +211,11 @@ const router = createRouter({
       component: GovernanceStackView,
     },
     {
+      path: '/workspace-rules',
+      name: 'workspace-rules',
+      component: () => import('../views/WorkspaceRulesView.vue'),
+    },
+    {
       path: '/analytics',
       name: 'analytics',
       component: AnalyticsView,
@@ -341,10 +346,7 @@ const router = createRouter({
       name: 'schema-infer',
       component: SchemaInferenceView,
     },
-    {
-      path: '/onboarding',
-      redirect: '/',
-    },
+    { path: '/onboarding', redirect: '/' },
     {
       path: '/feedback/inbox',
       name: 'feedback-inbox',

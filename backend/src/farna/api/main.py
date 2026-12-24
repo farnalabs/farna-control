@@ -157,6 +157,7 @@ from farna.api.routes.variant_batches import router as variant_batches_router
 from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
+from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.auth.sso import SsoCallbackError
@@ -1609,6 +1610,7 @@ app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
 app.include_router(detection_only_router)
+app.include_router(workspace_rules_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
