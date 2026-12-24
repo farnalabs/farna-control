@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "53c65529d7846df74f25215b418055e7832523a9",
-  "batch_head_sha": "53c65529d7846df74f25215b418055e7832523a9",
+  "batch_head_sha": "1b2dfb12fb4fc44470a5a1c18e92b358ca4ad827",
   "batch_id": "1798129230-68501ad7",
   "branch": "batch/1798129230-68501ad7",
-  "checkpointed_at": "2026-12-24T16:20:43Z",
+  "checkpointed_at": "2026-12-24T16:20:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T16:20:48Z",
+      "head_sha": "1b2dfb12fb4fc44470a5a1c18e92b358ca4ad827",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4709
+    }
+  ],
   "created_at": "2026-12-24T16:20:30Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3551-patch-semantics",
       "head_sha": "dffb48612ec7d33f1c33669d677138fd389d6282",
@@ -125,7 +128,13 @@
       ],
       "number": 4709,
       "title": "fix(FAR-3551): support SCIM extension-root PATCH and unassign on remove"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "improve-arch-1798119233",
       "head_sha": "baeb46d7cdcaad36a14a0ddbbfafbfbea7c492fe",
@@ -153,6 +162,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T16:20:43Z",
+  "updated_at": "2026-12-24T16:20:48Z",
   "version": 1
 }
