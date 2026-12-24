@@ -341,6 +341,15 @@ backend:
   affinity: {}
   podAnnotations: {}
 
+docker:
+  tls:
+    enabled: false
+    existingSecret: ""
+    caKey: ca.pem
+    certKey: cert.pem
+    keyKey: key.pem
+    mountPath: /etc/docker/certs
+
 # -- SAQ Runner (runs pipeline jobs) ----------------------------------------
 saqRunner:
   replicaCount: 1

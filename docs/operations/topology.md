@@ -36,8 +36,11 @@ one replica serving. The Compose and native deployments still run one
 topology. The Compose and native defaults do run two `saq-runs` workers
 (FAR-3543: the `saq-runner` service scaled to two replicas, or the all-in-one
 image's `saq-runs` + `saq-runs-2` supervisord programs), while Helm's
-`saq-runner` replicaCount stays 1 because more than one runner on separate
-machines is not live-proven.
+`saq-runner` replicaCount stays 1 because the chart ships no Docker engine by
+default and runner replicas on separate physical machines or distinct Docker
+engines behind one deployment are not live-proven (two replicas on one host
+sharing one Docker endpoint are proven in kind by
+`scripts/helm-runner-replicas-test.sh`).
 
 ## Decision: two system workers are safe (FAR-3338)
 

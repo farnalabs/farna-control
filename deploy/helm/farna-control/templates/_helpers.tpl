@@ -240,6 +240,37 @@ the workers need the same values or they resolve Community while the API reports
 Team. A value set in the worker's own env map wins.
 Usage: include "farna-control.licenseEnv" (dict "root" . "own" .Values.saqRunner.env)
 */}}
+{{- define "farna-control.dockerTlsSecretName" -}}
+{{- required "docker.tls.existingSecret is required when docker.tls.enabled=true" .Values.docker.tls.existingSecret -}}
+{{- end }}
+
+{{- define "farna-control.dockerTlsVolume" -}}
+- name: docker-tls
+  secret:
+    secretName: {{ include "farna-control.dockerTlsSecretName" . }}
+    defaultMode: 0440
+    items:
+      - key: {{ .Values.docker.tls.caKey | quote }}
+        path: ca.pem
+      - key: {{ .Values.docker.tls.certKey | quote }}
+        path: cert.pem
+      - key: {{ .Values.docker.tls.keyKey | quote }}
+        path: key.pem
+{{- end }}
+
+{{- define "farna-control.dockerTlsMount" -}}
+- name: docker-tls
+  mountPath: {{ .Values.docker.tls.mountPath | quote }}
+  readOnly: true
+{{- end }}
+
+{{- define "farna-control.dockerTlsEnv" -}}
+- name: DOCKER_TLS_VERIFY
+  value: "1"
+- name: DOCKER_CERT_PATH
+  value: {{ .Values.docker.tls.mountPath | quote }}
+{{- end }}
+
 {{- define "farna-control.licenseEnv" -}}
 {{- range $key := list "FARNA_CONTROL_LICENSE_KEY" "FARNA_CONTROL_LICENSE_PUBLIC_KEY" }}
 {{- $value := index $.root.Values.backend.env $key }}
