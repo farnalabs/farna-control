@@ -48,13 +48,13 @@ The current chart also gives the SAQ workers a `/healthz/worker` readiness probe
 
 ## Recorded runs
 
-### Current run (`real-roll-from-defect`, run-time head `0ee2a63`)
+### Current run (`real-roll-from-defect`, run-time head `a8e48bf`)
 
-Recorded on `dev-1` with FROM `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend, TO `farna-real-roll/backend:to` (`head-0ee2a63`), cluster `farna-real-roll-72e9167c`, teardown `deleted`.
+Recorded on `dev-1` at committed code revision `a8e48bf1f` with FROM `ghcr.io/farnalabs/farna-control/backend:v0.4.10` and matching frontend, TO `farna-real-roll/backend:to` (`head-a8e48bf`), cluster `farna-real-roll-56aeae45`, teardown `deleted`.
 
-- Traffic: 1,255 requests, 0 HTTP 5xx, 0 connection errors, statuses `{"200": 1255}`; `service-zero-5xx` PASS (at the verify snapshot: 1,179 requests, `known_from_defect_503=0`, `unclassified_5xx=0`, `connection_errors=0`).
-- Roll timing: interruption window `0.000s`, run handoff `36.754s`; 5 runs (1 before the roll, 4 during the roll) all completed exactly once with one human-gate review each.
-- Pod/rollout timeline: both FROM pods identified before the roll; rollout marked complete `187.566s` after roll start, last FROM pod gone `204.387s` after roll start (watch error `null`).
+- Traffic: 1,256 requests, 0 HTTP 5xx, 0 connection errors, statuses `{"200": 1256}`; `service-zero-5xx` PASS (at the verify snapshot: 1,177 requests, `known_from_defect_503=0`, `unclassified_5xx=0`, `connection_errors=0`).
+- Roll timing: interruption window `0.000s`, run handoff `37.375s`; 5 runs (1 before the roll, 4 during the roll) all completed exactly once with one human-gate review each.
+- Pod/rollout timeline: both FROM pods identified before the roll; rollout marked complete `212.073s` after roll start, last FROM pod gone `228.552s` after roll start (watch error `null`).
 - `known_from_defects`: `events_endpoint_pre_roll` (HTTP 500, the known pre-FAR-3445 `v0.4.10` events transaction defect); no readiness 503s occurred in this run, so there is no `system_queue_readiness_503` entry.
 - Matrix: every assertion PASS, `passed_expectations: true`, exit 0.
 
