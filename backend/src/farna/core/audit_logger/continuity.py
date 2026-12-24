@@ -11,14 +11,16 @@ Status vocabulary (deterministic, testable):
 
 * ``verified`` - ``verify_chain`` reported a valid, untruncated chain AND no
   expected-activity lapse was detected.
-* ``lapse_detected`` - the chain verifies, but the organisation has active
-  (non-terminal) runs and the newest audit event is older than the expected
-  activity threshold.
+* ``lapse_detected`` - the organisation has active (non-terminal) runs and the
+  newest audit event is older than the expected activity threshold. Recency is
+  checked independently of full-chain truncation, so a chain longer than the
+  verification window still reports a recency lapse.
 * ``broken_chain`` - ``verify_chain`` reported a chain break / tampered event /
   chain-head mismatch (or failed in an unclassified way - fail closed).
 * ``unverified`` - no honest verdict is available: no audit events recorded
-  yet, or the chain exceeds the bounded verification window (truncated).
-  A chain that has not been verified is NEVER reported as ``verified``.
+  yet, or the chain exceeds the bounded verification window (truncated) with no
+  detected break or recency lapse. A chain that has not been verified is NEVER
+  reported as ``verified``.
 
 Honesty rules:
 
@@ -209,16 +211,10 @@ def _status_for_verify_result(
     total_events = int(verify_result.get("total_events") or 0)
     detail = verify_result.get("detail")
 
-    if not valid:
-        if _break_detected(verify_result, truncated=truncated):
-            reason = str(detail) if detail else "audit chain verification reported an integrity failure"
-            return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
-        if truncated:
-            return (
-                STATUS_UNVERIFIED,
-                "chain verification is incomplete: the chain exceeds the bounded verification window (truncated)",
-                None,
-            )
+    if not valid and _break_detected(verify_result, truncated=truncated):
+        reason = str(detail) if detail else "audit chain verification reported an integrity failure"
+        return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
+    if not valid and not truncated:
         reason = str(detail) if detail else "audit chain verification failed without a classified break"
         return STATUS_BROKEN_CHAIN, reason, {"started_at": None, "ended_at": _iso(last_event_at), "reason": reason}
 
@@ -228,6 +224,13 @@ def _status_for_verify_result(
     if active_runs > 0 and last_event_at is not None and (now - last_event_at) > timedelta(minutes=threshold_minutes):
         gap = _lapse_gap(last_event_at=last_event_at, now=now, active_runs=active_runs, threshold_minutes=threshold_minutes)
         return STATUS_LAPSE_DETECTED, str(gap["reason"]), gap
+
+    if not valid:
+        return (
+            STATUS_UNVERIFIED,
+            "chain verification is incomplete: the chain exceeds the bounded verification window (truncated)",
+            None,
+        )
 
     return STATUS_VERIFIED, None, None
 
@@ -258,7 +261,6 @@ async def evaluate_chain_continuity(
             session,
             org_id,
             max_events=max_events if max_events is not None else VERIFY_MAX_EVENTS,
-            lock_head=False,
         )
     first_event_at, last_event_at = await _read_event_bounds(session, org_id)
     active_runs = await _read_active_run_count(session, org_id)
@@ -453,31 +455,17 @@ async def evaluate_audit_chain_continuity_alerts(
     resolved_now = _utc_now(now)
     resolved_settings = settings or get_settings()
     resolved_notifier = notifier or build_notifier(resolved_settings)
-    started = time.monotonic()
-
-    if org_ids is None:
-        try:
-            candidate_orgs = await _discover_orgs(factory)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            summary["read_failed"] += 1
-            _log.warning("audit_chain_continuity_alerts.discovery_failed", exc_info=True)
-            return summary
-    else:
-        candidate_orgs = list(org_ids)
 
     try:
         await asyncio.wait_for(
-            _evaluate_orgs(
-                candidate_orgs=candidate_orgs,
+            _run_sweep(
+                org_ids=org_ids,
                 factory=factory,
                 redis_client=redis_client,
                 notifier=resolved_notifier,
                 now=resolved_now,
                 gap_threshold_minutes=gap_threshold_minutes,
                 budget_seconds=budget_seconds,
-                started=started,
                 summary=summary,
             ),
             timeout=budget_seconds + _HARD_TIMEOUT_SLACK_SECONDS,
@@ -494,18 +482,30 @@ async def evaluate_audit_chain_continuity_alerts(
     return summary
 
 
-async def _evaluate_orgs(
+async def _run_sweep(
     *,
-    candidate_orgs: list[uuid.UUID],
+    org_ids: list[uuid.UUID] | None,
     factory: async_sessionmaker[AsyncSession],
     redis_client: AsyncRedis,
     notifier: Any,
     now: datetime,
     gap_threshold_minutes: int | None,
     budget_seconds: float,
-    started: float,
     summary: dict[str, Any],
 ) -> None:
+    started = time.monotonic()
+    if org_ids is None:
+        try:
+            candidate_orgs = await _discover_orgs(factory)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            summary["read_failed"] += 1
+            _log.warning("audit_chain_continuity_alerts.discovery_failed", exc_info=True)
+            return
+    else:
+        candidate_orgs = list(org_ids)
+
     for org_id in candidate_orgs:
         if time.monotonic() - started >= budget_seconds:
             summary["budget_exhausted"] = True
@@ -519,6 +519,15 @@ async def _evaluate_orgs(
                     now=now,
                     gap_threshold_minutes=gap_threshold_minutes,
                 )
+            summary["orgs_evaluated"] += 1
+            await _apply_org(
+                redis_client,
+                notifier,
+                org_id=org_id,
+                continuity=continuity,
+                summary=summary,
+                now=now,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -529,12 +538,3 @@ async def _evaluate_orgs(
                 exc_info=True,
             )
             continue
-        summary["orgs_evaluated"] += 1
-        await _apply_org(
-            redis_client,
-            notifier,
-            org_id=org_id,
-            continuity=continuity,
-            summary=summary,
-            now=now,
-        )

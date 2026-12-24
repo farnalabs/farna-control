@@ -408,14 +408,22 @@ def _make_verify_result(
     }
 
 
+_VERIFY_SNAPSHOT_ATTEMPTS = 3
+
+
 async def verify_chain(
     session: AsyncSession,
     org_id: uuid.UUID,
     *,
     max_events: int = VERIFY_MAX_EVENTS,
-    lock_head: bool = True,
 ) -> dict[str, Any]:
     """Recompute the entire audit chain and report gaps or tampering.
+
+    Read-only: the head is read without a row lock, so verification never
+    blocks an append. The count/events/head reads are separate statements, so
+    an append committing between them can make the head appear ahead of the
+    snapshot; that transient mismatch is retried before it is reported as a
+    break.
 
     Returns a dict with:
       - valid: bool — True if the chain is intact within the checked range
@@ -428,12 +436,21 @@ async def verify_chain(
       - chain_count_mismatch: bool | None
       - detail: str | None — human-readable tamper evidence when a break is
         found (expected vs actual previous_hash at the first gap), None otherwise
-
-    ``lock_head`` defaults to True so the verify endpoint keeps its existing
-    serialising read of the chain head. Read-only callers that must not hold a
-    write lock on the head row (the continuity evaluator inside the compliance
-    evidence index) pass ``lock_head=False``.
     """
+    result: dict[str, Any] = {}
+    for _attempt in range(_VERIFY_SNAPSHOT_ATTEMPTS):
+        result, retryable = await _verify_chain_once(session, org_id, max_events=max_events)
+        if not retryable:
+            return result
+    return result
+
+
+async def _verify_chain_once(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    max_events: int,
+) -> tuple[dict[str, Any], bool]:
     count_result = await session.execute(select(func.count(AuditEvent.id)).where(AuditEvent.organisation_id == org_id))
     total_events = count_result.scalar() or 0
 
@@ -441,13 +458,14 @@ async def verify_chain(
     events = list(result.scalars())
 
     if not events:
-        # Degenerate case: count reports events but none were fetched (e.g. a
-        # zero/negative max_events). Must not be reported as a valid chain.
-        return _make_verify_result(
-            total_events=total_events,
-            checked_events=0,
-            truncated=total_events > 0,
-            valid=total_events == 0,
+        return (
+            _make_verify_result(
+                total_events=total_events,
+                checked_events=0,
+                truncated=total_events > 0,
+                valid=total_events == 0,
+            ),
+            False,
         )
 
     truncated = len(events) < total_events
@@ -457,14 +475,17 @@ async def verify_chain(
     if gap_index is not None and tampered_id is not None:
         detail = _describe_chain_break(gap_index, tampered_id, expected_hash, stored_hash)
     if gap_index is not None:
-        return _make_verify_result(
-            total_events=total_events,
-            checked_events=gap_index + 1,
-            truncated=truncated,
-            valid=False,
-            first_gap_index=gap_index,
-            first_tampered_id=tampered_id,
-            detail=detail,
+        return (
+            _make_verify_result(
+                total_events=total_events,
+                checked_events=gap_index + 1,
+                truncated=truncated,
+                valid=False,
+                first_gap_index=gap_index,
+                first_tampered_id=tampered_id,
+                detail=detail,
+            ),
+            False,
         )
 
     expected_prev = _compute_event_hash(
@@ -480,7 +501,7 @@ async def verify_chain(
         created_at=events[-1].created_at.isoformat() if events[-1].created_at else "",
     )
 
-    head = await _get_chain_head_locked(session, org_id) if lock_head else await get_chain_head(session, org_id)
+    head = await get_chain_head(session, org_id)
 
     if head:
         chain_head_match = head.last_event_hash == expected_prev
@@ -491,14 +512,18 @@ async def verify_chain(
 
     no_head_corruption = head is not None or total_events == 0
     valid = not truncated and (chain_head_match is not False) and no_head_corruption and not count_mismatch
+    retryable = not truncated and (chain_head_match is False or count_mismatch is True)
 
-    return _make_verify_result(
-        total_events=total_events,
-        checked_events=len(events),
-        truncated=truncated,
-        valid=valid,
-        chain_head_match=chain_head_match,
-        chain_count_mismatch=count_mismatch,
+    return (
+        _make_verify_result(
+            total_events=total_events,
+            checked_events=len(events),
+            truncated=truncated,
+            valid=valid,
+            chain_head_match=chain_head_match,
+            chain_count_mismatch=count_mismatch,
+        ),
+        retryable,
     )
 
 

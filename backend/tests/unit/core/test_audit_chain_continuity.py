@@ -329,6 +329,21 @@ class TestEvaluateChainContinuity:
         assert continuity["gap"] is None
         assert "truncated" in str(continuity["reason"])
 
+    async def test_chain_continuity_still_flags_a_lapse_when_verification_is_truncated(self, session: AsyncSession) -> None:
+        org_id = await _make_org(session, "truncated-lapse")
+        await _seed_valid_chain(
+            session,
+            org_id,
+            timestamps=(_NOW - timedelta(hours=2), _NOW - timedelta(hours=2) + timedelta(minutes=1)),
+        )
+        await _make_run(session, org_id, status="running")
+
+        continuity = await evaluate_chain_continuity(session, org_id, now=_NOW, max_events=1)
+
+        assert continuity["status"] == STATUS_LAPSE_DETECTED
+        assert continuity["gap"] is not None
+        assert "no new audit events" in str(continuity["reason"])
+
     async def test_chain_continuity_uses_env_gap_threshold(
         self,
         session: AsyncSession,

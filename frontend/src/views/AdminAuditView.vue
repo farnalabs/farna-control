@@ -721,6 +721,7 @@ function chainHealthErrorMessage(detail: string): string {
 async function loadChainHealth() {
   chainHealthLoading.value = true
   chainHealthError.value = null
+  chainHealth.value = null
   try {
     const res = await api.GET('/api/v1/admin/audit/verify')
     if (res.error) {

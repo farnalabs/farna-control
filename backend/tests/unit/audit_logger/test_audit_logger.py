@@ -449,18 +449,18 @@ class TestVerifyChain:
         e2 = _make_event(event_id=event_id2, org_id=org_id, event_type="e2", previous_hash=h1, created_at_val="t2")
 
         call_count = 0
+        head = MagicMock()
+        head.last_event_hash = h2
+        head.event_count = 7
 
         async def _execute(*a, **kw):
             nonlocal call_count
             call_count += 1
-            if call_count == 1:
+            step = (call_count - 1) % 3
+            if step == 0:
                 return _scalar_result(2)
-            if call_count == 2:
+            if step == 1:
                 return _scalars_result([e1, e2])
-            # Third call: chain head whose event_count does not match reality.
-            head = MagicMock()
-            head.last_event_hash = h2
-            head.event_count = 7
             return _head_result(head)
 
         session.execute = _execute
@@ -557,6 +557,69 @@ class TestVerifyChain:
         assert result["truncated"] is True
         assert result["checked_events"] == 0
         assert result["total_events"] == 3
+
+    async def test_verify_retries_a_concurrent_append_and_reports_valid(self, session):
+        org_id = uuid.uuid4()
+        event_id1 = uuid.uuid4()
+        event_id2 = uuid.uuid4()
+        h1 = _compute_event_hash("e1", None, None, None, {}, None, None, str(event_id1), str(org_id), "t1")
+        h2 = _compute_event_hash("e2", None, None, None, {}, None, h1, str(event_id2), str(org_id), "t2")
+        e1 = _make_event(event_id=event_id1, org_id=org_id, event_type="e1", previous_hash=None, created_at_val="t1")
+        e2 = _make_event(event_id=event_id2, org_id=org_id, event_type="e2", previous_hash=h1, created_at_val="t2")
+        head = MagicMock()
+        head.last_event_hash = h2
+        head.event_count = 2
+        results = [
+            _scalar_result(1),
+            _scalars_result([e1]),
+            _head_result(head),
+            _scalar_result(2),
+            _scalars_result([e1, e2]),
+            _head_result(head),
+        ]
+        call_count = 0
+
+        async def _execute(*a, **kw):
+            nonlocal call_count
+            result = results[min(call_count, len(results) - 1)]
+            call_count += 1
+            return result
+
+        session.execute = _execute
+
+        result = await verify_chain(session, org_id)
+
+        assert result["valid"] is True
+        assert result["chain_head_match"] is True
+        assert call_count == 6
+
+    async def test_verify_does_not_take_a_write_lock_on_the_head(self, session):
+        org_id = uuid.uuid4()
+        event_id = uuid.uuid4()
+        h1 = _compute_event_hash("e1", None, None, None, {}, None, None, str(event_id), str(org_id), "t1")
+        e1 = _make_event(event_id=event_id, org_id=org_id, event_type="e1", previous_hash=None, created_at_val="t1")
+        head = MagicMock()
+        head.last_event_hash = h1
+        head.event_count = 1
+        statements: list[str] = []
+        call_count = 0
+
+        async def _execute(stmt, *a, **kw):
+            nonlocal call_count
+            statements.append(str(stmt))
+            call_count += 1
+            if call_count == 1:
+                return _scalar_result(1)
+            if call_count == 2:
+                return _scalars_result([e1])
+            return _head_result(head)
+
+        session.execute = _execute
+
+        result = await verify_chain(session, org_id)
+
+        assert result["valid"] is True
+        assert "FOR UPDATE" not in " ".join(statements).upper()
 
 
 class TestExportChain:

@@ -338,6 +338,7 @@ async def _collect_audit_chain(
     ).where(AuditEvent.organisation_id == organisation_id)
     stats = (await session.execute(_apply_period(stats_stmt, AuditEvent.created_at, period_from, period_to))).one()
     event_count = int(stats[0] or 0)
+    continuity = await evaluate_chain_continuity(session, organisation_id)
     if event_count == 0:
         # No events in this window: the instance holds nothing to evidence for
         # the period. The reason names the period when one was requested - a
@@ -347,9 +348,8 @@ async def _collect_audit_chain(
             artifact_type=ARTIFACT_AUDIT_CHAIN,
             location=location,
             reason=("this instance holds no audit events for the organisation" + (_window_suffix(period_from, period_to) or " yet")),
-            detail={"event_count": event_count},
+            detail={"event_count": event_count, **_continuity_marker(continuity)},
         )
-    continuity = await evaluate_chain_continuity(session, organisation_id)
     if head is None:
         # Events exist but no chain head does. That is NOT "no events yet" -
         # saying so next to a positive event_count would be a provably false

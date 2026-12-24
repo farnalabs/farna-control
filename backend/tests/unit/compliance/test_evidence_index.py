@@ -1349,3 +1349,20 @@ class TestAuditChainContinuityMarker:
 
         assert marker["continuity_status"] == "unverified"
         assert marker["continuity_gap"] is False
+
+    async def test_an_empty_period_still_carries_the_org_continuity_marker(self, session: AsyncSession) -> None:
+        seeded = await _seed_full_org(session)
+        await session.commit()
+
+        index = await build_evidence_index(
+            session,
+            seeded["org_id"],
+            period_from=_BASE_TIME - timedelta(days=30),
+            period_to=_BASE_TIME - timedelta(days=20),
+        )
+        entry = _by_type(index)[ARTIFACT_AUDIT_CHAIN]
+
+        assert entry.status == STATUS_ABSENT
+        assert entry.detail["event_count"] == 0
+        assert entry.detail["continuity_status"] == STATUS_BROKEN_CHAIN
+        assert entry.detail["continuity_gap"] is True
