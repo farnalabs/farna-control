@@ -95,7 +95,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
-from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance
+from farna.core.run_field_provenance import RunAgentProvenance, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
@@ -476,12 +476,6 @@ async def _do_get_run_telemetry(
     principal: TenantPrincipal,
     run_id: uuid.UUID,
 ) -> dict[str, Any] | None:
-    """Load a run's reassembled per-node telemetry for observed provenance facts.
-
-    Best-effort for transient database failures only (``OperationalError`` and
-    the pool ``TimeoutError`` degrade to ``None``); tenant-integrity and
-    query-shape failures propagate, exactly like ``_do_get_run_outputs``.
-    """
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1339,10 +1333,6 @@ class RunResponse(BaseModel):
     # observed, derived with method, reported with author or unavailable with
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
-    # Farna Agent pin provenance for the run's frozen snapshot — derived
-    # snapshot pins, observed runner/bootstrap facts and the agent's reported
-    # output kept in separate blocks. Additive/nullable: None when the snapshot
-    # has no agent pins (legacy or non-agent runs).
     agent_provenance: RunAgentProvenance | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
@@ -1519,7 +1509,6 @@ def _attached_snapshot_version(run: Any) -> Any:
 
 
 def _attached_snapshot(run: Any) -> Any | None:
-    """The snapshot object ALREADY loaded on *run* (never a lazy load), else None."""
     state = sa_inspect(run, raiseerr=False)
     if not isinstance(state, InstanceState):
         return None
@@ -1532,7 +1521,6 @@ def _attached_snapshot(run: Any) -> Any | None:
 
 
 def _snapshot_has_agent_pins(snapshot: Any) -> bool:
-    """True when the loaded snapshot carries at least one pinned agent node."""
     raw = getattr(snapshot, "agent_pins_json", None)
     if not isinstance(raw, dict):
         return False
@@ -1615,7 +1603,8 @@ def _build_run_response(
     child_runs_cost_usd = _quantize_cost_rollup(ctx.child_cost if ctx.child_cost is not None else _COST_ROLLUP_ZERO)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
 
-    error_code, error_detail = present_error(run.error_code, run.error_detail, limit=5000)
+    canonical_error_code = canonicalize_run_error_code(getattr(run, "error_code", None))
+    error_code, error_detail = present_error(canonical_error_code, run.error_detail, limit=5000)
     known_fixes = _resolve_known_fixes(error_detail, run)
 
     # FAR-228 / FAR-213: defensive column coercions — the JSON column could
@@ -1670,9 +1659,7 @@ def _build_run_response(
         # FAR-3410 / PROV-04: the per-field provenance table, built from the
         # stored run row so the API and signed evidence carry the same records.
         field_provenance=build_run_field_provenance(run),
-        # Farna Agent pin provenance from the run's frozen snapshot, kept split
-        # into derived/observed/reported blocks.
-        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json, error_code=error_code),
+        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
@@ -2143,8 +2130,6 @@ async def get_run_status(
         )
         # FAR-147: load outputs_json for legacy agent verdict extraction
         outputs_json = await _run_with_retry(lambda: _do_get_run_outputs(factory, principal, run_id))
-        # Observed exit codes live in stored node telemetry; read it only for
-        # snapshots that actually pin an agent version.
         telemetry: dict[str, Any] | None = None
         if _snapshot_has_agent_pins(_attached_snapshot(run)):
             telemetry = await _run_with_retry(lambda: _do_get_run_telemetry(factory, principal, run_id))

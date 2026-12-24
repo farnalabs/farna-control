@@ -12,7 +12,8 @@
       <h3 class="mb-1 flex flex-wrap items-center gap-2 text-sm font-semibold">
         <span>{{ $t('components.RunAgentProvenance.derived_title') }}</span>
         <span
-          class="inline-flex items-center rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary-text"
+          class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+          :class="fieldProvenanceBadgeClass('derived')"
           data-testid="run-agent-provenance-derived-badge"
           data-provenance-class="derived"
         >{{ $t('components.RunAgentProvenance.class_derived') }}</span>
@@ -29,11 +30,13 @@
         <header class="min-w-0">
           <h4 class="text-sm font-medium break-words">
             <router-link
+              v-if="canViewAgentVersion"
               :to="agentVersionLink(pin)"
               class="text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="run-agent-provenance-agent-link"
-              :aria-label="$t('components.RunAgentProvenance.agent_link_aria', { name: agentDisplayName(pin) })"
+              :aria-label="$t('components.RunAgentProvenance.agent_link_aria', { name: agentDisplayName(pin), version: versionAria(pin) })"
             >{{ agentDisplayName(pin) }}</router-link>
+            <span v-else>{{ agentDisplayName(pin) }}</span>
             <span
               v-if="agentVersionLabel(pin)"
               class="ml-1 inline-block rounded bg-muted px-1 align-middle font-mono text-[10px] leading-relaxed text-muted-foreground"
@@ -140,7 +143,8 @@
       <h3 class="mb-1 flex flex-wrap items-center gap-2 text-sm font-semibold">
         <span>{{ $t('components.RunAgentProvenance.observed_title') }}</span>
         <span
-          class="inline-flex items-center rounded-full bg-info/10 px-2 py-0.5 text-xs font-medium text-info-text"
+          class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+          :class="fieldProvenanceBadgeClass('observed')"
           data-testid="run-agent-provenance-observed-badge"
           data-provenance-class="observed"
         >{{ $t('components.RunAgentProvenance.class_observed') }}</span>
@@ -193,7 +197,8 @@
       <h3 class="mb-1 flex flex-wrap items-center gap-2 text-sm font-semibold">
         <span>{{ $t('components.RunAgentProvenance.reported_title') }}</span>
         <span
-          class="inline-flex items-center rounded-full bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning-text"
+          class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+          :class="fieldProvenanceBadgeClass('reported')"
           data-testid="run-agent-provenance-reported-badge"
           data-provenance-class="reported"
         >{{ $t('components.RunAgentProvenance.class_reported') }}</span>
@@ -239,6 +244,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { shortId } from '../../utils/format'
+import { fieldProvenanceBadgeClass } from '../../lib/fieldProvenance'
 import {
   agentDisplayName,
   agentVersionLabel,
@@ -249,26 +255,33 @@ import {
   type AgentBootstrapFailure,
   type AgentObservedExit,
   type AgentPinProvenance,
+  type AgentProvenanceObserved,
+  type AgentProvenanceReported,
   type AgentReportedOutput,
   type RunAgentProvenance,
 } from './agentProvenance'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   provenance: RunAgentProvenance
   nodeLabels?: Record<string, string>
-}>()
+  canViewAgentVersion?: boolean
+}>(), { canViewAgentVersion: false })
 
 const { t } = useI18n()
 
 const pins = computed<AgentPinProvenance[]>(() => props.provenance.pins ?? [])
-const observed = computed(() => props.provenance.observed ?? {})
-const reported = computed(() => props.provenance.reported ?? {})
+const observed = computed<AgentProvenanceObserved>(() => props.provenance.observed ?? { provenance_class: 'observed' })
+const reported = computed<AgentProvenanceReported>(() => props.provenance.reported ?? { provenance_class: 'reported', author: 'agent' })
 const bootstrapFailure = computed<AgentBootstrapFailure | null>(() => observed.value.bootstrap_failure ?? null)
 const exitCodes = computed<AgentObservedExit[]>(() => observed.value.exit_codes ?? [])
 const reportedOutputs = computed<AgentReportedOutput[]>(() => reported.value.outputs ?? [])
 
 function nodeDisplay(nodeId: string): string {
   return props.nodeLabels?.[nodeId] || shortId(nodeId)
+}
+
+function versionAria(pin: AgentPinProvenance): string {
+  return agentVersionLabel(pin) || pin.agent_version_id
 }
 
 function stageLabel(stage: string): string {

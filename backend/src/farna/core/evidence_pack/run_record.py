@@ -32,7 +32,7 @@ from typing import Any
 
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
-from farna.core.run_field_provenance import serialize_run_field_provenance
+from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 
 __all__ = [
@@ -111,11 +111,6 @@ def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = N
     serializer (FAR-1565 / ADR-042), never hand-written. Raw node
     outputs/telemetry are deliberately excluded: they are large, potentially
     sensitive, and already represented in the run's audit events.
-
-    ``agent_provenance`` carries the Farna Agent pin metadata and both digests
-    from the run's frozen snapshot, split into derived/observed/reported blocks.
-    It is included only when present so a run without agent pins keeps its
-    historical canonical bytes and manifest digest.
     """
     record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
@@ -133,7 +128,7 @@ def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = N
         "created_at": _iso_or_none(getattr(run, "created_at", None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
         "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
-        "error_code": _str_or_none(getattr(run, "error_code", None)),
+        "error_code": canonicalize_run_error_code(_str_or_none(getattr(run, "error_code", None))),
         "error_detail": _str_or_none(getattr(run, "error_detail", None)),
         "work_intact": _bool_or_none(getattr(run, "work_intact", None)),
         "total_cost_usd": _decimal_or_none(getattr(run, "total_cost_usd", None)),
@@ -147,10 +142,5 @@ def build_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = N
 
 
 def encode_run_record(run: Any, *, agent_provenance: Mapping[str, Any] | None = None) -> bytes:
-    """Serialise the run/delivery record to canonical JSON bytes.
-
-    Canonical JSON (sorted keys, compact separators, UTF-8) makes the file
-    deterministic for a given row, so the same run always hashes to the same
-    manifest digest.
-    """
+    """Serialise the run/delivery record to canonical JSON bytes."""
     return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance))

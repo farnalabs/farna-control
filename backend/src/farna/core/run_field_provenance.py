@@ -39,22 +39,16 @@ __all__ = [
     "bootstrap_stage_for_error_code",
     "build_run_agent_provenance",
     "build_run_field_provenance",
+    "canonicalize_run_error_code",
     "serialize_run_agent_provenance",
     "serialize_run_field_provenance",
 ]
 
-#: Schema version of the run agent-provenance payload (independent of the run record).
 AGENT_PROVENANCE_SCHEMA_VERSION = 1
-
-#: Author stamped on agent-reported records.
 AUTHOR_AGENT = "agent"
-
-#: Closed provenance-class vocabulary carried by the agent-provenance blocks.
 AGENT_PROVENANCE_CLASS_DERIVED = "derived"
 AGENT_PROVENANCE_CLASS_OBSERVED = "observed"
 AGENT_PROVENANCE_CLASS_REPORTED = "reported"
-
-#: Bootstrap failure stages (the wrapper/fetch envelope's declared stage families).
 BOOTSTRAP_STAGE_FETCH = "fetch"
 BOOTSTRAP_STAGE_BOOTSTRAP = "bootstrap"
 _FETCH_STAGE_BOOTSTRAP_CODES = frozenset(
@@ -64,8 +58,7 @@ _FETCH_STAGE_BOOTSTRAP_CODES = frozenset(
         "bootstrap.token_missing",
     }
 )
-
-#: Bounded display slices for agent-reported output values.
+_BOOTSTRAP_FETCH_RAW_CODES = frozenset({"digest_mismatch", "missing_config"})
 _MAX_REPORTED_SUMMARY_CHARS = 2000
 _MAX_REPORTED_PR_URL_CHARS = 2048
 
@@ -217,7 +210,6 @@ class RunAgentProvenance(BaseModel):
 
 
 def bootstrap_stage_for_error_code(code: str) -> str | None:
-    """Return the bootstrap stage family for a typed bootstrap/bundle error code."""
     if code.startswith("agent_bundle."):
         return BOOTSTRAP_STAGE_FETCH
     if code in _FETCH_STAGE_BOOTSTRAP_CODES:
@@ -227,23 +219,34 @@ def bootstrap_stage_for_error_code(code: str) -> str | None:
     return None
 
 
-def bootstrap_failure_for_error_code(code: Any) -> AgentBootstrapFailure | None:
-    """Return the typed bootstrap/bundle failure for a run error code, else None.
+def _is_bootstrap_error_code(code: str) -> bool:
+    from farna.core.pipeline_engine.error_codes import LEGACY_ALIASES
 
-    Only codes in the bootstrap or agent-bundle families are considered, so a
-    non-bootstrap run error never produces a bootstrap failure record. The code
-    is canonicalised through the registry mapper (legacy aliases and the raw
-    exception/code spellings resolve to the canonical spelling) before the
-    stage is derived.
-    """
+    alias_target = LEGACY_ALIASES.get(code)
+    return bool(code.startswith(("bootstrap.", "agent_bundle.", "agent_bundle_")) or code in _BOOTSTRAP_FETCH_RAW_CODES or (isinstance(alias_target, str) and alias_target.startswith(("bootstrap.", "agent_bundle."))))
+
+
+def canonicalize_run_error_code(code: str | None) -> str | None:
+    if code is None:
+        return None
+    from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code, map_legacy_code
+
+    if not isinstance(code, str):
+        return map_legacy_code(None)
+    raw = code.strip()
+    if _is_bootstrap_error_code(raw):
+        return map_bootstrap_error_code(raw)
+    return map_legacy_code(code)
+
+
+def bootstrap_failure_for_error_code(code: Any) -> AgentBootstrapFailure | None:
     if not isinstance(code, str) or not code.strip():
         return None
     raw = code.strip()
-    from farna.core.pipeline_engine.error_codes import LEGACY_ALIASES, map_bootstrap_error_code
-
-    alias_target = LEGACY_ALIASES.get(raw)
-    if not (raw.startswith(("bootstrap.", "agent_bundle.", "agent_bundle_")) or raw in ("digest_mismatch", "missing_config") or (isinstance(alias_target, str) and alias_target.startswith(("bootstrap.", "agent_bundle.")))):
+    if not _is_bootstrap_error_code(raw):
         return None
+    from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code
+
     canonical = map_bootstrap_error_code(raw)
     return AgentBootstrapFailure(code=canonical, stage=bootstrap_stage_for_error_code(canonical))
 
@@ -414,26 +417,13 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
     return reported
 
 
-_UNSET_ERROR_CODE: Any = object()
-
-
 def build_run_agent_provenance(
     snapshot: Any | None,
     *,
     run: Any | None = None,
     telemetry: Mapping[str, Any] | None = None,
     outputs: Mapping[str, Any] | None = None,
-    error_code: Any = _UNSET_ERROR_CODE,
 ) -> RunAgentProvenance | None:
-    """Build the run's Farna Agent provenance, split by provenance class.
-
-    Returns ``None`` when the snapshot carries no agent pins (legacy or
-    non-agent runs), so callers can omit the block rather than emit an empty
-    claim. ``pins`` are derived from the frozen snapshot pin summary
-    (``agent_pins_json`` and ``environment_profile_pins_json``); ``observed``
-    comes from the run row's error code and the stored node telemetry;
-    ``reported`` comes from the agent's own ``output.json`` (node outputs).
-    """
     raw_pins = getattr(snapshot, "agent_pins_json", None) if snapshot is not None else None
     nodes = _pins_nodes(raw_pins)
     if not nodes:
@@ -451,8 +441,9 @@ def build_run_agent_provenance(
     if not pins:
         return None
 
-    resolved_error_code = (_str_or_none(getattr(run, "error_code", None)) if run is not None else None) if error_code is _UNSET_ERROR_CODE else _str_or_none(error_code)
-    failure = bootstrap_failure_for_error_code(resolved_error_code)
+    raw_error_code = _str_or_none(getattr(run, "error_code", None)) if run is not None else None
+    resolved_error_code = canonicalize_run_error_code(raw_error_code)
+    failure = bootstrap_failure_for_error_code(raw_error_code)
     observed = AgentProvenanceObserved(
         run_status=_str_or_none(getattr(run, "status", None)) if run is not None else None,
         error_code=resolved_error_code,
@@ -476,10 +467,8 @@ def serialize_run_agent_provenance(
     run: Any | None = None,
     telemetry: Mapping[str, Any] | None = None,
     outputs: Mapping[str, Any] | None = None,
-    error_code: Any = _UNSET_ERROR_CODE,
 ) -> dict[str, Any] | None:
-    """Serialise the run's agent provenance to JSON-safe primitives, else None."""
-    provenance = build_run_agent_provenance(snapshot, run=run, telemetry=telemetry, outputs=outputs, error_code=error_code)
+    provenance = build_run_agent_provenance(snapshot, run=run, telemetry=telemetry, outputs=outputs)
     if provenance is None:
         return None
     return provenance.model_dump(mode="json")

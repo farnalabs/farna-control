@@ -469,7 +469,7 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
 
 
 async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, PipelineSnapshot | None]:
-    """Load one run row and its frozen snapshot under the ADR 070 background grant.
+    """Load one run row under the ADR 070 background grant (org + contexts).
 
     Shared by the complete and the redacted run-record builders so the DB read
     and the 404-for-a-missing-run rule live in ONE place. The record is read
@@ -478,11 +478,6 @@ async def _load_run_row(settings: Settings, org_id: _UUID, run_id: _UUID) -> tup
     would read the team-scoped run row team-blind and return zero rows. A run
     that does not exist in this organisation is a 404, never a pack with a silent
     gap.
-
-    The run's frozen snapshot supplies the agent pin metadata and digests the
-    signed run record carries. It is optional: legacy/pre-snapshot runs and
-    test doubles without a snapshot row return ``None`` so the record omits
-    ``agent_provenance`` and keeps its historical canonical bytes.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():

@@ -3647,6 +3647,26 @@ export interface paths {
         patch: operations["update_agent_endpoint_api_v1_agents__agent_id__patch"];
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Version Endpoint
+         * @description Read one agent version's immutable metadata (viewer-level `agent.list`).
+         */
+        get: operations["get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
         parameters: {
             query?: never;
@@ -12711,6 +12731,43 @@ export interface components {
             output_schema_version?: string | null;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
+        };
+        /** AgentVersionReadResponse */
+        AgentVersionReadResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Agent Name */
+            agent_name?: string | null;
+            /** Version No */
+            version_no: number;
+            /** Status */
+            status: string;
+            /** Kind */
+            kind: string;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Resolved Digest */
+            resolved_digest?: string | null;
+            /** Bundle Digest */
+            bundle_digest?: string | null;
+            /** Source */
+            source: string;
+            /** Required Environment Capabilities */
+            required_environment_capabilities?: string[];
+            /** Published At */
+            published_at?: string | null;
         };
         /**
          * AirGapCategoryReadiness
@@ -34070,6 +34127,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AgentResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionReadResponse"];
                 };
             };
             /** @description Validation Error */

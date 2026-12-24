@@ -74,8 +74,8 @@ function provenance(overrides: Partial<RunAgentProvenanceData> = {}): RunAgentPr
   }
 }
 
-function mountWith(data: RunAgentProvenanceData, nodeLabels: Record<string, string> = {}) {
-  return mount(RunAgentProvenance, { props: { provenance: data, nodeLabels } })
+function mountWith(data: RunAgentProvenanceData, nodeLabels: Record<string, string> = {}, canViewAgentVersion = true) {
+  return mount(RunAgentProvenance, { props: { provenance: data, nodeLabels, canViewAgentVersion } })
 }
 
 describe('RunAgentProvenance (FAR-3530)', () => {
@@ -132,14 +132,21 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     expect(wrapper.get('[data-testid="run-agent-provenance-reported-output"]').attributes('data-provenance-class')).toBeUndefined()
   })
 
-  it('links to the agent page and shows the exact pinned agent version id', () => {
+  it('links to the exact version read view and shows the version id', () => {
     const wrapper = mountWith(provenance())
 
     const link = wrapper.get('[data-testid="run-agent-provenance-agent-link"]')
-    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/edit`)
-    expect(link.attributes('aria-label')).toBe('Open agent PR Reviewer')
+    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/versions?version=${VERSION_ID}`)
+    expect(link.attributes('aria-label')).toBe('Open agent PR Reviewer version v3')
     expect(wrapper.get('[data-testid="run-agent-provenance-agent-version"]').attributes('title')).toBe(VERSION_ID)
     expect(wrapper.get('[data-testid="run-agent-provenance-agent-version-id"]').text()).toContain(VERSION_ID)
+  })
+
+  it('hides the agent version link when the viewer cannot access the destination', () => {
+    const wrapper = mountWith(provenance(), {}, false)
+
+    expect(wrapper.find('[data-testid="run-agent-provenance-agent-link"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="run-agent-provenance-pin"]').text()).toContain('PR Reviewer')
   })
 
   it('shows the typed bootstrap failure code and stage for a fetch failure', () => {
@@ -254,7 +261,7 @@ describe('RunAgentProvenance (FAR-3530)', () => {
   })
 
   it('tolerates missing observed and reported blocks', () => {
-    const wrapper = mountWith({ pins: [pin()], observed: null, reported: null })
+    const wrapper = mountWith({ schema_version: 1, pins: [pin()] })
 
     expect(wrapper.find('[data-testid="run-agent-provenance-observed"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-agent-provenance-bootstrap-none"]').exists()).toBe(true)
@@ -270,7 +277,7 @@ describe('agentProvenance helpers (FAR-3530)', () => {
     expect(agentVersionLabel(pin({ agent_version_no: null }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 0 }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 1.5 }))).toBe('')
-    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/edit`)
+    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/versions?version=${VERSION_ID}`)
   })
 
   it('shortens digests and validates bootstrap stages and HTTP URLs', () => {

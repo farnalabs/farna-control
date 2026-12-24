@@ -235,7 +235,7 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
     seeded = await _seed(
         db_engine,
         run_status="failed",
-        error_code="bootstrap.digest_mismatch",
+        error_code="digest_mismatch",
         error_detail="runner bundle bytes did not match the pinned digest",
         telemetry={"exit_code": 78, "status": "failed"},
         outputs=None,
@@ -244,6 +244,7 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
     pack = await _export_pack(db_url, app_engine, seeded)
     assert pack["manifest"]["run_record_file"] == RUN_RECORD_FILE
     record = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]).decode("utf-8"))
+    assert record["error_code"] == "bootstrap.digest_mismatch"
     evidence_provenance = record["agent_provenance"]
     evidence_pin = evidence_provenance["pins"][0]
     assert evidence_pin["agent_name"] == "PR Reviewer"
@@ -254,6 +255,7 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
     assert evidence_pin["environment_profile_runtime_digest"] == _PROFILE_DIGEST
     assert evidence_pin["provenance_class"] == "derived"
     assert evidence_provenance["observed"]["run_status"] == "failed"
+    assert evidence_provenance["observed"]["error_code"] == "bootstrap.digest_mismatch"
     assert evidence_provenance["observed"]["bootstrap_failure"] == {
         "code": "bootstrap.digest_mismatch",
         "stage": "bootstrap",
@@ -266,8 +268,10 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
     assert not verification.errors
 
     detail = await _detail_response(app_engine, integration_client, seeded)
+    assert detail["error_code"] == "bootstrap.digest_mismatch"
     provenance = detail["agent_provenance"]
     assert provenance["pins"] == evidence_provenance["pins"]
+    assert provenance["observed"]["error_code"] == evidence_provenance["observed"]["error_code"]
     assert provenance["observed"]["exit_codes"] == [{"node_id": _NODE_ID, "exit_code": 78}]
     assert provenance["observed"]["bootstrap_failure"] == {"code": "bootstrap.digest_mismatch", "stage": "bootstrap"}
     assert not provenance["reported"]["outputs"]

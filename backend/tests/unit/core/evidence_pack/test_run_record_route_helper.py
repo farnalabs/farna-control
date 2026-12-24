@@ -67,7 +67,7 @@ class _FakeFactory:
 _DEFAULT_SNAPSHOT_ID = object()
 
 
-def _run(*, organisation_id: uuid.UUID = ORG, snapshot_id: Any = _DEFAULT_SNAPSHOT_ID) -> SimpleNamespace:
+def _run(*, organisation_id: uuid.UUID = ORG, snapshot_id: Any = _DEFAULT_SNAPSHOT_ID, error_code: str | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         id=RUN_ID,
         organisation_id=organisation_id,
@@ -80,7 +80,7 @@ def _run(*, organisation_id: uuid.UUID = ORG, snapshot_id: Any = _DEFAULT_SNAPSH
         created_at=None,
         started_at=None,
         completed_at=None,
-        error_code=None,
+        error_code=error_code,
         error_detail=None,
         work_intact=True,
         total_cost_usd=None,
@@ -180,6 +180,16 @@ class TestBuildRunRecordExtraFiles:
         assert provenance["pins"][0]["resolved_digest"] == "a" * 64
         assert provenance["pins"][0]["bundle_digest"] == "b" * 64
         assert provenance["observed"]["run_status"] == "complete"
+
+    async def test_extra_file_canonicalises_legacy_bootstrap_error_for_record_and_observed(self) -> None:
+        extra = await _call(_run(error_code="missing_config"), _fake_snapshot())
+
+        record = json.loads(extra[RUN_RECORD_FILE])
+        assert record["error_code"] == "bootstrap.control_url_missing"
+        observed = record["agent_provenance"]["observed"]
+        assert observed["error_code"] == "bootstrap.control_url_missing"
+        assert observed["bootstrap_outcome"] == "failed"
+        assert observed["bootstrap_failure"] == {"code": "bootstrap.control_url_missing", "stage": "fetch"}
 
     async def test_snapshot_from_another_org_is_ignored(self) -> None:
         other_org = uuid.UUID("00000000-0000-0000-0000-0000000000ff")

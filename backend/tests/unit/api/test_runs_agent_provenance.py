@@ -214,6 +214,20 @@ def test_build_run_response_omits_agent_provenance_without_pins() -> None:
     assert response.agent_provenance is None
 
 
+def test_build_run_response_canonicalises_legacy_bootstrap_error_for_top_level_and_observed() -> None:
+    snapshot = _snapshot(pins=_pins_nodes())
+    run = _run(snapshot, error_code="digest_mismatch")
+
+    response = runs_module._build_run_response(run)
+
+    assert response.error_code == "bootstrap.digest_mismatch"
+    assert response.agent_provenance is not None
+    assert response.agent_provenance.observed.error_code == "bootstrap.digest_mismatch"
+    assert response.agent_provenance.observed.bootstrap_failure is not None
+    assert response.agent_provenance.observed.bootstrap_failure.code == "bootstrap.digest_mismatch"
+    assert response.agent_provenance.observed.bootstrap_failure.stage == "bootstrap"
+
+
 async def test_get_run_status_reads_telemetry_only_when_snapshot_has_pins() -> None:
     snapshot = _snapshot(pins=_pins_nodes())
     run = _run(snapshot)

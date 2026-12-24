@@ -21,6 +21,8 @@ export const RUN_SURFACE_PERMISSION_ROLES = {
   'hitl.approve': 'operator',
   // POST .../reject
   'hitl.reject': 'operator',
+  // GET /api/v1/agents/{agent_id}/versions/{version_id}
+  'agent.list': 'viewer',
 } as const
 
 export type RunSurfacePermission = keyof typeof RUN_SURFACE_PERMISSION_ROLES
@@ -49,5 +51,6 @@ export function useRunSurfacePermissions() {
     // FAR-3213: exporting a run's signed evidence pack and its verification key
     // is admin-only (`audit.manage`), on the Community tier.
     canExportEvidencePack: allows('audit.manage'),
+    canViewAgentVersion: allows('agent.list'),
   }
 }

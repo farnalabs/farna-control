@@ -19,6 +19,7 @@ from farna.core.run_field_provenance import (
     bootstrap_failure_for_error_code,
     bootstrap_stage_for_error_code,
     build_run_agent_provenance,
+    canonicalize_run_error_code,
     serialize_run_agent_provenance,
 )
 
@@ -505,19 +506,45 @@ def test_reported_output_masks_secret_values_and_tokenized_url_userinfo() -> Non
     assert "••••••" in (output.pr_url or "")
 
 
-def test_observed_error_code_override_aligns_with_presented_run_error() -> None:
+@pytest.mark.parametrize(
+    ("raw", "canonical", "stage"),
+    [
+        ("digest_mismatch", "bootstrap.digest_mismatch", BOOTSTRAP_STAGE_BOOTSTRAP),
+        ("missing_config", "bootstrap.control_url_missing", BOOTSTRAP_STAGE_FETCH),
+        ("AgentBundleGrantError", "bootstrap.bootstrapper_failed", BOOTSTRAP_STAGE_BOOTSTRAP),
+        ("agent_bundle_digest_mismatch", "agent_bundle.digest_mismatch", BOOTSTRAP_STAGE_FETCH),
+        ("harness.unknown", "harness.unknown", None),
+    ],
+    ids=[
+        "raw-digest-mismatch",
+        "raw-missing-config",
+        "class-name-alias",
+        "legacy-agent-bundle-digest",
+        "non-bootstrap",
+    ],
+)
+def test_observed_error_code_is_canonicalised_with_bootstrap_mapping(raw: str, canonical: str, stage: str | None) -> None:
     snapshot = _snapshot({_NODE_ID: _entry()})
 
-    provenance = build_run_agent_provenance(
-        snapshot,
-        run=_run(status="failed", error_code="bootstrap_legacy_spelling"),
-        error_code="bootstrap.digest_mismatch",
-    )
+    provenance = build_run_agent_provenance(snapshot, run=_run(status="failed", error_code=raw))
 
     assert provenance is not None
-    assert provenance.observed.error_code == "bootstrap.digest_mismatch"
-    assert provenance.observed.bootstrap_failure is not None
-    assert provenance.observed.bootstrap_failure.code == "bootstrap.digest_mismatch"
+    assert provenance.observed.error_code == canonical
+    if stage is None:
+        assert provenance.observed.bootstrap_failure is None
+    else:
+        assert provenance.observed.bootstrap_failure is not None
+        assert provenance.observed.bootstrap_failure.code == canonical
+        assert provenance.observed.bootstrap_failure.stage == stage
+
+
+def test_canonicalize_run_error_code_handles_none_and_legacy_domains() -> None:
+    assert canonicalize_run_error_code(None) is None
+    assert canonicalize_run_error_code("harness.unknown") == "harness.unknown"
+    assert canonicalize_run_error_code("digest_mismatch") == "bootstrap.digest_mismatch"
+    assert canonicalize_run_error_code("unmapped-raw-code") == "harness.unknown"
+    assert canonicalize_run_error_code("executor_stalled") == "agent.stall"
+    assert canonicalize_run_error_code(123) == "harness.unknown"  # type: ignore[arg-type]
 
 
 def test_reported_outputs_absent_for_missing_or_non_mapping_outputs() -> None:

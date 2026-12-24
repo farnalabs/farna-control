@@ -83,6 +83,26 @@ function runDetail(provenance: Record<string, unknown> | null = agentProvenance(
 }
 
 async function openRunDetail(page: Page, provenance: Record<string, unknown> | null): Promise<void> {
+  await page.route(`**/api/v1/agents/${AGENT_ID}/versions/${VERSION_ID}`, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        id: VERSION_ID,
+        agent_id: AGENT_ID,
+        agent_name: 'PR Reviewer',
+        version_no: 3,
+        status: 'published',
+        kind: 'harness',
+        harness: 'opencodev1',
+        model_class: 'builder',
+        resolved_digest: 'a'.repeat(64),
+        bundle_digest: 'b'.repeat(64),
+        source: 'authored',
+        required_environment_capabilities: ['harness:opencodev1'],
+      }),
+    }),
+  )
   await page.route(`**/api/v1/runs/${RUN_ID}`, (route) => {
     if (route.request().method() === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(runDetail(provenance)) })
@@ -126,7 +146,7 @@ test.describe('Run detail Farna Agent provenance (FAR-3530)', { tag: '@regressio
     await expect(card.getByTestId('run-agent-provenance-pin')).toContainText('Review node')
     await expect(card.getByTestId('run-agent-provenance-agent-link')).toHaveAttribute(
       'href',
-      `/agents/${AGENT_ID}/edit`,
+      `/agents/${AGENT_ID}/versions?version=${VERSION_ID}`,
     )
     await expect(card.getByTestId('run-agent-provenance-agent-version-id')).toContainText(VERSION_ID)
     await expect(card.getByTestId('run-agent-provenance-observed')).toHaveAttribute('data-provenance-class', 'observed')
@@ -141,6 +161,11 @@ test.describe('Run detail Farna Agent provenance (FAR-3530)', { tag: '@regressio
     )
     await expect(page.locator('body')).not.toContainText('secretref')
     await expect(page.locator('body')).not.toContainText('leaked-vault-key')
+
+    await card.getByTestId('run-agent-provenance-agent-link').click()
+    await expect(page.getByTestId('agent-version-view')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('agent-version-view-version-id')).toContainText(VERSION_ID)
+    await expect(page.getByTestId('agent-version-view-version')).toContainText('v3')
   })
 
   test('omits the provenance card when the run has no agent pins', { tag: '@regression' }, async ({ page, env }) => {

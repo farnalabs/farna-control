@@ -27,6 +27,8 @@ code:
   - backend/src/farna/core/release_evidence/collect.py
   - frontend/src/components/runs/RunAgentProvenance.vue
   - frontend/src/components/runs/agentProvenance.ts
+  - frontend/src/views/AgentVersionView.vue
+  - backend/src/farna/api/routes/agents.py
   - backend/src/farna/core/line_diff.py
   - backend/src/farna/core/cost_controller
   - frontend/src/utils/runUtils.ts
@@ -56,6 +58,8 @@ unit-tests:
   - backend/tests/integration/test_run_agent_provenance_e2e.py
   - frontend/src/__tests__/RunAgentProvenance.spec.ts
   - frontend/src/__tests__/RunDetailAgentProvenance.spec.ts
+  - frontend/src/__tests__/AgentVersionView.spec.ts
+  - backend/tests/unit/api/test_agent_version_read_endpoint.py
   - backend/tests/unit/api/test_run_start_team_gate.py
   - backend/tests/unit/mcp/test_trigger_pipeline_team_gate.py
 bdd:
@@ -507,12 +511,17 @@ larger budget runs nightly in `.github/workflows/lifecycle-stateful-nightly.yml`
       bytes are unchanged) and verifies offline; the release-evidence collector
       hashes that same pinned record. The run detail "Dispatched with" card
       renders the three classes with distinct provenance badges, links to the
-      agent page and shows the exact pinned version id, and shows typed
-      bootstrap/mismatch failures and stages
-      (`RunAgentProvenance.vue`; `test_run_agent_provenance.py`,
-      `test_runs_agent_provenance.py`, `test_run_agent_provenance_e2e.py`,
-      `test_collect.py`, `RunAgentProvenance.spec.ts`,
-      `RunDetailAgentProvenance.spec.ts`)
+      viewer-permitted Agent Version read view
+      (`/agents/:id/versions?version=<agent_version_id>`, `agent.list`) when the
+      caller holds `agent.list`, shows the exact pinned version id, and shows
+      typed bootstrap/mismatch failures and stages (`RunAgentProvenance.vue`,
+      `AgentVersionView.vue`, `AgentVersionView.spec.ts`; the read view is
+      served by viewer-level `GET /api/v1/agents/{agent_id}/versions/{version_id}`
+      returning immutable version metadata only)
+      (`test_run_agent_provenance.py`, `test_runs_agent_provenance.py`,
+      `test_agent_version_read_endpoint.py`,
+      `test_run_agent_provenance_e2e.py`, `test_collect.py`,
+      `RunAgentProvenance.spec.ts`, `RunDetailAgentProvenance.spec.ts`)
       <!-- behaviour: runs-30 | tests: backend/tests/unit/core/test_run_agent_provenance.py::test_derived_pin_carries_resolved_metadata_and_pin_summaries, backend/tests/unit/core/test_run_agent_provenance.py::test_pin_allowlist_never_leaks_secret_references_or_values, backend/tests/unit/core/test_run_agent_provenance.py::test_observed_bootstrap_failure_is_derived_from_run_error_code, backend/tests/unit/core/test_run_agent_provenance.py::test_reported_block_carries_agent_output_fields, backend/tests/integration/test_run_agent_provenance_e2e.py::test_failed_bootstrap_run_provenance_in_detail_and_evidence, frontend/src/__tests__/RunAgentProvenance.spec.ts::renders derived observed and reported provenance in separate blocks, frontend/src/__tests__/RunAgentProvenance.spec.ts::never styles agent reported output as observed, frontend/src/__tests__/RunDetailAgentProvenance.spec.ts::renders the dispatched with provenance card from run detail -->
 - _Output Diff (`/runs/diff`, `POST /runs/diff`, `core/line_diff.py`) deferred from the
   MVP nav (hidden via `visibility: unreleased`). Behavior detail removed for the

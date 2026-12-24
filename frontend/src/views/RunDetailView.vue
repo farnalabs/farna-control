@@ -173,11 +173,12 @@
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
 
-      <!-- Farna Agent pin provenance — derived snapshot pins, observed
-           runner/bootstrap facts and agent-reported output kept in separate
-           provenance blocks. -->
       <BaseCard v-if="agentProvenance" padding="lg" class="mb-6" data-testid="run-detail-agent-provenance">
-        <RunAgentProvenance :provenance="agentProvenance" :node-labels="runNodeLabels" />
+        <RunAgentProvenance
+          :provenance="agentProvenance"
+          :node-labels="runNodeLabels"
+          :can-view-agent-version="canViewAgentVersion"
+        />
       </BaseCard>
 
       <!-- Live cost + tokens so far (non-terminal runs only) -->
@@ -1659,7 +1660,7 @@ const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 
-const { canCancelRun, canRerunRun, canRevealPrompt } = useRunSurfacePermissions()
+const { canCancelRun, canRerunRun, canRevealPrompt, canViewAgentVersion } = useRunSurfacePermissions()
 
 const canCancel = computed(() => canCancelRun.value && run.value != null && !isTerminalStatus(run.value.status))
 

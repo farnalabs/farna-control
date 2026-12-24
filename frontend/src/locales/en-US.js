@@ -3025,6 +3025,27 @@ export default {
         "toggleError": "Failed to toggle the policy gate. Please try again."
       }
     },
+    "AgentVersionView": {
+      "title": "Agent Version",
+      "no_version": "No agent version was specified.",
+      "loading": "Loading agent version...",
+      "load_failed": "Could not load agent version.",
+      "retry": "Retry",
+      "empty": "No agent version was found.",
+      "agent_label": "Agent",
+      "version_label": "Version",
+      "version_id_label": "Version ID",
+      "status_label": "Status",
+      "kind_label": "Kind",
+      "source_label": "Source",
+      "harness_label": "Harness",
+      "model_label": "Model class",
+      "parent_label": "Parent version",
+      "resolved_digest_label": "Resolved digest",
+      "bundle_digest_label": "Bundle digest",
+      "capabilities_label": "Required capabilities",
+      "published_label": "Published at"
+    },
     "RunDetailView": {
       "known_fix_heading": "Known fixes",
       "known_fix_reference": "View documentation",
@@ -5584,7 +5605,7 @@ export default {
       "snippets_label": "Snippets",
       "files_label": "Files",
       "mcp_label": "MCP servers",
-      "agent_link_aria": "Open agent {name}",
+      "agent_link_aria": "Open agent {name} version {version}",
       "observed_title": "Observed",
       "observed_hint": "Facts Farna Control recorded directly: run status, typed bootstrap failures and the runner's exit code.",
       "observed_status_label": "Run status",

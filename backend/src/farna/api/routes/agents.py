@@ -28,6 +28,7 @@ from farna.api.dependencies import get_db_session, require_permission, require_p
 from farna.api.pagination_params import validate_page
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.core.agent_resolution import load_agent_versions
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.line_diff import iter_line_diffs
@@ -69,6 +70,7 @@ _MSG_DATABASE_OPERATION_FAILED = "Database operation failed"
 _MSG_DATABASE_OPERATION_FAILED_PLEASE = "Database operation failed. Please try again."
 _MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE = "An unexpected error occurred. Please try again."
 _MSG_AGENT_NOT_FOUND = "Agent not found"
+_MSG_AGENT_VERSION_NOT_FOUND = "Agent version not found"
 _MSG_BINDING_NOT_FOUND = "Binding not found"
 _CODE_AGENT_UPDATE = "agent.update"
 _CODE_AGENTS_UPDATE_AGENT_ENDPOINT = "agents.update_agent_endpoint"
@@ -222,6 +224,23 @@ class AgentListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class AgentVersionReadResponse(BaseModel):
+    id: uuid.UUID
+    agent_id: uuid.UUID
+    agent_name: str | None = None
+    version_no: int
+    status: str
+    kind: str
+    parent_version_id: uuid.UUID | None = None
+    harness: str | None = None
+    model_class: str | None = None
+    resolved_digest: str | None = None
+    bundle_digest: str | None = None
+    source: str
+    required_environment_capabilities: list[str] = Field(default_factory=list)
+    published_at: datetime | None = None
 
 
 class PromptOptimizeRequest(BaseModel):
@@ -603,6 +622,64 @@ async def get_agent_endpoint(
     if agent is None or agent.organisation_id != principal.organisation_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
     return AgentResponse.model_validate(agent)
+
+
+@router.get("/{agent_id}/versions/{version_id}")
+@handle_db_errors("agents.get_agent_version_endpoint")
+async def get_agent_version_endpoint(
+    agent_id: uuid.UUID,
+    version_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_AGENT_LIST),
+) -> AgentVersionReadResponse:
+    """Read one agent version's immutable metadata (viewer-level `agent.list`)."""
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            agent = await get_agent(session, agent_id)
+            versions = await load_agent_versions(session, principal.organisation_id, {version_id})
+    except ProgrammingError:
+        _log.exception("agents.get_agent_version_endpoint")
+        raise HTTPException(
+            status_code=status.HTTP_501_NOT_IMPLEMENTED,
+            detail=MSG_FEATURE_NOT_AVAILABLE,
+        ) from None
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, "agents.get_agent_version_endpoint")
+        _log.exception(_MSG_DATABASE_OPERATION_FAILED)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=_MSG_DATABASE_OPERATION_FAILED_PLEASE,
+        ) from None
+    except HTTPException:
+        raise
+    except Exception:
+        _log.exception("Unexpected error getting agent version")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_MSG_UNEXPECTED_ERROR_OCCURRED_PLEASE,
+        ) from None
+    if agent is None or agent.organisation_id != principal.organisation_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
+    version = versions.get(version_id)
+    if version is None or version.agent_id != agent_id or version.organisation_id != principal.organisation_id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_VERSION_NOT_FOUND)
+    return AgentVersionReadResponse(
+        id=version.id,
+        agent_id=version.agent_id,
+        agent_name=agent.name,
+        version_no=version.version_no,
+        status=version.status,
+        kind=version.kind,
+        parent_version_id=version.parent_version_id,
+        harness=version.harness,
+        model_class=version.model_class,
+        resolved_digest=version.resolved_digest,
+        bundle_digest=version.bundle_digest,
+        source=version.source,
+        required_environment_capabilities=list(version.required_environment_capabilities or []),
+        published_at=version.published_at,
+    )
 
 
 async def _run_org_scoped_query[T](
