@@ -443,7 +443,8 @@ def test_restore_marker_applies_and_verifies_owner_only_windows_acl(tmp_path: Pa
     path = tmp_path / restore.RESTORE_MARKER_FILENAME
     assert len(fake.set_calls) == 1
     staged_path, staged_sid = fake.set_calls[0]
-    assert staged_path.endswith(f".{restore.RESTORE_MARKER_FILENAME}.staged")
+    assert Path(staged_path).name.startswith(f".{restore.RESTORE_MARKER_FILENAME}.")
+    assert staged_path.endswith(".tmp")
     assert staged_sid == fake.sid
     assert path.exists()
     # A rename preserves the security descriptor on Windows; mirror that in the fake.

@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Final
@@ -219,13 +221,19 @@ def _write_marker(path: Path, payload: dict[str, Any]) -> None:
     if not is_windows():
         _write_private_json(path, payload)
         return
-    # On Windows 0600 is a no-op. Harden a staged sibling BEFORE replacing the
-    # target so a hardening failure leaves any existing marker intact and never
-    # publishes a credential-bearing marker with an inherited DACL.
-    staged = path.with_name(f".{path.name}.staged")
+    # On Windows 0600 is a no-op. Create the empty staged sibling, harden and
+    # verify its DACL BEFORE any credential bytes are written, then write the
+    # payload and replace the target. A hardening failure or crash leaves the
+    # previous marker intact and never exposes credentials in an inherited DACL.
+    tmp_fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    staged = Path(tmp_name)
+    os.close(tmp_fd)
     try:
-        _write_private_json(staged, payload)
         _apply_windows_marker_acl(staged)
+        with staged.open("w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
         staged.replace(path)
     except BaseException:
         with contextlib.suppress(OSError):
