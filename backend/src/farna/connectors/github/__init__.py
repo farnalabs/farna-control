@@ -26,6 +26,7 @@ from farna.connectors._retry_headers import (
     should_retry_status,
 )
 from farna.connectors._safe_int import safe_int as _safe_int
+from farna.connectors._safe_page import bounded_page
 from farna.connectors.base import (
     CompensationContext,
     CompensationOperation,
@@ -1389,7 +1390,8 @@ class GitHubConnector(ConnectorBase):
         if path_filter is not None:
             path_prefix = path_filter.rstrip("/") + "/"
             entries = [e for e in entries if e.get("path", "").startswith(path_prefix)]
-        return self._result(entries, tree_r, total=len(entries))
+        page, next_cursor = bounded_page(entries, q.cursor, q.limit)
+        return self._result(page, tree_r, total=len(entries), next_cursor=next_cursor)
 
     async def _query_pulls(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "pulls"), "pulls")

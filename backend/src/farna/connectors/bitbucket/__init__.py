@@ -8,6 +8,7 @@ import httpx
 
 from farna.connectors._egress import egress_ssl_context
 from farna.connectors._safe_cursor import safe_cursor as _safe_cursor
+from farna.connectors._safe_page import bounded_page
 from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
@@ -188,7 +189,8 @@ class BitbucketConnector(ConnectorBase):
                     if not isinstance(body, dict) or not isinstance(body.get("values"), list):
                         return ConnectorResult(records=[{"path": path, "content": r.text, "ref": ref}])
                     entries = [{"path": item} if isinstance(item, str) else item for item in body["values"]]
-                    return ConnectorResult(records=entries, total=len(entries))
+                    page, next_cursor = bounded_page(entries, q.cursor, q.limit)
+                    return ConnectorResult(records=page, total=len(entries), next_cursor=next_cursor)
                 case "pull":
                     workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "pull"), "workspace"), safe="")
                     repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "pull"), "repo"), safe="")

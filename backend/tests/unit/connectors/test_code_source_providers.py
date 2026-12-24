@@ -834,3 +834,52 @@ async def test_local_operations_respect_workspace_policy(tmp_path: Path) -> None
     with pytest.raises(CodeSourceAccessDeniedError):
         await adapter.read_file("escape")
     outside.unlink()
+
+
+@respx.mock
+async def test_tree_listings_enforce_limit_and_cursor() -> None:
+    gh = CodeSourceAdapter(GitHubConnector(token="ghp_test"), CodeSourceProvider.GITHUB, owner="owner", repository="repo")
+    respx.get(f"{_GH}/repos/owner/repo/commits/main").mock(return_value=httpx.Response(200, json={"sha": "tree-sha"}))
+    respx.get(f"{_GH}/repos/owner/repo/git/trees/tree-sha", params={"recursive": "1"}).mock(
+        return_value=httpx.Response(200, json={"tree": [{"path": "a.py"}, {"path": "b.py"}, {"path": "c.py"}]}),
+    )
+    gh_first = await gh.list_files(ref="main", limit=2)
+    assert [item["path"] for item in gh_first.items] == ["a.py", "b.py"]
+    assert gh_first.next_cursor == "2"
+    gh_second = await gh.list_files(ref="main", limit=2, cursor=gh_first.next_cursor)
+    assert [item["path"] for item in gh_second.items] == ["c.py"]
+    assert gh_second.next_cursor is None
+
+    gt = CodeSourceAdapter(GiteaConnector(token="gitea_test"), CodeSourceProvider.GITEA, owner="owner", repository="repo")
+    respx.get(f"{_GT}/repos/owner/repo/git/trees/main", params={"ref": "main", "recursive": "true"}).mock(
+        return_value=httpx.Response(200, json={"tree": [{"path": "one.py"}, {"path": "two.py"}]}),
+    )
+    gt_first = await gt.list_files(ref="main", limit=1)
+    assert [item["path"] for item in gt_first.items] == ["one.py"]
+    assert gt_first.next_cursor == "1"
+    gt_second = await gt.list_files(ref="main", limit=1, cursor=gt_first.next_cursor)
+    assert [item["path"] for item in gt_second.items] == ["two.py"]
+    assert gt_second.next_cursor is None
+
+    bb = CodeSourceAdapter(BitbucketConnector(token="bb_test"), CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.get(f"{_BB}/repositories/team/repo/src/main/").mock(
+        return_value=httpx.Response(200, json={"values": ["a.py", "b.py"], "size": 2}),
+    )
+    bb_first = await bb.list_files(ref="main", limit=1)
+    assert [item["path"] for item in bb_first.items] == ["a.py"]
+    assert bb_first.next_cursor == "1"
+    bb_second = await bb.list_files(ref="main", limit=1, cursor=bb_first.next_cursor)
+    assert [item["path"] for item in bb_second.items] == ["b.py"]
+    assert bb_second.next_cursor is None
+
+    az = CodeSourceAdapter(AzureReposConnector(token="az_test", organization="myorg"), CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+    respx.get(
+        f"{_AZ}/myproject/_apis/git/repositories/myrepo/items",
+        params={"recursionLevel": "full", "versionDescriptor.version": "main", "api-version": "7.0"},
+    ).mock(return_value=httpx.Response(200, json={"value": [{"path": "/a.py"}, {"path": "/b.py"}]}))
+    az_first = await az.list_files(ref="main", limit=1)
+    assert [item["path"] for item in az_first.items] == ["/a.py"]
+    assert az_first.next_cursor == "1"
+    az_second = await az.list_files(ref="main", limit=1, cursor=az_first.next_cursor)
+    assert [item["path"] for item in az_second.items] == ["/b.py"]
+    assert az_second.next_cursor is None

@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 
 from farna.connectors._egress import egress_ssl_context
+from farna.connectors._safe_page import bounded_page
 from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
@@ -24,14 +25,6 @@ from farna.connectors.base import (
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
-
-
-def _bounded_page(records: list[dict[str, Any]], q: ConnectorQuery) -> tuple[list[dict[str, Any]], str | None]:
-    offset = int(q.cursor) if q.cursor and q.cursor.isdigit() else 0
-    page = records[offset : offset + q.limit]
-    next_offset = offset + q.limit
-    next_cursor = str(next_offset) if next_offset < len(records) else None
-    return page, next_cursor
 
 
 class AzureReposConnector(ConnectorBase):
@@ -153,7 +146,7 @@ class AzureReposConnector(ConnectorBase):
                     r.raise_for_status()
                     body = r.json()
                     all_records = _safe_records(body, "value")
-                    page_records, next_cursor = _bounded_page(all_records, q)
+                    page_records, next_cursor = bounded_page(all_records, q.cursor, q.limit)
                     return ConnectorResult(
                         records=page_records,
                         total=_safe_paging_total(body, "count"),
@@ -190,7 +183,7 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    page_records, next_cursor = _bounded_page(_safe_records(body, "value"), q)
+                    page_records, next_cursor = bounded_page(_safe_records(body, "value"), q.cursor, q.limit)
                     return ConnectorResult(records=page_records, next_cursor=next_cursor)
                 case "tree":
                     project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
@@ -206,7 +199,9 @@ class AzureReposConnector(ConnectorBase):
                     r = await client.get(f"/{project}/_apis/git/repositories/{repo}/items", params=tree_params)
                     r.raise_for_status()
                     body = r.json()
-                    return ConnectorResult(records=_safe_records(body, "value"))
+                    entries = _safe_records(body, "value")
+                    page_records, next_cursor = bounded_page(entries, q.cursor, q.limit)
+                    return ConnectorResult(records=page_records, total=len(entries), next_cursor=next_cursor)
                 case "pull":
                     project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
                     repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
@@ -246,7 +241,7 @@ class AzureReposConnector(ConnectorBase):
                     )
                     r.raise_for_status()
                     body = r.json()
-                    page_records, next_cursor = _bounded_page(_safe_records(body, "value"), q)
+                    page_records, next_cursor = bounded_page(_safe_records(body, "value"), q.cursor, q.limit)
                     return ConnectorResult(
                         records=page_records,
                         total=_safe_paging_total(body, "count"),

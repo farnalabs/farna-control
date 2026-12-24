@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 
 from farna.connectors._egress import egress_ssl_context
+from farna.connectors._safe_page import bounded_page
 from farna.connectors._safe_page import safe_records_list as _safe_records_list
 from farna.connectors.base import (
     ConnectorBase,
@@ -222,7 +223,8 @@ class GiteaConnector(ConnectorBase):
         if path:
             prefix = str(path).rstrip("/") + "/"
             entries = [entry for entry in entries if (entry.get("path") or "").startswith(prefix)]
-        return ConnectorResult(records=entries, total=len(entries))
+        page, next_cursor = bounded_page(entries, q.cursor, q.limit)
+        return ConnectorResult(records=page, total=len(entries), next_cursor=next_cursor)
 
     async def _query_pull(self, client: httpx.AsyncClient, q: ConnectorQuery) -> ConnectorResult:
         number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
