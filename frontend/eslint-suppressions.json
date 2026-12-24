@@ -64,11 +64,6 @@
       "count": 5
     }
   },
-  "src/__tests__/CheckEditorViewTypedJudge.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 16
-    }
-  },
   "src/__tests__/DashboardView-branches.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 3
