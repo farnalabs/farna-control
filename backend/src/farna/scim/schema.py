@@ -593,7 +593,7 @@ USER_SCHEMA = ScimSchema(
                 ),
             ),
             multi_valued=True,
-            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName (an explicit PATCH remove stays omitted). The emails.value filter matches the account userName email only; additional stored emails are not filtered.",
+            note="Persisted on the org membership with type and primary; when none is stored a primary work address is derived from userName (an explicit PATCH remove stays omitted). The emails.value filter matches every stored email value, falling back to userName only when none is stored.",
         ),
         _complex(
             "phoneNumbers",
@@ -671,8 +671,8 @@ GROUP_SCHEMA = ScimSchema(
 #
 # The scalar extension attributes and the manager value are stored on the org
 # membership and echoed inside the extension object. The manager's displayName
-# is resolved read-only when the manager is a member of the organisation; the
-# manager $ref is not returned, so discovery must not advertise it.
+# is resolved read-only when the manager is a member of the organisation and
+# the manager's $ref is echoed as the URI of the manager User resource.
 
 ENTERPRISE_USER_SCHEMA = ScimSchema(
     urn=ENTERPRISE_USER_SCHEMA_URN,
@@ -719,8 +719,7 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
                     "$ref",
                     "The URI of the SCIM resource representing the User's manager.",
                     reference_types=("User",),
-                    implemented=False,
-                    note="Not returned: a stored manager is echoed as value, with displayName when the manager is a member of this organisation.",
+                    note="Echoed as the URI of the manager User resource whenever manager.value is stored.",
                 ),
                 _string(
                     "displayName",
@@ -729,7 +728,7 @@ ENTERPRISE_USER_SCHEMA = ScimSchema(
                     note="Resolved read-only when the manager is a member of this organisation; omitted otherwise.",
                 ),
             ),
-            note="Persisted as the supplied manager value and echoed; displayName is resolved read-only when the manager is a member of this organisation.",
+            note="Persisted as the supplied manager value and echoed with its $ref; displayName is resolved read-only when the manager is a member of this organisation.",
         ),
     ),
 )

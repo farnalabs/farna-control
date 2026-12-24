@@ -39,6 +39,7 @@ from farna.api.scim.errors import (
     SCIM_TYPE_MUTABILITY,
     scim_error_body,
 )
+from farna.api.scim.validation import find_attribute_value, manager_value_from_ref
 from farna.scim.schema import (
     READ_WRITE,
     SCIM_STRING_MAX_LENGTH,
@@ -155,15 +156,20 @@ _NAME_SUB_MARKERS: Mapping[str, str] = {
 
 
 def _normalize_email_entry(entry: Any) -> dict[str, object] | None:
-    """Build one normalised email entry, or ``None`` when it has no usable value."""
+    """Build one normalised email entry, or ``None`` when it has no usable value.
+
+    Entry keys are matched case-insensitively (RFC 7643 section 2.1) so a
+    mixed-case ``VALUE`` / ``Type`` / ``Primary`` entry is persisted under the
+    canonical keys rather than silently dropped.
+    """
     if not isinstance(entry, Mapping):
         return None
-    raw_value = entry.get("value")
+    raw_value = find_attribute_value(entry, "value")
     if not isinstance(raw_value, str) or not raw_value.strip():
         return None
-    raw_type = entry.get("type")
+    raw_type = find_attribute_value(entry, "type")
     email_type = raw_type if isinstance(raw_type, str) and raw_type.strip() else "work"
-    raw_primary = entry.get("primary")
+    raw_primary = find_attribute_value(entry, "primary")
     primary = raw_primary if isinstance(raw_primary, bool) else False
     return {"value": raw_value, "type": email_type, "primary": primary}
 
@@ -990,13 +996,28 @@ def _apply_manager(target: Any, operation: ParsedOperation) -> None:
         return
     sub_attribute = operation.path.sub_attribute
     if sub_attribute is not None:
+        if sub_attribute.name == "$ref":
+            manager_value = manager_value_from_ref(operation.value)
+            if manager_value is None:
+                raise patch_error("Attribute 'manager.$ref' requires a User resource URI", SCIM_TYPE_INVALID_VALUE)
+            _set_transient(target, "scim_manager_value", manager_value)
+            return
         value = str(operation.value)
         _set_transient(target, "scim_manager_value", value or None)
         return
     value = operation.value
-    if not isinstance(value, Mapping) or not value.get("value"):
+    if not isinstance(value, Mapping):
         raise patch_error("Attribute 'manager' requires a value", SCIM_TYPE_INVALID_VALUE)
-    _set_transient(target, "scim_manager_value", str(value["value"]))
+    if value.get("value"):
+        _set_transient(target, "scim_manager_value", str(value["value"]))
+        return
+    if "$ref" in value:
+        manager_value = manager_value_from_ref(value["$ref"])
+        if manager_value is None:
+            raise patch_error("Attribute 'manager.$ref' requires a User resource URI", SCIM_TYPE_INVALID_VALUE)
+        _set_transient(target, "scim_manager_value", manager_value)
+        return
+    raise patch_error("Attribute 'manager' requires a value", SCIM_TYPE_INVALID_VALUE)
 
 
 # ── Group members ────────────────────────────────────────────────────

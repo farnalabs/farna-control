@@ -1853,15 +1853,29 @@ def _is_api_path(path: str) -> bool:
     return path.lstrip("/").split("/", 1)[0] == "api"
 
 
+def _is_scim_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the SCIM surface.
+
+    Classification is by FIRST path segment, exactly like :func:`_is_api_path`:
+    ``/scim`` and ``/scim/...`` are SCIM (whether or not the opt-in SCIM router
+    is mounted), while ``/scimfoo`` is an ordinary SPA deep link. FAR-3554: an
+    unmatched SCIM path must answer ``404`` (the app's problem document), never
+    the SPA ``index.html`` shell, including on the native single-port installer
+    when SCIM is disabled.
+    """
+    return path.lstrip("/").split("/", 1)[0] == "scim"
+
+
 class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
     """StaticFiles whose 404s fall back to index.html (SPA deep links).
 
     The fallback is scoped to the SPA's own path space. ``/api`` is the
-    application's JSON surface, so an unmatched API path must NOT be answered
-    with the SPA shell: re-raising lets the application's HTTP-exception handler
-    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
-    which is what makes a client typo visibly a 404 instead of a 200 success
-    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
+    application's JSON surface and ``/scim`` is the SCIM provisioning surface,
+    so an unmatched path on either must NOT be answered with the SPA shell:
+    re-raising lets the application's HTTP-exception handler render the RFC 9457
+    problem document (``urn:problem:modulo:not_found``), which is what makes a
+    client typo visibly a 404 instead of a 200 success (FAR-3054, FAR-3554).
+    The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
     raises it before the fallback is reached, and non-404 statuses still
     propagate.
     """
@@ -1872,7 +1886,7 @@ class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            if _is_api_path(path):
+            if _is_api_path(path) or _is_scim_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

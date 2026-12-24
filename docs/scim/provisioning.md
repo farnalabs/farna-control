@@ -125,7 +125,11 @@ With SCIM enabled, an unauthenticated request to `/scim/v2/...` is answered by
 the backend with a `401` SCIM error document, never the SPA. With SCIM disabled,
 the shipped reverse proxies still send the request to the backend, which answers
 `404` in the API error shape rather than `200 index.html`. The native
-single-port installer is the documented exception; see Known gaps.
+single-port installer applies the same rule at its SPA fallback: the `/scim`
+path space (a first path segment equal to `scim`, not lookalikes such as
+`/scimfoo`) is excluded from the SPA `index.html` fallback, so an unmatched
+SCIM path is a `404` JSON/SCIM error rather than the SPA shell whether SCIM is
+enabled or disabled.
 
 ## Backend rate limiting and failed-auth lockout
 
@@ -228,8 +232,10 @@ The filter parser implements the comparison and logical subset of RFC 7644:
 `active` in a filter is the effective active state: the global `accounts.active`
 flag AND a live membership (not deactivated, not SCIM-deleted). Explicitly
 unassigned `displayName`, `emails.value` and `active` attributes do not match
-their former fallback values. `emails.value` matches the primary account email
-only; see Known gaps.
+their former fallback values. `emails.value` matches every stored SCIM email
+value (case-insensitively, `eq`/`ne`/`co`/`sw`/`ew`/`pr`), falls back to the
+account `userName` email only when no email list is stored, and matches nothing
+when `emails` is explicitly unassigned.
 
 ### Pagination
 
@@ -286,15 +292,23 @@ Core User attributes that are stored and echoed:
 Enterprise user extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):
 
 - `department`, `division`, `organization`, `employeeNumber`.
-- `manager`: `value` is stored and echoed; `displayName` is resolved read-only
-  when the manager is a member of the organisation and has not explicitly
-  removed its own `displayName`; `$ref` is not echoed.
+- `manager`: `value` is stored and echoed together with `$ref` (the URI of the
+  manager User resource, `<public-base-url>/scim/v2/Users/<manager-id>`);
+  `displayName` is resolved read-only when the manager is a visible member of
+  the organisation and has not explicitly removed its own `displayName`.
 
 Declared but not stored or not returned, so discovery omits them or marks them
 unimplemented: `name.honorificPrefix`, `name.honorificSuffix`, `nickName`,
 `profileUrl`, `title`, `userType`, `preferredLanguage`, `locale`, `timezone`,
 `phoneNumbers`, and the `display` sub-attribute of emails. Read-only attributes
 provided on create or replace are ignored.
+
+Attribute names are case-insensitive on writes (RFC 7643 section 2.1): create,
+replace and PATCH accept mixed-case attribute keys - including nested `name`
+and `emails` entry keys, extension objects and their attribute keys, and
+`members` entry keys - and persist and render canonical attribute-name case.
+Attribute values (including `userName`, email addresses and member identifiers)
+keep their supplied case.
 
 Group attributes:
 
@@ -428,20 +442,15 @@ advertised as unsupported in `ServiceProviderConfig`:
 
 ## Known gaps
 
-These are the gaps recorded in the conformance matrix:
-
-- **Secondary stored emails are not filterable.** Additional stored emails are
-  echoed on the User resource, but `emails.value` filters only the primary
-  account email.
-- **`manager.$ref` is not echoed.** The enterprise manager echoes `value` and a
-  resolved `displayName`, but not `$ref`.
-- **Mixed-case attribute keys are not remapped on write.** Mixed-case attribute
-  keys are honoured case-insensitively, but write payloads are not rewritten to
-  canonical attribute-name case.
-- **Native single-port installer SPA fallback.** On the native single-port
-  installer, an unmatched `/scim` path falls through to the SPA fallback
-  `index.html` when SCIM is disabled. The shipped reverse proxies route `/scim`
-  to the backend.
+The four supported-subset gaps previously recorded in the conformance matrix
+(secondary stored email filtering, `manager.$ref`, mixed-case write attribute
+keys, and the native single-port SPA fallback for `/scim`) are closed and their
+matrix rows are implemented. The conformance matrix still records deliberate
+non-goals (bulk, sorting, ETag, `/Me`, `/.search`, password change and
+per-tenant tokens) and the unimplemented RFC 7643 attributes listed above; this
+is a supported subset, not full protocol coverage. The surface remains disabled
+by default and is not offered until the pending live Okta and Microsoft Entra
+conformance runs pass.
 
 ## Conformance status
 

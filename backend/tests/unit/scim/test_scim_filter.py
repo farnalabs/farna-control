@@ -28,6 +28,7 @@ from typing import Any
 
 import pytest
 from sqlalchemy import ColumnElement, MetaData, select
+from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.api.scim.filter import (
@@ -583,6 +584,123 @@ class TestUserFilterSemantics:
         matched = set(result.scalars().all())
         assert service_id not in matched
         assert _BOB in matched
+
+
+class TestStoredEmailFilterSemantics:
+    """FAR-3554: ``emails.value`` matches every stored SCIM email value.
+
+    A stored membership email list is the rendered source of truth; a
+    never-stored list exposes the account-email fallback; an explicitly
+    unassigned ``emails`` attribute matches nothing. The SQL is exercised on
+    SQLite (this suite) and its PostgreSQL branch is pinned below and by the
+    real-Postgres integration suite.
+    """
+
+    async def _mutate(
+        self,
+        session: AsyncSession,
+        account_id: uuid.UUID,
+        *,
+        scim_emails: list[dict[str, object]] | None = None,
+        scim_unassigned: list[str] | None = None,
+    ) -> None:
+        async with session.begin():
+            membership = (await session.execute(select(OrgMembership).where(OrgMembership.account_id == account_id))).scalar_one()
+            membership.scim_emails = scim_emails
+            membership.scim_unassigned = scim_unassigned
+
+    async def _seed_stored_emails(self, session: AsyncSession) -> None:
+        await self._mutate(
+            session,
+            _ALICE,
+            scim_emails=[
+                {"value": "alice@example.com", "type": "work", "primary": True},
+                {"value": "alice.home@example.com", "type": "home", "primary": False},
+                {"value": "shared@example.com", "type": "other", "primary": False},
+            ],
+        )
+        await self._mutate(
+            session,
+            _BOB,
+            scim_emails=[{"value": "bob.stored@example.com", "type": "work", "primary": True}],
+        )
+        await self._mutate(session, _CAROL, scim_emails=None)
+        await self._mutate(
+            session,
+            _BANNED,
+            scim_emails=[{"value": "banned.stored@example.com", "type": "work", "primary": True}],
+            scim_unassigned=["emails"],
+        )
+        await self._mutate(session, _WEIRD, scim_emails=None)
+        await self._mutate(
+            session,
+            _DELETED,
+            scim_emails=[{"value": "deleted.stored@example.com", "type": "work", "primary": True}],
+        )
+
+    @pytest.mark.parametrize(
+        ("filter_text", "expected"),
+        [
+            pytest.param('emails.value eq "alice.home@example.com"', {"alice@example.com"}, id="secondary-stored-email"),
+            pytest.param('emails.value eq "ALICE.HOME@EXAMPLE.COM"', {"alice@example.com"}, id="case-insensitive"),
+            pytest.param('emails.value eq "alice@example.com"', {"alice@example.com"}, id="primary-stored-email"),
+            pytest.param('emails.value eq "shared@example.com"', {"alice@example.com"}, id="third-stored-email"),
+            pytest.param('emails.value eq "bob.stored@example.com"', {"bob@example.com"}, id="single-stored-email"),
+            pytest.param('emails.value eq "bob@example.com"', set(), id="stored-list-replaces-account-fallback"),
+            pytest.param('emails.value eq "carol@example.com"', {"carol@example.com"}, id="never-stored-account-fallback"),
+            pytest.param('emails.value co "alice.home"', {"alice@example.com"}, id="contains-stored"),
+            pytest.param('emails.value sw "alice.home"', {"alice@example.com"}, id="starts-with-stored"),
+            pytest.param('emails.value ew ".home@example.com"', {"alice@example.com"}, id="ends-with-stored"),
+            pytest.param('emails.value co "SHARED@EXAMPLE"', {"alice@example.com"}, id="contains-case-insensitive"),
+            pytest.param('emails.value eq "banned.stored@example.com"', set(), id="unassigned-stored-no-match"),
+            pytest.param('emails.value eq "banned@example.com"', set(), id="unassigned-fallback-no-match"),
+            pytest.param(
+                "emails.value pr",
+                {"alice@example.com", "bob@example.com", "carol@example.com", "weird%_@example.com", "deleted@example.com"},
+                id="present-across-stored-and-fallback",
+            ),
+            pytest.param(
+                'emails.value ne "alice@example.com"',
+                {"alice@example.com", "bob@example.com", "carol@example.com", "weird%_@example.com", "deleted@example.com"},
+                id="ne-any-value-differs",
+            ),
+            pytest.param(
+                'emails.value ne "carol@example.com"',
+                {"alice@example.com", "bob@example.com", "weird%_@example.com", "deleted@example.com"},
+                id="ne-excludes-only-equal-fallback",
+            ),
+        ],
+    )
+    async def test_emails_value_filter_matches_stored_entries(
+        self,
+        session: AsyncSession,
+        filter_text: str,
+        expected: set[str],
+    ) -> None:
+        await self._seed_stored_emails(session)
+        assert await _matched_emails(session, filter_text) == expected
+
+    async def test_unassigned_emails_excludes_every_operator(self, session: AsyncSession) -> None:
+        await self._seed_stored_emails(session)
+        for filter_text in (
+            'emails.value eq "banned.stored@example.com"',
+            'emails.value co "banned"',
+            'emails.value sw "banned"',
+            'emails.value ew "example.com"',
+            'emails.value ne "someone@example.com"',
+            "emails.value pr",
+        ):
+            assert "banned@example.com" not in await _matched_emails(session, filter_text)
+
+    def test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each(self) -> None:
+        expression = parse_user_filter('emails.value eq "alice@example.com"')
+        pg_sql = str(select(Account.id).where(expression).compile(dialect=postgresql.dialect()))
+        sqlite_sql = str(select(Account.id).where(expression).compile(dialect=sqlite.dialect()))
+        assert "jsonb_array_elements" in pg_sql
+        assert "json_each" not in pg_sql
+        assert "json_each" in sqlite_sql
+        assert "json_extract" in sqlite_sql
+        assert "jsonb_array_elements" not in sqlite_sql
 
 
 class TestGroupFilterSemantics:

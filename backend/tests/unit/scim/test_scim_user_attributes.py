@@ -149,6 +149,45 @@ def test_normalize_emails_none_and_empty_return_empty_list() -> None:
     assert not normalize_emails([])
 
 
+def test_normalize_emails_accepts_mixed_case_entry_keys_and_returns_canonical_keys() -> None:
+    entries = [
+        {"VALUE": "Mixed@Example.com", "Type": "home", "PRIMARY": True},
+        {"value": "canon@example.com", "TYPE": "work", "Primary": False},
+    ]
+    assert normalize_emails(entries) == [
+        {"value": "Mixed@Example.com", "type": "home", "primary": True},
+        {"value": "canon@example.com", "type": "work", "primary": False},
+    ]
+
+
+def test_attributes_from_payload_extracts_mixed_case_nested_and_extension_keys() -> None:
+    payload = {
+        "USERNAME": "jane@example.com",
+        "NAME": {"GIVENNAME": "Jane", "FAMILYNAME": "Doe"},
+        "EMAILS": [{"VALUE": "jane@example.com", "TYPE": "work", "PRIMARY": True}],
+        ENTERPRISE_USER_SCHEMA_URN.upper(): {
+            "DEPARTMENT": "Platform",
+            "MANAGER": {"VALUE": str(USER_ID)},
+        },
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.name_given == "Jane"
+    assert attributes.name_family == "Doe"
+    assert attributes.emails == [{"value": "jane@example.com", "type": "work", "primary": True}]
+    assert attributes.department == "Platform"
+    assert attributes.manager_value == str(USER_ID)
+
+
+def test_attributes_from_payload_derives_manager_value_from_a_ref_uri() -> None:
+    payload = {
+        ENTERPRISE_USER_SCHEMA_URN: {
+            "MANAGER": {"$REF": f"{BASE_URL}/scim/v2/Users/{USER_ID}"},
+        },
+    }
+    attributes = _attributes_from_payload(payload)
+    assert attributes.manager_value == str(USER_ID)
+
+
 def test_normalize_emails_demotes_extra_primary_entries() -> None:
     entries = [
         {"value": "first@example.com", "type": "work", "primary": True},
@@ -379,7 +418,11 @@ def test_user_to_scim_echoes_all_persisted_attributes_and_extension() -> None:
     assert extension["division"] == "Engineering"
     assert extension["organization"] == "Farnalabs"
     assert extension["employeeNumber"] == "E-42"
-    assert extension["manager"] == {"value": str(USER_ID), "displayName": "Manager Name"}
+    assert extension["manager"] == {
+        "value": str(USER_ID),
+        "$ref": f"{BASE_URL}/scim/v2/Users/{USER_ID}",
+        "displayName": "Manager Name",
+    }
     assert ENTERPRISE_USER_SCHEMA_URN in payload["schemas"]
     meta = payload["meta"]
     assert isinstance(meta, dict)
@@ -396,12 +439,15 @@ def test_user_to_scim_omits_extension_when_no_enterprise_attributes_are_stored()
     assert payload["schemas"] == [USER_SCHEMA_URN]
 
 
-def test_user_to_scim_manager_omits_display_name_when_unresolved_and_never_echoes_ref() -> None:
+def test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name() -> None:
     account = make_user(scim_manager_value=str(USER_ID))
     payload = _user_to_scim(account, BASE_URL, manager_display_name=None)
     extension = payload[ENTERPRISE_USER_SCHEMA_URN]
     assert isinstance(extension, dict)
-    assert extension["manager"] == {"value": str(USER_ID)}
+    assert extension["manager"] == {
+        "value": str(USER_ID),
+        "$ref": f"{BASE_URL}/scim/v2/Users/{USER_ID}",
+    }
 
 
 def test_user_to_scim_emails_fall_back_to_primary_work_address() -> None:
@@ -663,6 +709,13 @@ def test_projection_extension_urn_paths_and_sub_attributes() -> None:
     assert payload["schemas"] == [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN]
 
 
+def test_projection_accepts_the_manager_ref_sub_attribute() -> None:
+    payload = _projected_user(attributes=f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", manager_display_name=None)
+    assert payload[ENTERPRISE_USER_SCHEMA_URN] == {
+        "manager": {"$ref": f"{BASE_URL}/scim/v2/Users/{USER_ID}"},
+    }
+
+
 def test_projection_extension_attributes_and_exclusion() -> None:
     included = _projected_user(attributes=f"{ENTERPRISE_USER_SCHEMA_URN}:department")
     extension = included[ENTERPRISE_USER_SCHEMA_URN]
@@ -702,7 +755,6 @@ def test_projection_both_parameters_applies_inclusion_then_exclusion() -> None:
         pytest.param("emails.display", id="unimplemented-email-sub-attribute"),
         pytest.param("phoneNumbers.value", id="unimplemented-parent-attribute"),
         pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:unknown", id="unknown-extension-attribute"),
-        pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", id="unimplemented-extension-sub-attribute"),
         pytest.param("urn:ietf:params:scim:schemas:core:2.0:User", id="core-urn-alone"),
         pytest.param("name.", id="trailing-dot"),
         pytest.param("name..givenName", id="empty-segment"),
@@ -854,14 +906,98 @@ def test_patch_extension_prefix_limits_resolution_to_that_existing_schema() -> N
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_PATH  # type: ignore[index]
 
 
-def test_patch_extension_attribute_requires_implemented_extension_attr() -> None:
+def test_patch_extension_manager_ref_sets_the_stored_manager_value() -> None:
+    account = _Account()
+    manager_id = uuid.uuid4()
+    _apply(
+        account,
+        [
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref",
+                    "value": f"{BASE_URL}/scim/v2/Users/{manager_id}",
+                },
+            )()
+        ],
+    )
+    assert account.scim_manager_value == str(manager_id)  # type: ignore[attr-defined]
+
+
+def test_patch_extension_unknown_attribute_is_invalid_path() -> None:
     with pytest.raises(HTTPException) as exc_info:
         parse_patch_operations(
             USER_SCHEMA,
-            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", "value": "x"})()],
+            [type("Op", (), {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:unknown", "value": "x"})()],
             extensions=(ENTERPRISE_USER_SCHEMA,),
         )
     assert exc_info.value.detail["scimType"] == SCIM_TYPE_INVALID_PATH  # type: ignore[index]
+
+
+def test_patch_mixed_case_paths_and_value_objects_are_canonicalised() -> None:
+    account = _Account()
+    other = uuid.uuid4()
+    outcome = _apply(
+        account,
+        [
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": "NAME",
+                    "value": {"GIVENNAME": "Case", "FAMILYNAME": "Test"},
+                },
+            )(),
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": "EMAILS",
+                    "value": [{"VALUE": "mixed@example.com", "TYPE": "home", "PRIMARY": True}],
+                },
+            )(),
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": ENTERPRISE_USER_SCHEMA_URN.upper(),
+                    "value": {"DEPARTMENT": "Platform", "MANAGER": {"VALUE": str(other)}},
+                },
+            )(),
+        ],
+    )
+    assert outcome.attributes_changed is True
+    assert account.scim_name_given == "Case"  # type: ignore[attr-defined]
+    assert account.scim_name_family == "Test"  # type: ignore[attr-defined]
+    assert account.scim_emails == [{"value": "mixed@example.com", "type": "home", "primary": True}]  # type: ignore[attr-defined]
+    assert account.scim_department == "Platform"  # type: ignore[attr-defined]
+    assert account.scim_manager_value == str(other)  # type: ignore[attr-defined]
+
+
+def test_patch_no_path_mixed_case_value_object_is_canonicalised() -> None:
+    account = _Account()
+    outcome = _apply(
+        account,
+        [
+            type(
+                "Op",
+                (),
+                {
+                    "op": "replace",
+                    "path": None,
+                    "value": {"DISPLAYNAME": "No Path", "NAME": {"GIVENNAME": "No"}},
+                },
+            )(),
+        ],
+    )
+    assert outcome.attributes_changed is True
+    assert account.scim_display_name == "No Path"  # type: ignore[attr-defined]
+    assert account.scim_name_given == "No"  # type: ignore[attr-defined]
 
 
 def test_patch_manager_display_name_is_read_only_mutability() -> None:
@@ -1582,7 +1718,11 @@ def test_create_user_persists_and_echoes_attributes(scim_client: Callable[..., T
     assert body["name"]["middleName"] == "Q"
     assert body["emails"][1] == {"value": "jane.home@example.com", "type": "home", "primary": False}
     assert body[ENTERPRISE_USER_SCHEMA_URN]["department"] == "Platform"
-    assert body[ENTERPRISE_USER_SCHEMA_URN]["manager"] == {"value": str(USER_ID), "displayName": "Manager"}
+    assert body[ENTERPRISE_USER_SCHEMA_URN]["manager"] == {
+        "value": str(USER_ID),
+        "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}",
+        "displayName": "Manager",
+    }
     assert ENTERPRISE_USER_SCHEMA_URN in body["schemas"]
     assert not body["groups"]
     written = set_attrs.await_args.kwargs["attributes"]
@@ -1686,6 +1826,26 @@ def test_get_user_returns_persisted_attributes_groups_and_manager(scim_client: C
     assert body["displayName"] == "Display"
     assert body["groups"][0]["display"] == "Engineering"
     assert body[ENTERPRISE_USER_SCHEMA_URN]["manager"]["displayName"] == "Manager"
+
+
+def test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    user = make_user(scim_manager_value=str(USER_ID))
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=user)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        resp = client.get(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()[ENTERPRISE_USER_SCHEMA_URN]["manager"] == {
+        "value": str(USER_ID),
+        "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}",
+    }
 
 
 def test_get_user_without_attributes_uses_fallbacks(scim_client: Callable[..., TestClient]) -> None:

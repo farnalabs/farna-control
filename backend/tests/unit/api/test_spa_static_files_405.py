@@ -82,6 +82,23 @@ def test_asset_is_served_for_get(spa_client: TestClient) -> None:
     assert response.text == _ASSET
 
 
+@pytest.mark.parametrize("path", ["/scim", "/scim/v2/Users", "/scim/v2/Users/unknown"])
+def test_scim_paths_are_not_served_the_spa_shell(spa_client: TestClient, path: str) -> None:
+    """FAR-3554: the SCIM path space is excluded from the SPA fallback."""
+    response = spa_client.get(path)
+
+    assert response.status_code == 404
+    assert _INDEX not in response.text
+
+
+@pytest.mark.parametrize("path", ["/", "/pipelines/123/edit", "/scimfoo"])
+def test_root_deep_links_and_scim_lookalikes_still_serve_index(spa_client: TestClient, path: str) -> None:
+    response = spa_client.get(path)
+
+    assert response.status_code == 200
+    assert response.text == _INDEX
+
+
 def test_the_allow_header_does_not_depend_on_starlette(monkeypatch: pytest.MonkeyPatch, dist: Path) -> None:
     """Prove-the-fix: strip the dependency's header and our layer still sets it.
 

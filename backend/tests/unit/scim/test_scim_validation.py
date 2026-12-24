@@ -6,12 +6,16 @@ import pytest
 from fastapi import HTTPException
 
 from farna.api.scim.validation import (
+    canonicalize_named_keys,
+    canonicalize_object_keys,
+    canonicalize_resource_payload,
     validate_patch_schemas,
     validate_required_attributes,
     validate_resource_request,
     validate_resource_schemas,
 )
 from farna.scim.schema import (
+    ENTERPRISE_USER_SCHEMA,
     ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
     GROUP_SCHEMA_URN,
@@ -111,6 +115,67 @@ def test_patch_schemas_reject_a_non_array_value() -> None:
     with pytest.raises(HTTPException) as exc_info:
         validate_patch_schemas(PATCH_OP_SCHEMA_URN)
     _assert_error(exc_info, 400, INVALID_VALUE)
+
+
+# ── Mixed-case write-key canonicalisation ────────────────────────────
+
+
+def test_canonicalize_resource_payload_canonicalises_user_and_extension_keys() -> None:
+    payload = {
+        "SCHEMAS": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+        "USERNAME": "Jane@Example.com",
+        "DISPLAYNAME": "Jane Doe",
+        "NAME": {"GIVENNAME": "Jane", "FamilyName": "Doe"},
+        "EMAILS": [{"VALUE": "jane@example.com", "Type": "work", "PRIMARY": True}],
+        "ACTIVE": False,
+        "EXTERNALID": "IdP-123",
+        ENTERPRISE_USER_SCHEMA_URN.upper(): {
+            "DEPARTMENT": "Platform",
+            "MANAGER": {"VALUE": "00000000-0000-0000-0000-000000000002"},
+        },
+        "unknownField": {"VALUE": "kept untouched"},
+    }
+    canonical = canonicalize_resource_payload(payload, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+    assert canonical == {
+        "schemas": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+        "userName": "Jane@Example.com",
+        "displayName": "Jane Doe",
+        "name": {"givenName": "Jane", "familyName": "Doe"},
+        "emails": [{"value": "jane@example.com", "type": "work", "primary": True}],
+        "active": False,
+        "externalId": "IdP-123",
+        ENTERPRISE_USER_SCHEMA_URN: {
+            "department": "Platform",
+            "manager": {"value": "00000000-0000-0000-0000-000000000002"},
+        },
+        "unknownField": {"VALUE": "kept untouched"},
+    }
+
+
+def test_canonicalize_resource_payload_canonicalises_group_member_keys() -> None:
+    payload = {
+        "SCHEMAS": [GROUP_SCHEMA_URN],
+        "DISPLAYNAME": "Engineering",
+        "MEMBERS": [{"VALUE": "00000000-0000-0000-0000-000000000002", "$REF": "https://x/Users/2", "TYPE": "User"}],
+        "EXTERNALID": "ext-group",
+    }
+    canonical = canonicalize_resource_payload(payload, GROUP_SCHEMA)
+    assert canonical == {
+        "schemas": [GROUP_SCHEMA_URN],
+        "displayName": "Engineering",
+        "members": [{"value": "00000000-0000-0000-0000-000000000002", "$ref": "https://x/Users/2", "type": "User"}],
+        "externalId": "ext-group",
+    }
+
+
+def test_canonicalize_helpers_prefer_a_populated_duplicate_over_an_empty_one() -> None:
+    payload = {"Name": {}, "name": {"givenName": "Populated"}, "USERNAME": None}
+    canonical = canonicalize_resource_payload(payload, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+    assert canonical["name"] == {"givenName": "Populated"}
+    assert canonical["userName"] is None
+    named = canonicalize_named_keys({"OP": "replace", "Path": "active", "VALUE": False}, {"op": "op", "path": "path", "value": "value"})
+    assert named == {"op": "replace", "path": "active", "value": False}
+    assert canonicalize_object_keys({"GivenName": "Jane"}, USER_SCHEMA.find("name").sub_attributes) == {"givenName": "Jane"}
 
 
 # ── Required attributes ──────────────────────────────────────────────

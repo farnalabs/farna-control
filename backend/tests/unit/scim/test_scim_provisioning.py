@@ -22,7 +22,7 @@ from farna.auth.scim_auth import ScimPrincipal, get_scim_plan_context
 from farna.core.feature_flags import CommunityTier, DbPlanContext, FeatureFlagRegistry
 from farna.core.principals import KIND_MACHINE
 from farna.db.crud.last_admin_guard import LastAdminLockoutError, LastAdminLockoutUnavailableError
-from farna.scim.schema import SCIM_STRING_MAX_LENGTH
+from farna.scim.schema import ENTERPRISE_USER_SCHEMA_URN, GROUP_SCHEMA_URN, SCIM_STRING_MAX_LENGTH, USER_SCHEMA_URN
 from farna.settings import get_settings
 from tests.unit.scim.helpers import (
     AUTH_HEADERS,
@@ -2517,3 +2517,230 @@ class TestScimAuditPrincipal:
         tenant = get_scim_audit_principal(scim=ScimPrincipal(organisation_id=ORG_ID))
         assert tenant.account_id != USER_ID
         assert tenant.principal_kind != "human"
+
+
+class TestMixedCaseWritePayloads:
+    """FAR-3554: SCIM attribute names are case-insensitive on writes (RFC 7643 §2.1)."""
+
+    def test_create_user_mixed_case_payload_persists_canonical_attributes(self, client: TestClient) -> None:
+        created = make_user(email="Mixed@Example.com", display_name="Mixed Case")
+        membership = make_membership()
+        body = {
+            "SCHEMAS": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+            "USERNAME": "Mixed@Example.com",
+            "DisplayName": "Mixed Case",
+            "NAME": {"GIVENNAME": "Mixed", "FamilyName": "Case"},
+            "EMAILS": [
+                {"VALUE": "Mixed@Example.com", "TYPE": "work", "PRIMARY": True},
+                {"value": "mixed.home@example.com", "Type": "home", "Primary": False},
+            ],
+            "ACTIVE": False,
+            "EXTERNALID": "Mixed-Ext-1",
+            ENTERPRISE_USER_SCHEMA_URN.upper(): {
+                "DEPARTMENT": "Platform",
+                "MANAGER": {"VALUE": str(USER_ID)},
+            },
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user_by_external_id", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.scim_create_user", new=AsyncMock(return_value=created)) as create_mock,
+            patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)) as set_attrs,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
+            patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={str(USER_ID): "Manager"})),
+            patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.post("/scim/v2/Users", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201, resp.text
+        response = resp.json()
+        assert response["userName"] == "Mixed@Example.com"
+        assert response["displayName"] == "Mixed Case"
+        assert response["name"]["givenName"] == "Mixed"
+        assert response["name"]["familyName"] == "Case"
+        assert response["emails"] == [
+            {"value": "Mixed@Example.com", "type": "work", "primary": True},
+            {"value": "mixed.home@example.com", "type": "home", "primary": False},
+        ]
+        assert response["active"] is False
+        assert response["externalId"] == "Mixed-Ext-1"
+        assert response[ENTERPRISE_USER_SCHEMA_URN]["department"] == "Platform"
+        assert response[ENTERPRISE_USER_SCHEMA_URN]["manager"] == {
+            "value": str(USER_ID),
+            "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}",
+            "displayName": "Manager",
+        }
+        assert response["schemas"] == [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN]
+        assert create_mock.await_args.kwargs["email"] == "Mixed@Example.com"
+        assert create_mock.await_args.kwargs["display_name"] == "Mixed Case"
+        assert create_mock.await_args.kwargs["active"] is False
+        assert create_mock.await_args.kwargs["external_id"] == "Mixed-Ext-1"
+        written = set_attrs.await_args.kwargs["attributes"]
+        assert written.display_name == "Mixed Case"
+        assert written.name_given == "Mixed"
+        assert written.name_family == "Case"
+        assert written.emails == [
+            {"value": "Mixed@Example.com", "type": "work", "primary": True},
+            {"value": "mixed.home@example.com", "type": "home", "primary": False},
+        ]
+        assert written.department == "Platform"
+        assert written.manager_value == str(USER_ID)
+
+    def test_replace_user_mixed_case_payload_persists_canonical_attributes(self, client: TestClient) -> None:
+        existing = make_user()
+        updated = make_user(email="replaced@example.com", display_name="Replaced Display")
+        membership = make_membership()
+        body = {
+            "SCHEMAS": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN],
+            "USERNAME": "replaced@example.com",
+            "DISPLAYNAME": "Replaced Display",
+            "NAME": {"givenname": "Replaced", "FAMILYNAME": "Name"},
+            "EMAILS": [{"Value": "replaced@example.com", "Type": "work", "Primary": True}],
+            "externalid": "Replaced-Ext",
+            ENTERPRISE_USER_SCHEMA_URN.lower(): {"Division": "Engineering", "MANAGER": {"value": str(USER_ID)}},
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.scim.scim_update_user", new=AsyncMock(return_value=updated)) as update_mock,
+            patch("farna.api.routes.scim.scim_set_user_external_id", new=AsyncMock()) as set_external,
+            patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)) as set_attrs,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.put(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200, resp.text
+        response = resp.json()
+        assert response["displayName"] == "Replaced Display"
+        assert response["name"]["givenName"] == "Replaced"
+        assert response["name"]["familyName"] == "Name"
+        assert response["emails"] == [{"value": "replaced@example.com", "type": "work", "primary": True}]
+        assert response["externalId"] == "Replaced-Ext"
+        assert response[ENTERPRISE_USER_SCHEMA_URN]["division"] == "Engineering"
+        assert update_mock.await_args.kwargs["email"] == "replaced@example.com"
+        assert update_mock.await_args.kwargs["display_name"] == "Replaced Display"
+        assert set_external.await_args.kwargs["external_id"] == "Replaced-Ext"
+        written = set_attrs.await_args.kwargs["attributes"]
+        assert written.name_given == "Replaced"
+        assert written.emails == [{"value": "replaced@example.com", "type": "work", "primary": True}]
+        assert written.division == "Engineering"
+        assert written.manager_value == str(USER_ID)
+
+    def test_patch_user_mixed_case_envelope_and_value_objects_persist_canonical_attributes(self, client: TestClient) -> None:
+        existing = make_user()
+        membership = make_membership()
+        body = {
+            "SCHEMAS": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "OPERATIONS": [
+                {"OP": "REPLACE", "PATH": "DISPLAYNAME", "VALUE": "Patched Display"},
+                {"op": "replace", "path": "NAME", "value": {"GivenName": "Patched", "FAMILYNAME": "Name"}},
+                {
+                    "op": "replace",
+                    "path": "EMAILS",
+                    "value": [{"VALUE": "patched@example.com", "TYPE": "work", "PRIMARY": True}],
+                },
+                {"op": "replace", "path": "MANAGER", "value": {"VALUE": str(USER_ID)}},
+                {"op": "replace", "path": f"{ENTERPRISE_USER_SCHEMA_URN}:DEPARTMENT", "value": "Platform"},
+            ],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.scim.scim_set_user_attributes", new=AsyncMock(return_value=membership)) as set_attrs,
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200, resp.text
+        response = resp.json()
+        assert response["displayName"] == "Patched Display"
+        assert response["name"]["givenName"] == "Patched"
+        assert response["name"]["familyName"] == "Name"
+        assert response["emails"] == [{"value": "patched@example.com", "type": "work", "primary": True}]
+        assert response[ENTERPRISE_USER_SCHEMA_URN]["department"] == "Platform"
+        assert response[ENTERPRISE_USER_SCHEMA_URN]["manager"] == {
+            "value": str(USER_ID),
+            "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}",
+        }
+        written = set_attrs.await_args.kwargs["attributes"]
+        assert written.display_name == "Patched Display"
+        assert written.name_given == "Patched"
+        assert written.emails == [{"value": "patched@example.com", "type": "work", "primary": True}]
+        assert written.department == "Platform"
+        assert written.manager_value == str(USER_ID)
+
+    def test_create_group_mixed_case_payload_persists_canonical_values(self, client: TestClient) -> None:
+        created = make_team(name="Mixed Group", scim_external_id="Mixed-Group-Ext")
+        body = {
+            "SCHEMAS": [GROUP_SCHEMA_URN],
+            "DISPLAYNAME": "Mixed Group",
+            "MEMBERS": [{"VALUE": str(USER_ID), "TYPE": "User", "$REF": f"http://localhost:8000/scim/v2/Users/{USER_ID}"}],
+            "EXTERNALID": "Mixed-Group-Ext",
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_group_by_external_id", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.get_team_by_name", new=AsyncMock(return_value=None)),
+            patch("farna.api.routes.scim.list_memberships_for_org", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.scim_create_group", new=AsyncMock(return_value=created)) as create_mock,
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_MOCK_USER)),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.post("/scim/v2/Groups", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 201, resp.text
+        response = resp.json()
+        assert response["displayName"] == "Mixed Group"
+        assert response["externalId"] == "Mixed-Group-Ext"
+        assert response["members"] == [{"value": str(USER_ID), "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}", "type": "User"}]
+        assert create_mock.await_args.kwargs["display_name"] == "Mixed Group"
+        assert create_mock.await_args.kwargs["external_id"] == "Mixed-Group-Ext"
+        assert add_member.await_args.kwargs["user_id"] == USER_ID
+
+    def test_replace_group_mixed_case_payload_updates_canonical_values(self, client: TestClient) -> None:
+        group = make_team(name="Replaced Group", scim_external_id="Replaced-Group-Ext")
+        body = {
+            "SCHEMAS": [GROUP_SCHEMA_URN],
+            "DISPLAYNAME": "Replaced Group",
+            "MEMBERS": [{"Value": str(USER_ID), "Type": "User"}],
+            "externalid": "Replaced-Group-Ext",
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=group)),
+            patch("farna.api.routes.scim.scim_update_group", new=AsyncMock(return_value=group)) as update_mock,
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_MOCK_USER)),
+            patch("farna.api.routes.scim.scim_list_group_members", new=AsyncMock(return_value=[])),
+            patch("farna.api.routes.scim.scim_remove_group_member", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.put(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200, resp.text
+        response = resp.json()
+        assert response["displayName"] == "Replaced Group"
+        assert response["externalId"] == "Replaced-Group-Ext"
+        assert response["members"] == [{"value": str(USER_ID), "$ref": f"http://localhost:8000/scim/v2/Users/{USER_ID}", "type": "User"}]
+        assert update_mock.await_args.kwargs["name"] == "Replaced Group"
+        assert update_mock.await_args.kwargs["external_id"] == "Replaced-Group-Ext"
+        assert add_member.await_args.kwargs["user_id"] == USER_ID
+
+    def test_patch_group_mixed_case_envelope_and_member_value_objects(self, client: TestClient) -> None:
+        group = make_team(name="Mixed Group")
+        body = {
+            "SCHEMAS": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+            "OPERATIONS": [
+                {"OP": "add", "PATH": "MEMBERS", "VALUE": [{"VALUE": str(USER_ID), "TYPE": "User"}]},
+            ],
+        }
+        with (
+            patch("farna.api.routes.scim.scim_get_group", new=AsyncMock(return_value=group)),
+            patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=_MOCK_USER)),
+            patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+            patch("farna.api.routes.scim.scim_list_group_members", new=AsyncMock(return_value=_MOCK_MEMBERSHIPS)),
+            patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+        ):
+            resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["displayName"] == "Mixed Group"
+        assert add_member.await_args.kwargs["user_id"] == USER_ID

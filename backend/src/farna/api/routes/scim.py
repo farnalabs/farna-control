@@ -72,7 +72,7 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import ColumnElement, text
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -101,7 +101,11 @@ from farna.api.scim.patch import (
     normalize_emails,
 )
 from farna.api.scim.validation import (
+    canonicalize_named_keys,
+    canonicalize_object_keys,
+    canonicalize_resource_payload,
     find_attribute_value,
+    manager_value_from_ref,
     validate_patch_schemas,
     validate_resource_request,
 )
@@ -647,11 +651,19 @@ def _render_groups(context: _UserContext) -> list[dict[str, object]]:
 
 
 def _render_manager(context: _UserContext) -> object:
-    """Render the enterprise manager: ``{value}`` plus resolved displayName."""
+    """Render the enterprise manager: ``value``, the manager User ``$ref`` and a resolved displayName.
+
+    The ``$ref`` is the URI of the manager User resource and is echoed whenever
+    a manager value is stored. ``displayName`` is included only when the stored
+    value resolves to a visible member of this organisation with a display name.
+    """
     value = context.attributes.manager_value
     if value is None:
         return _OMIT
-    manager: dict[str, object] = {"value": value}
+    manager: dict[str, object] = {
+        "value": value,
+        "$ref": f"{context.base_url}{USER_SCHEMA.endpoint}/{value}",
+    }
     if context.manager_display_name:
         manager["displayName"] = context.manager_display_name
     return manager
@@ -1065,6 +1077,8 @@ def _attributes_from_payload(payload: Mapping[str, Any]) -> ScimUserAttributes:
     enterprise = _enterprise_payload(payload)
     manager = find_attribute_value(enterprise, "manager")
     manager_value = _str_or_none(find_attribute_value(manager, "value")) if isinstance(manager, Mapping) else None
+    if manager_value is None and isinstance(manager, Mapping):
+        manager_value = manager_value_from_ref(find_attribute_value(manager, "$ref"))
     raw_emails = find_attribute_value(payload, "emails")
     email_entries = [entry for entry in raw_emails if isinstance(entry, Mapping)] if isinstance(raw_emails, list) else []
     return ScimUserAttributes(
@@ -1138,6 +1152,10 @@ async def _load_page_projection(
 # ── Request / Response models ────────────────────────────────────────
 
 
+_PATCH_REQUEST_KEYS: Mapping[str, str] = MappingProxyType({"schemas": "schemas", "operations": "Operations"})
+_PATCH_OPERATION_KEYS: Mapping[str, str] = MappingProxyType({"op": "op", "path": "path", "value": "value"})
+
+
 class ScimName(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -1145,6 +1163,13 @@ class ScimName(BaseModel):
     givenName: str | None = None
     middleName: str | None = None
     familyName: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_object_keys(data, USER_SCHEMA.find("name").sub_attributes)
 
 
 class ScimEmail(BaseModel):
@@ -1154,6 +1179,13 @@ class ScimEmail(BaseModel):
     type: str = "work"
     primary: bool = False
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_object_keys(data, USER_SCHEMA.find("emails").sub_attributes)
+
 
 class ScimMemberRef(BaseModel):
     model_config = ConfigDict(extra="allow")
@@ -1161,6 +1193,13 @@ class ScimMemberRef(BaseModel):
     value: str
     type: str = "User"
     ref: str | None = Field(None, alias="$ref")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_object_keys(data, GROUP_SCHEMA.find("members").sub_attributes)
 
 
 class ScimUserRequest(BaseModel):
@@ -1170,7 +1209,8 @@ class ScimUserRequest(BaseModel):
     registry validation can reject a client-supplied readOnly attribute and
     ignore an unknown/unimplemented one instead of losing them to Pydantic.
     ``userName`` is optional here because the registry validation enforces the
-    required attribute with the SCIM error envelope.
+    required attribute with the SCIM error envelope. Attribute keys are
+    canonicalised case-insensitively (RFC 7643 section 2.1) before validation.
     """
 
     model_config = ConfigDict(extra="allow")
@@ -1183,6 +1223,13 @@ class ScimUserRequest(BaseModel):
     active: bool = True
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,))
+
 
 class ScimGroupRequest(BaseModel):
     """A SCIM Group create/replace body (see :class:`ScimUserRequest`)."""
@@ -1194,11 +1241,25 @@ class ScimGroupRequest(BaseModel):
     members: list[ScimMemberRef] = Field(default_factory=list)
     externalId: str | None = Field(default=None, max_length=EXTERNAL_ID_MAX_LENGTH)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_resource_payload(data, GROUP_SCHEMA)
+
 
 class ScimPatchOperation(BaseModel):
     op: str
     path: str | None = None
     value: Any = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        return canonicalize_named_keys(data, _PATCH_OPERATION_KEYS)
 
 
 class ScimPatchRequest(BaseModel):
@@ -1206,6 +1267,17 @@ class ScimPatchRequest(BaseModel):
 
     schemas: list[str]
     Operations: list[ScimPatchOperation] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _canonicalize_keys(cls, data: Any) -> Any:
+        if not isinstance(data, Mapping):
+            return data
+        canonical = canonicalize_named_keys(data, _PATCH_REQUEST_KEYS)
+        operations = canonical.get("Operations")
+        if isinstance(operations, list):
+            canonical["Operations"] = [canonicalize_named_keys(item, _PATCH_OPERATION_KEYS) if isinstance(item, Mapping) else item for item in operations]
+        return canonical
 
 
 class ScimListResponse(BaseModel):
