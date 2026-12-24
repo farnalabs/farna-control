@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "dff4197be0fcf13ad327852be1b40bfed3064e3e",
-  "batch_head_sha": "eaacfae45b9e7ade7c965e14daa4655768290038",
+  "batch_head_sha": "c4850a5a4c83a8ccc038c489c433abcfb9e65a6d",
   "batch_id": "1798147828-0c1dc54f",
   "branch": "batch/1798147828-0c1dc54f",
   "checkpointed_at": "2026-12-24T21:30:57Z",
@@ -205,7 +205,38 @@
       "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/last_admin_guard.py"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:lock_inventory",
+      "group_total": 1,
+      "partial": false,
+      "sha": "c4850a5a4c83a8ccc038c489c433abcfb9e65a6d"
+    }
+  ],
+  "repair_commit": "c4850a5a4c83a8ccc038c489c433abcfb9e65a6d",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "lock_inventory"
+        ],
+        "key": "preflight:lock_inventory",
+        "kind": "preflight",
+        "paths": [
+          "db/crud/last_admin_guard.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:lock_inventory"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-24T21:52:30Z",
+  "updated_at": "2026-12-24T22:00:58Z",
   "version": 1
 }
