@@ -94,7 +94,7 @@ def test_audit_scrubs_secrets_and_host_paths() -> None:
     assert details["credential_identity"] == "token=[REDACTED]"
     assert "topsecret" not in str(details)
     assert details["target"] == "<host-path>"
-    assert details["credential_scopes"] == ("<host-path>", "<host-path>", "<host-path>", "https://[REDACTED]forge.test")
+    assert details["credential_scopes"] == ("<host-path>", "<host-path>", "<host-path>", "https://u:[REDACTED]@forge.test")
 
 
 def test_audit_host_path_scrubbing_respects_path_boundaries_and_roots() -> None:
