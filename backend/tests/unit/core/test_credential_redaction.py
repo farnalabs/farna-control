@@ -334,3 +334,49 @@ def test_non_string_mapping_key_is_preserved() -> None:
 
     assert changed is False
     assert scrubbed is payload
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The task-orchestration-pipeline handles retries.",
+        "Run the risk-assessment-and-mitigation plan.",
+        "Ask-the-orchestrator-to-continue with the rollout.",
+    ],
+)
+def test_hyphenated_prose_is_not_over_redacted(text: str) -> None:
+    scrubbed, changed = scrub_credentials(text)
+
+    assert changed is False
+    assert scrubbed == text
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "sk-" + ("A" * 24),
+        "sk-proj-" + ("A" * 24),
+        "sk-or-v1-" + ("b" * 24),
+        "sk-ant-" + ("C" * 24),
+        "sk_live_" + ("a" * 24),
+        "rk_live_" + ("a" * 24),
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature",
+        "postgres://user:supersecret@localhost/db",
+    ],
+    ids=[
+        "sk-plain",
+        "sk-proj",
+        "sk-or-v1",
+        "sk-ant",
+        "sk-live",
+        "rk-live",
+        "jwt",
+        "connection-string",
+    ],
+)
+def test_real_secret_shapes_still_masked_at_token_boundaries(secret: str) -> None:
+    scrubbed, changed = scrub_credentials(f"value {secret} trailing")
+
+    assert changed is True
+    assert secret not in scrubbed
+    assert SENSITIVE_VALUE_MASK in scrubbed

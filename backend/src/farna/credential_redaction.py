@@ -38,29 +38,36 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
     CONNECTION_STRING_PATTERN: ("://", "@", 40),
 }
 
+# A secret value must START a token, never appear inside a longer hyphenated
+# word: without this boundary ``task-orchestration-pipeline`` contains
+# ``sk-orchestration-pipeline`` and ``risk-assessment-and-mitigation`` contains
+# ``sk-assessment-and-mitigation`` — ordinary prose would be masked.
+_TOKEN_START = r"(?<![A-Za-z0-9_-])"
+
 SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
-    (AWS_ACCESS_KEY_PATTERN, SENSITIVE_VALUE_MASK),
-    (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + AWS_ACCESS_KEY_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"gh[pousr]_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
-    (GITHUB_PAT_PATTERN, SENSITIVE_VALUE_MASK),
-    (re.compile(r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"lin_api_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"npm_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + GITHUB_PAT_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"lin_api_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"npm_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
     # The body class includes ``-`` so hyphenated vendor prefixes (sk-proj-…,
     # sk-or-v1-…, sk-svcacct-…) are matched; the 20-char minimum still leaves
-    # short non-secret strings untouched.
-    (re.compile(r"sk-[A-Za-z0-9-]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
+    # short non-secret strings untouched, and the token-start boundary keeps
+    # ordinary hyphenated prose (``task-orchestration-pipeline``) unmasked.
+    (re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)" + _TOKEN_START + r"n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?i)" + _TOKEN_START + r"sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
     (
-        re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
+        re.compile(_TOKEN_START + r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
         SENSITIVE_VALUE_MASK,
     ),
     (PRIVATE_KEY_PATTERN, SENSITIVE_VALUE_MASK),

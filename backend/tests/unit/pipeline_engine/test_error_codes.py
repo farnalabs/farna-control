@@ -396,6 +396,30 @@ def test_sanitize_sk_pattern_keeps_short_innocuous_strings():
     assert sanitize_error_text("sk-or v1 short") == "sk-or v1 short"
 
 
+def test_sanitize_does_not_over_redact_hyphenated_prose():
+    """The token-start boundary keeps ordinary hyphenated words whose letters
+    contain ``sk-`` (task-orchestration, risk-assessment, Ask-the-...) intact."""
+    for text in (
+        "The task-orchestration-pipeline handles retries.",
+        "Run the risk-assessment-and-mitigation plan.",
+        "Ask-the-orchestrator-to-continue with the rollout.",
+    ):
+        assert sanitize_error_text(text) == text
+
+
+def test_sanitize_still_redacts_real_sk_and_rk_shapes_at_token_start():
+    for key in (
+        "sk-abcdefghijkl1234567890",
+        "sk-proj-abcdefghij1234567890",
+        "sk-or-v1-abcdefghij1234567890",
+        "sk_live_abcdefghij1234567890",
+        "rk_live_abcdefghij1234567890",
+    ):
+        sanitized = sanitize_error_text(f"key {key} here")
+        assert "<redacted>" in sanitized, key
+        assert key not in sanitized, key
+
+
 def test_sanitize_redacts_slack_rotateable_token_shape():
     """The ``xox`` Slack pattern is aligned with the canonical shared list in
     ``farna.core.secret_patterns`` (``xox[baprs]-``) — the ``r`` (rotateable)
