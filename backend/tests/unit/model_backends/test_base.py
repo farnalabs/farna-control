@@ -371,6 +371,30 @@ class TestOpenAICompatibleHealthCheck:
             )
         assert result.ok is True
 
+    async def test_ollama_latest_tag_matches_untagged_configured_model(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "llama3:latest"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="llama3",
+            )
+        assert result.ok is True
+
+    async def test_ollama_latest_tag_matches_configured_tagged_model(self):
+        async def _handler(url, **kwargs):
+            return httpx.Response(200, json={"data": [{"id": "llama3"}]})
+
+        with _patched_http_client(_handler):
+            result = await openai_compatible_health_check(
+                base_url="https://api.example.com/v1",
+                api_key="sk-test",
+                model_id="llama3:latest",
+            )
+        assert result.ok is True
+
     async def test_latest_alias_matches_dated_provider_model(self):
         async def _handler(url, **kwargs):
             return httpx.Response(200, json={"data": [{"id": "claude-3-5-sonnet-20241022"}]})

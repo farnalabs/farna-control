@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 HealthReasonCode = Literal[
@@ -69,7 +70,7 @@ def classify_health_failure(
     text = (detail or "").lower()
     if any(marker in text for marker in _MODEL_MARKERS):
         return "model_not_found"
-    if "model" in text and "does not exist" in text:
+    if re.search(r"\bmodel\b", text) and "does not exist" in text:
         return "model_not_found"
     if any(marker in text for marker in _RATE_LIMIT_MARKERS):
         return "rate_limited"

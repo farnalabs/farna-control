@@ -148,8 +148,8 @@ def _model_id_matches(requested: str, listed: str) -> bool:
     listed_tail = listed_name.rsplit("/", 1)[-1]
     if requested_tail == listed_tail:
         return True
-    requested_effective = requested_tail.removesuffix("-latest")
-    listed_effective = listed_tail.removesuffix("-latest")
+    requested_effective = requested_tail.removesuffix("-latest").removesuffix(":latest")
+    listed_effective = listed_tail.removesuffix("-latest").removesuffix(":latest")
     if requested_effective == listed_effective:
         return True
     requested_base = _strip_model_version_suffix(requested_effective)
