@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "34b6e400de78ec7ed6228fa44a16551b9f48ad96",
-  "batch_head_sha": "34b6e400de78ec7ed6228fa44a16551b9f48ad96",
+  "batch_head_sha": "1c5a6d8ee0213d41355ec9b92ffd5e4c5b3e5bd8",
   "batch_id": "1798115427-e6ff49fe",
   "branch": "batch/1798115427-e6ff49fe",
-  "checkpointed_at": "2026-12-24T12:30:39Z",
+  "checkpointed_at": "2026-12-24T12:30:44Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-24T12:30:44Z",
+      "head_sha": "1c5a6d8ee0213d41355ec9b92ffd5e4c5b3e5bd8",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4699
+    }
+  ],
   "created_at": "2026-12-24T12:30:27Z",
   "dispatched_at": null,
   "excluded": [
@@ -107,12 +115,7 @@
       "title": "feat(FAR-3531): library and bundle integration for versioned agents and snippets"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3571-multi-host-final",
       "head_sha": "5b3a72b370724b94f08d9aee21376dabf9e6db46",
@@ -126,7 +129,13 @@
       ],
       "number": 4699,
       "title": "feat(FAR-3571): prove Helm runners across distinct engines"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/inno-preflight-find-iscc",
       "head_sha": "7898876dba6ed760de5790b782adb4ef969d3802",
@@ -152,6 +161,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-24T12:30:39Z",
+  "updated_at": "2026-12-24T12:30:44Z",
   "version": 1
 }
