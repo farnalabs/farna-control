@@ -290,11 +290,13 @@ function driftVariant(driftState: string | undefined): 'success' | 'warning' | '
 }
 
 function documentKey(document: Record<string, unknown>, index: number): string {
-  return `${String(document.target_path ?? 'document')}-${index}`
+  const targetPath = typeof document.target_path === 'string' ? document.target_path : 'document'
+  return `${targetPath}-${index}`
 }
 
 function outputKey(output: Record<string, unknown>, index: number): string {
-  return `${String(output.source_name ?? 'output')}-${index}`
+  const sourceName = typeof output.source_name === 'string' ? output.source_name : 'output'
+  return `${sourceName}-${index}`
 }
 
 const OUTPUT_SOURCE_KEYS: Record<string, string> = {

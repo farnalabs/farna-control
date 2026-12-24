@@ -18,6 +18,7 @@ from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
 from farna.auth.jwt import TenantPrincipal
@@ -35,7 +36,6 @@ from farna.provenance_classes import ProvenanceClass
 router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
-_MSG_RUN_NOT_FOUND = "Run not found"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
 
 
@@ -178,7 +178,7 @@ async def get_run_workspace_rules(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
-            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
         snapshots = await load_run_binding_snapshot_in_session(
             session,
             org_id=principal.organisation_id,
