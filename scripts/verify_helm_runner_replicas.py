@@ -28,6 +28,7 @@ DRIVER_SCRIPT = SCRIPTS_DIR / "helm_runner_replicas_driver.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
+from helm_runner_replicas_common import APP_NAMESPACE, MACHINE_ID, HarnessError
 from helm_runner_replicas_driver import (
     CRASH_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
@@ -43,6 +44,7 @@ from helm_runner_replicas_driver import (
     validate_orphan_evidence,
     validate_tls_evidence,
 )
+from helm_runner_replicas_host import evidence_from_stdout
 
 POSTGRES_IMAGE = "postgres:16-alpine"
 REDIS_IMAGE = "redis:8-alpine"
@@ -52,9 +54,7 @@ DIND_LOCAL_REF = "farna-helm-runner-proof/dind:28-dind"
 SOCKET_PROXY_PULL_REF = "lscr.io/linuxserver/socket-proxy@sha256:cba12c42b1df30a6446856028f5ab726e9d8921f1ea74be509216c5e41357d42"
 SOCKET_PROXY_LOCAL_REF = "farna-helm-runner-proof/socket-proxy:latest"
 WORKSPACE_NETWORK = "farna-runner-proof-workspace"
-MACHINE_ID = "helm-replica-proof"
 RELEASE = "farna-control"
-APP_NAMESPACE = "farna-helm-runners"
 DIND_NAMESPACE = "farna-helm-runners-dind"
 DOCKER_HOST_ENDPOINT = "tcp://docker-socket-proxy:2375"
 DOCKER_TLS_SERVICE = "docker-tls-engine"
@@ -79,10 +79,6 @@ _VALUES_ENV = "  env:"
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 _LOG_TAIL_100 = "--tail=100"
 _NODEPORT_SERVICE_TYPE = "  type: NodePort\n"
-
-
-class HarnessError(RuntimeError):
-    pass
 
 
 def _kind_listen_address(raw: Any) -> str:
@@ -869,6 +865,9 @@ class RunnerReplicaHarness:
                 value = value.replace(secret, "***")
         return value
 
+    def redact(self, text: str) -> str:
+        return self._redact(text)
+
     def command(
         self,
         name: str,
@@ -1259,16 +1258,7 @@ class RunnerReplicaHarness:
 
     @staticmethod
     def _evidence_from_stdout(proc: subprocess.CompletedProcess[bytes], prefix: str, label: str) -> dict[str, Any]:
-        stdout = proc.stdout.decode("utf-8", errors="replace")
-        for line in reversed(stdout.splitlines()):
-            if line.startswith(prefix):
-                payload = json.loads(line[len(prefix) :])
-                if not isinstance(payload, dict):
-                    raise HarnessError(f"{label} produced a non-object evidence payload")
-                if payload.get("error"):
-                    raise HarnessError(f"{label} failed: {payload['error']}")
-                return payload
-        raise HarnessError(f"{label} produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
+        return evidence_from_stdout(proc, prefix, label)
 
     def run_driver(self, backend_pod: str, *, tls_mode: bool = False) -> dict[str, Any]:
         args = ["proof-tls"] if tls_mode else []

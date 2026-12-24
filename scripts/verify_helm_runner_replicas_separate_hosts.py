@@ -23,16 +23,26 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from helm_runner_replicas_driver import (
-    ENGINE_PROBE_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
-    FOREIGN_MACHINE_ID,
-    ORPHAN_AGE_SECONDS,
-    ORPHAN_EVIDENCE_PREFIX,
-    PEER_ORPHAN_EVIDENCE_PREFIX,
     EvidenceError,
     validate_distinct_engines_evidence,
     validate_orphan_evidence,
     validate_peer_orphan_evidence,
+)
+from helm_runner_replicas_host import (
+    cleanup_engine_containers,
+    deployment_components,
+    deployment_items,
+    deployment_names,
+    dind_pod,
+    engine_id,
+    engine_probe,
+    evidence_from_stdout,
+    inject_orphan,
+    observe_orphan,
+    observe_peer_orphans,
+    pod_summary,
+    pods_by_label,
 )
 from verify_helm_runner_replicas import (
     _ROLLOUT_TIMEOUT_240S,
@@ -62,7 +72,6 @@ from verify_helm_runner_replicas import (
 from verify_helm_runner_replicas_distinct_engines import (
     DIND_NAMESPACE_A,
     DIND_NAMESPACE_B,
-    ORPHAN_OBSERVE_DEADLINE_SECONDS,
     PEER_DOCKER_HOST_ENV,
     PRIMARY_DEPLOYMENT_COMPONENTS,
     PRIMARY_RELEASE,
@@ -709,31 +718,6 @@ def apply_dependencies(host: RemoteHost, db_password: str) -> None:
     host.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", _ROLLOUT_TIMEOUT_240S, timeout=300)
 
 
-def _dind_pod(host: RemoteHost, dind_namespace: str, suffix: str) -> str:
-    raw = host.kube_text(
-        f"dind-pod-{suffix}",
-        "-n",
-        dind_namespace,
-        "get",
-        "pod",
-        "-l",
-        "app=docker-engine",
-        "-o",
-        "jsonpath={.items[0].metadata.name}",
-        timeout=60,
-    ).strip()
-    if not raw:
-        raise HarnessError(f"could not resolve the docker-engine pod in {dind_namespace} on host {host.endpoint.label}")
-    return raw
-
-
-def _engine_id(host: RemoteHost, dind_namespace: str, pod: str) -> str:
-    raw = host.kube_text("engine-id", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "info", "--format", "{{.ID}}", timeout=60).strip()
-    if not raw:
-        raise HarnessError(f"docker info returned no engine ID for pod {pod} on host {host.endpoint.label}")
-    return raw
-
-
 def _load_workspace_image(host: RemoteHost, cluster: str, namespace: str, pod: str) -> None:
     script = f"set -o pipefail; docker save {shlex.quote(BASH_IMAGE)} | kubectl --context {shlex.quote(cluster)} -n {shlex.quote(namespace)} exec -i {shlex.quote(pod)} -c dind -- docker load"
     host.run("dind-load-workspace-image", ["bash", "-c", script], timeout=240)
@@ -744,10 +728,10 @@ def apply_dind_engine(host: RemoteHost, dind_namespace: str, app_namespace: str,
     path = host.write_temp_file(f"dind-{suffix}.yaml", manifest)
     host.kube(f"apply-dind-{suffix}", "apply", "-f", path, timeout=120)
     host.kube(f"wait-dind-{suffix}", "-n", dind_namespace, "rollout", "status", "deployment/docker-engine", _ROLLOUT_TIMEOUT_240S, timeout=300)
-    pod = _dind_pod(host, dind_namespace, suffix)
+    pod = dind_pod(host, dind_namespace, suffix)
     _load_workspace_image(host, host.context, dind_namespace, pod)
     host.kube(f"dind-create-workspace-network-{suffix}", "-n", dind_namespace, "exec", pod, "-c", "dind", "--", "docker", "network", "create", WORKSPACE_NETWORK, timeout=120)
-    return {"namespace": dind_namespace, "pod": pod, "engine_id": _engine_id(host, dind_namespace, pod)}
+    return {"namespace": dind_namespace, "pod": pod, "engine_id": engine_id(host, dind_namespace, pod)}
 
 
 def build_chart_images(backend_repo: str, frontend_repo: str, image_tag: str) -> ChartImages:
@@ -832,56 +816,6 @@ def cluster_node_names(host: RemoteHost) -> list[str]:
     return sorted(name for name in raw.split() if name)
 
 
-def _pods_by_label(host: RemoteHost, namespace: str, selector: str, step: str) -> list[dict[str, Any]]:
-    raw = host.kube_text(step, "-n", namespace, "get", "pods", "-l", selector, "-o", "json", timeout=60)
-    payload = json.loads(raw)
-    items = payload.get("items")
-    if not isinstance(items, list):
-        raise HarnessError(f"pods query {selector!r} on host {host.endpoint.label} returned no items list")
-    return items
-
-
-def _pod_summary(item: dict[str, Any], component: str, namespace: str) -> dict[str, Any]:
-    metadata = item.get("metadata") or {}
-    labels = metadata.get("labels") or {}
-    status = item.get("status") or {}
-    spec = item.get("spec") or {}
-    conditions = {condition.get("type"): condition.get("status") for condition in (status.get("conditions") or [])}
-    name = str(metadata.get("name") or "")
-    if status.get("phase") != "Running":
-        raise HarnessError(f"{component} pod {name} is not Running: {status.get('phase')!r}")
-    if conditions.get("Ready") != "True":
-        raise HarnessError(f"{component} pod {name} is not Ready: {conditions}")
-    node = str(spec.get("nodeName") or "")
-    if not node:
-        raise HarnessError(f"{component} pod {name} has no nodeName")
-    containers = spec.get("containers") or []
-    container = next((entry for entry in containers if entry.get("name") == component), containers[0] if containers else {})
-    env = {str(entry.get("name")): str(entry.get("value", "")) for entry in (container.get("env") or []) if "name" in entry}
-    return {
-        "name": name,
-        "component": component,
-        "release": str(labels.get("app.kubernetes.io/instance") or ""),
-        "namespace": namespace,
-        "node": node,
-        "docker_host": env.get("FARNA_CONTROL_DOCKER_HOST", ""),
-        "machine_id": env.get("FARNA_CONTROL_RUNNER_MACHINE_ID", ""),
-    }
-
-
-def _deployment_items(host: RemoteHost, namespace: str, release: str, step: str) -> list[dict[str, Any]]:
-    raw = host.kube_text(step, "-n", namespace, "get", "deployments", "-l", f"app.kubernetes.io/instance={release}", "-o", "json", timeout=60)
-    return list(json.loads(raw).get("items", []))
-
-
-def _deployment_components(items: list[dict[str, Any]]) -> list[str]:
-    return sorted(str(((item.get("metadata") or {}).get("labels") or {}).get("app.kubernetes.io/component") or "") for item in items)
-
-
-def _deployment_names(items: list[dict[str, Any]]) -> list[str]:
-    return sorted(str((item.get("metadata") or {}).get("name") or "") for item in items)
-
-
 def _worker_nodes(nodes: list[str], label: str) -> list[str]:
     if len(nodes) != HOST_WORKER_NODES + 1:
         raise HarnessError(f"host {label} kind cluster expected {HOST_WORKER_NODES + 1} nodes, found {nodes}")
@@ -892,12 +826,12 @@ def _worker_nodes(nodes: list[str], label: str) -> list[str]:
 
 
 def _runner_pods(host_a: RemoteHost, host_b: RemoteHost) -> tuple[dict[str, Any], dict[str, Any]]:
-    primary_items = _pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
-    secondary_items = _pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
+    primary_items = pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
+    secondary_items = pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
     if len(primary_items) != 1 or len(secondary_items) != 1:
         raise HarnessError(f"expected one saq-runner pod per host, found primary={len(primary_items)} secondary={len(secondary_items)}")
-    primary_runner = _pod_summary(primary_items[0], "saq-runner", APP_NAMESPACE)
-    secondary_runner = _pod_summary(secondary_items[0], "saq-runner", SECONDARY_NAMESPACE)
+    primary_runner = pod_summary(primary_items[0], "saq-runner", APP_NAMESPACE)
+    secondary_runner = pod_summary(secondary_items[0], "saq-runner", SECONDARY_NAMESPACE)
     if primary_runner["release"] != PRIMARY_RELEASE or secondary_runner["release"] != SECONDARY_RELEASE:
         raise HarnessError(f"runner pods did not map to their releases: {primary_runner['release']!r}, {secondary_runner['release']!r}")
     return primary_runner, secondary_runner
@@ -918,21 +852,21 @@ def _validate_runner_nodes(primary_runner: dict[str, Any], secondary_runner: dic
 
 
 def _collect_release_extras(host_a: RemoteHost, host_b: RemoteHost) -> dict[str, Any]:
-    system_items = _pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
+    system_items = pods_by_label(host_a, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
     if len(system_items) != 1:
         raise HarnessError(f"expected exactly one primary saq-system pod, found {len(system_items)}")
-    systems = [_pod_summary(system_items[0], "saq-system", APP_NAMESPACE)]
-    secondary_system_items = _pods_by_label(host_b, SECONDARY_NAMESPACE, "app.kubernetes.io/component=saq-system", "get-secondary-system-pods")
+    systems = [pod_summary(system_items[0], "saq-system", APP_NAMESPACE)]
+    secondary_system_items = pods_by_label(host_b, SECONDARY_NAMESPACE, "app.kubernetes.io/component=saq-system", "get-secondary-system-pods")
     if secondary_system_items:
         raise HarnessError(f"expected no secondary saq-system pod, found {len(secondary_system_items)}")
-    secondary_all = _pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
+    secondary_all = pods_by_label(host_b, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
     secondary_components = sorted(str(((item.get("metadata") or {}).get("labels") or {}).get("app.kubernetes.io/component") or "") for item in secondary_all)
     if secondary_components != ["saq-runner"]:
         raise HarnessError(f"secondary release pods were {secondary_components}, expected only saq-runner")
-    secondary_deployments = _deployment_names(_deployment_items(host_b, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments"))
+    secondary_deployments = deployment_names(deployment_items(host_b, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments"))
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:
         raise HarnessError(f"secondary release deployments were {secondary_deployments}, expected [{SECONDARY_DEPLOYMENT!r}]")
-    primary_components = _deployment_components(_deployment_items(host_a, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments"))
+    primary_components = deployment_components(deployment_items(host_a, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments"))
     if primary_components != PRIMARY_DEPLOYMENT_COMPONENTS:
         raise HarnessError(f"primary release deployments were {primary_components}, expected {PRIMARY_DEPLOYMENT_COMPONENTS}")
     return {
@@ -960,29 +894,6 @@ def collect_placement(host_a: RemoteHost, host_b: RemoteHost, *, worker_a: str, 
     }
 
 
-def _evidence_from_stdout(proc: subprocess.CompletedProcess[bytes], prefix: str, label: str) -> dict[str, Any]:
-    stdout = proc.stdout.decode("utf-8", errors="replace")
-    for line in reversed(stdout.splitlines()):
-        if line.startswith(prefix):
-            payload = json.loads(line[len(prefix) :])
-            if not isinstance(payload, dict):
-                raise HarnessError(f"{label} produced a non-object evidence payload")
-            if payload.get("error"):
-                raise HarnessError(f"{label} failed: {payload['error']}")
-            return payload
-    raise HarnessError(f"{label} produced no evidence line\nstdout:\n{stdout[-4000:]}\nstderr:\n{proc.stderr.decode('utf-8', errors='replace')[-4000:]}")
-
-
-def _engine_probe(host: RemoteHost, pod: str, *, namespace: str, expected_host: str, expected_engine_id: str, suffix: str) -> dict[str, Any]:
-    proc = host.run_in_pod(f"engine-probe-{suffix}", pod, "saq-runner", ["engine-probe", "{}"], timeout=120, namespace=namespace)
-    evidence = _evidence_from_stdout(proc, ENGINE_PROBE_EVIDENCE_PREFIX, f"engine probe {suffix}")
-    if evidence.get("docker_host") != expected_host:
-        raise HarnessError(f"engine probe {suffix} reported docker_host {evidence.get('docker_host')!r}, expected {expected_host!r}")
-    if evidence.get("engine_id") != expected_engine_id:
-        raise HarnessError(f"engine probe {suffix} reported engine_id {evidence.get('engine_id')!r}, expected {expected_engine_id!r}")
-    return evidence
-
-
 def _backend_pod(host: RemoteHost) -> str:
     raw = host.kube_text(
         "get-backend-pod",
@@ -1001,67 +912,13 @@ def _backend_pod(host: RemoteHost) -> str:
     return raw
 
 
-def _inject_orphan(host: RemoteHost, runner_pod: str, *, namespace: str, suffix: str) -> dict[str, Any]:
-    payload = {
-        "orphan_run_id": str(uuid.uuid4()),
-        "foreign_run_id": str(uuid.uuid4()),
-        "foreign_machine_id": FOREIGN_MACHINE_ID,
-        "created_at_epoch": int(time.time()) - ORPHAN_AGE_SECONDS,
-    }
-    proc = host.run_in_pod(f"inject-orphan-{suffix}", runner_pod, "saq-runner", ["orphan-inject", json.dumps(payload)], timeout=180, namespace=namespace)
-    return _evidence_from_stdout(proc, ORPHAN_EVIDENCE_PREFIX, f"{suffix} orphan injection")
-
-
-def _observe_orphan(host: RemoteHost, backend_pod: str, injected: dict[str, Any]) -> dict[str, Any]:
-    payload = {
-        "orphan_container_id": injected["orphan_container_id"],
-        "foreign_container_id": injected["foreign_container_id"],
-        "orphan_run_id": injected["orphan_run_id"],
-        "foreign_run_id": injected["foreign_run_id"],
-        "not_before_epoch": float(injected["injected_at_epoch"]),
-        "deadline_seconds": ORPHAN_OBSERVE_DEADLINE_SECONDS,
-    }
-    proc = host.run_in_pod("observe-orphan-recovery", backend_pod, "backend", ["orphan-observe", json.dumps(payload)], namespace=APP_NAMESPACE, timeout=int(ORPHAN_OBSERVE_DEADLINE_SECONDS) + 60, expected=(0, 1))
-    observed = _evidence_from_stdout(proc, ORPHAN_EVIDENCE_PREFIX, "orphan observation")
-    evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
-    validate_orphan_evidence(evidence)
-    return evidence
-
-
-def _observe_peer_orphans(host: RemoteHost, backend_pod: str, injected: dict[str, Any]) -> dict[str, Any]:
-    payload = {
-        "peer_orphan_container_id": injected["orphan_container_id"],
-        "peer_foreign_container_id": injected["foreign_container_id"],
-        "peer_orphan_run_id": injected["orphan_run_id"],
-        "peer_foreign_run_id": injected["foreign_run_id"],
-    }
-    proc = host.run_in_pod("observe-peer-orphans", backend_pod, "backend", ["peer-observe", json.dumps(payload)], namespace=APP_NAMESPACE, timeout=180, expected=(0, 1))
-    observed = _evidence_from_stdout(proc, PEER_ORPHAN_EVIDENCE_PREFIX, "peer orphan observation")
-    evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
-    validate_peer_orphan_evidence(evidence)
-    return evidence
-
-
-def _cleanup_engine_containers(host: RemoteHost, namespace: str, pod: str, container_ids: tuple[str, ...]) -> str | None:
-    ids = [container_id for container_id in container_ids if container_id]
-    if not ids or not pod:
-        return None
-    try:
-        host.kube("cleanup-engine-containers", "-n", namespace, "exec", pod, "-c", "dind", "--", "docker", "rm", "-f", *ids, timeout=60, expected=(0, 1))
-    except Exception as exc:
-        message = host.redact(f"cleanup engine containers on {namespace}/{pod} failed: {type(exc).__name__}: {exc}")
-        print(f"warning: {message}", file=sys.stderr)
-        return message
-    return None
-
-
 def run_orphan_suite(hosts: dict[str, RemoteHost], backend_pod: str, runner_a_pod: str, runner_b_pod: str, dind_pods: dict[str, dict[str, str]], cleanup_targets: list[CleanupTarget]) -> dict[str, Any]:
-    peer_injected = _inject_orphan(hosts["b"], runner_b_pod, namespace=SECONDARY_NAMESPACE, suffix="peer")
+    peer_injected = inject_orphan(hosts["b"], runner_b_pod, namespace=SECONDARY_NAMESPACE, suffix="peer")
     cleanup_targets.append(CleanupTarget("b", str(dind_pods["b"]["namespace"]), str(dind_pods["b"]["pod"]), (str(peer_injected["orphan_container_id"]), str(peer_injected["foreign_container_id"]))))
-    injected_a = _inject_orphan(hosts["a"], runner_a_pod, namespace=APP_NAMESPACE, suffix="engine-a")
+    injected_a = inject_orphan(hosts["a"], runner_a_pod, namespace=APP_NAMESPACE, suffix="engine-a")
     cleanup_targets.append(CleanupTarget("a", str(dind_pods["a"]["namespace"]), str(dind_pods["a"]["pod"]), (str(injected_a["orphan_container_id"]), str(injected_a["foreign_container_id"]))))
-    evidence_a = _observe_orphan(hosts["a"], backend_pod, injected_a)
-    evidence_peer = _observe_peer_orphans(hosts["a"], backend_pod, peer_injected)
+    evidence_a = observe_orphan(hosts["a"], backend_pod, injected_a)
+    evidence_peer = observe_peer_orphans(hosts["a"], backend_pod, peer_injected)
     return {"engine_a": evidence_a, "peer_engine_b": evidence_peer}
 
 
@@ -1103,9 +960,27 @@ def _validate_host_entry(label: str, entry: Any, cluster: Any) -> None:
     _validate_host_address(label, entry["address"])
 
 
+def _recorded_ssh_host(label: str, endpoint: Any) -> str:
+    if not isinstance(endpoint, str) or not endpoint.strip():
+        raise EvidenceError(f"host {label} endpoint evidence is invalid: {endpoint!r}")
+    if endpoint.count("@") > 1:
+        raise EvidenceError(f"host {label} endpoint evidence has multiple '@': {endpoint!r}")
+    user, separator, host = endpoint.partition("@")
+    if separator and not user.strip():
+        raise EvidenceError(f"host {label} endpoint evidence has an empty user: {endpoint!r}")
+    if not separator:
+        host = endpoint
+    host = host.strip()
+    if not host:
+        raise EvidenceError(f"host {label} endpoint evidence has an empty host: {endpoint!r}")
+    return _strip_brackets(host)
+
+
 def _validate_distinct_host_entries(matrix: dict[str, Any], hosts: dict[str, Any]) -> None:
     if hosts["a"]["endpoint"] == hosts["b"]["endpoint"]:
         raise EvidenceError("both host endpoints are identical")
+    if _recorded_ssh_host("a", hosts["a"]["endpoint"]) == _recorded_ssh_host("b", hosts["b"]["endpoint"]):
+        raise EvidenceError("both host endpoints target the same SSH host")
     if hosts["a"]["address"] == hosts["b"]["address"]:
         raise EvidenceError("both hosts share one advertised address")
     if hosts["a"]["machine_id"] == hosts["b"]["machine_id"]:
@@ -1354,7 +1229,7 @@ def _collect_host_diagnostics(host: RemoteHost, namespaces: list[str]) -> str:
 def _cleanup_targets(hosts: dict[str, RemoteHost], targets: list[CleanupTarget]) -> list[str]:
     errors: list[str] = []
     for target in targets:
-        error = _cleanup_engine_containers(hosts[target.host_label], target.namespace, target.pod, target.container_ids)
+        error = cleanup_engine_containers(hosts[target.host_label], target.namespace, target.pod, target.container_ids)
         if error:
             errors.append(error)
     return errors
@@ -1472,11 +1347,11 @@ def _run_proof_phases(
     placement = collect_placement(hosts["a"], hosts["b"], worker_a=worker_a, worker_b=worker_b)
     runner_a_pod = str(placement["runner_pods"][PRIMARY_RELEASE])
     runner_b_pod = str(placement["runner_pods"][SECONDARY_RELEASE])
-    probe_a = _engine_probe(hosts["a"], runner_a_pod, namespace=APP_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_a["engine_id"], suffix="a")
-    probe_b = _engine_probe(hosts["b"], runner_b_pod, namespace=SECONDARY_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_b["engine_id"], suffix="b")
+    probe_a = engine_probe(hosts["a"], runner_a_pod, namespace=APP_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_a["engine_id"], suffix="a")
+    probe_b = engine_probe(hosts["b"], runner_b_pod, namespace=SECONDARY_NAMESPACE, expected_host=DOCKER_HOST_PROXY, expected_engine_id=engine_b["engine_id"], suffix="b")
     backend_pod = _backend_pod(hosts["a"])
     proc = hosts["a"].run_in_pod("run-separate-hosts-driver", backend_pod, "backend", ["distinct-engines"], namespace=APP_NAMESPACE, timeout=600)
-    driver_evidence = _evidence_from_stdout(proc, EVIDENCE_PREFIX, "separate-hosts driver")
+    driver_evidence = evidence_from_stdout(proc, EVIDENCE_PREFIX, "separate-hosts driver")
     validate_distinct_engines_evidence(driver_evidence)
     expected_endpoints = {"a": DOCKER_HOST_PROXY, "b": plan.peer_docker_endpoint()}
     if driver_evidence.get("engine_endpoints") != expected_endpoints:
@@ -1523,7 +1398,7 @@ def run_separate_hosts(args: Any) -> int:
     cleanup_targets: list[CleanupTarget] = []
     try:
         _run_proof_phases(hosts, plan, matrix, cleanup_targets)
-    except (HarnessError, EvidenceError, subprocess.TimeoutExpired, OSError, json.JSONDecodeError) as exc:
+    except Exception as exc:
         matrix["passed"] = False
         matrix["error"] = hosts["a"].redact(f"{type(exc).__name__}: {exc}")
         diagnostics = [_collect_host_diagnostics(hosts[label], [APP_NAMESPACE, DIND_NAMESPACE_A] if label == "a" else [SECONDARY_NAMESPACE, DIND_NAMESPACE_B]) for label in ("a", "b") if hosts[label].cluster_owned]
