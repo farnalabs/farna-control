@@ -79,6 +79,13 @@ const MEMBERS_RESPONSE = {
       role: 'viewer',
       is_active: false,
     },
+    {
+      account_id: 'acct-4',
+      email: null,
+      display_name: 'No Mail User',
+      role: 'viewer',
+      is_active: true,
+    },
   ],
   total: 2,
   page: 1,
@@ -644,6 +651,7 @@ describe('AdminSystemOrgsView members panel', () => {
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('admin@acme.test')
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Bob Runner')
     expect(wrapper.find('[data-testid="admin-system-orgs-members-table"]').text()).toContain('Inactive')
+    expect(wrapper.find('[data-testid="admin-system-orgs-member-acct-4"]').text()).toContain('—')
     expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members', {
       params: { path: { org_id: 'org-1' }, query: { page: 1, page_size: 20 } },
     })
@@ -1066,6 +1074,74 @@ describe('AdminSystemOrgsView members panel', () => {
     await settle()
 
     expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)
+  })
+
+  it('restores an inactive member', async () => {
+    mockPost.mockResolvedValueOnce({
+      data: { ...MEMBERS_RESPONSE.items[2], is_active: true },
+    })
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').trigger('click')
+    await settle()
+
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/members/{account_id}/restore', {
+      params: { path: { org_id: 'org-1', account_id: 'acct-3' } },
+    })
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').text()).toContain('Member restored')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/admin/orgs')
+  })
+
+  it('shows the restore error when the restore request fails', async () => {
+    mockPost.mockResolvedValueOnce({ error: { detail: 'restore refused' } })
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').trigger('click')
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-error"]').text()).toContain('restore refused')
+  })
+
+  it('ignores a stale restore that succeeds after switching organisations', async () => {
+    let resolvePost: (value: { data: object }) => void = () => {}
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise<{ data: object }>((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolvePost({ data: { ...MEMBERS_RESPONSE.items[2], is_active: true } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-status"]').exists()).toBe(false)
+  })
+
+  it('ignores a stale restore error that arrives after switching organisations', async () => {
+    let resolvePost: (value: { error: { detail: string } }) => void = () => {}
+    mockPost.mockImplementationOnce(
+      () =>
+        new Promise<{ error: { detail: string } }>((resolve) => {
+          resolvePost = resolve
+        }),
+    )
+
+    const wrapper = await openMembersPanel()
+    await wrapper.find('[data-testid="admin-system-orgs-member-restore-acct-3"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="admin-system-orgs-members-org-2"]').trigger('click')
+    await settle()
+
+    resolvePost({ error: { detail: 'stale restore failure' } })
+    await settle()
+
+    expect(wrapper.find('[data-testid="admin-system-orgs-members-action-error"]').exists()).toBe(false)
   })
 
   it('ignores a stale removal error that arrives after switching organisations', async () => {

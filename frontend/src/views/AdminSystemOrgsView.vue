@@ -151,7 +151,7 @@ const rows = computed(() =>
     name: org.name,
     slug: org.slug,
     plan: org.plan_id || '—',
-    status: org.status,
+    status: t(`views.AdminSystemOrgsView.status_${org.status}`),
     members: org.member_count,
     created: formatDateShort(org.created_at),
   })),

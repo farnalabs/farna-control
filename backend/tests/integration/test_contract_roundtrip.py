@@ -1446,6 +1446,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "put",
         "operation_id": "admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore",
+        "method": "post",
+        "operation_id": "admin_restore_org_member_api_v1_admin_orgs__org_id__members__account_id__restore_post",
+    },
 )
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
@@ -2825,6 +2830,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "email": "member@example.com",
         "display_name": "Contract Member",
         "role": "operator",
+        "is_active": True,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "runner",
         "is_active": True,
     },
     "get /api/v1/agents": {

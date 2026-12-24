@@ -159,6 +159,7 @@ async def _seed_member(
         ("get", f"/api/v1/admin/orgs/{ORG_A}/members", None),
         ("put", f"/api/v1/admin/orgs/{ORG_A}/members/{TARGET_ACCOUNT}", {"role": "viewer"}),
         ("delete", f"/api/v1/admin/orgs/{ORG_A}/members/{TARGET_ACCOUNT}", None),
+        ("post", f"/api/v1/admin/orgs/{ORG_A}/members/{TARGET_ACCOUNT}/restore", None),
     ],
 )
 async def test_regular_org_admin_is_forbidden(
@@ -523,6 +524,124 @@ async def test_delete_org_member_db_error_mapping(
         resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{member.id}")
 
     assert resp.status_code == expected_status
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("crud_error", "expected_status"), _DB_ERROR_ARMS)
+async def test_restore_org_member_db_error_mapping(
+    sqlite_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    crud_error: Exception,
+    expected_status: int,
+) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        member = await _seed_account(sqlite_session, email="a@example.com")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=member, role="runner", deactivated=True)
+
+    monkeypatch.setattr(admin_orgs, "get_org_member", AsyncMock(side_effect=crud_error))
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{member.id}/restore")
+
+    assert resp.status_code == expected_status
+
+
+@pytest.mark.anyio
+async def test_update_member_role_rejects_deactivated_membership(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        departed = await _seed_account(sqlite_session, email="gone@example.com", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=departed, role="runner", deactivated=True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.put(f"/api/v1/admin/orgs/{ORG_A}/members/{departed.id}", json={"role": "operator"})
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_delete_member_rejects_deactivated_membership(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        departed = await _seed_account(sqlite_session, email="gone@example.com", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=departed, role="runner", deactivated=True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.delete(f"/api/v1/admin/orgs/{ORG_A}/members/{departed.id}")
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_restore_member_reactivates_membership(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        departed = await _seed_account(sqlite_session, email="gone@example.com", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=departed, role="runner", deactivated=True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{departed.id}/restore")
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["is_active"] is True
+    assert body["role"] == "runner"
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        listed = await client.get(f"/api/v1/admin/orgs/{ORG_A}/members")
+    by_email = {item["email"]: item for item in listed.json()["items"]}
+    assert by_email["gone@example.com"]["is_active"] is True
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        orgs = await client.get("/api/v1/admin/orgs")
+    assert orgs.json()[0]["member_count"] == 2
+
+
+@pytest.mark.anyio
+async def test_restore_member_missing_member_returns_404(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{TARGET_ACCOUNT}/restore")
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_restore_member_missing_org_returns_404(sqlite_session: AsyncSession) -> None:
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{TARGET_ACCOUNT}/restore")
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_restore_member_reserved_org_returns_404(sqlite_session: AsyncSession) -> None:
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{SYSTEM_ORG_ID}/members/{TARGET_ACCOUNT}/restore")
+
+    assert resp.status_code == 404
+
+
+@pytest.mark.anyio
+async def test_restore_member_rejects_service_account(sqlite_session: AsyncSession) -> None:
+    async with sqlite_session.begin():
+        await _seed_org(sqlite_session, org_id=ORG_A, name="Acme", slug="acme")
+        admin = await _seed_account(sqlite_session, email="admin@example.com")
+        service = await _seed_account(sqlite_session, email=None, display_name="Service Bot", kind="service", offset_seconds=1)
+        await _seed_member(sqlite_session, org_id=ORG_A, account=admin, role="admin")
+        await _seed_member(sqlite_session, org_id=ORG_A, account=service, role="runner", deactivated=True)
+
+    async with _client(sqlite_session, SYS_ADMIN) as client:
+        resp = await client.post(f"/api/v1/admin/orgs/{ORG_A}/members/{service.id}/restore")
+
+    assert resp.status_code == 422
 
 
 @pytest.mark.anyio

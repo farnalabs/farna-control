@@ -78,7 +78,7 @@
         <tbody class="divide-y divide-border">
           <template v-for="member in members" :key="member.account_id">
             <tr :data-testid="`admin-system-orgs-member-${member.account_id}`">
-              <td class="table-cell">{{ member.email }}</td>
+              <td class="table-cell">{{ member.email || '—' }}</td>
               <td class="table-cell">{{ member.display_name }}</td>
               <td class="table-cell">
                 <AppSelect
@@ -88,7 +88,7 @@
                   option-label="label"
                   option-value="value"
                   append-to="body"
-                  :disabled="busyAccountId === member.account_id"
+                  :disabled="busyAccountId === member.account_id || !member.is_active"
                   class="min-w-[8rem]"
                   :data-testid="`admin-system-orgs-member-role-${member.account_id}`"
                   @update:model-value="onRoleChange(member, $event)"
@@ -110,12 +110,23 @@
               </td>
               <td class="table-cell-numeric">
                 <Button
+                  v-if="member.is_active"
                   variant="danger-text"
                   size="sm"
                   :data-testid="`admin-system-orgs-member-remove-${member.account_id}`"
                   @click="askRemove(member)"
                 >
                   {{ $t('views.AdminSystemOrgsView.remove_member') }}
+                </Button>
+                <Button
+                  v-else
+                  variant="secondary"
+                  size="sm"
+                  :loading="busyAccountId === member.account_id"
+                  :data-testid="`admin-system-orgs-member-restore-${member.account_id}`"
+                  @click="restoreMember(member)"
+                >
+                  {{ $t('views.AdminSystemOrgsView.restore_member') }}
                 </Button>
               </td>
             </tr>
@@ -319,6 +330,32 @@ async function removeMember(member: OrgMemberItem): Promise<void> {
       page.value -= 1
     }
     await loadMembers()
+    emit('changed')
+  } catch (err) {
+    if (sequence === mutationSequence) {
+      actionError.value = orgErrorMessage(err, t('views.AdminSystemOrgsView.request_failed'))
+    }
+  } finally {
+    if (sequence === mutationSequence) busyAccountId.value = null
+  }
+}
+
+async function restoreMember(member: OrgMemberItem): Promise<void> {
+  const sequence = ++mutationSequence
+  const orgId = props.org.id
+  const accountId = member.account_id
+  busyAccountId.value = accountId
+  actionError.value = ''
+  actionMessage.value = ''
+  try {
+    const restored = throwOnError(
+      await api.POST('/api/v1/admin/orgs/{org_id}/members/{account_id}/restore', {
+        params: { path: { org_id: orgId, account_id: accountId } },
+      }),
+    )
+    if (sequence !== mutationSequence) return
+    members.value = members.value.map((item) => (item.account_id === accountId ? restored : item))
+    actionMessage.value = t('views.AdminSystemOrgsView.status_member_restored')
     emit('changed')
   } catch (err) {
     if (sequence === mutationSequence) {

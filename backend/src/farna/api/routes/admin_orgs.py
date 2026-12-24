@@ -5,7 +5,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Any, NoReturn, cast
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import update
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
@@ -81,6 +81,7 @@ _CODE_ADMIN_ORGS_ADMIN_RENAME_ORG = "admin_orgs.admin_rename_org"
 _CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS = "admin_orgs.admin_list_org_members"
 _CODE_ADMIN_ORGS_ADMIN_UPDATE_ORG_MEMBER = "admin_orgs.admin_update_org_member"
 _CODE_ADMIN_ORGS_ADMIN_DELETE_ORG_MEMBER = "admin_orgs.admin_delete_org_member"
+_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER = "admin_orgs.admin_restore_org_member"
 
 _MSG_ORG_MEMBER_NOT_FOUND = "User is not a member of this organisation"
 _MSG_BREAK_GLASS_MEMBER_REFUSED = "Break-glass accounts cannot be managed via the admin API"
@@ -365,6 +366,7 @@ class RenameOrgRequest(BaseModel):
 async def admin_rename_org(
     org_id: uuid.UUID,
     req: RenameOrgRequest,
+    request: Request,
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
 ) -> ListOrgItem:
@@ -395,6 +397,8 @@ async def admin_rename_org(
                 if updated is None:
                     raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
                 org = updated
+            else:
+                request.state.audit_no_change = True
 
             member_count = (await count_active_members_by_org(session, [org_id])).get(org_id, 0)
             return _list_org_item(org, member_count)
@@ -755,6 +759,8 @@ async def admin_update_org_member(
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
+            if membership.deactivated_at is not None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
             await assert_not_last_admin(
                 session,
@@ -807,7 +813,9 @@ async def admin_delete_org_member(
             member = await get_org_member(session, account_id=account_id, org_id=org_id)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
-            _membership, account = member
+            membership, account = member
+            if membership.deactivated_at is not None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
             await assert_not_last_admin(
                 session,
@@ -835,6 +843,44 @@ async def admin_delete_org_member(
         raise
     except Exception as exc:
         _raise_internal_error("Unexpected error in admin_delete_org_member", exc)
+
+
+@router.post(
+    "/{org_id}/members/{account_id}/restore",
+    dependencies=[Depends(audited("organisation_member_restored", "user", principal_dep=resolve_audit_principal))],
+)
+@handle_db_errors("admin.orgs.admin_restore_org_member")
+async def admin_restore_org_member(
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+) -> OrgMemberItem:
+    if org_id in RESERVED_ORG_IDS:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            org = await get_organisation(session, org_id)
+            if org is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            if member is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
+            membership, account = member
+            _reject_non_human_member(account)
+            membership.deactivated_at = None
+            await session.flush()
+            return _member_item(membership, account)
+    except ProgrammingError as exc:
+        _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER, MSG_FEATURE_NOT_AVAILABLE, exc)
+    except SQLAlchemyError as exc:
+        raise_session_contract_error(exc, _CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER)
+        _raise_db_unavailable(_CODE_ADMIN_ORGS_ADMIN_RESTORE_ORG_MEMBER, "Database error while restoring org member.", exc)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_internal_error("Unexpected error in admin_restore_org_member", exc)
 
 
 # --- Org License Management ---
