@@ -242,7 +242,7 @@ def test_malformed_optional_pin_fields_degrade_without_raising() -> None:
     assert pin.snippets[0].slug == "kept"
     assert len(pin.files) == 1
     assert pin.files[0].path == "a.txt"
-    assert pin.mcp_servers[0].allowed_tools == []
+    assert not pin.mcp_servers[0].allowed_tools
     assert pin.parent_version_id is None
     assert pin.resolved_digest is None
 
@@ -364,6 +364,16 @@ def test_observed_block_is_empty_with_missing_or_non_mapping_telemetry() -> None
         ("bootstrap.compile_failed", BOOTSTRAP_STAGE_BOOTSTRAP),
         ("harness.unknown", None),
     ],
+    ids=[
+        "agent-bundle-digest",
+        "agent-bundle-auth",
+        "control-url-missing",
+        "control-url-invalid",
+        "token-missing",
+        "bootstrap-digest",
+        "bootstrap-compile",
+        "non-bootstrap",
+    ],
 )
 def test_bootstrap_stage_mapping(code: str, stage: str | None) -> None:
     assert bootstrap_stage_for_error_code(code) == stage
@@ -376,7 +386,20 @@ def test_bootstrap_stage_mapping(code: str, stage: str | None) -> None:
         ("agent_bundle.digest_mismatch", "agent_bundle.digest_mismatch", BOOTSTRAP_STAGE_FETCH),
         ("agent_bundle_digest_mismatch", "agent_bundle.digest_mismatch", BOOTSTRAP_STAGE_FETCH),
         ("bootstrap.control_url_missing", "bootstrap.control_url_missing", BOOTSTRAP_STAGE_FETCH),
+        ("digest_mismatch", "bootstrap.digest_mismatch", BOOTSTRAP_STAGE_BOOTSTRAP),
+        ("missing_config", "bootstrap.control_url_missing", BOOTSTRAP_STAGE_FETCH),
+        ("AgentBundleGrantError", "bootstrap.bootstrapper_failed", BOOTSTRAP_STAGE_BOOTSTRAP),
         ("agent_bundle_unknown_future", "bootstrap.bootstrapper_failed", BOOTSTRAP_STAGE_BOOTSTRAP),
+    ],
+    ids=[
+        "bootstrap-digest",
+        "agent-bundle-digest",
+        "legacy-agent-bundle-digest",
+        "control-url-missing",
+        "raw-digest-mismatch",
+        "raw-missing-config",
+        "class-name-alias",
+        "unknown-agent-bundle",
     ],
 )
 def test_bootstrap_failure_maps_typed_codes_and_legacy_aliases(code: str, expected_code: str, expected_stage: str) -> None:
@@ -460,10 +483,11 @@ def test_reported_output_is_bounded_and_skips_sparse_or_malformed_entries() -> N
 
 def test_reported_output_masks_secret_values_and_tokenized_url_userinfo() -> None:
     token = "ghp_" + "a" * 36
+    private_key = "-----BEGIN RSA PRIVATE KEY-----\n" + ("A" * 3000) + "\n-----END RSA PRIVATE KEY-----"
     outputs = {
         _NODE_ID: {
             "status": "complete",
-            "summary": f"opened https://x-access-token:{token}@github.com/farnalabs/farna-control.git",
+            "summary": f"opened https://x-access-token:{token}@github.com/farnalabs/farna-control.git {private_key}",
             "pr_url": f"https://x-access-token:{token}@github.com/farnalabs/farna-control/pull/5",
         }
     }
@@ -475,8 +499,25 @@ def test_reported_output_masks_secret_values_and_tokenized_url_userinfo() -> Non
     output = provenance.reported.outputs[0]
     assert token not in (output.summary or "")
     assert token not in (output.pr_url or "")
+    assert "BEGIN RSA PRIVATE KEY" not in (output.summary or "")
+    assert ("A" * 100) not in (output.summary or "")
     assert "••••••" in (output.summary or "")
     assert "••••••" in (output.pr_url or "")
+
+
+def test_observed_error_code_override_aligns_with_presented_run_error() -> None:
+    snapshot = _snapshot({_NODE_ID: _entry()})
+
+    provenance = build_run_agent_provenance(
+        snapshot,
+        run=_run(status="failed", error_code="bootstrap_legacy_spelling"),
+        error_code="bootstrap.digest_mismatch",
+    )
+
+    assert provenance is not None
+    assert provenance.observed.error_code == "bootstrap.digest_mismatch"
+    assert provenance.observed.bootstrap_failure is not None
+    assert provenance.observed.bootstrap_failure.code == "bootstrap.digest_mismatch"
 
 
 def test_reported_outputs_absent_for_missing_or_non_mapping_outputs() -> None:

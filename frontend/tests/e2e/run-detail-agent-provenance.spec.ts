@@ -126,8 +126,9 @@ test.describe('Run detail Farna Agent provenance (FAR-3530)', { tag: '@regressio
     await expect(card.getByTestId('run-agent-provenance-pin')).toContainText('Review node')
     await expect(card.getByTestId('run-agent-provenance-agent-link')).toHaveAttribute(
       'href',
-      `/agents/${AGENT_ID}/edit?version=${VERSION_ID}`,
+      `/agents/${AGENT_ID}/edit`,
     )
+    await expect(card.getByTestId('run-agent-provenance-agent-version-id')).toContainText(VERSION_ID)
     await expect(card.getByTestId('run-agent-provenance-observed')).toHaveAttribute('data-provenance-class', 'observed')
     await expect(card.getByTestId('run-agent-provenance-reported')).toHaveAttribute('data-provenance-class', 'reported')
     await expect(card.getByTestId('run-agent-provenance-bootstrap-code')).toHaveText('bootstrap.digest_mismatch')

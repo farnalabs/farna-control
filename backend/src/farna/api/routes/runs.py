@@ -1672,7 +1672,7 @@ def _build_run_response(
         field_provenance=build_run_field_provenance(run),
         # Farna Agent pin provenance from the run's frozen snapshot, kept split
         # into derived/observed/reported blocks.
-        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json),
+        agent_provenance=build_run_agent_provenance(_attached_snapshot(run), run=run, telemetry=telemetry, outputs=outputs_json, error_code=error_code),
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.

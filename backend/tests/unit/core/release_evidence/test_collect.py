@@ -16,7 +16,10 @@ import pytest_asyncio
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 import farna.db.models  # noqa: F401  (registers every mapper on Base.metadata)
+from farna.core.evidence_pack.manifest import sha256_hex
+from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.release_evidence.collect import collect_release_records
+from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.check import Check
@@ -294,3 +297,44 @@ class TestWaivers:
             records = await collect_release_records(session, org_id=_ORG_ID, tickets=[], now=_NOW)
 
         assert not records.waivers
+
+
+class TestPinnedRunRecordDigest:
+    async def test_record_sha256_matches_the_signed_pack_record_with_agent_pins(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        node_id = "11111111-1111-4111-8111-111111111111"
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+            assert snapshot is not None
+            snapshot.agent_pins_json = {
+                "schemaVersion": 1,
+                "nodes": {
+                    node_id: {
+                        "node_id": node_id,
+                        "agent_id": "22222222-2222-4222-8222-222222222222",
+                        "agent_name": "PR Reviewer",
+                        "agent_version_id": "33333333-3333-4333-8333-333333333333",
+                        "agent_version_no": 3,
+                        "kind": "harness",
+                        "harness": "opencodev1",
+                        "model_class": "builder",
+                        "resolved_digest": "a" * 64,
+                        "bundle_digest": "b" * 64,
+                        "capabilities": [],
+                        "snippets": [],
+                        "files": [],
+                        "mcp_servers": [],
+                    }
+                },
+            }
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
+            run = await session.get(Run, _RUN_1)
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+        assert run is not None
+        assert snapshot is not None
+        expected = sha256_hex(encode_run_record(run, agent_provenance=serialize_run_agent_provenance(snapshot, run=run)))
+        ref = next(item for item in records.runs if item.run_id == str(_RUN_1))
+        assert ref.record_sha256 == expected
+        assert ref.record_sha256 != sha256_hex(encode_run_record(run))

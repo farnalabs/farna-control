@@ -82,7 +82,8 @@ describe('RunAgentProvenance (FAR-3530)', () => {
   it('renders derived observed and reported provenance in separate blocks', () => {
     const wrapper = mountWith(provenance(), { [NODE_ID]: 'Review node' })
 
-    expect(wrapper.get('[data-testid="run-agent-provenance"]').attributes('aria-live')).toBe('polite')
+    expect(wrapper.get('[data-testid="run-agent-provenance"]').attributes('aria-live')).toBeUndefined()
+    expect(wrapper.get('[data-testid="run-agent-provenance-run-status"]').attributes('aria-live')).toBe('polite')
     expect(wrapper.get('[data-testid="run-agent-provenance-pin"]').attributes('data-provenance-class')).toBe('derived')
     expect(wrapper.get('[data-testid="run-agent-provenance-observed"]').attributes('data-provenance-class')).toBe('observed')
     expect(wrapper.get('[data-testid="run-agent-provenance-reported"]').attributes('data-provenance-class')).toBe('reported')
@@ -131,14 +132,14 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     expect(wrapper.get('[data-testid="run-agent-provenance-reported-output"]').attributes('data-provenance-class')).toBeUndefined()
   })
 
-  it('links to the exact pinned agent version', () => {
+  it('links to the agent page and shows the exact pinned agent version id', () => {
     const wrapper = mountWith(provenance())
 
     const link = wrapper.get('[data-testid="run-agent-provenance-agent-link"]')
-    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/edit?version=${VERSION_ID}`)
-    expect(link.attributes('aria-label')).toContain('PR Reviewer')
-    expect(link.attributes('aria-label')).toContain('v3')
+    expect(link.attributes('href')).toBe(`/agents/${AGENT_ID}/edit`)
+    expect(link.attributes('aria-label')).toBe('Open agent PR Reviewer')
     expect(wrapper.get('[data-testid="run-agent-provenance-agent-version"]').attributes('title')).toBe(VERSION_ID)
+    expect(wrapper.get('[data-testid="run-agent-provenance-agent-version-id"]').text()).toContain(VERSION_ID)
   })
 
   it('shows the typed bootstrap failure code and stage for a fetch failure', () => {
@@ -269,7 +270,7 @@ describe('agentProvenance helpers (FAR-3530)', () => {
     expect(agentVersionLabel(pin({ agent_version_no: null }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 0 }))).toBe('')
     expect(agentVersionLabel(pin({ agent_version_no: 1.5 }))).toBe('')
-    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/edit?version=${VERSION_ID}`)
+    expect(agentVersionLink(pin())).toBe(`/agents/${AGENT_ID}/edit`)
   })
 
   it('shortens digests and validates bootstrap stages and HTTP URLs', () => {

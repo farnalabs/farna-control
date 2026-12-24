@@ -232,16 +232,18 @@ def bootstrap_failure_for_error_code(code: Any) -> AgentBootstrapFailure | None:
 
     Only codes in the bootstrap or agent-bundle families are considered, so a
     non-bootstrap run error never produces a bootstrap failure record. The code
-    is canonicalised through the registry mapper (legacy aliases resolve to the
-    canonical spelling) before the stage is derived.
+    is canonicalised through the registry mapper (legacy aliases and the raw
+    exception/code spellings resolve to the canonical spelling) before the
+    stage is derived.
     """
     if not isinstance(code, str) or not code.strip():
         return None
     raw = code.strip()
-    if not raw.startswith(("bootstrap.", "agent_bundle.", "agent_bundle_")):
-        return None
-    from farna.core.pipeline_engine.error_codes import map_bootstrap_error_code
+    from farna.core.pipeline_engine.error_codes import LEGACY_ALIASES, map_bootstrap_error_code
 
+    alias_target = LEGACY_ALIASES.get(raw)
+    if not (raw.startswith(("bootstrap.", "agent_bundle.", "agent_bundle_")) or raw in ("digest_mismatch", "missing_config") or (isinstance(alias_target, str) and alias_target.startswith(("bootstrap.", "agent_bundle.")))):
+        return None
     canonical = map_bootstrap_error_code(raw)
     return AgentBootstrapFailure(code=canonical, stage=bootstrap_stage_for_error_code(canonical))
 
@@ -253,8 +255,7 @@ def _str_or_none(value: Any) -> str | None:
 def _masked_bounded_str(value: Any, limit: int) -> str | None:
     if not isinstance(value, str) or not value:
         return None
-    masked = mask_secret_values_in_text(value[: limit + 256])
-    return masked[:limit]
+    return mask_secret_values_in_text(value)[:limit]
 
 
 def _mapping_or_none(value: Any) -> Mapping[str, Any] | None:
@@ -413,12 +414,16 @@ def _reported_outputs(node_ids: list[str], outputs: Mapping[str, Any] | None) ->
     return reported
 
 
+_UNSET_ERROR_CODE: Any = object()
+
+
 def build_run_agent_provenance(
     snapshot: Any | None,
     *,
     run: Any | None = None,
     telemetry: Mapping[str, Any] | None = None,
     outputs: Mapping[str, Any] | None = None,
+    error_code: Any = _UNSET_ERROR_CODE,
 ) -> RunAgentProvenance | None:
     """Build the run's Farna Agent provenance, split by provenance class.
 
@@ -446,11 +451,11 @@ def build_run_agent_provenance(
     if not pins:
         return None
 
-    error_code = _str_or_none(getattr(run, "error_code", None)) if run is not None else None
-    failure = bootstrap_failure_for_error_code(error_code)
+    resolved_error_code = (_str_or_none(getattr(run, "error_code", None)) if run is not None else None) if error_code is _UNSET_ERROR_CODE else _str_or_none(error_code)
+    failure = bootstrap_failure_for_error_code(resolved_error_code)
     observed = AgentProvenanceObserved(
         run_status=_str_or_none(getattr(run, "status", None)) if run is not None else None,
-        error_code=error_code,
+        error_code=resolved_error_code,
         bootstrap_outcome="failed" if failure is not None else None,
         bootstrap_failure=failure,
         exit_codes=_observed_exit_codes(node_ids, _mapping_or_none(telemetry)),
@@ -471,9 +476,10 @@ def serialize_run_agent_provenance(
     run: Any | None = None,
     telemetry: Mapping[str, Any] | None = None,
     outputs: Mapping[str, Any] | None = None,
+    error_code: Any = _UNSET_ERROR_CODE,
 ) -> dict[str, Any] | None:
     """Serialise the run's agent provenance to JSON-safe primitives, else None."""
-    provenance = build_run_agent_provenance(snapshot, run=run, telemetry=telemetry, outputs=outputs)
+    provenance = build_run_agent_provenance(snapshot, run=run, telemetry=telemetry, outputs=outputs, error_code=error_code)
     if provenance is None:
         return None
     return provenance.model_dump(mode="json")

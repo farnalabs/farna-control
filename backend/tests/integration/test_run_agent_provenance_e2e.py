@@ -258,7 +258,7 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
         "code": "bootstrap.digest_mismatch",
         "stage": "bootstrap",
     }
-    assert evidence_provenance["reported"]["outputs"] == []
+    assert not evidence_provenance["reported"]["outputs"]
 
     verification = verify_evidence_pack(pack, public_key_pem=configured_public_key_pem())
     assert verification.valid is True
@@ -270,7 +270,7 @@ async def test_failed_bootstrap_run_provenance_in_detail_and_evidence(
     assert provenance["pins"] == evidence_provenance["pins"]
     assert provenance["observed"]["exit_codes"] == [{"node_id": _NODE_ID, "exit_code": 78}]
     assert provenance["observed"]["bootstrap_failure"] == {"code": "bootstrap.digest_mismatch", "stage": "bootstrap"}
-    assert provenance["reported"]["outputs"] == []
+    assert not provenance["reported"]["outputs"]
 
 
 @pytest.mark.asyncio

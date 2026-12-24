@@ -104,7 +104,7 @@ export function agentVersionLabel(pin: AgentPinProvenance): string {
 }
 
 export function agentVersionLink(pin: AgentPinProvenance): string {
-  return `/agents/${encodeURIComponent(pin.agent_id)}/edit?version=${encodeURIComponent(pin.agent_version_id)}`
+  return `/agents/${encodeURIComponent(pin.agent_id)}/edit`
 }
 
 export function shortDigest(digest: string | null | undefined, length = 12): string {

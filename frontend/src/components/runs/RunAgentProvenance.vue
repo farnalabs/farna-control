@@ -3,7 +3,6 @@
     class="space-y-5"
     data-testid="run-agent-provenance"
     :aria-label="$t('components.RunAgentProvenance.region_label')"
-    aria-live="polite"
   >
     <p class="text-xs text-muted-foreground" data-testid="run-agent-provenance-hint">
       {{ $t('components.RunAgentProvenance.hint') }}
@@ -33,7 +32,7 @@
               :to="agentVersionLink(pin)"
               class="text-primary-text hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               data-testid="run-agent-provenance-agent-link"
-              :aria-label="$t('components.RunAgentProvenance.agent_link_aria', { name: agentDisplayName(pin), version: versionAria(pin) })"
+              :aria-label="$t('components.RunAgentProvenance.agent_link_aria', { name: agentDisplayName(pin) })"
             >{{ agentDisplayName(pin) }}</router-link>
             <span
               v-if="agentVersionLabel(pin)"
@@ -77,6 +76,10 @@
           <div data-testid="run-agent-provenance-bundle-digest">
             <dt class="font-medium text-foreground">{{ $t('components.RunAgentProvenance.bundle_digest_label') }}</dt>
             <dd class="break-words font-mono text-muted-foreground" :title="pin.bundle_digest || undefined">{{ shortDigest(pin.bundle_digest) }}</dd>
+          </div>
+          <div data-testid="run-agent-provenance-agent-version-id">
+            <dt class="font-medium text-foreground">{{ $t('components.RunAgentProvenance.agent_version_id_label') }}</dt>
+            <dd class="break-all font-mono text-muted-foreground">{{ pin.agent_version_id }}</dd>
           </div>
           <div v-if="pin.parent_version_id" data-testid="run-agent-provenance-parent">
             <dt class="font-medium text-foreground">{{ $t('components.RunAgentProvenance.parent_label') }}</dt>
@@ -144,7 +147,7 @@
       </h3>
       <p class="mb-2 text-xs text-muted-foreground">{{ $t('components.RunAgentProvenance.observed_hint') }}</p>
       <dl class="grid grid-cols-1 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-2">
-        <div data-testid="run-agent-provenance-run-status">
+        <div data-testid="run-agent-provenance-run-status" aria-live="polite">
           <dt class="font-medium text-foreground">{{ $t('components.RunAgentProvenance.observed_status_label') }}</dt>
           <dd class="break-words text-muted-foreground">{{ observed.run_status || $t('components.RunAgentProvenance.not_recorded') }}</dd>
         </div>
@@ -266,10 +269,6 @@ const reportedOutputs = computed<AgentReportedOutput[]>(() => reported.value.out
 
 function nodeDisplay(nodeId: string): string {
   return props.nodeLabels?.[nodeId] || shortId(nodeId)
-}
-
-function versionAria(pin: AgentPinProvenance): string {
-  return agentVersionLabel(pin) || pin.agent_version_id
 }
 
 function stageLabel(stage: string): string {
