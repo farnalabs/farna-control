@@ -67,6 +67,10 @@ def _enter_restore_patches(stack: contextlib.ExitStack, fernet_key: str) -> None
     """The DB-side restore seams (psql/checks) under test control."""
     for factory in (
         lambda: patch("farna.cli.backup._run_psql"),
+        # Recording the post-restore schema pin reads the restored database's
+        # alembic revision over a real connection; these tests fabricate the
+        # archive and mock every other DB producer, so there is no cluster.
+        lambda: patch("farna.launcher.restore.restored_database_revision", new=lambda _url: "rev1"),
         lambda: patch("farna.cli.backup._ensure_restore_posture"),
         lambda: patch(
             "farna.cli.backup.get_settings",

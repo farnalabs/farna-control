@@ -21,16 +21,24 @@ if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from helm_runner_replicas_driver import (
-    ENGINE_PROBE_EVIDENCE_PREFIX,
     EVIDENCE_PREFIX,
-    FOREIGN_MACHINE_ID,
-    ORPHAN_AGE_SECONDS,
-    ORPHAN_EVIDENCE_PREFIX,
-    PEER_ORPHAN_EVIDENCE_PREFIX,
     EvidenceError,
     validate_distinct_engines_evidence,
-    validate_orphan_evidence,
-    validate_peer_orphan_evidence,
+)
+from helm_runner_replicas_host import (
+    cleanup_engine_containers,
+    deployment_components,
+    deployment_items,
+    deployment_names,
+    dind_pod,
+    engine_id,
+    engine_probe,
+    evidence_from_stdout,
+    inject_orphan,
+    observe_orphan,
+    observe_peer_orphans,
+    pod_summary,
+    pods_by_label,
 )
 from verify_helm_runner_replicas import (
     APP_NAMESPACE,
@@ -58,83 +66,10 @@ DIND_NAMESPACE_B = "farna-helm-runners-dind-b"
 ENGINE_NAME = "docker-engine"
 DOCKER_HOST_PROXY = "tcp://docker-socket-proxy:2375"
 PEER_ENGINE_ENDPOINT = f"tcp://docker-socket-proxy.{DIND_NAMESPACE_B}.svc.cluster.local:2375"
-ORPHAN_OBSERVE_DEADLINE_SECONDS = 420.0
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 SECONDARY_DEPLOYMENT = f"{SECONDARY_RELEASE}-saq-runner"
 PRIMARY_DEPLOYMENT_COMPONENTS = ["backend", "frontend", "saq-runner", "saq-system"]
 ROLLOUT_TIMEOUT_ARG = "--timeout=240s"
-
-
-def _cleanup_engine_containers(
-    harness: RunnerReplicaHarness,
-    dind_namespace: str,
-    dind_pod: str,
-    container_ids: list[str],
-) -> str | None:
-    ids = [container_id for container_id in container_ids if container_id]
-    if not ids or not dind_pod:
-        return None
-    try:
-        harness.kube(
-            "cleanup-engine-containers",
-            "-n",
-            dind_namespace,
-            "exec",
-            dind_pod,
-            "-c",
-            "dind",
-            "--",
-            "docker",
-            "rm",
-            "-f",
-            *ids,
-            timeout=60,
-            expected=(0, 1),
-        )
-    except Exception as exc:
-        message = harness._redact(f"cleanup engine containers on {dind_namespace}/{dind_pod} failed: {type(exc).__name__}: {exc}")
-        print(f"warning: {message}", file=sys.stderr)
-        return message
-    return None
-
-
-def _dind_pod(harness: RunnerReplicaHarness, dind_namespace: str, suffix: str) -> str:
-    raw = harness.kube_text(
-        f"dind-pod-{suffix}",
-        "-n",
-        dind_namespace,
-        "get",
-        "pod",
-        "-l",
-        f"app={ENGINE_NAME}",
-        "-o",
-        "jsonpath={.items[0].metadata.name}",
-        timeout=60,
-    ).strip()
-    if not raw:
-        raise HarnessError(f"could not resolve the {ENGINE_NAME} pod in {dind_namespace}")
-    return raw
-
-
-def _engine_id(harness: RunnerReplicaHarness, dind_namespace: str, dind_pod: str) -> str:
-    raw = harness.kube_text(
-        "engine-id",
-        "-n",
-        dind_namespace,
-        "exec",
-        dind_pod,
-        "-c",
-        "dind",
-        "--",
-        "docker",
-        "info",
-        "--format",
-        "{{.ID}}",
-        timeout=60,
-    ).strip()
-    if not raw:
-        raise HarnessError(f"docker info returned no engine ID for pod {dind_pod}")
-    return raw
 
 
 def _create_extra_namespaces(harness: RunnerReplicaHarness) -> None:
@@ -170,8 +105,8 @@ def _apply_distinct_engine_dependencies(
         harness.kube("wait-redis", "-n", APP_NAMESPACE, "rollout", "status", "deployment/redis", ROLLOUT_TIMEOUT_ARG, timeout=300)
         harness.kube("wait-engine-a", "-n", DIND_NAMESPACE_A, "rollout", "status", f"deployment/{ENGINE_NAME}", ROLLOUT_TIMEOUT_ARG, timeout=300)
         harness.kube("wait-engine-b", "-n", DIND_NAMESPACE_B, "rollout", "status", f"deployment/{ENGINE_NAME}", ROLLOUT_TIMEOUT_ARG, timeout=300)
-        pod_a = _dind_pod(harness, DIND_NAMESPACE_A, "a")
-        pod_b = _dind_pod(harness, DIND_NAMESPACE_B, "b")
+        pod_a = dind_pod(harness, DIND_NAMESPACE_A, "a")
+        pod_b = dind_pod(harness, DIND_NAMESPACE_B, "b")
         harness.load_workspace_image_into_dind(pod_a, bash_archive, namespace=DIND_NAMESPACE_A)
         harness.load_workspace_image_into_dind(pod_b, bash_archive, namespace=DIND_NAMESPACE_B)
         for suffix, namespace, pod in (("a", DIND_NAMESPACE_A, pod_a), ("b", DIND_NAMESPACE_B, pod_b)):
@@ -190,8 +125,8 @@ def _apply_distinct_engine_dependencies(
                 WORKSPACE_NETWORK,
                 timeout=120,
             )
-        id_a = _engine_id(harness, DIND_NAMESPACE_A, pod_a)
-        id_b = _engine_id(harness, DIND_NAMESPACE_B, pod_b)
+        id_a = engine_id(harness, DIND_NAMESPACE_A, pod_a)
+        id_b = engine_id(harness, DIND_NAMESPACE_B, pod_b)
         if id_a == id_b:
             raise HarnessError(f"both configured Docker engines reported the same engine ID {id_a!r}")
     return {
@@ -230,47 +165,6 @@ def _install_release(harness: RunnerReplicaHarness, release: str, namespace: str
         )
 
 
-def _pods_by_label(harness: RunnerReplicaHarness, namespace: str, selector: str, step: str) -> list[dict[str, Any]]:
-    raw = harness.kube_text(step, "-n", namespace, "get", "pods", "-l", selector, "-o", "json", timeout=60)
-    payload = json.loads(raw)
-    items = payload.get("items")
-    if not isinstance(items, list):
-        raise HarnessError(f"pods query {selector!r} returned no items list")
-    return items
-
-
-def _pod_env(container: dict[str, Any]) -> dict[str, str]:
-    return {str(entry.get("name")): str(entry.get("value", "")) for entry in (container.get("env") or []) if "name" in entry}
-
-
-def _pod_summary(item: dict[str, Any], component: str, namespace: str) -> dict[str, Any]:
-    metadata = item.get("metadata") or {}
-    labels = metadata.get("labels") or {}
-    status = item.get("status") or {}
-    spec = item.get("spec") or {}
-    conditions = {condition.get("type"): condition.get("status") for condition in (status.get("conditions") or [])}
-    name = str(metadata.get("name") or "")
-    if status.get("phase") != "Running":
-        raise HarnessError(f"{component} pod {name} is not Running: {status.get('phase')!r}")
-    if conditions.get("Ready") != "True":
-        raise HarnessError(f"{component} pod {name} is not Ready: {conditions}")
-    node = str(spec.get("nodeName") or "")
-    if not node:
-        raise HarnessError(f"{component} pod {name} has no nodeName")
-    containers = spec.get("containers") or []
-    container = next((entry for entry in containers if entry.get("name") == component), containers[0] if containers else {})
-    env = _pod_env(container)
-    return {
-        "name": name,
-        "component": component,
-        "release": str(labels.get("app.kubernetes.io/instance") or ""),
-        "namespace": namespace,
-        "node": node,
-        "docker_host": env.get("FARNA_CONTROL_DOCKER_HOST", ""),
-        "machine_id": env.get("FARNA_CONTROL_RUNNER_MACHINE_ID", ""),
-    }
-
-
 def _metadata_label(item: dict[str, Any], label: str) -> str:
     return str((item.get("metadata") or {}).get("labels", {}).get(label) or "")
 
@@ -292,51 +186,27 @@ def _runner_placement_by_release(runners: list[dict[str, Any]]) -> dict[str, dic
     return by_release
 
 
-def _deployment_items(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[dict[str, Any]]:
-    raw_deployments = harness.kube_text(
-        step,
-        "-n",
-        namespace,
-        "get",
-        "deployments",
-        "-l",
-        f"app.kubernetes.io/instance={release}",
-        "-o",
-        "json",
-        timeout=60,
-    )
-    return list(json.loads(raw_deployments).get("items", []))
-
-
-def _deployment_names(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[str]:
-    return sorted(str((item.get("metadata") or {}).get("name") or "") for item in _deployment_items(harness, namespace, release, step))
-
-
-def _deployment_components(harness: RunnerReplicaHarness, namespace: str, release: str, step: str) -> list[str]:
-    return sorted(_metadata_label(item, "app.kubernetes.io/component") for item in _deployment_items(harness, namespace, release, step))
-
-
 def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
-    primary_items = _pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
-    secondary_items = _pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
-    runners = [_pod_summary(item, "saq-runner", APP_NAMESPACE) for item in primary_items] + [_pod_summary(item, "saq-runner", SECONDARY_NAMESPACE) for item in secondary_items]
+    primary_items = pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-primary-runner-pods")
+    secondary_items = pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE},app.kubernetes.io/component=saq-runner", "get-secondary-runner-pods")
+    runners = [pod_summary(item, "saq-runner", APP_NAMESPACE) for item in primary_items] + [pod_summary(item, "saq-runner", SECONDARY_NAMESPACE) for item in secondary_items]
     by_release = _runner_placement_by_release(runners)
     nodes = sorted(str(runner["node"]) for runner in runners)
-    system_items = _pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
-    systems = [_pod_summary(item, "saq-system", APP_NAMESPACE) for item in system_items]
+    system_items = pods_by_label(harness, APP_NAMESPACE, f"app.kubernetes.io/instance={PRIMARY_RELEASE},app.kubernetes.io/component=saq-system", "get-system-pods")
+    systems = [pod_summary(item, "saq-system", APP_NAMESPACE) for item in system_items]
     if len(systems) != 1:
         raise HarnessError(f"expected exactly one primary saq-system pod, found {systems}")
-    secondary_system_items = _pods_by_label(harness, SECONDARY_NAMESPACE, "app.kubernetes.io/component=saq-system", "get-secondary-system-pods")
+    secondary_system_items = pods_by_label(harness, SECONDARY_NAMESPACE, "app.kubernetes.io/component=saq-system", "get-secondary-system-pods")
     if secondary_system_items:
         raise HarnessError(f"expected no secondary saq-system pod, found {len(secondary_system_items)}")
-    secondary_items_all = _pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
+    secondary_items_all = pods_by_label(harness, SECONDARY_NAMESPACE, f"app.kubernetes.io/instance={SECONDARY_RELEASE}", "get-secondary-pods")
     secondary_components = sorted(_metadata_label(item, "app.kubernetes.io/component") for item in secondary_items_all)
     if secondary_components != ["saq-runner"]:
         raise HarnessError(f"secondary release pods were {secondary_components}, expected only saq-runner")
-    secondary_deployments = _deployment_names(harness, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments")
+    secondary_deployments = deployment_names(deployment_items(harness, SECONDARY_NAMESPACE, SECONDARY_RELEASE, "get-secondary-deployments"))
     if secondary_deployments != [SECONDARY_DEPLOYMENT]:
         raise HarnessError(f"secondary release deployments were {secondary_deployments}, expected [{SECONDARY_DEPLOYMENT!r}]")
-    primary_components = _deployment_components(harness, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments")
+    primary_components = deployment_components(deployment_items(harness, APP_NAMESPACE, PRIMARY_RELEASE, "get-primary-deployments"))
     if primary_components != PRIMARY_DEPLOYMENT_COMPONENTS:
         raise HarnessError(f"primary release deployments were {primary_components}, expected {PRIMARY_DEPLOYMENT_COMPONENTS}")
     return {
@@ -363,65 +233,6 @@ def _placement(harness: RunnerReplicaHarness) -> dict[str, Any]:
     }
 
 
-def _engine_probe_in_pod(
-    harness: RunnerReplicaHarness,
-    pod: str,
-    *,
-    namespace: str,
-    expected_host: str,
-    expected_engine_id: str,
-    suffix: str,
-) -> dict[str, Any]:
-    proc = harness.run_in_pod(f"engine-probe-{suffix}", pod, "saq-runner", ["engine-probe", "{}"], timeout=120, namespace=namespace)
-    evidence = harness._evidence_from_stdout(proc, ENGINE_PROBE_EVIDENCE_PREFIX, f"engine probe {suffix}")
-    if evidence.get("docker_host") != expected_host:
-        raise HarnessError(f"engine probe {suffix} reported docker_host {evidence.get('docker_host')!r}, expected {expected_host!r}")
-    if evidence.get("engine_id") != expected_engine_id:
-        raise HarnessError(f"engine probe {suffix} reported engine_id {evidence.get('engine_id')!r}, expected {expected_engine_id!r}")
-    return evidence
-
-
-def _inject_orphan_in_runner(harness: RunnerReplicaHarness, runner_pod: str, *, namespace: str, suffix: str) -> dict[str, Any]:
-    payload = {
-        "orphan_run_id": str(uuid.uuid4()),
-        "foreign_run_id": str(uuid.uuid4()),
-        "foreign_machine_id": FOREIGN_MACHINE_ID,
-        "created_at_epoch": int(time.time()) - ORPHAN_AGE_SECONDS,
-    }
-    proc = harness.run_in_pod(f"inject-orphan-{suffix}", runner_pod, "saq-runner", ["orphan-inject", json.dumps(payload)], timeout=180, namespace=namespace)
-    return harness._evidence_from_stdout(proc, ORPHAN_EVIDENCE_PREFIX, f"{suffix} orphan injection")
-
-
-def _observe_orphan_in_backend(harness: RunnerReplicaHarness, backend_pod: str, injected: dict[str, Any]) -> dict[str, Any]:
-    payload = {
-        "orphan_container_id": injected["orphan_container_id"],
-        "foreign_container_id": injected["foreign_container_id"],
-        "orphan_run_id": injected["orphan_run_id"],
-        "foreign_run_id": injected["foreign_run_id"],
-        "not_before_epoch": float(injected["injected_at_epoch"]),
-        "deadline_seconds": ORPHAN_OBSERVE_DEADLINE_SECONDS,
-    }
-    proc = harness.run_in_pod("observe-orphan-recovery", backend_pod, "backend", ["orphan-observe", json.dumps(payload)], timeout=int(ORPHAN_OBSERVE_DEADLINE_SECONDS) + 60, expected=(0, 1))
-    observed = harness._evidence_from_stdout(proc, ORPHAN_EVIDENCE_PREFIX, "orphan observation")
-    evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
-    validate_orphan_evidence(evidence)
-    return evidence
-
-
-def _observe_peer_orphans_in_backend(harness: RunnerReplicaHarness, backend_pod: str, injected: dict[str, Any]) -> dict[str, Any]:
-    payload = {
-        "peer_orphan_container_id": injected["orphan_container_id"],
-        "peer_foreign_container_id": injected["foreign_container_id"],
-        "peer_orphan_run_id": injected["orphan_run_id"],
-        "peer_foreign_run_id": injected["foreign_run_id"],
-    }
-    proc = harness.run_in_pod("observe-peer-orphans", backend_pod, "backend", ["peer-observe", json.dumps(payload)], timeout=180, expected=(0, 1))
-    observed = harness._evidence_from_stdout(proc, PEER_ORPHAN_EVIDENCE_PREFIX, "peer orphan observation")
-    evidence = {**injected, **observed, "expected_machine_id": MACHINE_ID}
-    validate_peer_orphan_evidence(evidence)
-    return evidence
-
-
 def _run_orphan_suite(
     harness: RunnerReplicaHarness,
     backend_pod: str,
@@ -430,7 +241,7 @@ def _run_orphan_suite(
     dind_pods: dict[str, dict[str, str]],
     cleanup_targets: list[tuple[str, str, list[str]]],
 ) -> dict[str, Any]:
-    peer_injected = _inject_orphan_in_runner(harness, runner_b_pod, namespace=SECONDARY_NAMESPACE, suffix="peer")
+    peer_injected = inject_orphan(harness, runner_b_pod, namespace=SECONDARY_NAMESPACE, suffix="peer")
     cleanup_targets.append(
         (
             str(dind_pods["b"]["namespace"]),
@@ -438,7 +249,7 @@ def _run_orphan_suite(
             [peer_injected["orphan_container_id"], peer_injected["foreign_container_id"]],
         )
     )
-    injected_a = _inject_orphan_in_runner(harness, runner_a_pod, namespace=APP_NAMESPACE, suffix="engine-a")
+    injected_a = inject_orphan(harness, runner_a_pod, namespace=APP_NAMESPACE, suffix="engine-a")
     cleanup_targets.append(
         (
             str(dind_pods["a"]["namespace"]),
@@ -446,8 +257,8 @@ def _run_orphan_suite(
             [injected_a["orphan_container_id"], injected_a["foreign_container_id"]],
         )
     )
-    evidence_a = _observe_orphan_in_backend(harness, backend_pod, injected_a)
-    evidence_peer = _observe_peer_orphans_in_backend(harness, backend_pod, peer_injected)
+    evidence_a = observe_orphan(harness, backend_pod, injected_a)
+    evidence_peer = observe_peer_orphans(harness, backend_pod, peer_injected)
     return {"engine_a": evidence_a, "peer_engine_b": evidence_peer}
 
 
@@ -595,7 +406,7 @@ def _run_distinct_engines_phases(
     runner_pods = placement["runner_pods_by_release"]
     runner_namespaces = placement["runner_namespaces_by_release"]
     backend_pod = harness.backend_pod()
-    probe_a = _engine_probe_in_pod(
+    probe_a = engine_probe(
         harness,
         runner_pods[PRIMARY_RELEASE],
         namespace=runner_namespaces[PRIMARY_RELEASE],
@@ -603,7 +414,7 @@ def _run_distinct_engines_phases(
         expected_engine_id=str(dind_pods["a"]["engine_id"]),
         suffix="a",
     )
-    probe_b = _engine_probe_in_pod(
+    probe_b = engine_probe(
         harness,
         runner_pods[SECONDARY_RELEASE],
         namespace=runner_namespaces[SECONDARY_RELEASE],
@@ -612,7 +423,7 @@ def _run_distinct_engines_phases(
         suffix="b",
     )
     proc = harness.run_in_pod("run-distinct-engines-driver", backend_pod, "backend", ["distinct-engines"], timeout=600)
-    evidence = harness._evidence_from_stdout(proc, EVIDENCE_PREFIX, "distinct-engines driver")
+    evidence = evidence_from_stdout(proc, EVIDENCE_PREFIX, "distinct-engines driver")
     validate_distinct_engines_evidence(evidence)
     if evidence.get("engine_endpoints") != {"a": DOCKER_HOST_PROXY, "b": PEER_ENGINE_ENDPOINT}:
         raise HarnessError(f"driver engine endpoints were {evidence.get('engine_endpoints')!r}, expected {DOCKER_HOST_PROXY!r} and {PEER_ENGINE_ENDPOINT!r}")
@@ -652,8 +463,8 @@ def _finalize_distinct(
     started: float,
 ) -> None:
     cleanup_errors: list[str] = []
-    for dind_namespace, dind_pod, container_ids in cleanup_targets:
-        cleanup_error = _cleanup_engine_containers(harness, dind_namespace, dind_pod, container_ids)
+    for dind_namespace, dind_pod_name, container_ids in cleanup_targets:
+        cleanup_error = cleanup_engine_containers(harness, dind_namespace, dind_pod_name, container_ids)
         if cleanup_error:
             cleanup_errors.append(cleanup_error)
     if cleanup_errors:
