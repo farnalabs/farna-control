@@ -160,6 +160,37 @@
       "title": "feat(FAR-3387): build read-only Workspace rules surface with drift states"
     }
   ],
+  "failed_at": "2026-12-24T23:19:35Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 159769557159,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 159769701393,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 159769557159,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 159769701393,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 51681835954
+  },
   "included": [
     {
       "head_ref": "deliver/far-1465-audit-chain-continuity",
@@ -220,10 +251,11 @@
     "batch_size": 4,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 51681835954,
-  "updated_at": "2026-12-24T22:54:39Z",
+  "updated_at": "2026-12-24T23:19:35Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4744,
   "version": 1
 }
