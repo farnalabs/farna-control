@@ -30,6 +30,7 @@ from farna.credential_redaction import (
     mask_binding_snapshot_payload,
     mask_config_json,
     mask_config_value,
+    mask_private_key_fragments,
     mask_secret_values_in_text,
     scrub_credentials,
 )
@@ -157,6 +158,7 @@ __all__ = [
     "mask_binding_snapshot_payload",
     "mask_config_json",
     "mask_config_value",
+    "mask_private_key_fragments",
     "mask_secret_values_in_text",
     "scrub_credentials",
 ]

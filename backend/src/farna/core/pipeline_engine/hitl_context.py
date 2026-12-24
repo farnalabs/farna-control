@@ -63,7 +63,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
-from farna.credential_redaction import scrub_credentials
+from farna.credential_redaction import scrub_credentials, scrub_text_credentials
 from farna.db.crud.hitl_review_config import (
     config_from_graph,
     config_from_hitl_nodes,
@@ -314,7 +314,7 @@ def _artifact_entry(node_id: str, output: Any) -> dict[str, str]:
     never enter persistence unmasked). A sliced summary carries
     :data:`TRUNCATION_MARKER` WITHIN the per-entry cap.
     """
-    scrubbed_output, _changed = scrub_credentials(output, sentinel="<redacted>", scrub_keys=True, mask_values=False)
+    scrubbed_output, _changed = scrub_credentials(output, sentinel="<redacted>", scrub_keys=True)
     summary = slice_with_marker(sanitize_error_text(serialize_value(scrubbed_output)), _ARTIFACT_ENTRY_MAX_CHARS)
     return {
         "node_id": node_id,
@@ -335,7 +335,7 @@ def _output_reason(output: Any) -> str:
             if isinstance(candidate, dict):
                 reason = candidate.get("reason")
                 if isinstance(reason, str) and reason.strip():
-                    return sanitize_error_text(reason)
+                    return sanitize_error_text(scrub_text_credentials(reason) or "")
     return REASON_ABSENT
 
 
@@ -713,7 +713,8 @@ def _bound_subject(actor: ActorFrame) -> str | None:
     """
     if actor.subject is None:
         return None
-    return _bound_text(sanitize_error_text(_scrub_serialized_subject(actor.subject)))
+    scrubbed_subject = scrub_text_credentials(_scrub_serialized_subject(actor.subject)) or ""
+    return _bound_text(sanitize_error_text(scrubbed_subject))
 
 
 def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str | None]:
@@ -729,7 +730,7 @@ def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str
     if not isinstance(subject_parent, dict) or subject_leaf_key is None:
         return None, None
     try:
-        scrubbed_parent, _changed = scrub_credentials(subject_parent, sentinel="<redacted>", scrub_keys=True, mask_values=False)
+        scrubbed_parent, _changed = scrub_credentials(subject_parent, sentinel="<redacted>", scrub_keys=True)
         raw_parent = serialize_value(scrubbed_parent)
         redacted_parent = sanitize_error_text(raw_parent)
         bounded_parent_str = slice_with_marker(redacted_parent, ARTIFACTS_BUDGET_CHARS)

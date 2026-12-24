@@ -469,6 +469,32 @@ def test_sanitize_redacts_truncated_and_over_cap_private_key_blocks():
         assert f"-----END {label}-----" not in sanitized, label
 
 
+def test_sanitize_malformed_private_key_end_preserves_trailing_prose():
+    """FAR-3421: an END label missing its trailing dashes still ends the mask
+    instead of swallowing unrelated text after the key."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+        sanitized = sanitize_error_text(f"before\n{pem}\nafter")
+        assert body not in sanitized, label
+        assert "before" in sanitized, label
+        assert "after" in sanitized, label
+
+
+def test_sanitize_masks_canonical_value_formats():
+    """FAR-3421: the sanitizer's value patterns stay aligned with the canonical
+    scrubber (rk_live, password-only connection strings, short JWTs)."""
+    secrets = (
+        "rk_live_" + "A" * 24,
+        "redis://:s3cretpass@redis.internal:6379/0",
+        "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+    )
+    for secret in secrets:
+        sanitized = sanitize_error_text(f"value {secret} tail")
+        assert secret not in sanitized, secret
+        assert "<redacted>" in sanitized, secret
+
+
 def test_sanitize_is_idempotent():
     sample = "boom: Bearer tok1234567890, key sk-abcdefghijkl1234"
     once = sanitize_error_text(sample)

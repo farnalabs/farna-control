@@ -23,7 +23,12 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.secret_patterns import AWS_ACCESS_KEY_PATTERN, GITHUB_PAT_PATTERN, PRIVATE_KEY_PATTERN
+from farna.core.secret_patterns import (
+    AWS_ACCESS_KEY_PATTERN,
+    GITHUB_PAT_PATTERN,
+    PRIVATE_KEY_PATTERN,
+    mask_private_key_fragments,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -1682,7 +1687,7 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # unaffected: the 8-char minimum still applies to the whole body.
     re.compile(r"sk-[A-Za-z0-9-]{8,}"),
     re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(r"sk_live_[A-Za-z0-9]{8,}"),
+    re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{8,}"),
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
@@ -1692,14 +1697,12 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # in :mod:`farna.core.secret_patterns` (``xox[baprs]-``) — the two
     # sites had drifted apart and a ``xoxr-`` token escaped this sanitizer.
     re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}"),
-    # Canonical full PEM block FIRST: the header-only pattern below would mask
-    # only the BEGIN marker and leave the key body and END footer to persist.
-    # A remaining header (truncated fragment, or a block cut by the input cap)
-    # masks through end of text so no body survives.
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    # Canonical full PEM block first; any remaining header (truncated fragment,
+    # or a block cut by the input cap) is masked by mask_private_key_fragments
+    # after the pattern loop, preserving text after a malformed END label.
     PRIVATE_KEY_PATTERN,
-    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----.*", re.DOTALL),
-    re.compile(r"://[^:\s@]+:[^@\s]+@"),
+    re.compile(r"://[^:\s@]*:[^@\s]+@"),
     re.compile(r"secret_[A-Za-z0-9]{16,}"),
     re.compile(r"npm_[A-Za-z0-9]{20,}"),
     GITHUB_PAT_PATTERN,
@@ -1739,7 +1742,7 @@ def sanitize_error_text(text: Any, limit: int | None = _ERROR_DETAIL_HARD_LIMIT)
     sanitized = _CONTROL_CHARS.sub("", capped)
     for pattern in _SECRET_PATTERNS:
         sanitized = pattern.sub("<redacted>", sanitized)
-    return sanitized
+    return mask_private_key_fragments(sanitized, "<redacted>")
 
 
 def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None, str | None]:

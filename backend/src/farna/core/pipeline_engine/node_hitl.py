@@ -965,7 +965,7 @@ def _serialize_condition_value(value: Any) -> str:
     serializer (:func:`farna.core.pipeline_engine.hitl_context.serialize_value`)
     instead of re-implementing it; the slice carries the marker WITHIN the cap.
     """
-    scrubbed_value, _changed = scrub_credentials(value, sentinel="<redacted>", scrub_keys=True, mask_values=False)
+    scrubbed_value, _changed = scrub_credentials(value, sentinel="<redacted>", scrub_keys=True)
     return slice_with_marker(sanitize_error_text(serialize_value(scrubbed_value)), _CONDITION_RESULT_FIELD_MAX_CHARS)
 
 

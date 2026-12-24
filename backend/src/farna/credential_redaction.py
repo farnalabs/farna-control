@@ -265,7 +265,7 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     return _resolve_overlaps(text, matches)
 
 
-def _mask_private_key_fragments(text: str, replacement: str) -> str:
+def mask_private_key_fragments(text: str, replacement: str) -> str:
     """Mask leftover private-key fragments the full-block pattern did not cover.
 
     A complete block is already masked by :data:`PRIVATE_KEY_PATTERN`. Any
@@ -308,7 +308,7 @@ def mask_secret_values_in_text(text: str) -> str:
     # A bare BEGIN header (a truncated/one-line key fragment) is still a secret
     # marker and must not persist -- run AFTER the full-block pattern so a
     # complete private key block is masked in full, not only its header.
-    return _mask_private_key_fragments(masked, SENSITIVE_VALUE_MASK)
+    return mask_private_key_fragments(masked, SENSITIVE_VALUE_MASK)
 
 
 def scrub_text_credentials(text: str | None) -> str | None:
@@ -523,6 +523,7 @@ __all__ = [
     "mask_binding_snapshot_payload",
     "mask_config_json",
     "mask_config_value",
+    "mask_private_key_fragments",
     "mask_secret_values_in_text",
     "scrub_credentials",
     "scrub_text_credentials",

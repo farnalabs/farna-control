@@ -21,6 +21,7 @@ from farna.core.pipeline_engine.node_runner import (
     make_manual_node_fn,
 )
 from farna.core.run_context.autonomy import PIPELINE_EARNED_AT_START_KEY
+from farna.credential_redaction import SENSITIVE_VALUE_MASK
 
 
 @pytest.fixture(autouse=True)
@@ -526,7 +527,7 @@ async def test_condition_fire_value_is_redacted_and_bounded():
 
     value = exc_info.value.args[0][0].value["condition_result"]["value"]
     assert "ghp_" not in value
-    assert "<redacted>" in value
+    assert SENSITIVE_VALUE_MASK in value
 
 
 async def test_condition_falsy_skips_gate():
@@ -1523,7 +1524,31 @@ class TestHitlReviewConditionEvaluate:
             assert result is not None, label
             assert body not in result["value"], label
             assert f"-----END {label}-----" not in result["value"], label
-            assert "<redacted>" in result["value"], label
+            assert SENSITIVE_VALUE_MASK in result["value"], label
+
+    def test_matched_value_malformed_private_key_end_preserves_sibling_fields(self) -> None:
+        """FAR-3421: a malformed END label ends the mask instead of swallowing
+        sibling fields of the serialized condition value."""
+        body = "MIIBWVB" * 16
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem, "z_note": "KEEP"}}})
+            assert result is not None, label
+            assert body not in result["value"], label
+            assert "KEEP" in result["value"], label
+
+    def test_matched_value_redacts_canonical_value_formats(self) -> None:
+        """FAR-3421: the condition value applies the canonical value-pattern
+        masker (rk_live, password-only connection strings, short JWTs)."""
+        secrets = (
+            "rk_live_" + "A" * 24,
+            "redis://:s3cretpass@redis.internal:6379/0",
+            "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+        )
+        for secret in secrets:
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"v": f"key {secret} tail"}}})
+            assert result is not None, secret
+            assert secret not in result["value"], secret
 
     def test_expression_is_bounded_in_the_payload(self) -> None:
         """FAR-688: an MCP-authored graph bypasses the REST 500-char condition
