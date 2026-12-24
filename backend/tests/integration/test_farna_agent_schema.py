@@ -544,3 +544,37 @@ async def test_agent_version_snippet_override_remove_partial_unique_on_postgres(
                     text("INSERT INTO agent_version_snippets (id, organisation_id, agent_version_id, snippet_version_id, mode, target_key, ordinal) VALUES (:id, :oid, :vid, :svid, 'remove', 'role.primary', 1)"),
                     {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "svid": str(snippet_version_id)},
                 )
+
+
+async def test_org_hard_delete_cascades_through_farna_agents_rows(db_engine: AsyncEngine) -> None:
+    async with _two_orgs(db_engine) as (org_a, _org_b, account_id):
+        async with db_engine.begin() as conn:
+            snippet_id = await _snippet(conn, org_a, "cascade")
+            await _snippet_version(conn, org_a, snippet_id)
+            agent_id = await _agent(conn, org_a, account_id, "cascade")
+            version_id = await _agent_version(conn, org_a, agent_id, 1)
+            await conn.execute(
+                text("INSERT INTO agent_version_files (id, organisation_id, agent_version_id, path, content, sha256) VALUES (:id, :oid, :vid, 'skill/demo/SKILL.md', 'body', :sha)"),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "sha": "d" * 64},
+            )
+            await conn.execute(
+                text("UPDATE agent_versions SET status = 'published', resolved_json = '{}'::jsonb, resolved_digest = :rd, bundle_text = '{}', bundle_digest = :bd, published_at = CURRENT_TIMESTAMP WHERE id = :vid"),
+                {"vid": str(version_id), "rd": "b" * 64, "bd": "c" * 64},
+            )
+            await conn.execute(
+                text("UPDATE agents SET current_version_id = :vid WHERE id = :id"),
+                {"vid": str(version_id), "id": str(agent_id)},
+            )
+        async with db_engine.begin() as conn:
+            await conn.execute(text("DELETE FROM organisations WHERE id = :oid"), {"oid": str(org_a)})
+        async with db_engine.connect() as conn:
+            statements = (
+                "SELECT count(*) FROM snippets WHERE organisation_id = :oid",
+                "SELECT count(*) FROM snippet_versions WHERE organisation_id = :oid",
+                "SELECT count(*) FROM agents WHERE organisation_id = :oid",
+                "SELECT count(*) FROM agent_versions WHERE organisation_id = :oid",
+                "SELECT count(*) FROM agent_version_files WHERE organisation_id = :oid",
+            )
+            for statement in statements:
+                remaining = (await conn.execute(text(statement), {"oid": str(org_a)})).scalar_one()
+                assert remaining == 0

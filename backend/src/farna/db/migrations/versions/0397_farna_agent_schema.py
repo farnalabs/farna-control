@@ -19,8 +19,9 @@ Adds the Farna Agents data model additively on top of ``0396_scim_unassigned``:
 * Immutability triggers: ``agent_versions`` allows only the published ->
   archived status transition after publish (drafts stay editable/deletable);
   ``snippet_versions`` are immutable once created; child rows of an agent
-  version are write-once once the parent leaves draft; ``snippet_folders``
-  rejects parent cycles.
+  version are write-once once the parent leaves draft; those DELETE guards
+  still clear rows when their organisation row is being cascade-deleted;
+  ``snippet_folders`` rejects parent cycles.
 
 This migration adds schema only - no backfill and no application read/write
 cutover.
@@ -118,6 +119,9 @@ CREATE FUNCTION public.agent_versions_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
     IF TG_OP = 'DELETE' THEN
+        IF NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+            RETURN OLD;
+        END IF;
         IF OLD.status = 'draft' THEN
             RETURN OLD;
         END IF;
@@ -164,6 +168,9 @@ _SNIPPET_VERSIONS_IMMUTABLE_FUNCTION_SQL = """
 CREATE FUNCTION public.snippet_versions_immutable() RETURNS trigger
 LANGUAGE plpgsql AS $$
 BEGIN
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+        RETURN OLD;
+    END IF;
     RAISE EXCEPTION 'snippet_versions are immutable once created: % is not permitted', TG_OP;
 END;
 $$;
@@ -200,6 +207,9 @@ DECLARE
     parent_status text;
     parent_id uuid;
 BEGIN
+    IF TG_OP = 'DELETE' AND NOT EXISTS (SELECT 1 FROM public.organisations WHERE id = OLD.organisation_id) THEN
+        RETURN OLD;
+    END IF;
     IF TG_OP = 'DELETE' THEN
         parent_id := OLD.agent_version_id;
     ELSE
