@@ -274,6 +274,7 @@ async def test_validate_node_agent_version_bindings_accepts_published_versions()
     session = _FakeSession(versions=[harness, inline])
     nodes = [
         _node(agent_version_id=str(harness.id)),
+        _node(id="99999999-9999-4999-8999-999999999999", agent_version_id=str(harness.id), model_class="builder"),
         {"id": "22222222-2222-4222-8222-222222222222", "node_type": "agent", "agent_id": str(AGENT_ID), "agent_version_id": str(inline.id)},
     ]
     await validate_node_agent_version_bindings(session, nodes, ORG)
@@ -297,6 +298,7 @@ async def test_validate_node_agent_version_bindings_no_declared_skips_query() ->
         ({"agent_id": str(uuid.uuid4())}, {}, AGENT_VERSION_AGENT_MISMATCH),
         ({}, {"harness": None}, AGENT_VERSION_HARNESS_UNSUPPORTED),
         ({}, {"model_class": None}, AGENT_VERSION_MODEL_CLASS_MISSING),
+        ({"model_class": "reviewer"}, {}, AGENT_VERSION_MODEL_CLASS_MISMATCH),
     ],
     ids=[
         "manual-node",
@@ -307,6 +309,7 @@ async def test_validate_node_agent_version_bindings_no_declared_skips_query() ->
         "agent-mismatch",
         "harness-missing",
         "model-class-missing",
+        "model-class-conflict",
     ],
 )
 async def test_validate_node_agent_version_bindings_rejects_invalid(
@@ -682,6 +685,14 @@ async def test_graph_validator_checks_live_version_pins() -> None:
     await GraphValidator()._check_agent_version_pins(graph, session, result)
     assert result.is_valid
     assert not result.issues
+
+    matching_result = ValidationResult()
+    await GraphValidator()._check_agent_version_pins(
+        {"nodes": [_node(agent_version_id=str(VERSION_ID), model_class="builder")], "edges": []},
+        session,
+        matching_result,
+    )
+    assert matching_result.is_valid
 
     draft_version = _version(status="draft", harness=None, model_class=None, kind="inline_llm")
     session = _FakeSession(versions=[draft_version])
@@ -1904,16 +1915,19 @@ async def test_agent_version_pins_live_loop_error_matrix() -> None:
     harness_id = uuid.uuid4()
     agent_mismatch_id = uuid.uuid4()
     draft_id = uuid.uuid4()
+    model_mismatch_id = uuid.uuid4()
     versions = [
         _version(id=harness_id, kind="harness", harness=None, model_class=None),
         _version(id=agent_mismatch_id, kind="harness", harness="opencodev1", model_class="builder", agent_id=uuid.uuid4()),
         _version(id=draft_id, status="draft", kind="inline_llm", harness=None, model_class=None),
+        _version(id=model_mismatch_id, kind="harness", harness="opencodev1", model_class="builder", agent_id=AGENT_ID),
     ]
     graph = {
         "nodes": [
             {"id": missing_node, "node_type": "sandbox_agent", "agent_version_id": str(uuid.uuid4())},
             {"id": NODE_ID, "node_type": "sandbox_agent", "agent_version_id": str(agent_mismatch_id), "agent_id": str(AGENT_ID)},
             {"id": "cccccccc-cccc-4ccc-8ccc-cccccccccccc", "node_type": "agent", "agent_version_id": str(draft_id)},
+            {"id": "dddddddd-dddd-4ddd-8ddd-dddddddddddd", "node_type": "sandbox_agent", "agent_version_id": str(model_mismatch_id), "agent_id": str(AGENT_ID), "model_class": "reviewer"},
         ]
     }
     result = ValidationResult()
@@ -1923,6 +1937,8 @@ async def test_agent_version_pins_live_loop_error_matrix() -> None:
     assert by_code[(AGENT_VERSION_NOT_FOUND, missing_node)].message == (f"Node '{missing_node}' agent_version_id '{graph['nodes'][0]['agent_version_id']}' does not resolve to an agent version in this organisation")
     assert by_code[(AGENT_VERSION_AGENT_MISMATCH, NODE_ID)].message == (f"Node '{NODE_ID}' agent_id '{AGENT_ID}' does not match pinned version agent '{versions[1].agent_id}'")
     assert (AGENT_VERSION_NOT_PUBLISHED, "cccccccc-cccc-4ccc-8ccc-cccccccccccc") in by_code
+    model_mismatch_node = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    assert by_code[(AGENT_VERSION_MODEL_CLASS_MISMATCH, model_mismatch_node)].message == (f"Node '{model_mismatch_node}' model_class 'reviewer' conflicts with pinned version model class 'builder'")
     assert result.issues[0].code == AGENT_VERSION_NOT_FOUND
 
 

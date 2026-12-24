@@ -68,6 +68,7 @@ from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
+    AGENT_VERSION_MODEL_CLASS_MISMATCH,
     AGENT_VERSION_MODEL_CLASS_MISSING,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
@@ -3516,6 +3517,13 @@ class GraphValidator:
                     result.error(
                         AGENT_VERSION_MODEL_CLASS_MISSING,
                         f"Node '{node_id}' pins harness version '{version_id}' with no model class",
+                        node_id,
+                    )
+                declared_model_class = node.get("model_class")
+                if version.model_class is not None and declared_model_class is not None and str(declared_model_class) != str(version.model_class):
+                    result.error(
+                        AGENT_VERSION_MODEL_CLASS_MISMATCH,
+                        f"Node '{node_id}' model_class '{declared_model_class}' conflicts with pinned version model class '{version.model_class}'",
                         node_id,
                     )
 
