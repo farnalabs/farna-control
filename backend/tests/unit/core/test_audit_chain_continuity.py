@@ -8,6 +8,7 @@ prove the mock.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
@@ -698,3 +699,231 @@ class TestContinuityFailClosedAndFailureArms:
 
         assert result["cleared"] == 0
         assert result["state_unavailable"] == 1
+
+
+def test_resolve_gap_threshold_minutes_returns_an_explicit_positive_value() -> None:
+    assert resolve_gap_threshold_minutes(15) == 15
+
+
+def test_resolve_gap_threshold_minutes_ignores_a_non_positive_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", "0")
+
+    assert resolve_gap_threshold_minutes() == DEFAULT_GAP_THRESHOLD_MINUTES
+
+
+def test_resolve_gap_threshold_minutes_defaults_when_env_is_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FARNA_CONTROL_AUDIT_CHAIN_GAP_MINUTES", raising=False)
+
+    assert resolve_gap_threshold_minutes() == DEFAULT_GAP_THRESHOLD_MINUTES
+
+
+class _TimeoutNotifier:
+    async def dispatch_event(self, org_id: uuid.UUID, event_type: str, payload: dict[str, Any]) -> list[Any]:
+        raise TimeoutError("notify timeout")
+
+
+class _CancellingNotifier:
+    async def dispatch_event(self, org_id: uuid.UUID, event_type: str, payload: dict[str, Any]) -> list[Any]:
+        raise asyncio.CancelledError
+
+
+class _CancelReadRedis(_FakeRedis):
+    async def get(self, key: str) -> str | None:
+        raise asyncio.CancelledError
+
+
+class _CancelSetRedis(_FakeRedis):
+    async def set(self, key: str, value: str, ex: int | None = None) -> bool:
+        raise asyncio.CancelledError
+
+
+class _CancelDeleteRedis(_FakeRedis):
+    async def delete(self, key: str) -> int:
+        raise asyncio.CancelledError
+
+
+class _CancellingContext:
+    async def __aenter__(self) -> Any:
+        raise asyncio.CancelledError
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _CancellingFactory:
+    def __call__(self) -> _CancellingContext:
+        return _CancellingContext()
+
+
+class TestContinuityAlertSweepEdgeArms:
+    async def test_alert_sweep_handles_a_notifier_timeout(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Timeout Org", slug="timeout-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        redis = _FakeRedis()
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=redis,  # type: ignore[arg-type]
+            notifier=_TimeoutNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["notify_failed"] == 1
+        assert audit_chain_state_key(org_id) not in redis.store
+
+    async def test_alert_sweep_propagates_cancellation_from_the_notifier(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cancel Notify Org", slug="cancel-notify-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=factory,
+                redis_client=_FakeRedis(),  # type: ignore[arg-type]
+                notifier=_CancellingNotifier(),
+                now=_NOW,
+                org_ids=[org_id],
+            )
+
+    async def test_alert_sweep_propagates_cancellation_from_a_redis_read(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cancel Read Org", slug="cancel-read-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=factory,
+                redis_client=_CancelReadRedis(),  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+                org_ids=[org_id],
+            )
+
+    async def test_alert_sweep_propagates_cancellation_from_a_redis_write(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cancel Write Org", slug="cancel-write-org"))
+            await session.flush()
+            await _seed_broken_chain(session, org_id, created_at=_NOW - timedelta(minutes=5))
+
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=factory,
+                redis_client=_CancelSetRedis(),  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+                org_ids=[org_id],
+            )
+
+    async def test_alert_sweep_propagates_cancellation_from_a_redis_delete(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Cancel Delete Org", slug="cancel-delete-org"))
+            await session.flush()
+            await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        redis = _CancelDeleteRedis()
+        redis.store[audit_chain_state_key(org_id)] = '{"status":"broken_chain"}'
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=factory,
+                redis_client=redis,  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+                org_ids=[org_id],
+            )
+
+    async def test_alert_sweep_propagates_cancellation_from_discovery(self) -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=_CancellingFactory(),  # type: ignore[arg-type]
+                redis_client=_FakeRedis(),  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+            )
+
+    async def test_alert_sweep_propagates_cancellation_from_org_evaluation(self) -> None:
+        with pytest.raises(asyncio.CancelledError):
+            await evaluate_audit_chain_continuity_alerts(
+                factory=_CancellingFactory(),  # type: ignore[arg-type]
+                redis_client=_FakeRedis(),  # type: ignore[arg-type]
+                notifier=_RecordingNotifier(),
+                now=_NOW,
+                org_ids=[uuid.uuid4()],
+            )
+
+    async def test_alert_sweep_holds_for_an_unverified_org(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Head Only Org", slug="head-only-org"))
+            await session.flush()
+            session.add(
+                AuditChainHead(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    last_event_hash="",
+                    last_event_id=None,
+                    event_count=0,
+                )
+            )
+            await session.flush()
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=_FakeRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["orgs_evaluated"] == 1
+        assert result["alerts"] == 0
+        assert result["cleared"] == 0
+
+    async def test_alert_sweep_holds_for_a_verified_org_without_open_state(
+        self,
+        factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        org_id = uuid.uuid4()
+        async with factory() as session, session.begin():
+            session.add(Organisation(id=org_id, name="Healthy No State Org", slug="healthy-no-state-org"))
+            await session.flush()
+            await _seed_valid_chain(session, org_id, timestamps=(_NOW - timedelta(minutes=10),))
+
+        result = await evaluate_audit_chain_continuity_alerts(
+            factory=factory,
+            redis_client=_FakeRedis(),  # type: ignore[arg-type]
+            notifier=_RecordingNotifier(),
+            now=_NOW,
+            org_ids=[org_id],
+        )
+
+        assert result["orgs_evaluated"] == 1
+        assert result["alerts"] == 0
+        assert result["cleared"] == 0

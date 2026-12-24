@@ -322,10 +322,7 @@ async def _discover_orgs(factory: async_sessionmaker[AsyncSession]) -> list[uuid
     async with factory() as session, session.begin():
         result = await session.execute(select(AuditChainHead.organisation_id))
         rows = result.all()
-    try:
-        return [row[0] for row in rows if isinstance(row[0], uuid.UUID)]
-    except (TypeError, IndexError):
-        return []
+    return [row[0] for row in rows if isinstance(row[0], uuid.UUID)]
 
 
 async def _dispatch_lapse(
