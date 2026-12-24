@@ -1668,7 +1668,7 @@ def _agent_bundle_entry(
         "agent_version": content.get("agent_version"),
         "agent_version_source": content.get(
             "agent_version_source",
-            pin.source if content.get("agent_version") is not None else None,
+            "library" if content.get("agent_version") is not None else None,
         ),
         "agent_version_status": content.get("agent_version_status"),
         "harness": content.get("harness"),

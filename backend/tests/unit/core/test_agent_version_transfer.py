@@ -1068,6 +1068,10 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
                 )
             )
         factory = session_factory(test_engine)
+        from farna.db.models.mcp_server import McpServer
+        from farna.db.models.secret import Secret
+
+        mcp_server_id = uuid.uuid4()
         bundle = {
             "format_version": wix.BUNDLE_FORMAT_VERSION,
             "pipeline": {
@@ -1090,8 +1094,34 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
                     "harness": "opencodev1",
                     "model_class": "builder",
                     "agent_commands": ["opencode run --model {{ model }}"],
+                    "schema_profile": "verbatim",
+                    "required_environment_capabilities": ["harness:opencodev1"],
+                    "permissions_json": {"read": "allow"},
                     "snippets": [{"slug": "import-role", "kind": "role", "version": 1, "body": "Role body\n"}],
                     "snippet_refs": [{"slug": "import-role", "version": 1, "target_key": "import-role", "ordinal": 0}],
+                    "files": [
+                        {
+                            "path": "skill/import/SKILL.md",
+                            "mode": "include",
+                            "content": "---\nkind: skill\nid: import\ndescription: Import\n---\n\nRead.\n",
+                        }
+                    ],
+                    "mcp_servers": [
+                        {
+                            "mcp_server_id": str(mcp_server_id),
+                            "mode": "include",
+                            "tools_hash": TOOLS_HASH,
+                            "allowed_tools": ["read"],
+                        }
+                    ],
+                    "secret_refs": [
+                        {
+                            "env_var": "API_KEY",
+                            "mode": "include",
+                            "secret_key": "secretref://API_KEY",
+                            "purpose": "model",
+                        }
+                    ],
                 }
             ],
             "schemas": [],
@@ -1099,14 +1129,51 @@ async def test_materialize_import_end_to_end_copies_versioned_agent(monkeypatch:
             "edges": [],
         }
         async with factory() as session, session.begin():
-            result = await wix.materialize_import(session, TEST_ORG_ID, TEST_ACCOUNT_ID, bundle)
+            server = McpServer(
+                id=mcp_server_id,
+                organisation_id=TEST_ORG_ID,
+                name="import-mcp",
+                transport="stdio",
+                command="npx",
+                declared_scopes=[],
+                tools_json=[],
+                tools_hash=TOOLS_HASH,
+                approval_status="approved",
+                visibility="org",
+            )
+            session.add(server)
+            session.add(Secret(organisation_id=TEST_ORG_ID, key="API_KEY", encrypted_value=b"ciphertext"))
+            await session.flush()
+            result = await wix.materialize_import(
+                session,
+                TEST_ORG_ID,
+                TEST_ACCOUNT_ID,
+                bundle,
+                secret_use_allowed=True,
+            )
             agent_id = uuid.UUID(result["agents"]["{{AGENT_ID}}"])
             version = (await session.execute(select(AgentVersion).where(AgentVersion.agent_id == agent_id))).scalar_one()
             assert version.status == "published"
             assert version.version_no == 1
             assert version.harness == "opencodev1"
-            agent = (await session.execute(select(Snippet).where(Snippet.slug == "import-role"))).scalar_one()
-            assert agent.organisation_id == TEST_ORG_ID
+            assert version.source == "library"
+            assert version.resolved_json is not None
+            snippet = (await session.execute(select(Snippet).where(Snippet.slug == "import-role"))).scalar_one()
+            assert snippet.organisation_id == TEST_ORG_ID
+            from farna.db.models.agent_version import (
+                AgentVersionFile,
+                AgentVersionMcpServer,
+                AgentVersionSecretRef,
+                AgentVersionSnippet,
+            )
+
+            assert list((await session.execute(select(AgentVersionSnippet))).scalars())
+            files = list((await session.execute(select(AgentVersionFile))).scalars())
+            assert [item.path for item in files] == ["skill/import/SKILL.md"]
+            mcp_rows = list((await session.execute(select(AgentVersionMcpServer))).scalars())
+            assert mcp_rows[0].mcp_server_id == mcp_server_id
+            secret_rows = list((await session.execute(select(AgentVersionSecretRef))).scalars())
+            assert secret_rows[0].secret_key == "secretref://API_KEY"
     finally:
         await test_engine.dispose()
 

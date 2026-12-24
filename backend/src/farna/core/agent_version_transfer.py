@@ -865,7 +865,7 @@ async def ensure_imported_agent_slug(
     org_id: uuid.UUID,
     agent: Agent,
     declared_slug: Any,
-) -> str | None:
+) -> str:
     """Assign a valid, org-unique slug to an imported agent before publishing."""
     base = str(getattr(agent, "name", "") or "")
     slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in base.lower()).strip("-")
