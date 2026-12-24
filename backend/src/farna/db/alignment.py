@@ -464,8 +464,9 @@ class SchemaPinReport:
 def evaluate_schema_pin(pinned_revision: str) -> SchemaPinReport:
     """Whether this release would migrate the database schema above *pinned_revision*.
 
-    Returns :data:`STATE_PIN_REFUSED` when this release's migration head is above
-    the pin and :data:`STATE_OK` when it is at or behind it. Raises
+    Returns :data:`STATE_PIN_REFUSED` when this release ships the pinned
+    revision and its migration head is above it, and :data:`STATE_OK` when its
+    head equals the pin or it does not ship the pinned revision. Raises
     :class:`AlignmentCheckError` when the release migration tree cannot be read
     or its head cannot be resolved.
     """

@@ -2,11 +2,11 @@
 
 > Verification deliverable. This document, the model engine
 > `backend/tests/architecture/install_recovery_model.py` and the three tests that
-> read it add **no production behaviour**. The upgrade, restore, snapshot and
-> boot machinery is the fixed subject and is not modified. The five decisions
-> this record carries are implemented by separate behaviour deliveries; this
-> record proves the recovery state machine they decide is a state machine with
-> no undecided cell and no unrecoverable interruption point.
+> read it define the recovery state machine. The five decisions this record
+> carries are implemented by separate behaviour deliveries; the shipped D5
+> schema-pin delivery is mapped in §10. The model proves the recovery state
+> machine the decisions define has no undecided cell and no unrecoverable
+> interruption point.
 
 ## 1. Why a model
 

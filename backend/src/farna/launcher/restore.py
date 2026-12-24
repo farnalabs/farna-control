@@ -458,7 +458,7 @@ def restore_status(data_dir: Path) -> dict[str, Any] | None:
     }
 
 
-# ── Post-restore schema pin (durable migration ceiling) ─────────────────────
+# ── Post-restore schema pin ──────────────────────────────────────────────────
 
 
 def schema_pin_path(data_dir: Path) -> Path:

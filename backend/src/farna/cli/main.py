@@ -1112,10 +1112,9 @@ def upgrade_native(
 def upgrade_forward(ctx: click.Context, data_dir: Path | None, detach: bool) -> None:
     """Explicit forward upgrade: clear the post-restore schema pin, then migrate.
 
-    The ONLY command that clears the schema pin a restore records (Decision D5
-    in the install/upgrade recovery model). It commits to migrating the restored
-    schema forward and starts this release, whose boot then migrates and serves;
-    a plain ``farna-control start`` never clears the pin and refuses to migrate
+    Clears the schema pin a restore records (the native bundle upgrade clears
+    it too) and starts this release, whose boot then migrates and serves; a
+    plain ``farna-control start`` never clears the pin and refuses to migrate
     above it.
     """
     _scrub_for_launcher_command()

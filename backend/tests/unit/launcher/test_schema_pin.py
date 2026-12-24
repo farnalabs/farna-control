@@ -252,6 +252,23 @@ def test_pin_recording_failure_keeps_the_marker_replaying_and_writes_no_pin(
 # ---------------------------------------------------------------------------
 
 
+def test_clear_schema_pin_handles_a_vanished_corrupt_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _corrupt(_data_dir: Path) -> dict[str, Any]:
+        raise restore.SchemaPinError("corrupt")
+
+    monkeypatch.setattr(restore, "_read_schema_pin", _corrupt)
+    assert restore.clear_schema_pin(tmp_path / "data") is False
+
+
+def test_clear_restore_schema_pin_wraps_an_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _refuse(_data_dir: Path) -> bool:
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(restore, "clear_schema_pin", _refuse)
+    with pytest.raises(upgrade.UpgradeError, match="could not clear the post-restore schema pin"):
+        upgrade.clear_restore_schema_pin(tmp_path, reason="explicit forward upgrade")
+
+
 def test_record_schema_pin_is_idempotent_and_supersedes_a_different_pin(tmp_path: Path) -> None:
     data_dir = tmp_path / "data"
     path = _record_pin(data_dir, "rev-1")
@@ -660,6 +677,19 @@ def test_start_cli_refuses_the_pin_with_a_distinct_non_zero_exit(tmp_path: Path)
     precheck = CliRunner().invoke(cli_main.cli, ["start", "--check-upgrade-marker", "--data-dir", str(data_dir)])
     assert precheck.exit_code == alignment.EXIT_SCHEMA_PIN_REFUSED
     assert "SCHEMA PIN REFUSED" in precheck.output
+
+
+def test_check_upgrade_marker_skips_the_pin_gate_while_a_restore_is_pending(tmp_path: Path) -> None:
+    older, _head = _older_revision_and_head()
+    archive = _archive_with_dump(tmp_path)
+    data_dir = _begin_protocol(tmp_path, archive)
+    pin_path = _record_pin(data_dir, older)
+    before = pin_path.read_bytes()
+
+    result = CliRunner().invoke(cli_main.cli, ["start", "--check-upgrade-marker", "--data-dir", str(data_dir)])
+
+    assert result.exit_code == 0, result.output
+    assert pin_path.read_bytes() == before
 
 
 def test_upgrade_forward_without_a_pin_still_boots(
