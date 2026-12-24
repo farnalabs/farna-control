@@ -322,7 +322,13 @@ ns_remove_labelled_containers() {
   local container_id=""
   local failed=0
   while IFS= read -r run_id; do
-    [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || continue
+    if [[ -z "${run_id}" ]]; then
+      continue
+    fi
+    if ! [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+      failed=1
+      continue
+    fi
     if ! listing="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}=${run_id}" 2>/dev/null)"; then
       failed=1
       continue
@@ -334,7 +340,13 @@ ns_remove_labelled_containers() {
     done
   done < "${ids_file}"
   while IFS= read -r run_id; do
-    [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]] || continue
+    if [[ -z "${run_id}" ]]; then
+      continue
+    fi
+    if ! [[ "${run_id}" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+      failed=1
+      continue
+    fi
     if ! listing="$(ns_with_timeout 30 docker ps -aq --filter "label=${NS_RUN_LABEL_KEY}=${run_id}" 2>/dev/null)"; then
       failed=1
       continue
@@ -373,7 +385,7 @@ ns_process_command() {
     fi
     return 0
   fi
-  printf '%s' "${raw}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  printf '%s' "${raw}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' || return 1
   return 0
 }
 
@@ -402,7 +414,7 @@ ns_descendant_pids() {
           changed = 1
         }
       } while (changed)
-    }'
+    }' || return 1
   return 0
 }
 

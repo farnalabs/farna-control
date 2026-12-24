@@ -307,6 +307,19 @@ def test_remove_labelled_containers_without_a_run_ids_file_removes_nothing(tmp_p
     assert state.read_text(encoding="utf-8") == f"ours-1 {_OUR_RUN}\n"
 
 
+def test_remove_labelled_containers_fails_on_a_malformed_recorded_run_id(tmp_path: Path) -> None:
+    bin_dir, state = _fake_docker(tmp_path)
+    state.write_text("", encoding="utf-8")
+    (tmp_path / "run-ids").write_text("not-a-uuid\n", encoding="utf-8")
+    result = _run(
+        tmp_path,
+        'rc=0\nns_remove_labelled_containers "$2/run-ids" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+        env=_docker_env(bin_dir, state),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+
+
 def test_remove_labelled_containers_fails_when_the_docker_listing_fails(tmp_path: Path) -> None:
     bin_dir, state = _fake_docker(tmp_path)
     state.write_text(f"ours-1 {_OUR_RUN}\n", encoding="utf-8")

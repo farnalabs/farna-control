@@ -205,8 +205,12 @@ jobs:
           if [ -f "${baseline_file}" ]; then
             baseline="$(cat "${baseline_file}")"
           fi
+          ids="$(docker ps -aq --filter "label=farna-control.run.id")" || {
+            echo "::error::could not list containers carrying the farna-control.run.id label"
+            exit 1
+          }
           leftovers=""
-          for id in $(docker ps -aq --filter "label=farna-control.run.id"); do
+          for id in ${ids}; do
             case $'\n'"${baseline}"$'\n' in
               *$'\n'"${id}"$'\n'*) continue ;;
             esac
