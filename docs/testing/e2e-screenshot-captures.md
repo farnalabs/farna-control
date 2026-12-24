@@ -68,12 +68,14 @@ emulation, animation-disabled screenshots and a frozen page clock, with mocked
 data, so repeat runs show the same content. The manifest's `generated_at` is
 the actual generation time, not a claimed deterministic timestamp.
 
-The capture tests launch Chromium without Playwright's default
+The capture tests launch their own Chromium without Playwright's default
 `--hide-scrollbars` flag (through `CAPTURE_LAUNCH_OPTIONS`), so the captures
 render native scrollbars as Windows and Linux users see them, and only where
 content actually overflows. macOS users with overlay scrollbars set to "show
 when scrolling" will not see them at rest. The regression and smoke suites keep
-the default launch.
+the default launch. Because capture tests use a dedicated browser, Playwright's
+automatic failure trace and screenshot do not attach to them; the PNG captures
+are their artefacts.
 
 ## Security and publication boundaries
 

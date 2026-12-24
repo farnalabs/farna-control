@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { chromium } from '@playwright/test'
 import type { LaunchOptions, Page } from '@playwright/test'
+import { startCoverage, stopCoverage } from './coverage'
 
 export const CAPTURE_SCHEMA_VERSION = 1
 export const CAPTURE_SUITE_NAME = 'first-run-e2e-captures'
@@ -24,6 +25,7 @@ export const CAPTURE_LAUNCH_OPTIONS: LaunchOptions = {
 
 function scrollbarsStateFor(launchOptions: LaunchOptions): 'visible' | 'hidden' {
   const ignored = launchOptions.ignoreDefaultArgs
+  if (ignored === true) return 'visible'
   const hidesScrollbars = Array.isArray(ignored) && ignored.includes('--hide-scrollbars')
   return hidesScrollbars ? 'visible' : 'hidden'
 }
@@ -36,31 +38,29 @@ export interface CapturePageOptions {
 
 /**
  * Run a capture test body against a page from a Chromium launched with
- * CAPTURE_LAUNCH_OPTIONS. `launchOptions` is a worker-scoped fixture option
- * that Playwright refuses inside a `test.describe` group (it would force a new
- * worker), and the onboarding and first-run golden-path spec files also hold
- * `@regression` tests that must keep the default launch, so the capture tests
- * request this test-scoped page fixture instead.
+ * CAPTURE_LAUNCH_OPTIONS. Playwright rejects `test.use({ launchOptions })`
+ * inside a `test.describe` group ("Cannot use({ launchOptions }) in a describe
+ * group, because it forces a new worker"), and the onboarding and first-run
+ * golden-path spec files also hold `@regression` tests that must keep the
+ * default launch, so the capture tests request this test-scoped page fixture
+ * instead. Coverage collection is preserved; Playwright's automatic failure
+ * trace and screenshot do not attach to this separate browser.
  */
-export async function useCapturePage(
-  options: CapturePageOptions,
-  use: (page: Page) => Promise<void>,
-): Promise<void> {
-  const browser = await chromium.launch(CAPTURE_LAUNCH_OPTIONS)
-  try {
-    const context = await browser.newContext({ baseURL: options.baseURL })
-    const page = await context.newPage()
-    await use(page)
-  } finally {
-    await browser.close()
-  }
-}
-
 export async function capturePageFixture(
   { baseURL }: CapturePageOptions,
   use: (page: Page) => Promise<void>,
 ): Promise<void> {
-  await useCapturePage({ baseURL }, use)
+  const browser = await chromium.launch(CAPTURE_LAUNCH_OPTIONS)
+  try {
+    const context = await browser.newContext({ baseURL })
+    const page = await context.newPage()
+    const coverageEnabled = process.env.VITE_COVERAGE === 'true'
+    if (coverageEnabled) await startCoverage(page)
+    await use(page)
+    if (coverageEnabled) await stopCoverage(page)
+  } finally {
+    await browser.close()
+  }
 }
 
 const FRONTEND_ROOT = path.resolve(__dirname, '..', '..', '..')
