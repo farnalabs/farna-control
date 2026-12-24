@@ -268,7 +268,7 @@ async def test_local_adapter_refuses_non_local_operations() -> None:
 def test_normalise_item_keeps_unknown_kind_shape() -> None:
     from farna.connectors.code_source import _normalise_item
 
-    assert _normalise_item(CodeSourceProvider.GITHUB, "other", {"a": 1}) == {"a": 1}
+    assert _normalise_item("other", {"a": 1}) == {"a": 1}
 
 
 async def test_adapter_rejects_traversal_refs_numbers_and_paths() -> None:

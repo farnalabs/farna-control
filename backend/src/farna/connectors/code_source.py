@@ -191,7 +191,12 @@ def _validate_remote_location(source: "CodeSource") -> None:
     if not source.repository:
         raise ValueError(f"{source.provider.value} code sources require a repository")
     if source.provider is not CodeSourceProvider.GITLAB and not source.owner:
-        role = "workspace" if source.provider is CodeSourceProvider.BITBUCKET else "project" if source.provider is CodeSourceProvider.AZURE_REPOS else "owner"
+        if source.provider is CodeSourceProvider.BITBUCKET:
+            role = "workspace"
+        elif source.provider is CodeSourceProvider.AZURE_REPOS:
+            role = "project"
+        else:
+            role = "owner"
         raise ValueError(f"{source.provider.value} code sources require owner ({role})")
 
 
@@ -245,6 +250,29 @@ class CodeSourceList:
     items: list[dict[str, Any]] = field(default_factory=list)
     next_cursor: str | None = None
     limit: int = 50
+
+
+@dataclass(frozen=True)
+class CodeSourceOperationParams:
+    owner: str | None = None
+    repository: str | None = None
+    workspace: str | None = None
+    ref: str = "main"
+    subfolder: str | None = None
+    path: str | None = None
+    number: str | None = None
+    branch: str | None = None
+    from_ref: str = "main"
+    title: str = ""
+    source_branch: str = ""
+    target_branch: str = "main"
+    description: str = ""
+    content: str = ""
+    message: str = "Update via Farna Control"
+    decision: str = "comment"
+    body: str = ""
+    limit: int = 50
+    cursor: str | None = None
 
 
 def provider_for_connector(connector_type: ConnectorType | str) -> CodeSourceProvider:
@@ -518,30 +546,30 @@ class CodeSourceAdapter:
                 raise CodeSourceError("azure_repos repository listing requires a project")
             filters["project"] = _validated_segment(project, "project")
         result = await self._query("list_repositories", list_query_resource(self.provider, "repositories"), filters, limit, cursor)
-        return CodeSourceList(provider=self.provider, items=[_normalise_item(self.provider, "repositories", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
+        return CodeSourceList(provider=self.provider, items=[_normalise_item("repositories", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
 
     async def list_branches(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> CodeSourceList:
         result = await self._query("list_branches", list_query_resource(self.provider, "branches"), self._repository_filters(repository, owner), limit, cursor)
-        return CodeSourceList(provider=self.provider, items=[_normalise_item(self.provider, "branches", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
+        return CodeSourceList(provider=self.provider, items=[_normalise_item("branches", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
 
     async def list_open_pull_requests(self, *, repository: str | None = None, owner: str | None = None, limit: int = 50, cursor: str | None = None) -> CodeSourceList:
         self._require("list_open_pull_requests")
         filters = self._repository_filters(repository, owner)
         filters["state"] = _OPEN_STATE[self.provider]
         result = await self._query("list_open_pull_requests", list_query_resource(self.provider, "pull_requests"), filters, limit, cursor)
-        return CodeSourceList(provider=self.provider, items=[_normalise_item(self.provider, "pull_requests", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
+        return CodeSourceList(provider=self.provider, items=[_normalise_item("pull_requests", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
 
     async def get_repository(self, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         result = await self._query("get_repository", "repo", self._repository_filters(repository, owner), 1)
         record = _single_record(self.provider, result.records, "repository")
-        return _normalise_item(self.provider, "repositories", record)
+        return _normalise_item("repositories", record)
 
     async def resolve_ref(self, ref: str | None = None, *, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         filters = self._repository_filters(repository, owner)
         filters["ref"] = _validated_ref(ref or "main")
         result = await self._query("resolve_ref", "ref", filters, 1)
         record = _single_record(self.provider, result.records, "ref")
-        return _normalise_item(self.provider, "branches", record)
+        return _normalise_item("branches", record)
 
     async def read_file(self, path: str, *, ref: str | None = None, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         safe_path = _validated_ref(path, "path")
@@ -575,7 +603,7 @@ class CodeSourceAdapter:
         resource = "merge_request" if self.provider is CodeSourceProvider.GITLAB else "pull"
         result = await self._query("get_pull_request", resource, filters, 1)
         record = _single_record(self.provider, result.records, "pull request")
-        return _normalise_item(self.provider, "pull_requests", record)
+        return _normalise_item("pull_requests", record)
 
     async def create_branch(self, branch: str, *, from_ref: str = "main", repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         safe_branch = _validated_ref(branch, "branch")
@@ -706,7 +734,7 @@ def _normalise_pull_request(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalise_item(provider: CodeSourceProvider, kind: str, record: Mapping[str, Any]) -> dict[str, Any]:
+def _normalise_item(kind: str, record: Mapping[str, Any]) -> dict[str, Any]:
     if kind == "repositories":
         return _normalise_repository(record)
     if kind == "branches":

@@ -13,7 +13,7 @@ import pytest
 import respx
 
 from farna.connectors.base import ConnectorACL, ConnectorBase, ConnectorPayload, ConnectorPermissionError, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
-from farna.connectors.code_source import UnsupportedCodeSourceCapabilityError
+from farna.connectors.code_source import CodeSourceOperationParams, UnsupportedCodeSourceCapabilityError
 from farna.core.connector_hub import ConnectorHub
 from farna.core.secrets_backend import create_secrets_backend
 from tests.unit.connector_hub.secrets_helpers import SHARED_FERNET_KEY as _KEY
@@ -133,7 +133,7 @@ async def test_code_source_hub_branch_creation_enforces_write_acl() -> None:
     )
     hub = await _hub_for(ci, {"token": "ghp_test"})
     with pytest.raises(ConnectorPermissionError):
-        await hub.code_source_operation(ci.id, "create_branch", owner="owner", repository="repo", branch="feature")
+        await hub.code_source_operation(ci.id, "create_branch", CodeSourceOperationParams(owner="owner", repository="repo", branch="feature"))
 
 
 @respx.mock
@@ -216,7 +216,7 @@ async def test_code_source_operation_dispatches_every_operation() -> None:
     ]
     with patch("farna.core.connector_hub.CodeSourceAdapter", _FakeAdapter):
         for operation, kwargs, expected in fixtures:
-            result = await hub.code_source_operation(ci.id, operation, owner="owner", repository="repo", **kwargs)
+            result = await hub.code_source_operation(ci.id, operation, CodeSourceOperationParams(owner="owner", repository="repo", **kwargs))
             assert result == expected
 
 
@@ -240,7 +240,7 @@ async def test_code_source_operation_list_files_forwards_cursor() -> None:
             return CodeSourceList(provider=CodeSourceProvider.GITHUB, items=[{"path": "page-two.py"}], next_cursor="3", limit=50)
 
     with patch("farna.core.connector_hub.CodeSourceAdapter", _RecordingAdapter):
-        result = await hub.code_source_operation(ci.id, "list_files", owner="owner", repository="repo", limit=50, cursor="2")
+        result = await hub.code_source_operation(ci.id, "list_files", CodeSourceOperationParams(owner="owner", repository="repo", limit=50, cursor="2"))
     assert seen == ["2"]
     assert result["next_cursor"] == "3"
 
@@ -253,9 +253,9 @@ async def test_code_source_operation_rejects_unknown_operation_and_unsupported_c
     )
     github_hub = await _hub_for(github_ci, {"token": "ghp_test"})
     with pytest.raises(ValueError, match="unsupported code-source operation"):
-        await github_hub.code_source_operation(github_ci.id, "not_a_real_operation", owner="owner", repository="repo")
+        await github_hub.code_source_operation(github_ci.id, "not_a_real_operation", CodeSourceOperationParams(owner="owner", repository="repo"))
 
     local_ci = _FakeCI(id=uuid.uuid4(), connector_type_id="filesystem", config_json={"base_path": str(tmp_path)})
     local_hub = await _hub_for(local_ci, {})
     with pytest.raises(UnsupportedCodeSourceCapabilityError):
-        await local_hub.code_source_operation(local_ci.id, "create_branch", workspace=str(tmp_path), branch="feature")
+        await local_hub.code_source_operation(local_ci.id, "create_branch", CodeSourceOperationParams(workspace=str(tmp_path), branch="feature"))

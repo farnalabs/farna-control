@@ -38,6 +38,7 @@ from farna.connectors.code_source import (
     CodeSourceError,
     CodeSourceMissingScopeError,
     CodeSourceNotFoundError,
+    CodeSourceOperationParams,
     CodeSourceProviderError,
     CodeSourceRateLimitError,
     UnsupportedCodeSourceCapabilityError,
@@ -1069,7 +1070,7 @@ async def _run_code_source_operation(
                 settings=settings,
                 operation=operation,
             )
-        except (HTTPException, IntegrityError, ProgrammingError, SQLAlchemyError):
+        except (HTTPException, SQLAlchemyError):
             raise
         except Exception as exc:
             raise _map_code_source_operation_error(exc, connector_id) from None
@@ -1198,25 +1199,7 @@ async def connector_code_source_operation_endpoint(
         operation=lambda hub: hub.code_source_operation(
             connector_id,
             payload.operation,
-            owner=payload.owner,
-            repository=payload.repository,
-            workspace=payload.workspace,
-            ref=payload.ref,
-            subfolder=payload.subfolder,
-            path=payload.path,
-            number=payload.number,
-            branch=payload.branch,
-            from_ref=payload.from_ref,
-            title=payload.title,
-            source_branch=payload.source_branch,
-            target_branch=payload.target_branch,
-            description=payload.description,
-            content=payload.content,
-            message=payload.message,
-            decision=payload.decision,
-            body=payload.body,
-            limit=payload.limit,
-            cursor=payload.cursor,
+            params=CodeSourceOperationParams(**payload.model_dump(exclude={"operation"})),
         ),
     )
     return CodeSourceOperationResponse(operation=payload.operation, result=result)

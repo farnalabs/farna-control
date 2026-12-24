@@ -54,6 +54,7 @@ from farna.connectors.code_source import (
     CodeSource,
     CodeSourceAdapter,
     CodeSourceList,
+    CodeSourceOperationParams,
     capabilities_for_connector,
     capability_for_operation,
     native_terminology,
@@ -840,37 +841,18 @@ class ConnectorHub:
         self,
         connector_id: uuid.UUID,
         operation: str,
-        *,
-        owner: str | None = None,
-        repository: str | None = None,
-        workspace: str | None = None,
-        ref: str = "main",
-        subfolder: str | None = None,
-        path: str | None = None,
-        number: str | None = None,
-        branch: str | None = None,
-        from_ref: str = "main",
-        title: str = "",
-        source_branch: str = "",
-        target_branch: str = "main",
-        description: str = "",
-        content: str = "",
-        message: str = "Update via Farna Control",
-        decision: str = "comment",
-        body: str = "",
-        limit: int = 50,
-        cursor: str | None = None,
+        params: CodeSourceOperationParams,
     ) -> dict[str, Any]:
         """Run one provider-neutral code-source operation through the connector."""
         connector = self.get(connector_id)
         provider = provider_for_connector(connector.connector_type)
         source = CodeSource(
             provider=provider,
-            repository=repository,
-            owner=owner,
-            workspace=workspace,
-            ref=ref,
-            subfolder=subfolder,
+            repository=params.repository,
+            owner=params.owner,
+            workspace=params.workspace,
+            ref=params.ref,
+            subfolder=params.subfolder,
             capabilities=capabilities_for_connector(connector.connector_type),
         )
         capability = capability_for_operation(operation)
@@ -889,31 +871,31 @@ class ConnectorHub:
             case "resolve_ref":
                 return await adapter.resolve_ref(source.ref, owner=source.owner, repository=source.repository)
             case "read_file":
-                return await adapter.read_file(path or "", ref=source.ref, owner=source.owner, repository=source.repository)
+                return await adapter.read_file(params.path or "", ref=source.ref, owner=source.owner, repository=source.repository)
             case "list_files":
                 return _code_source_list_payload(
-                    await adapter.list_files(ref=source.ref, subfolder=source.subfolder, owner=source.owner, repository=source.repository, limit=limit, cursor=cursor),
+                    await adapter.list_files(ref=source.ref, subfolder=source.subfolder, owner=source.owner, repository=source.repository, limit=params.limit, cursor=params.cursor),
                 )
             case "get_pull_request":
-                return await adapter.get_pull_request(number or "", owner=source.owner, repository=source.repository)
+                return await adapter.get_pull_request(params.number or "", owner=source.owner, repository=source.repository)
             case "create_branch":
-                return await adapter.create_branch(branch or "", from_ref=from_ref, owner=source.owner, repository=source.repository)
+                return await adapter.create_branch(params.branch or "", from_ref=params.from_ref, owner=source.owner, repository=source.repository)
             case "push_branch":
-                return await adapter.push_branch(branch or "", path or "", content, message=message, owner=source.owner, repository=source.repository)
+                return await adapter.push_branch(params.branch or "", params.path or "", params.content, message=params.message, owner=source.owner, repository=source.repository)
             case "create_pull_request":
                 return await adapter.create_pull_request(
-                    title,
-                    source_branch,
-                    target_branch,
-                    description=description,
+                    params.title,
+                    params.source_branch,
+                    params.target_branch,
+                    description=params.description,
                     owner=source.owner,
                     repository=source.repository,
                 )
             case "post_pull_request_review":
-                return await adapter.post_pull_request_review(number or "", decision, body=body, owner=source.owner, repository=source.repository)
+                return await adapter.post_pull_request_review(params.number or "", params.decision, body=params.body, owner=source.owner, repository=source.repository)
             case "tracker_read":
                 return _code_source_list_payload(
-                    await adapter.tracker_read(owner=source.owner, repository=source.repository, limit=limit, cursor=cursor),
+                    await adapter.tracker_read(owner=source.owner, repository=source.repository, limit=params.limit, cursor=params.cursor),
                 )
             case _:
                 raise ValueError(f"unsupported code-source operation: {operation!r}")
