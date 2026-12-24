@@ -11,6 +11,7 @@ import uuid
 from collections.abc import Callable, Generator
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -23,7 +24,10 @@ from farna.api.routes.scim import (
     ScimUserRequest,
     _account_display_name,
     _attributes_from_payload,
+    _group_to_scim,
     _manager_display_from_map,
+    _parse_projection,
+    _ScimProjectionError,
     _user_to_scim,
 )
 from farna.api.scim.errors import (
@@ -55,6 +59,7 @@ from farna.scim.schema import (
     ENTERPRISE_USER_SCHEMA,
     ENTERPRISE_USER_SCHEMA_URN,
     GROUP_SCHEMA,
+    GROUP_SCHEMA_URN,
     SCIM_STRING_MAX_LENGTH,
     USER_SCHEMA,
     USER_SCHEMA_URN,
@@ -68,6 +73,7 @@ from tests.unit.scim.helpers import (
     assert_scim_error,
     make_membership,
     make_mock_session,
+    make_team,
     make_user,
 )
 
@@ -485,6 +491,229 @@ def test_user_to_scim_uses_latest_of_membership_and_account_timestamps() -> None
     payload = _user_to_scim(account, BASE_URL)
     assert payload["meta"]["created"] == membership_created.isoformat()
     assert payload["meta"]["lastModified"] == account_updated.isoformat()
+
+
+def _projected_user(
+    *,
+    attributes: str | None = None,
+    excluded_attributes: str | None = None,
+    manager_display_name: str | None = "Manager Name",
+) -> dict[str, Any]:
+    account = make_user(
+        scim_display_name="Display Name",
+        scim_name_given="Jane",
+        scim_name_middle="Q",
+        scim_name_family="Doe",
+        scim_name_formatted="Jane Q. Doe",
+        scim_emails=[
+            {"value": "jane@example.com", "type": "work", "primary": True},
+            {"value": "jane.home@example.com", "type": "home", "primary": False},
+        ],
+        scim_department="Platform",
+        scim_division="Engineering",
+        scim_manager_value=str(USER_ID),
+    )
+    projection = _parse_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes=attributes,
+        excluded_attributes=excluded_attributes,
+    )
+    return _user_to_scim(
+        account,
+        BASE_URL,
+        active=True,
+        external_id="ext-1",
+        groups=[ScimGroupRef(team_id=uuid.uuid4(), display_name="Engineering")],
+        manager_display_name=manager_display_name,
+        projection=projection,
+    )
+
+
+def test_projection_absent_leaves_default_representation_unchanged() -> None:
+    assert _parse_projection(USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,)) is None
+    payload = _projected_user()
+    assert payload["userName"] == "jane@example.com"
+    assert payload["name"] == {
+        "formatted": "Jane Q. Doe",
+        "givenName": "Jane",
+        "middleName": "Q",
+        "familyName": "Doe",
+    }
+    assert payload[ENTERPRISE_USER_SCHEMA_URN]["department"] == "Platform"
+    assert payload["emails"][1]["value"] == "jane.home@example.com"
+
+
+def test_projection_attributes_keeps_requested_and_core_context_only() -> None:
+    payload = _projected_user(attributes="displayName")
+    assert set(payload) == {"schemas", "id", "meta", "displayName"}
+    assert payload["displayName"] == "Display Name"
+    assert payload["id"] == str(USER_ID)
+    assert payload["schemas"] == [USER_SCHEMA_URN]
+    meta = payload["meta"]
+    assert isinstance(meta, dict)
+    assert meta["resourceType"] == "User"
+
+
+def test_projection_attributes_schemas_keeps_core_context_only() -> None:
+    payload = _projected_user(attributes="schemas")
+    assert set(payload) == {"schemas", "id", "meta"}
+    assert payload["schemas"] == [USER_SCHEMA_URN]
+
+
+def test_projection_nested_sub_attributes_use_canonical_names_case_insensitively() -> None:
+    payload = _projected_user(attributes="NAME.givenname,EMAILS.value")
+    name = payload["name"]
+    assert isinstance(name, dict)
+    assert name == {"givenName": "Jane"}
+    emails = payload["emails"]
+    assert isinstance(emails, list)
+    assert emails == [{"value": "jane@example.com"}, {"value": "jane.home@example.com"}]
+    assert "displayName" not in payload
+    assert "userName" not in payload
+
+
+def test_projection_excluded_attributes_removes_optional_and_keeps_core_context() -> None:
+    payload = _projected_user(excluded_attributes="emails,name,active,id,meta,schemas")
+    assert "emails" not in payload
+    assert "name" not in payload
+    assert "active" not in payload
+    assert payload["userName"] == "jane@example.com"
+    assert payload["displayName"] == "Display Name"
+    assert payload["id"] == str(USER_ID)
+    assert "meta" in payload
+    assert "schemas" in payload
+    assert ENTERPRISE_USER_SCHEMA_URN in payload
+
+
+def test_projection_extension_urn_paths_and_sub_attributes() -> None:
+    payload = _projected_user(attributes=f"userName,{ENTERPRISE_USER_SCHEMA_URN.lower()}:manager.value")
+    assert set(payload) == {"schemas", "id", "meta", "userName", ENTERPRISE_USER_SCHEMA_URN}
+    extension = payload[ENTERPRISE_USER_SCHEMA_URN]
+    assert isinstance(extension, dict)
+    assert extension == {"manager": {"value": str(USER_ID)}}
+    assert payload["schemas"] == [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN]
+
+
+def test_projection_extension_attributes_and_exclusion() -> None:
+    included = _projected_user(attributes=f"{ENTERPRISE_USER_SCHEMA_URN}:department")
+    extension = included[ENTERPRISE_USER_SCHEMA_URN]
+    assert isinstance(extension, dict)
+    assert extension == {"department": "Platform"}
+    assert "userName" not in included
+    excluded = _projected_user(excluded_attributes=f"{ENTERPRISE_USER_SCHEMA_URN}:department")
+    excluded_extension = excluded[ENTERPRISE_USER_SCHEMA_URN]
+    assert isinstance(excluded_extension, dict)
+    assert "department" not in excluded_extension
+    assert excluded_extension["division"] == "Engineering"
+
+
+def test_projection_omits_complex_parent_with_no_selected_sub_attribute() -> None:
+    payload = _projected_user(
+        attributes=f"{ENTERPRISE_USER_SCHEMA_URN}:manager.displayName",
+        manager_display_name=None,
+    )
+    assert ENTERPRISE_USER_SCHEMA_URN not in payload
+    assert payload["schemas"] == [USER_SCHEMA_URN]
+
+
+def test_projection_both_parameters_applies_inclusion_then_exclusion() -> None:
+    payload = _projected_user(attributes="userName,displayName", excluded_attributes="displayName,active")
+    assert set(payload) == {"schemas", "id", "meta", "userName"}
+    excluded_sub = _projected_user(attributes="name.givenName", excluded_attributes="name.givenName")
+    assert "name" not in excluded_sub
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        pytest.param("unknown", id="unknown-top-level"),
+        pytest.param("nickName", id="unimplemented-attribute"),
+        pytest.param("name.honorificPrefix", id="unimplemented-sub-attribute"),
+        pytest.param("name.unknown", id="unknown-sub-attribute"),
+        pytest.param("emails.display", id="unimplemented-email-sub-attribute"),
+        pytest.param("phoneNumbers.value", id="unimplemented-parent-attribute"),
+        pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:unknown", id="unknown-extension-attribute"),
+        pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:manager.$ref", id="unimplemented-extension-sub-attribute"),
+        pytest.param("urn:ietf:params:scim:schemas:core:2.0:User", id="core-urn-alone"),
+        pytest.param("name.", id="trailing-dot"),
+        pytest.param("name..givenName", id="empty-segment"),
+        pytest.param(f"{ENTERPRISE_USER_SCHEMA_URN}:", id="extension-urn-trailing-colon"),
+        pytest.param("", id="empty-path"),
+    ],
+)
+def test_projection_rejects_unknown_or_unsupported_attribute_paths(path: str) -> None:
+    with pytest.raises(_ScimProjectionError):
+        _parse_projection(USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,), attributes=path)
+    with pytest.raises(_ScimProjectionError):
+        _parse_projection(USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,), excluded_attributes=path)
+
+
+def test_projection_rejects_user_attribute_paths_on_group_schema() -> None:
+    with pytest.raises(_ScimProjectionError):
+        _parse_projection(GROUP_SCHEMA, attributes="userName")
+
+
+def test_group_projection_preserves_members_sub_attributes_and_excludes_optional_attributes() -> None:
+    team = make_team()
+    members = [{"value": str(USER_ID), "$ref": f"{BASE_URL}/scim/v2/Users/{USER_ID}", "type": "User"}]
+    included = _parse_projection(GROUP_SCHEMA, attributes="displayName,members.value")
+    payload = _group_to_scim(team, members, BASE_URL, projection=included)
+    assert set(payload) == {"schemas", "id", "meta", "displayName", "members"}
+    assert payload["schemas"] == [GROUP_SCHEMA_URN]
+    assert payload["members"] == [{"value": str(USER_ID)}]
+    excluded = _parse_projection(GROUP_SCHEMA, excluded_attributes="displayName,members")
+    excluded_payload = _group_to_scim(team, members, BASE_URL, projection=excluded)
+    assert set(excluded_payload) == {"schemas", "id", "meta"}
+
+
+def test_projection_accepts_whole_extension_urn_and_core_schema_urn_prefix() -> None:
+    extension_only = _projected_user(attributes=ENTERPRISE_USER_SCHEMA_URN)
+    extension = extension_only[ENTERPRISE_USER_SCHEMA_URN]
+    assert isinstance(extension, dict)
+    assert set(extension) == {"department", "division", "manager"}
+    assert "userName" not in extension_only
+    colon_form = _projected_user(attributes=f"{USER_SCHEMA_URN}:displayName")
+    assert set(colon_form) == {"schemas", "id", "meta", "displayName"}
+
+
+def test_projection_apply_handles_unknown_keys_and_defensive_shapes() -> None:
+    projection = _parse_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        attributes="emails.value,groups.value",
+    )
+    assert projection is not None
+    payload: dict[str, object] = {
+        "schemas": [USER_SCHEMA_URN, ENTERPRISE_USER_SCHEMA_URN, 42],
+        "id": str(USER_ID),
+        "meta": {"resourceType": "User"},
+        "unknownField": "kept",
+        "emails": [{"value": "a@example.com", "type": "work"}, {"type": "work"}, "skip"],
+        "groups": [],
+        ENTERPRISE_USER_SCHEMA_URN: "not-a-mapping",
+    }
+    projected = projection.apply(payload)
+    assert projected["unknownField"] == "kept"
+    assert projected["emails"] == [{"value": "a@example.com"}, "skip"]
+    assert "groups" not in projected
+    assert ENTERPRISE_USER_SCHEMA_URN not in projected
+    assert projected["schemas"] == [USER_SCHEMA_URN, 42]
+    excluded_projection = _parse_projection(
+        USER_SCHEMA,
+        extensions=(ENTERPRISE_USER_SCHEMA,),
+        excluded_attributes="name",
+    )
+    assert excluded_projection is not None
+    empty_multi = excluded_projection.apply({"schemas": [USER_SCHEMA_URN], "id": str(USER_ID), "meta": {}, "emails": [], "name": {"givenName": "Jane"}})
+    assert not empty_multi["emails"]
+    assert "name" not in empty_multi
+    included_name = _parse_projection(USER_SCHEMA, extensions=(ENTERPRISE_USER_SCHEMA,), attributes="name,emails")
+    assert included_name is not None
+    odd_shapes = included_name.apply({"id": str(USER_ID), "meta": {}, "name": "scalar", "emails": "not-a-list"})
+    assert odd_shapes["name"] == "scalar"
+    assert odd_shapes["emails"] == "not-a-list"
+    assert "schemas" not in odd_shapes
 
 
 # ── PATCH engine: user attributes and enterprise extension ───────────
@@ -1415,6 +1644,115 @@ def test_list_users_projects_attributes_and_resolves_groups_and_managers_in_bulk
     assert resources[0][ENTERPRISE_USER_SCHEMA_URN]["manager"]["displayName"] == "Second User"
     assert groups_mock.await_args.args[2] == [USER_ID, second_id]
     assert managers_mock.await_args.args[2] == [str(second_id), None]
+
+
+def test_get_user_projection_honours_attributes_and_excluded_attributes(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    user = make_user(
+        scim_display_name="Display",
+        scim_name_given="Jane",
+        scim_name_middle="Q",
+        scim_name_family="Doe",
+        scim_name_formatted="Jane Q. Doe",
+        scim_emails=[{"value": "jane@example.com", "type": "work", "primary": True}],
+        scim_department="Platform",
+        scim_division="Engineering",
+        scim_manager_value=str(USER_ID),
+    )
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_get_user", new=AsyncMock(return_value=user)),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        included = client.get(
+            f"/scim/v2/Users/{USER_ID}",
+            params={"attributes": "displayName,name.givenName,emails.value"},
+            headers=AUTH_HEADERS,
+        )
+        excluded = client.get(
+            f"/scim/v2/Users/{USER_ID}",
+            params={"excludedAttributes": "name,emails,groups,active"},
+            headers=AUTH_HEADERS,
+        )
+    assert included.status_code == 200, included.text
+    included_body = included.json()
+    assert set(included_body) == {"schemas", "id", "meta", "displayName", "name", "emails"}
+    assert included_body["name"] == {"givenName": "Jane"}
+    assert included_body["emails"] == [{"value": "jane@example.com"}]
+    assert "userName" not in included_body
+    assert ENTERPRISE_USER_SCHEMA_URN not in included_body
+    assert excluded.status_code == 200, excluded.text
+    excluded_body = excluded.json()
+    assert "name" not in excluded_body
+    assert "emails" not in excluded_body
+    assert "groups" not in excluded_body
+    assert "active" not in excluded_body
+    assert excluded_body["userName"] == "jane@example.com"
+    assert excluded_body["meta"]["resourceType"] == "User"
+
+
+def test_list_users_projection_honours_attributes_and_excluded_attributes(
+    scim_client: Callable[..., TestClient],
+) -> None:
+    user = make_user(
+        scim_display_name="Display",
+        scim_name_given="Jane",
+        scim_name_family="Doe",
+        scim_emails=[{"value": "jane@example.com", "type": "work", "primary": True}],
+    )
+    client = scim_client()
+    with (
+        patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(return_value=([user], 1))),
+        patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={USER_ID: True})),
+        patch("farna.api.routes.scim.scim_user_groups_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.scim_user_manager_display_map", new=AsyncMock(return_value={})),
+        patch("farna.api.routes.scim.set_rls_org", new=AsyncMock()),
+    ):
+        included = client.get(
+            "/scim/v2/Users",
+            params={"attributes": "userName,emails.value"},
+            headers=AUTH_HEADERS,
+        )
+        excluded = client.get(
+            "/scim/v2/Users",
+            params={"excludedAttributes": "name,emails,active"},
+            headers=AUTH_HEADERS,
+        )
+    assert included.status_code == 200, included.text
+    included_body = included.json()
+    assert included_body["totalResults"] == 1
+    assert included_body["itemsPerPage"] == 1
+    assert included_body["startIndex"] == 1
+    resource = included_body["Resources"][0]
+    assert set(resource) == {"schemas", "id", "meta", "userName", "emails"}
+    assert resource["emails"] == [{"value": "jane@example.com"}]
+    assert "displayName" not in resource
+    assert "name" not in resource
+    assert excluded.status_code == 200, excluded.text
+    excluded_body = excluded.json()
+    assert excluded_body["totalResults"] == 1
+    excluded_resource = excluded_body["Resources"][0]
+    assert excluded_resource["userName"] == "jane@example.com"
+    assert excluded_resource["displayName"] == "Display"
+    assert "name" not in excluded_resource
+    assert "emails" not in excluded_resource
+    assert "active" not in excluded_resource
+    assert excluded_resource["meta"]["resourceType"] == "User"
+
+
+@pytest.mark.parametrize("endpoint", ["/scim/v2/Users", f"/scim/v2/Users/{USER_ID}"])
+@pytest.mark.parametrize("parameter", ["attributes", "excludedAttributes"])
+def test_user_read_endpoints_reject_unknown_projection_path_with_invalid_path(
+    scim_client: Callable[..., TestClient],
+    endpoint: str,
+    parameter: str,
+) -> None:
+    resp = scim_client().get(endpoint, params={parameter: "unknown,nickName"}, headers=AUTH_HEADERS)
+    assert_scim_error(resp, 400, scim_type="invalidPath")
 
 
 def test_replace_user_persists_and_echoes_all_attributes(scim_client: Callable[..., TestClient]) -> None:

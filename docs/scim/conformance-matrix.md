@@ -15,9 +15,9 @@ checks that the matrix, its cited tests and this companion agree.
 | Standard | implemented | partial | not_supported | total |
 |---|---:|---:|---:|---:|
 | RFC 7643 | 2 | 2 | 0 | 4 |
-| RFC 7644 | 10 | 1 | 7 | 18 |
+| RFC 7644 | 11 | 1 | 7 | 19 |
 | Deployment | 1 | 1 | 0 | 2 |
-| **Total** | 13 | 4 | 7 | 24 |
+| **Total** | 14 | 4 | 7 | 25 |
 
 ## Non-goals
 
@@ -141,6 +141,24 @@ checks that the matrix, its cited tests and this companion agree.
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions`
   - `backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count`
 - **Note:** count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed.
+
+### rfc7644-attribute-projection (implemented)
+
+- **Section:** RFC 7644 §3.4.2.5
+- **Requirement:** GET read endpoints honour attributes and excludedAttributes response projection for Users and Groups, including list responses.
+- **Proving tests:**
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_projection_attributes_keeps_requested_and_core_context_only`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_projection_nested_sub_attributes_use_canonical_names_case_insensitively`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_projection_rejects_unknown_or_unsupported_attribute_paths`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_projection_honours_attributes_and_excluded_attributes`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_list_users_projection_honours_attributes_and_excluded_attributes`
+  - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_read_endpoints_reject_unknown_projection_path_with_invalid_path`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetGroup::test_projection_honours_attributes_and_excluded_attributes`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestListGroups::test_list_groups_projection_honours_attributes_and_excluded_attributes`
+  - `backend/tests/unit/scim/test_scim_provisioning.py::TestGetGroup::test_group_read_endpoints_reject_unknown_projection_path_with_invalid_path`
+  - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_get_and_list_users_honour_attribute_projection`
+  - `backend/tests/integration/scim/test_scim_postgres_conformance.py::test_get_and_list_groups_honour_attribute_projection`
+- **Note:** attributes includes requested paths plus schemas, id and meta; excludedAttributes removes optional attributes while preserving core context; nested sub-attributes and enterprise extension URN paths are supported; unknown or unsupported paths return 400 invalidPath; both parameters apply inclusion then exclusion; list responses keep their envelope.
 
 ### rfc7644-create (implemented)
 
