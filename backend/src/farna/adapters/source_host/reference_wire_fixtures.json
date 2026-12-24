@@ -170,11 +170,27 @@
             "body": null
           },
           {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/git/commits/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "body": null
+          },
+          {
+            "method": "POST",
+            "path": "/repos/farnalabs/farna-control/git/commits",
+            "body": {
+              "message": "Initialize feature/test for governed ticket-to-PR delivery",
+              "tree": "cccccccccccccccccccccccccccccccccccccccc",
+              "parents": [
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ]
+            }
+          },
+          {
             "method": "POST",
             "path": "/repos/farnalabs/farna-control/git/refs",
             "body": {
               "ref": "refs/heads/feature/test",
-              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
             }
           }
         ]
@@ -182,14 +198,36 @@
       "response": {
         "ref": "refs/heads/feature/test",
         "object": {
-          "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          "sha": "dddddddddddddddddddddddddddddddddddddddd"
         }
       },
       "wire_responses": [
         {
           "status": 200,
           "body": {
-            "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        },
+        {
+          "status": 200,
+          "body": {
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "tree": {
+              "sha": "cccccccccccccccccccccccccccccccccccccccc"
+            },
+            "parents": []
+          }
+        },
+        {
+          "status": 201,
+          "body": {
+            "sha": "dddddddddddddddddddddddddddddddddddddddd",
+            "tree": {
+              "sha": "cccccccccccccccccccccccccccccccccccccccc"
+            },
+            "parents": [
+              "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            ]
           }
         },
         {
@@ -197,7 +235,7 @@
           "body": {
             "ref": "refs/heads/feature/test",
             "object": {
-              "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              "sha": "dddddddddddddddddddddddddddddddddddddddd"
             }
           }
         }
@@ -353,6 +391,107 @@
               "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
             }
           }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:branch-read",
+      "operation": "read_branch",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "branch": "feature/test"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/git/ref/heads/feature/test",
+            "body": null
+          }
+        ]
+      },
+      "response": {
+        "ref": "refs/heads/feature/test",
+        "object": {
+          "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": {
+            "ref": "refs/heads/feature/test",
+            "object": {
+              "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "source_host:github:pull-request-find",
+      "operation": "find_pull_request",
+      "arguments": {
+        "repo": "farnalabs/farna-control",
+        "head": "feature/test",
+        "base": "main"
+      },
+      "request": {
+        "exchanges": [
+          {
+            "method": "GET",
+            "path": "/repos/farnalabs/farna-control/pulls",
+            "body": null,
+            "params": {
+              "state": "open",
+              "per_page": "100",
+              "base": "main",
+              "head": "farnalabs:feature/test"
+            }
+          }
+        ]
+      },
+      "response": {
+        "number": 12,
+        "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+        "state": "open",
+        "title": "Tracker bindings",
+        "head": {
+          "ref": "feature/test",
+          "repo": {
+            "full_name": "farnalabs/farna-control"
+          }
+        },
+        "base": {
+          "ref": "main",
+          "repo": {
+            "full_name": "farnalabs/farna-control"
+          }
+        }
+      },
+      "wire_responses": [
+        {
+          "status": 200,
+          "body": [
+            {
+              "number": 12,
+              "html_url": "https://github.com/farnalabs/farna-control/pull/12",
+              "state": "open",
+              "title": "Tracker bindings",
+              "head": {
+                "ref": "feature/test",
+                "repo": {
+                  "full_name": "farnalabs/farna-control"
+                }
+              },
+              "base": {
+                "ref": "main",
+                "repo": {
+                  "full_name": "farnalabs/farna-control"
+                }
+              }
+            }
+          ]
         }
       ]
     }
