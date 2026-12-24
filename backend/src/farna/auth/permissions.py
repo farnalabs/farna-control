@@ -68,6 +68,15 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
+# The in-product system-admin grant/revoke gate
+# (PUT /api/v1/admin/users/{user_id}/system-admin, require_system_permission).
+# Named in the ``system.`` namespace — non-delegable by prefix — and
+# deliberately distinct from every existing key: the second segment ``admins``
+# differs from the whole ``config`` / ``org`` of the two system siblings and is
+# plural so it is not a one-character singular neighbour. The role value is the
+# placeholder the other strict system keys carry; require_system_permission
+# ignores the org hierarchy entirely and gates purely on is_system_admin.
+SYSTEM_ADMINS_MANAGE_PERMISSION = "system.admins.manage"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -279,6 +288,7 @@ PERMISSIONS: dict[str, str] = {
     # require_system_permission ignores the org hierarchy entirely)
     "system.config.manage": "admin",
     "system.org.manage": "admin",
+    SYSTEM_ADMINS_MANAGE_PERMISSION: "admin",
     # admin / secondary routes
     "cost.manage": "admin",
     "sso.manage": "admin",

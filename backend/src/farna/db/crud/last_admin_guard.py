@@ -21,11 +21,12 @@ from typing import Any
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.db.models.account import Account
+from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.repositories.locks import _POLL_INTERVAL, _str_to_lock_keys
 
 _LOCK_TIMEOUT_SECONDS = 300.0
+_SYSTEM_ADMIN_REVOKE_LOCKOUT_REASON = "Cannot revoke the last system admin. Grant system admin to another user first."
 
 
 class LastAdminLockoutError(Exception):
@@ -124,3 +125,49 @@ async def assert_not_last_admin(
             org_id=org_id,
             reason="Cannot remove the last admin. Promote another user to admin first.",
         )
+
+
+class LastSystemAdminLockoutError(Exception):
+    """Revoking system admin would leave the instance with zero active system admins."""
+
+    def __init__(self, *, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+async def assert_not_last_system_admin(
+    session: AsyncSession,
+    *,
+    target_account_id: uuid.UUID,
+) -> None:
+    """Reject a system-admin revoke that would leave zero active, non-break-glass human system admins.
+
+    Mirrors :func:`assert_not_last_admin` for the instance-wide
+    ``accounts.is_system_admin`` flag. It refuses a revoke that
+    would leave zero ACTIVE, non-break-glass, HUMAN system admins — including
+    a self-revoke (the caller is not exempted).
+
+    Serialization is the row lock on the counted set: ``SELECT id ... FOR
+    UPDATE`` ordered by ``id`` so two concurrent revokes take locks in the same
+    order and cannot deadlock. On PostgreSQL a locking SELECT re-evaluates the
+    predicate after waiting (READ COMMITTED), so a concurrent revoke that
+    committed first removes its row from this transaction's count — two
+    concurrent revokes cannot both observe the same surviving admin. The lock
+    is held until the surrounding transaction ends, which is the transaction
+    that performs the revoke. SQLite (test-only) ignores ``FOR UPDATE``.
+    """
+    result = await session.execute(
+        select(Account.id)
+        .where(
+            Account.is_system_admin.is_(True),
+            Account.kind == KIND_HUMAN,
+            Account.is_break_glass.is_(False),
+            Account.active.is_(True),
+        )
+        .order_by(Account.id)
+        .with_for_update()
+    )
+    locked_ids = result.scalars().all()
+    remaining = sum(1 for locked_id in locked_ids if locked_id != target_account_id)
+    if remaining == 0:
+        raise LastSystemAdminLockoutError(reason=_SYSTEM_ADMIN_REVOKE_LOCKOUT_REASON)

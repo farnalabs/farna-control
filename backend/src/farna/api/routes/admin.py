@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, NamedTuple, NoReturn
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field, StrictBool, field_validator
 from sqlalchemy import Date, case, cast, delete, func, select, text
 from sqlalchemy import update as sa_update
@@ -38,6 +38,7 @@ from farna.api.dependencies import (
     require_permission,
     require_system_or_org_admin,
     require_system_permission,
+    resolve_audit_principal,
 )
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.pagination_params import MAX_PAGE, validate_page
@@ -47,7 +48,7 @@ from farna.auth.api_key import REVOCATION_REASON_OPERATOR, rotate_api_key
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
-from farna.auth.permissions import PermissionDenied, assert_org_role
+from farna.auth.permissions import SYSTEM_ADMINS_MANAGE_PERMISSION, PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.check_engine.okr import track_okr_progress
@@ -74,7 +75,9 @@ from farna.db.crud.invitations import (
 from farna.db.crud.last_admin_guard import (
     LastAdminLockoutError,
     LastAdminLockoutUnavailableError,
+    LastSystemAdminLockoutError,
     assert_not_last_admin,
+    assert_not_last_system_admin,
 )
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch, update_organisation
@@ -140,6 +143,11 @@ _CODE_ADMIN_ADMIN_CREATE_TEAM = "admin.admin_create_team"
 _MSG_USER_NOT_FOUND = "User not found"
 _MSG_USER_NOT_FOUND_IN_ORGANISATION = "User not found in this organisation"
 _MSG_BREAK_GLASS_ACCOUNTS_CANNOT = "Break-glass accounts cannot be managed via the admin API"
+_CODE_ADMIN_ADMIN_UPDATE_SYSTEM_ADMIN = "admin.admin_update_system_admin"
+_AUDIT_EVENT_SYSTEM_ADMIN_GRANTED = "user_system_admin_granted"
+_AUDIT_EVENT_SYSTEM_ADMIN_REVOKED = "user_system_admin_revoked"
+_MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT = "Service accounts cannot be granted or revoked the system admin flag (ADR 058)"
+_MSG_SYSTEM_ADMIN_BREAK_GLASS = "Break-glass accounts cannot be granted or revoked the system admin flag"
 _CODE_ADMIN_ADMIN_DEACTIVATE_USER = "admin.admin_deactivate_user"
 _CODE_ADMIN_ADMIN_REACTIVATE_USER = "admin.admin_reactivate_user"
 _CODE_ADMIN_ADMIN_UPDATE_TEAM = "admin.admin_update_team"
@@ -404,6 +412,7 @@ def _to_user_list_item(account: Account, org_role: str, org_membership: OrgMembe
         display_name=account.display_name,
         org_role=org_role,
         is_active=bool(account.active) and org_active,
+        is_system_admin=bool(account.is_system_admin),
         auth_provider=account.auth_provider,
         created_at=account.created_at.isoformat(),
         last_login=account.last_login.isoformat() if account.last_login else None,
@@ -1295,6 +1304,7 @@ class UserListItem(BaseModel):
     display_name: str
     org_role: str
     is_active: bool
+    is_system_admin: bool
     auth_provider: str
     created_at: str
     last_login: str | None = None
@@ -1571,6 +1581,101 @@ async def admin_update_user(
         _raise_this_feature_not_available()
 
     return _to_user_list_item(account, org_role, org_membership=target_membership)
+
+
+class SystemAdminUpdateRequest(BaseModel):
+    """Body for the in-product system-admin grant/revoke."""
+
+    # StrictBool rejects pydantic's truthiness coercion (1 / "true" -> True).
+    is_system_admin: StrictBool
+
+
+@router.put(
+    "/users/{user_id}/system-admin",
+    dependencies=[
+        Depends(
+            audited(
+                "api_access_put",
+                "user",
+                principal_dep=resolve_audit_principal,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        )
+    ],
+)
+@handle_db_errors(_CODE_ADMIN_ADMIN_UPDATE_SYSTEM_ADMIN)
+async def admin_update_system_admin(
+    user_id: uuid.UUID,
+    req: SystemAdminUpdateRequest,
+    request: Request,
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(SYSTEM_ADMINS_MANAGE_PERMISSION)],
+    audit_principal: Annotated[TenantPrincipal, Depends(resolve_audit_principal)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> UserListItem:
+    """Grant or revoke the instance-wide system-admin flag on a human account.
+
+    The in-product counterpart to ``farna-control users grant-system-admin``
+    (which remains the recovery path when an install has no system admin at
+    all). Strict ``require_system_permission``: only a live
+    ``is_system_admin`` principal may call it. The change takes effect for the
+    target on the next sign-in or token refresh (refresh re-reads the live
+    account flag, FAR-3094).
+
+    Refusals RAISE rather than returning a failure body so the ``audited()``
+    dependency records the coarse attempt with ``outcome="error"``. Success
+    appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
+    inside the mutation transaction — an audit failure rolls the mutation back
+    (fail-closed) — and the coarse ``api_access_put`` event records the
+    success/error outcome. Refuses service and break-glass accounts with 409
+    (the ``ck_accounts_service_privilege`` CHECK forbids the flag on them, so
+    this never surfaces as an IntegrityError). A revoke runs the
+    last-system-admin guard, which locks the counted rows so two concurrent
+    revokes cannot both leave the instance with no active system admin; a
+    no-op request (flag already at the requested value) records nothing.
+    """
+    org_id = audit_principal.organisation_id
+    changed = False
+    try:
+        async with session.begin():
+            await set_rls_org(session, org_id)
+            account = await get_account_by_id(session, user_id)
+            if account is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
+            if is_service_account(account):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_SERVICE_ACCOUNT)
+            if account.is_break_glass:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_MSG_SYSTEM_ADMIN_BREAK_GLASS)
+
+            changed = bool(account.is_system_admin) != req.is_system_admin
+            if changed:
+                if req.is_system_admin is False:
+                    await assert_not_last_system_admin(session, target_account_id=user_id)
+                account.is_system_admin = req.is_system_admin
+                await session.flush()
+                await append_audit_event(
+                    session,
+                    org_id=org_id,
+                    event_type=(_AUDIT_EVENT_SYSTEM_ADMIN_GRANTED if req.is_system_admin else _AUDIT_EVENT_SYSTEM_ADMIN_REVOKED),
+                    actor_user_id=current_user.account_id,
+                    resource_type="user",
+                    resource_id=user_id,
+                    payload_json={
+                        "target_user_id": str(user_id),
+                        "email": account.email,
+                        "is_system_admin": req.is_system_admin,
+                    },
+                )
+            membership = await get_membership_by_account_and_org(session, user_id, org_id)
+            org_role = membership.role if membership is not None else ""
+    except LastSystemAdminLockoutError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason) from None
+
+    if not changed:
+        # Idempotent replay: no state changed, so the coarse audited() success
+        # event is suppressed (the inline distinct event is skipped above too).
+        request.state.audit_no_change = True
+    return _to_user_list_item(account, org_role, org_membership=membership)
 
 
 async def _get_org_role(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> str:

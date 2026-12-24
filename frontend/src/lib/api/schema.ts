@@ -160,6 +160,45 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/users/{user_id}/system-admin": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Admin Update System Admin
+         * @description Grant or revoke the instance-wide system-admin flag on a human account.
+         *
+         *     The in-product counterpart to ``farna-control users grant-system-admin``
+         *     (which remains the recovery path when an install has no system admin at
+         *     all). Strict ``require_system_permission``: only a live
+         *     ``is_system_admin`` principal may call it. The change takes effect for the
+         *     target on the next sign-in or token refresh (refresh re-reads the live
+         *     account flag, FAR-3094).
+         *
+         *     Refusals RAISE rather than returning a failure body so the ``audited()``
+         *     dependency records the coarse attempt with ``outcome="error"``. Success
+         *     appends the distinct ``user_system_admin_granted`` / ``_revoked`` event
+         *     inside the mutation transaction — an audit failure rolls the mutation back
+         *     (fail-closed) — and the coarse ``api_access_put`` event records the
+         *     success/error outcome. Refuses service and break-glass accounts with 409
+         *     (the ``ck_accounts_service_privilege`` CHECK forbids the flag on them, so
+         *     this never surfaces as an IntegrityError). A revoke runs the
+         *     last-system-admin guard, which locks the counted rows so two concurrent
+         *     revokes cannot both leave the instance with no active system admin; a
+         *     no-op request (flag already at the requested value) records nothing.
+         */
+        put: operations["admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/users/{user_id}/deactivate": {
         parameters: {
             query?: never;
@@ -24533,6 +24572,14 @@ export interface components {
             event_id: string;
         };
         /**
+         * SystemAdminUpdateRequest
+         * @description Body for the in-product system-admin grant/revoke.
+         */
+        SystemAdminUpdateRequest: {
+            /** Is System Admin */
+            is_system_admin: boolean;
+        };
+        /**
          * SystemAuditEventItem
          * @description One durable org-lifecycle record as it appears on the wire.
          */
@@ -25974,6 +26021,8 @@ export interface components {
             org_role: string;
             /** Is Active */
             is_active: boolean;
+            /** Is System Admin */
+            is_system_admin: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */
@@ -27058,6 +27107,43 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["UpdateUserRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UserListItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SystemAdminUpdateRequest"];
             };
         };
         responses: {

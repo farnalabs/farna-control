@@ -62,8 +62,11 @@ account a system admin going forward, but it does not backfill installs created
 before that change, so their only recovery was manual SQL. This command sets
 ``accounts.is_system_admin`` directly and records the grant (``user_system_admin_granted``,
 SYSTEM actor, ``actor_source=cli_system_admin_grant``) on the org audit chain in
-the same transaction. It is grant-only — a revoke command would risk locking an
-install out of its last system admin. It refuses service principals
+the same transaction. This CLI command is grant-only — there is no CLI revoke
+command; revoking runs through the in-product REST route
+``PUT /api/v1/admin/users/{user_id}/system-admin``, which refuses a
+revoke that would leave zero active, non-break-glass human system admins. It
+refuses service principals
 (``kind != human``; ADR 058 makes them structurally unable to hold the flag) and
 the demo user (positively identified by the configured demo email or membership
 in the demo organisation — the boot seed forces the demo account back to a
@@ -455,8 +458,11 @@ async def _grant_system_admin(url: str, email: str) -> str:
 
     The supported recovery path for an install with no system admin (FAR-3079):
     FAR-348 grants the flag to the first human account going forward but never
-    backfills pre-existing installs. Grant-only — a revoke could strand an
-    install with no system admin.
+    backfills pre-existing installs. Grant-only — this CLI command has no
+    revoke counterpart; revoking runs through the in-product REST route
+    ``PUT /api/v1/admin/users/{user_id}/system-admin``, which
+    refuses a revoke that would leave zero active, non-break-glass human
+    system admins.
 
     Refuses (exit code 1) an unknown email, a service principal and the demo
     user. Idempotent: an account that already carries the flag is reported and
@@ -645,9 +651,11 @@ def grant_system_admin(email: str, force: bool, data_dir: Path | None) -> None:
     """Grant the instance-wide system-admin flag to an existing human account.
 
     The supported recovery path for an install that has no system admin
-    (FAR-348 only backfills installs created after it). Grant-only: there is no
-    revoke command, because revoking the last system admin would lock the
-    install out. Refuses service accounts, the demo user and an unknown email;
+    (FAR-348 only backfills installs created after it). This CLI command is
+    grant-only: there is no CLI revoke command. Revoking is the in-product REST
+    route ``PUT /api/v1/admin/users/{user_id}/system-admin``, which refuses a
+    revoke that would leave zero active, non-break-glass human system
+    admins. Refuses service accounts, the demo user and an unknown email;
     idempotent (re-running on an existing system admin reports it and records
     nothing new).
     """
