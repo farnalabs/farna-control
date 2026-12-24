@@ -272,7 +272,9 @@ resolution strictly org-scoped and truthful.
       the manager explicitly removed its own displayName) are persisted on the
       membership and echoed
       with documented precedence and fallbacks (displayName/name/emails derive
-      from the account when unset); `groups` is computed read-only in bulk from
+      from the account when unset; manager.displayName resolves only when the
+      manager has a display name of its own, not merely the userName fallback);
+      `groups` is computed read-only in bulk from
       team memberships; `meta` carries resourceType, created, lastModified and
       location (never `meta.version`, because ETag is not supported); values
       are bounded to column limits (test_scim_user_attributes.py,
@@ -325,7 +327,8 @@ resolution strictly org-scoped and truthful.
       <!-- behaviour: scim-provisioning-20 | tests: backend/tests/unit/scim/test_scim_filter.py::test_emails_value_filter_matches_stored_entries, backend/tests/unit/scim/test_scim_filter.py::test_unassigned_emails_excludes_every_operator, backend/tests/unit/scim/test_scim_filter.py::test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_matches_stored_secondary_and_primary, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_every_stored_email_value -->
 - [x] The Enterprise User manager echoes `value` and `$ref` (the URI of the
       manager User resource) whenever a manager value is stored, with
-      `displayName` resolved only for an organisation member; the
+      `displayName` resolved only for an organisation member with a display name
+      of its own (not merely the userName fallback); the
       registry and discovery mark `manager.$ref` implemented, and a non-member
       manager still carries `$ref` without `displayName`.
       <!-- behaviour: scim-provisioning-21 | tests: backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member, backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_manager_matches_rfc_7643_mutability_and_types, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member -->
