@@ -123,10 +123,24 @@ async def _parameter_schema(conn: AsyncConnection, org_id: uuid.UUID, account_id
 async def _mcp_server(conn: AsyncConnection, org_id: uuid.UUID) -> uuid.UUID:
     server_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO mcp_servers (id, organisation_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) VALUES (:id, :oid, 'Server', 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"),
-        {"id": str(server_id), "oid": str(org_id)},
+        text("INSERT INTO mcp_servers (id, organisation_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) VALUES (:id, :oid, :name, 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"),
+        {"id": str(server_id), "oid": str(org_id), "name": f"Server {server_id.hex[:6]}"},
     )
     return server_id
+
+
+async def _schema_version(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID) -> tuple[uuid.UUID, str]:
+    schema_id = uuid.uuid4()
+    version = "1"
+    await conn.execute(
+        text("INSERT INTO schemas (id, organisation_id, account_id, name) VALUES (:id, :oid, :aid, :name)"),
+        {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"jsonschema-{schema_id.hex[:6]}"},
+    )
+    await conn.execute(
+        text("INSERT INTO schema_versions (id, organisation_id, schema_id, version, version_number, definition_json, account_id) VALUES (:id, :oid, :sid, :version, 1, '{}'::jsonb, :aid)"),
+        {"id": str(uuid.uuid4()), "oid": str(org_id), "sid": str(schema_id), "version": version, "aid": str(account_id)},
+    )
+    return schema_id, version
 
 
 async def _agent_version(
@@ -301,6 +315,7 @@ async def test_child_rows_are_write_once_once_parent_is_published(db_engine: Asy
             snippet_id = await _snippet(conn, org_a, "snippet-a")
             snippet_version_id = await _snippet_version(conn, org_a, snippet_id)
             server_id = await _mcp_server(conn, org_a)
+            second_server_id = await _mcp_server(conn, org_a)
             await conn.execute(
                 text("INSERT INTO agent_version_snippets (id, organisation_id, agent_version_id, snippet_version_id, mode, target_key, ordinal) VALUES (:id, :oid, :vid, :svid, 'include', 'role.base', 0)"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "svid": str(snippet_version_id)},
@@ -352,7 +367,7 @@ async def test_child_rows_are_write_once_once_parent_is_published(db_engine: Asy
             ),
             (
                 "INSERT INTO agent_version_mcp_servers (id, organisation_id, agent_version_id, mcp_server_id) VALUES (:id, :oid, :vid, :sid)",
-                {"sid": str(server_id)},
+                {"sid": str(second_server_id)},
             ),
             (
                 "INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'OTHER_KEY', 'secretref://other-key')",
@@ -438,6 +453,9 @@ async def test_agent_slug_is_unique_per_org_and_kind_defaults_inline(db_engine: 
         with pytest.raises(IntegrityError):
             async with db_engine.begin() as conn:
                 await _agent(conn, org_a, account_id, "reviewer")
+        async with db_engine.begin() as conn:
+            await conn.execute(text("UPDATE agents SET deleted_at = CURRENT_TIMESTAMP WHERE id = :id"), {"id": str(agent_id)})
+            await _agent(conn, org_a, account_id, "reviewer")
 
 
 async def test_secret_ref_accepts_reference_and_rejects_literal(db_engine: AsyncEngine) -> None:
@@ -449,12 +467,13 @@ async def test_secret_ref_accepts_reference_and_rejects_literal(db_engine: Async
                 text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'OPENAI_API_KEY', 'secretref://openai-key')"),
                 {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id)},
             )
-        with pytest.raises(IntegrityError):
-            async with db_engine.begin() as conn:
-                await conn.execute(
-                    text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'OTHER_KEY', 'literal-secret')"),
-                    {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id)},
-                )
+        for bad_key in ("literal-secret", "secretref://bad key", "secretref://bad/key", "secretref://line\nbreak"):
+            with pytest.raises(IntegrityError):
+                async with db_engine.begin() as conn:
+                    await conn.execute(
+                        text("INSERT INTO agent_version_secret_refs (id, organisation_id, agent_version_id, env_var, secret_key) VALUES (:id, :oid, :vid, 'OTHER_KEY', :key)"),
+                        {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "key": bad_key},
+                    )
 
 
 async def test_rls_isolates_new_tables_across_organisations(
@@ -729,12 +748,17 @@ async def test_agents_current_version_composite_fk_rejects_foreign_and_missing(d
     async with _two_orgs(db_engine) as (org_a, org_b, account_id):
         async with db_engine.begin() as conn:
             agent_a = await _agent(conn, org_a, account_id, "agent-a")
+            other_agent_a = await _agent(conn, org_a, account_id, "other-agent-a")
             agent_b = await _agent(conn, org_b, account_id, "agent-b")
             version_b = await _agent_version(conn, org_b, agent_b, 1, status="published")
+            other_version_a = await _agent_version(conn, org_a, other_agent_a, 1, status="published")
             version_a = await _agent_version(conn, org_a, agent_a, 1, status="published")
         with pytest.raises(DBAPIError):
             async with db_engine.begin() as conn:
                 await conn.execute(text("UPDATE agents SET current_version_id = :vid WHERE id = :id"), {"vid": str(version_b), "id": str(agent_a)})
+        with pytest.raises(DBAPIError):
+            async with db_engine.begin() as conn:
+                await conn.execute(text("UPDATE agents SET current_version_id = :vid WHERE id = :id"), {"vid": str(other_version_a), "id": str(agent_a)})
         with pytest.raises(DBAPIError):
             async with db_engine.begin() as conn:
                 await conn.execute(text("UPDATE agents SET current_version_id = :vid WHERE id = :id"), {"vid": str(uuid.uuid4()), "id": str(agent_a)})
@@ -764,7 +788,36 @@ async def test_agent_version_file_path_shape_rejects_windows_and_drive_paths_on_
             agent_id = await _agent(conn, org_a, account_id, "agent-a")
             version_id = await _agent_version(conn, org_a, agent_id, 1)
         statement = "INSERT INTO agent_version_files (id, organisation_id, agent_version_id, path, content, sha256) VALUES (:id, :oid, :vid, :path, 'body', :sha)"
-        for bad_path in ("..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file"):
+        for bad_path in ("..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file", "a/.. /b", "a/./b", "dir./x", "file.", "a//b", "file$name", "file%name", "dir\t/file"):
             with pytest.raises(IntegrityError):
                 async with db_engine.begin() as conn:
                     await conn.execute(text(statement), {"id": str(uuid.uuid4()), "oid": str(org_a), "vid": str(version_id), "path": bad_path, "sha": "d" * 64})
+
+
+async def test_cross_org_schema_pin_fks_reject_foreign_schema_version(db_engine: AsyncEngine) -> None:
+    async with _two_orgs(db_engine) as (org_a, org_b, account_id):
+        async with db_engine.begin() as conn:
+            foreign_schema_id, foreign_version = await _schema_version(conn, org_b, account_id)
+            local_schema_id, local_version = await _schema_version(conn, org_a, account_id)
+            agent_a = await _agent(conn, org_a, account_id, "agent-a")
+        foreign_statements = (
+            "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, input_schema_id, "
+            "input_schema_version, required_environment_capabilities, permissions_json) "
+            "VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, :sver, '[]'::jsonb, '{}'::jsonb)",
+            "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, output_schema_id, "
+            "output_schema_version, required_environment_capabilities, permissions_json) "
+            "VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, :sver, '[]'::jsonb, '{}'::jsonb)",
+        )
+        for statement in foreign_statements:
+            with pytest.raises(IntegrityError):
+                async with db_engine.begin() as conn:
+                    await conn.execute(text(statement), {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(foreign_schema_id), "sver": foreign_version})
+        async with db_engine.begin() as conn:
+            await conn.execute(
+                text(
+                    "INSERT INTO agent_versions (id, organisation_id, agent_id, version_no, status, kind, source, input_schema_id, "
+                    "input_schema_version, output_schema_id, output_schema_version, required_environment_capabilities, permissions_json) "
+                    "VALUES (:id, :oid, :aid, 1, 'draft', 'inline_llm', 'authored', :sid, :sver, :sid, :sver, '[]'::jsonb, '{}'::jsonb)"
+                ),
+                {"id": str(uuid.uuid4()), "oid": str(org_a), "aid": str(agent_a), "sid": str(local_schema_id), "sver": local_version},
+            )

@@ -2162,7 +2162,8 @@ async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, 
 
     Always goes through the registry resolver (catalog kill switch plus
     system, organisation and hard-disable layering). A caller-held session is
-    used to read the organisation override so no second connection opens.
+    used to read the organisation override; the registry's catalog refresh may
+    still open its own session for catalog availability.
     """
     try:
         registry = get_registry()

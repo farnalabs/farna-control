@@ -104,7 +104,7 @@ _AGENTS_SLUG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_agents_org_slug_l
 _AGENTS_CURRENT_VERSION_INDEX_SQL = "CREATE INDEX IF NOT EXISTS ix_agents_current_version_id ON public.agents (current_version_id)"
 _MCP_UNIQUE_ID_ORG_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_mcp_servers_id_organisation_id ON public.mcp_servers (id, organisation_id)"
 
-_AGENTS_CURRENT_VERSION_FK_SQL = "ALTER TABLE public.agents ADD CONSTRAINT fk_agents_current_version FOREIGN KEY (current_version_id, organisation_id) REFERENCES public.agent_versions (id, organisation_id) ON DELETE RESTRICT NOT VALID"
+_AGENTS_CURRENT_VERSION_FK_SQL = "ALTER TABLE public.agents ADD CONSTRAINT fk_agents_current_version FOREIGN KEY (current_version_id, id, organisation_id) REFERENCES public.agent_versions (id, agent_id, organisation_id) ON DELETE RESTRICT NOT VALID"
 _AGENTS_CURRENT_VERSION_FK_VALIDATE_SQL = "ALTER TABLE public.agents VALIDATE CONSTRAINT fk_agents_current_version"
 
 _SNIPPET_FOLDER_NAME_INDEX_SQL = "CREATE UNIQUE INDEX IF NOT EXISTS uq_snippet_folders_live_name ON public.snippet_folders (organisation_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'), lower(name)) WHERE deleted_at IS NULL"
@@ -162,7 +162,7 @@ BEGIN
     IF NEW.parent_version_id IS NULL THEN
         RETURN NEW;
     END IF;
-    SELECT status INTO parent_status FROM public.agent_versions WHERE id = NEW.parent_version_id;
+    SELECT status INTO parent_status FROM public.agent_versions WHERE id = NEW.parent_version_id FOR SHARE;
     IF parent_status IS DISTINCT FROM 'published' THEN
         RAISE EXCEPTION 'agent_versions.parent_version_id must reference a published agent version';
     END IF;
@@ -201,6 +201,10 @@ DECLARE
     visited uuid[] := ARRAY[NEW.id];
     cursor_id uuid;
 BEGIN
+    IF NEW.parent_id IS NULL THEN
+        RETURN NEW;
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended(NEW.organisation_id::text, 0));
     cursor_id := NEW.parent_id;
     WHILE cursor_id IS NOT NULL LOOP
         IF cursor_id = ANY(visited) THEN
@@ -231,12 +235,12 @@ BEGIN
     ELSE
         parent_id := NEW.agent_version_id;
     END IF;
-    SELECT status INTO parent_status FROM public.agent_versions WHERE id = parent_id;
+    SELECT status INTO parent_status FROM public.agent_versions WHERE id = parent_id FOR SHARE;
     IF parent_status IS NOT NULL AND parent_status <> 'draft' THEN
         RAISE EXCEPTION 'agent version child rows are write-once once the parent version is %: % is not permitted', parent_status, TG_OP;
     END IF;
     IF TG_OP = 'UPDATE' THEN
-        SELECT status INTO parent_status FROM public.agent_versions WHERE id = OLD.agent_version_id;
+        SELECT status INTO parent_status FROM public.agent_versions WHERE id = OLD.agent_version_id FOR SHARE;
         IF parent_status IS NOT NULL AND parent_status <> 'draft' THEN
             RAISE EXCEPTION 'agent version child rows are write-once once the parent version is %: UPDATE is not permitted', parent_status;
         END IF;
@@ -248,6 +252,39 @@ BEGIN
 END;
 $$;
 """
+
+_AGENT_VERSION_FILES_PATH_GUARD_FUNCTION_SQL = """
+CREATE FUNCTION public.agent_version_files_path_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.path !~ '^[A-Za-z0-9._/-]+$'
+       OR NEW.path ~ '(^|/)\\.+(/|$)'
+       OR NEW.path ~ '\\.($|/)'
+       OR NEW.path ~ '//'
+       OR NEW.path ~ '^/'
+       OR NEW.path ~ '/$' THEN
+        RAISE EXCEPTION 'agent_version_files.path must be a relative normalized safe path' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
+_AGENT_VERSION_FILES_PATH_GUARD_TRIGGER_SQL = "CREATE TRIGGER agent_version_files_path_guard BEFORE INSERT OR UPDATE OF path ON public.agent_version_files FOR EACH ROW EXECUTE FUNCTION public.agent_version_files_path_guard()"
+
+_AGENT_VERSION_SECRET_REFS_GUARD_FUNCTION_SQL = """
+CREATE FUNCTION public.agent_version_secret_refs_reference_syntax_guard() RETURNS trigger
+LANGUAGE plpgsql AS $$
+BEGIN
+    IF NEW.secret_key !~ '^secretref://[A-Za-z0-9][A-Za-z0-9._-]{0,243}$' THEN
+        RAISE EXCEPTION 'agent_version_secret_refs.secret_key must be a secretref://KEY reference' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+"""
+
+_AGENT_VERSION_SECRET_REFS_GUARD_TRIGGER_SQL = "CREATE TRIGGER agent_version_secret_refs_reference_syntax_guard BEFORE INSERT OR UPDATE OF secret_key ON public.agent_version_secret_refs FOR EACH ROW EXECUTE FUNCTION public.agent_version_secret_refs_reference_syntax_guard()"
 
 
 def _org_fk(table: str) -> sa.ForeignKeyConstraint:
@@ -428,6 +465,7 @@ def _create_agent_version_tables() -> None:
         _org_fk("agent_versions"),
         _id_org_unique("agent_versions"),
         sa.UniqueConstraint("organisation_id", "agent_id", "version_no", name="uq_agent_versions_org_agent_version_no"),
+        sa.UniqueConstraint("id", "agent_id", "organisation_id", name="uq_agent_versions_id_agent_id_organisation_id"),
         sa.ForeignKeyConstraint(
             ["agent_id", "organisation_id"],
             ["agents.id", "agents.organisation_id"],
@@ -542,7 +580,10 @@ def _create_agent_version_tables() -> None:
         ),
         sa.CheckConstraint("length(sha256) = 64", name="ck_agent_version_files_sha256_len"),
         sa.CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..' AND length(replace(path, '\\', '')) = length(path)",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path NOT LIKE '% %' "
+            "AND path <> '.' AND path <> '..' AND path NOT LIKE './%' AND path NOT LIKE '../%' AND path NOT LIKE '%/./%' "
+            "AND path NOT LIKE '%/../%' AND path NOT LIKE '%/.' AND path NOT LIKE '%/..' AND path NOT LIKE '%./%' "
+            "AND path NOT LIKE '%.' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
     )
@@ -639,6 +680,10 @@ def _create_guard_functions_and_triggers() -> None:
     op.execute(_AGENT_VERSION_CHILD_WRITE_ONCE_FUNCTION_SQL)  # migration-gate: additive-sql
     for table in _CHILD_TABLES:
         op.execute(_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_FILES_PATH_GUARD_FUNCTION_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_FILES_PATH_GUARD_TRIGGER_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_SECRET_REFS_GUARD_FUNCTION_SQL)  # migration-gate: additive-sql
+    op.execute(_AGENT_VERSION_SECRET_REFS_GUARD_TRIGGER_SQL)  # migration-gate: additive-sql
     for trigger, table, column, target in _TENANT_GUARDS:
         sql = _TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table).replace("__COLUMN__", column).replace("__TARGET__", target)
         op.execute(sql)  # migration-gate: additive-sql
@@ -668,10 +713,14 @@ def downgrade() -> None:
     op.execute("DROP TRIGGER IF EXISTS agent_versions_parent_published ON public.agent_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_versions_immutable ON public.snippet_versions")
     op.execute("DROP TRIGGER IF EXISTS snippet_folders_no_cycle ON public.snippet_folders")
+    op.execute("DROP TRIGGER IF EXISTS agent_version_files_path_guard ON public.agent_version_files")
+    op.execute("DROP TRIGGER IF EXISTS agent_version_secret_refs_reference_syntax_guard ON public.agent_version_secret_refs")
     for table in _CHILD_TABLES:
         op.execute(_DROP_CHILD_WRITE_ONCE_TRIGGER_SQL.replace("__TABLE__", table))
     for trigger, table, _column, _target in _TENANT_GUARDS:
         op.execute(_DROP_TENANT_GUARD_TRIGGER_SQL.replace("__TRIGGER__", trigger).replace("__TABLE__", table))
+    op.execute("DROP FUNCTION IF EXISTS public.agent_version_files_path_guard()")
+    op.execute("DROP FUNCTION IF EXISTS public.agent_version_secret_refs_reference_syntax_guard()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_version_child_write_once()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_versions_parent_published()")
     op.execute("DROP FUNCTION IF EXISTS public.agent_versions_immutable()")

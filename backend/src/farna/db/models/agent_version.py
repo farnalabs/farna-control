@@ -48,6 +48,7 @@ class AgentVersion(OrgScoped):
     __tablename__ = "agent_versions"
     __table_args__ = (
         UniqueConstraint("id", "organisation_id", name="uq_agent_versions_id_organisation_id"),
+        UniqueConstraint("id", "agent_id", "organisation_id", name="uq_agent_versions_id_agent_id_organisation_id"),
         UniqueConstraint("organisation_id", "agent_id", "version_no", name="uq_agent_versions_org_agent_version_no"),
         ForeignKeyConstraint(
             ["agent_id", "organisation_id"],
@@ -205,7 +206,10 @@ class AgentVersionFile(OrgScoped):
         ),
         CheckConstraint("length(sha256) = 64", name="ck_agent_version_files_sha256_len"),
         CheckConstraint(
-            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path <> '..' AND path NOT LIKE '../%' AND path NOT LIKE '%/../%' AND path NOT LIKE '%/..' AND length(replace(path, '\\', '')) = length(path)",
+            "path <> '' AND path NOT LIKE '/%' AND path NOT LIKE '~%' AND path NOT LIKE '%:%' AND path NOT LIKE '% %' "
+            "AND path <> '.' AND path <> '..' AND path NOT LIKE './%' AND path NOT LIKE '../%' AND path NOT LIKE '%/./%' "
+            "AND path NOT LIKE '%/../%' AND path NOT LIKE '%/.' AND path NOT LIKE '%/..' AND path NOT LIKE '%./%' "
+            "AND path NOT LIKE '%.' AND length(replace(path, '\\', '')) = length(path)",
             name="ck_agent_version_files_path_shape",
         ),
         Index("uq_agent_version_files_version_path", "agent_version_id", text("lower(path)"), unique=True),

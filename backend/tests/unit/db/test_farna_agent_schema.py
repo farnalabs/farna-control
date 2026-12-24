@@ -276,15 +276,19 @@ async def test_live_snippet_slug_is_unique_per_org_and_reusable_after_soft_delet
             await _seed_snippet(conn, org_id, "python-review")
 
 
-async def test_live_agent_slug_is_unique_per_org(db: AsyncEngine) -> None:
+async def test_agent_null_slugs_allowed(db: AsyncEngine) -> None:
     async with db.begin() as conn:
         org_id, account_id = await _seed_org_and_account(conn)
-        await _seed_agent(conn, org_id, account_id, "reviewer")
         await _seed_agent(conn, org_id, account_id, None)
         await _seed_agent(conn, org_id, account_id, None)
-    with pytest.raises(IntegrityError):
-        async with db.begin() as conn:
-            await _seed_agent(conn, org_id, account_id, "reviewer")
+    async with db.connect() as conn:
+        count = (
+            await conn.execute(
+                text("SELECT count(*) FROM agents WHERE organisation_id = :oid AND slug IS NULL"),
+                {"oid": org_id.hex},
+            )
+        ).scalar_one()
+    assert count == 2
 
 
 async def test_snippet_kind_check_rejects_unknown_value(db: AsyncEngine) -> None:
@@ -447,7 +451,7 @@ async def test_agent_version_file_path_shape_check_rejects_traversal(db: AsyncEn
         org_id, account_id = await _seed_org_and_account(conn)
         agent_id = await _seed_agent(conn, org_id, account_id, "reviewer")
         version_id = await _seed_agent_version(conn, org_id, agent_id, 1)
-    for bad_path in ("/absolute", "../escape", "a/../b", "a/..", "..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file"):
+    for bad_path in ("/absolute", "../escape", "a/../b", "a/..", "a/./b", "dir./x", "file.", "a/.. /b", "..\\escape", "a\\..\\b", "C:\\file", "C:/file", "\\\\host\\share", "~/file"):
         with pytest.raises(IntegrityError):
             async with db.begin() as conn:
                 await conn.execute(
@@ -666,6 +670,8 @@ def test_composite_fk_columns_are_declared_on_models() -> None:
     fk_columns = {tuple(column.name for column in constraint.columns) for constraint in agent_versions.foreign_key_constraints}
     assert ("agent_id", "organisation_id") in fk_columns
     assert ("parent_version_id", "organisation_id") in fk_columns
+    assert ("input_schema_id", "input_schema_version", "organisation_id") in fk_columns
+    assert ("output_schema_id", "output_schema_version", "organisation_id") in fk_columns
     agent_version_files = Base.metadata.tables["agent_version_files"]
     file_fk_columns = {tuple(column.name for column in constraint.columns) for constraint in agent_version_files.foreign_key_constraints}
     assert ("agent_version_id", "organisation_id") in file_fk_columns
@@ -680,7 +686,6 @@ def test_composite_fk_columns_are_declared_on_models() -> None:
 def test_unique_indexes_exist_in_metadata() -> None:
     agent_indexes = {index.name for index in Base.metadata.tables["agents"].indexes}
     assert "uq_agents_id_organisation_id" in agent_indexes
-    assert "uq_agents_org_slug_live" in agent_indexes
     mcp_server_indexes = {index.name for index in Base.metadata.tables["mcp_servers"].indexes}
     assert "uq_mcp_servers_id_organisation_id" in mcp_server_indexes
     snippet_indexes = {index.name for index in Base.metadata.tables["snippets"].indexes}
@@ -775,22 +780,28 @@ async def test_agent_version_schema_pair_check_rejects_half_specified(db: AsyncE
     async with db.begin() as conn:
         org_id, account_id = await _seed_org_and_account(conn)
         agent_id = await _seed_agent(conn, org_id, account_id, "pair-check")
-    with pytest.raises(IntegrityError):
-        async with db.begin() as conn:
-            await conn.execute(
-                Base.metadata.tables["agent_versions"]
-                .insert()
-                .values(
-                    id=uuid.uuid4(),
-                    organisation_id=org_id,
-                    agent_id=agent_id,
-                    version_no=1,
-                    status="draft",
-                    kind="inline_llm",
-                    source="authored",
-                    input_schema_id=uuid.uuid4(),
-                    input_schema_version=None,
-                    required_environment_capabilities=[],
-                    permissions_json={},
+    half_specs = (
+        {"input_schema_id": uuid.uuid4()},
+        {"input_schema_version": "1"},
+        {"output_schema_id": uuid.uuid4()},
+        {"output_schema_version": "1"},
+    )
+    for spec in half_specs:
+        with pytest.raises(IntegrityError):
+            async with db.begin() as conn:
+                await conn.execute(
+                    Base.metadata.tables["agent_versions"]
+                    .insert()
+                    .values(
+                        id=uuid.uuid4(),
+                        organisation_id=org_id,
+                        agent_id=agent_id,
+                        version_no=1,
+                        status="draft",
+                        kind="inline_llm",
+                        source="authored",
+                        required_environment_capabilities=[],
+                        permissions_json={},
+                        **spec,
+                    )
                 )
-            )
