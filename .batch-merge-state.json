@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "64a78496aa3a2b69d5ae5e93cb2f4ae80543ec43",
-  "batch_head_sha": "f39b7d03c543e7eee7a0a4c51fc903aa5479cc1e",
+  "batch_head_sha": "7cb8d3542f0733f4822b59bf474e11d074feaead",
   "batch_id": "1798095808-75a7938c",
   "branch": "batch/1798095808-75a7938c",
   "checkpointed_at": "2026-12-24T07:03:47Z",
@@ -147,13 +147,7 @@
       ],
       "number": 4667,
       "title": "feat(FAR-547): re-enable the Error Forwarders settings route"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3455-restore-resume",
       "head_sha": "53f8e53704f52f473ea0316b4bcda270309508ba",
@@ -178,7 +172,13 @@
       ],
       "number": 4682,
       "title": "feat(FAR-543): re-enable Browser Monitoring"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-2812-not-proven-field",
       "head_sha": "299efa19b09971990fae9ac1d85db59ebee04c9f",
@@ -275,6 +275,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T07:08:11Z",
+  "updated_at": "2026-12-24T07:09:25Z",
   "version": 1
 }
