@@ -1,14 +1,17 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
 import {
   CAPTURE_DATA_SOURCE,
   CAPTURE_FROZEN_TIME,
   CAPTURE_MANIFEST_NAME,
   CAPTURE_SCHEMA_VERSION,
+  CAPTURE_SCROLLBARS,
   CAPTURE_SUITE_NAME,
   CAPTURE_VIEWPORT,
   assertCaptureFilename,
+  capturePageFixture,
   captureScreen,
   prepareCapturePage,
   recordCapture,
@@ -16,8 +19,12 @@ import {
   resolveGitSha,
 } from './capture'
 
-test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
-  test('resolves the capture output beneath frontend test-results', () => {
+const captureTest = test.extend<{ page: Page }>({
+  page: capturePageFixture,
+})
+
+captureTest.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
+  captureTest('resolves the capture output beneath frontend test-results', () => {
     const defaultDir = resolveCaptureDir()
     expect(path.isAbsolute(defaultDir)).toBe(true)
     expect(path.basename(defaultDir)).toBe('e2e-captures')
@@ -31,7 +38,7 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
     expect(resolveCaptureDir(absoluteOverride)).toBe(absoluteOverride)
   })
 
-  test('reads the public GITHUB_SHA environment variable for manifest provenance', ({}, testInfo) => {
+  captureTest('reads the public GITHUB_SHA environment variable for manifest provenance', ({}, testInfo) => {
     expect(resolveGitSha({ GITHUB_SHA: '  abc123def456  ' })).toBe('abc123def456')
     expect(resolveGitSha({})).toBe('unknown')
 
@@ -54,7 +61,7 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
     }
   })
 
-  test('writes the screenshot and safe manifest metadata', async ({ page }, testInfo) => {
+  captureTest('writes the screenshot and safe manifest metadata', async ({ page }, testInfo) => {
     await page.setContent('<!doctype html><html><body><main><h1>Capture fixture</h1></main></body></html>')
     const outputDir = testInfo.outputPath('capture-out')
 
@@ -79,15 +86,17 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
       viewport: { width: CAPTURE_VIEWPORT.width, height: CAPTURE_VIEWPORT.height },
       color_scheme: 'dark',
       data_source: CAPTURE_DATA_SOURCE,
+      scrollbars: CAPTURE_SCROLLBARS,
       captures: ['onboarding-initial.png'],
     })
     expect(CAPTURE_DATA_SOURCE).toBe('local mocked fixtures')
+    expect(CAPTURE_SCROLLBARS).toBe('visible')
     expect(page.viewportSize()).toEqual({ width: 1440, height: 900 })
     expect(fs.existsSync(path.join(outputDir, '.manifest.lock'))).toBe(false)
     expect(fs.readdirSync(outputDir).filter((name) => name.endsWith('.tmp'))).toHaveLength(0)
   })
 
-  test('merges manifest captures independently of test ordering', ({}, testInfo) => {
+  captureTest('merges manifest captures independently of test ordering', ({}, testInfo) => {
     const outputDir = testInfo.outputPath('order-out')
     recordCapture('pipeline-list.png', {
       outputDir,
@@ -114,7 +123,7 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
     expect(manifest.generated_at).toBe('2026-06-01T00:00:03.000Z')
   })
 
-  test('rejects capture names outside the stable lowercase png contract', async ({ page }, testInfo) => {
+  captureTest('rejects capture names outside the stable lowercase png contract', async ({ page }, testInfo) => {
     expect(() => assertCaptureFilename('onboarding-initial.png')).not.toThrow()
     expect(() => assertCaptureFilename('../escape.png')).toThrow(/invalid capture filename/)
     expect(() => assertCaptureFilename('Onboarding Initial.png')).toThrow(/invalid capture filename/)
@@ -126,7 +135,7 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
     expect(fs.existsSync(outputDir)).toBe(false)
   })
 
-  test('fails loudly on invalid manifest state and timestamps', ({}, testInfo) => {
+  captureTest('fails loudly on invalid manifest state and timestamps', ({}, testInfo) => {
     const outputDir = testInfo.outputPath('invalid-state')
     fs.mkdirSync(outputDir, { recursive: true })
     const manifestPath = path.join(outputDir, CAPTURE_MANIFEST_NAME)
@@ -146,7 +155,28 @@ test.describe('E2E screenshot capture helper', { tag: '@capture' }, () => {
     )
   })
 
-  test('prepares the fixed viewport, dark scheme and frozen page clock', async ({ page }) => {
+  captureTest('renders a native scrollbar on an overflowing container', async ({ page }) => {
+    // Copies the app's scrollbar rules (frontend/src/style.css): the
+    // ::-webkit-scrollbar declaration makes the scrollbar consume layout
+    // width here. With Chromium's default --hide-scrollbars launch the width
+    // is 0.
+    await page.setContent(`<!doctype html>
+      <html><head><style>
+        body { margin: 0; }
+        ::-webkit-scrollbar { width: 10px; height: 10px; }
+        #capture-scroller { width: 300px; height: 200px; overflow: scroll; }
+      </style></head><body>
+        <div id="capture-scroller"><div style="height: 800px">tall content</div></div>
+      </body></html>`)
+
+    const scrollbarWidth = await page.locator('#capture-scroller').evaluate(
+      (el) => (el as HTMLElement).offsetWidth - (el as HTMLElement).clientWidth,
+    )
+
+    expect(scrollbarWidth).toBeGreaterThan(0)
+  })
+
+  captureTest('prepares the fixed viewport, dark scheme and frozen page clock', async ({ page }) => {
     await page.route('http://capture.test/**', (route) => {
       route.fulfill({
         status: 200,
