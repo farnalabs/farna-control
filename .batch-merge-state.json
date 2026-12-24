@@ -7,6 +7,25 @@
   "checkpointed_at": "2026-12-24T08:15:40Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "conflict_retries": {
+    "1798100128-eb83a5b6::4695": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798100128-eb83a5b6",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "5}}\n{\"type\":\"step_start\",\"timestamp\":1798100376572,\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"part\":{\"id\":\"prt_2a7225bf6001hAibydaDz2OrHQ\",\"messageID\":\"msg_2a722541c001ud4BI98xzUZmzs\",\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798100377777,\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"part\":{\"id\":\"prt_2a7225eb1001YhczXGkwVKmH9k\",\"messageID\":\"msg_2a722541c001ud4BI98xzUZmzs\",\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"type\":\"text\",\"text\":\"Resolved `.github/workflows/verifier-release.yml`: kept HEAD's `dispatch-container` paragraph and adopted the incoming PR's `pypi` environment-secret wording. Markers gone; `git diff --check` and YAML parse pass. Working tree left uncommitted for the orchestrator.\",\"time\":{\"start\":1798100377265,\"end\":1798100377733}}}\n{\"type\":\"step_finish\",\"timestamp\":1798100377777,\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"part\":{\"id\":\"prt_2a72260890014zxbS37IcWl0MM\",\"reason\":\"stop\",\"messageID\":\"msg_2a722541c001ud4BI98xzUZmzs\",\"sessionID\":\"ses_d58de0fe1ffeS09vwokmNEy3Ym\",\"type\":\"step-finish\",\"tokens\":{\"total\":45306,\"input\":379,\"output\":64,\"reasoning\":63,\"cache\":{\"write\":0,\"read\":44800}},\"cost\":0.00026745}}\n"
+      },
+      "forbidden_paths": [
+        ".github/workflows/verifier-release.yml"
+      ],
+      "last_failure_at": "2026-12-24T08:19:37Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4695,
+      "timed_out": false,
+      "timeout_seconds": 900.0
+    }
+  },
   "created_at": "2026-12-24T08:15:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -130,6 +149,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-24T08:15:45Z",
+  "updated_at": "2026-12-24T08:19:37Z",
   "version": 1
 }
