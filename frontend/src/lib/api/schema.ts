@@ -20106,6 +20106,13 @@ export interface components {
                 [key: string]: unknown;
             };
             /**
+             * Config Json
+             * @description Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration.
+             */
+            config_json?: {
+                [key: string]: unknown;
+            };
+            /**
              * Default Autonomy Level
              * @default manual_approval
              */
@@ -20764,6 +20771,10 @@ export interface components {
             run_context_defaults: {
                 [key: string]: unknown;
             };
+            /** Config Json */
+            config_json?: {
+                [key: string]: unknown;
+            };
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -20909,6 +20920,13 @@ export interface components {
             run_context_defaults?: {
                 [key: string]: unknown;
             } | null;
+            /**
+             * Config Json
+             * @description Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed.
+             */
+            config_json?: {
+                [key: string]: unknown;
+            };
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */

@@ -69,11 +69,12 @@ def client() -> Generator[tuple[TestClient, AsyncMock], None, None]:
     app.dependency_overrides.clear()
 
 
-def _locked_pipeline() -> SimpleNamespace:
+def _locked_pipeline(config_json: dict[str, object] | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         owner_team_id=None,
         environment_profile_id=None,
         run_context_defaults={},
+        config_json=config_json if config_json is not None else {},
     )
 
 
@@ -174,6 +175,23 @@ def test_add_to_pipeline_maps_graph_write_error_through_finalizer(client: tuple[
         response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
     assert response.status_code == 422
     finalizer.assert_awaited_once()
+
+
+def test_add_to_pipeline_passes_stored_policy_config_to_save(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    save = AsyncMock(return_value=([], [], []))
+    with (
+        patch(f"{_PREFIX}_set_rls_context", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_reapply_team_gate_inside_mutation_txn", new_callable=AsyncMock, return_value=_locked_pipeline(config_json=policy)),
+        patch(f"{_PREFIX}_load_locked_pipeline_graph", new_callable=AsyncMock, return_value=([], [])),
+        patch(f"{_PREFIX}create_agent_from_catalogue_bundle", new_callable=AsyncMock, return_value=_agent_row()),
+        patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
+        patch(f"{_PREFIX}_save_locked_graph", new=save),
+    ):
+        response = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/catalogue-agents/persona-specification-implementer")
+    assert response.status_code == 201, response.text
+    assert save.await_args.kwargs["pipeline_config"] == policy
 
 
 def test_add_to_pipeline_saved_none_returns_404(client: tuple[TestClient, AsyncMock]) -> None:

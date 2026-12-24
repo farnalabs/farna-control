@@ -17,6 +17,19 @@ _ONDELETE_SET_NULL = "SET NULL"
 _ACCOUNTS_FK = "accounts.id"
 
 
+def read_pipeline_config(source: Any) -> Any:
+    """Read a persisted pipeline config attribute, or None when absent.
+
+    A real ORM model declares ``config_json`` on its class; a partial stand-in
+    that explicitly set the attribute keeps it in ``__dict__``; a stand-in that
+    never did reads as absent instead of exposing an auto-created attribute.
+    A corrupt non-mapping value is returned unchanged so callers fail closed.
+    """
+    if hasattr(type(source), "config_json"):
+        return getattr(source, "config_json", None)
+    return getattr(source, "__dict__", {}).get("config_json")
+
+
 class Pipeline(SoftDeleteMixin, OrgScoped):
     __tablename__ = "pipelines"
     __table_args__ = (
@@ -212,6 +225,12 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
         server_default=text("'[]'"),
     )
     default_feedback_handler: Mapped[str | None] = mapped_column(String(50))
+    config_json: Mapped[dict[str, Any] | None] = mapped_column(
+        JSONB_COL,
+        nullable=True,
+        default=dict,
+        server_default=text("'{}'"),
+    )
     rate_limit_config: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     # FAR-811: pipeline-level default for sandbox stdout retention.
     # Shape: {"mode": "tail"|"full", "max_bytes": <positive int>} or None
