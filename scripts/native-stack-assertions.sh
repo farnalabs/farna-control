@@ -475,6 +475,10 @@ print("\n".join(pids))
       fi
     fi
   fi
+  if [[ -n "${status_json}" && "${status_rc}" -ne 0 ]]; then
+    printf '[%s] ERROR: status --json exited %s before stop; treating the recorded stack process list as unverified\n' "${NS_LOG_TAG}" "${status_rc}" >&2
+    verification_rc=1
+  fi
   if [[ "${#pids[@]}" -gt 0 ]]; then
     local launcher_pid="" data_dir="" parent="" launcher_check=""
     launcher_pid="$(printf '%s' "${status_json}" | python3 -c '
@@ -537,8 +541,11 @@ PY
       for pid in ${pids[@]+"${pids[@]}"}; do
         expected="${pid_cmds[$idx]:-}"
         idx=$((idx + 1))
+        if [[ -z "${expected}" ]]; then
+          continue
+        fi
         case "${seen}" in *" ${pid} "*) continue ;; esac
-        if [[ "${pid}" != "${launcher_pid}" && -n "${expected}" ]]; then
+        if [[ "${pid}" != "${launcher_pid}" ]]; then
           if ! parent="$(ps -p "${pid}" -o ppid= 2>/dev/null)"; then
             printf '[%s] ERROR: could not read the parent of recorded stack process %s\n' "${NS_LOG_TAG}" "${pid}" >&2
             inspect_failed=1
@@ -614,7 +621,20 @@ PY
     done
     if [[ "${remaining}" -ne 0 ]]; then
       local desc2=""
-      if ! desc2="$(ns_descendant_pids ${pids[@]+"${pids[@]}"})"; then
+      local live_roots=()
+      idx=0
+      for pid in ${pids[@]+"${pids[@]}"}; do
+        expected="${pid_cmds[$idx]:-}"
+        idx=$((idx + 1))
+        if [[ -n "${expected}" ]]; then
+          status=0
+          ns_stop_target_status "${pid}" "${expected}" || status=$?
+          if [[ "${status}" -eq 0 ]]; then
+            live_roots+=("${pid}")
+          fi
+        fi
+      done
+      if [[ "${#live_roots[@]}" -gt 0 ]] && ! desc2="$(ns_descendant_pids ${live_roots[@]+"${live_roots[@]}"})"; then
         printf '[%s] ERROR: could not enumerate descendant stack processes\n' "${NS_LOG_TAG}" >&2
         inspect_failed=1
         desc2=""

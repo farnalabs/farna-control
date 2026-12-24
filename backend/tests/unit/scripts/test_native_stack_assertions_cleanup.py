@@ -724,6 +724,50 @@ def test_stop_stack_refuses_a_recycled_launcher_pid_without_signalling(tmp_path:
     assert sleeper.poll() is None, "a process with a recycled launcher pid was signalled"
 
 
+def test_stop_stack_refuses_when_the_launcher_lock_is_missing(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
+    sleeper = spawn_sleep()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    _fake_cli(
+        tmp_path,
+        status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {sleeper.pid}}}, "components": {{}}}}\\n\'',
+        stop_exit=0,
+    )
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "launcher identity could not be verified" in (tmp_path / "err").read_text(encoding="utf-8")
+    assert sleeper.poll() is None, "a process without a verifiable launcher lock was signalled"
+
+
+def test_stop_stack_refuses_when_the_launcher_lock_names_another_pid(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
+    sleeper = spawn_sleep()
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    raw = Path(f"/proc/{sleeper.pid}/stat").read_text(encoding="ascii")
+    ticks = int(raw.rpartition(")")[2].split()[19])
+    (tmp_path / "data.lock").write_text(
+        json.dumps({"pid": sleeper.pid + 1, "mode": "serve", "starttime": ticks}),
+        encoding="utf-8",
+    )
+    _fake_cli(
+        tmp_path,
+        status_line=f'printf \'{{"data_dir": "{data_dir.as_posix()}", "launcher": {{"pid": {sleeper.pid}}}, "components": {{}}}}\\n\'',
+        stop_exit=0,
+    )
+    result = _run(
+        tmp_path,
+        'rc=0\nns_stop_stack "$2/fake-cli" 2>"$2/err" || rc=$?\nprintf "rc=%s\\n" "$rc"\n',
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "rc=1", result.stdout
+    assert "launcher identity could not be verified" in (tmp_path / "err").read_text(encoding="utf-8")
+    assert sleeper.poll() is None, "a process whose launcher lock names another pid was signalled"
+
+
 def test_stop_stack_refuses_a_recorded_component_that_is_not_a_child_of_the_launcher(tmp_path: Path, spawn_sleep: Callable[[], Popen[bytes]]) -> None:
     launcher = spawn_sleep()
     foreign = spawn_sleep()
@@ -836,7 +880,7 @@ def test_native_runner_matrix_requires_preconditions_when_required() -> None:
     ]
     required = dict(base_env, FARNA_NATIVE_MATRIX_REQUIRED="1")
     failed = subprocess.run(args, cwd=backend, env=required, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603 - test-owned interpreter and repo test path
-    assert failed.returncode != 0, failed.stdout + failed.stderr
-    assert "native runner matrix preconditions are not configured" in failed.stdout + failed.stderr
+    assert failed.returncode not in (0, 5), failed.stdout + failed.stderr
+    assert "NativeMatrixError" in failed.stdout + failed.stderr
     skipped = subprocess.run(args, cwd=backend, env=base_env, capture_output=True, text=True, timeout=120, check=False)  # noqa: S603 - test-owned interpreter and repo test path
     assert skipped.returncode == 5, skipped.stdout + skipped.stderr

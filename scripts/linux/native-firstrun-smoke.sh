@@ -5,7 +5,7 @@
 #   scripts/linux/native-firstrun-smoke.sh <farna-control-X.Y.Z-linux-ARCH.tar.gz>
 #
 # RELEASE_MANIFEST.json and RELEASE_MANIFEST.json.sig must sit beside the
-# tarball: the install goes through the real `install.sh --from-file` path,
+# tarball: the install goes through the real `install.sh --from-file` path.
 #
 # What it proves, in order (each step fails the run loudly):
 #   1. install.sh --from-file installs the bundle into a FRESH home, run from
@@ -76,7 +76,6 @@ SETTLE="${SMOKE_SETTLE_SECONDS:-${MIN_SETTLE_SECONDS}}"
 ns_claim_workdir "${SMOKE_WORKDIR:-}" || \
   { printf '[smoke] could not claim a fresh workdir (refusing pre-existing SMOKE_WORKDIR)\n' >&2; exit 2; }
 WORKDIR="${NS_CLAIMED_WORKDIR}"
-# Everything this script does itself runs from the work dir; only the
 cd -- "${WORKDIR}"
 # A FRESH home: install root, bin dir and data dir all derive from it, so no
 # earlier install, config.env or data dir on this machine can leak in.

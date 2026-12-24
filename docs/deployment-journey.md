@@ -35,7 +35,7 @@ the first `up` – compose refuses to start without one (FAR-2181):
 For a full walkthrough, see `docs/quickstart.md`.
 
 ### Limits
-- OS process sandbox (MXC) per command; not a VM boundary (the host kernel is shared)
+- `LocalRuntimeProvider` executes every command through the OS process sandbox (MXC); not a VM boundary (the host kernel is shared). The native bundle ships the MXC executor; a container deployment must supply `FARNA_CONTROL_MXC_EXECUTOR` or put the executor on `PATH` (there is no unsandboxed fallback)
 - Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2, split across the two default `saq-runs` workers)
 - No horizontal scaling (single machine; the native launcher runs two `saq-runs` workers and one `saq-system` worker)
 
@@ -107,10 +107,13 @@ Set the same env vars in the Railway dashboard.
 
 ### How agents run
 
-By default, agents run **in-process** via `LocalRuntimeProvider`. The app
-container runs each command through the OS process sandbox (MXC; not a VM
-boundary), capped at 2 concurrent, with no scaling – but it's free and works
-immediately.
+By default, agents run **in-process** via `LocalRuntimeProvider`, capped at 2
+concurrent with no scaling. `LocalRuntimeProvider` executes each command
+through the OS process sandbox (MXC; not a VM boundary) and fails closed when
+no executor is available: the native bundle ships one, while the Fly/Railway
+container image does not, so a container deployment must supply
+`FARNA_CONTROL_MXC_EXECUTOR` or an executor on `PATH`, or use the Docker runner
+overlay or E2B for sandboxed agents.
 
 **To add sandboxed agents:** set `FARNA_CONTROL_E2B_API_KEY` as an env var and restart.
 The `RuntimeProviderHub` auto-detects the key and makes E2B available for
@@ -166,7 +169,7 @@ data residency, air-gapped).
 
 | Provider | When to use | Concurrency | Isolation |
 |---|---|---|---|
-| `LocalRuntimeProvider` | Default; single-host | Capped (default 2) | OS process sandbox (MXC), not a VM boundary |
+| `LocalRuntimeProvider` | Default; single-host | Capped (default 2) | OS process sandbox (MXC) when an executor is available (fails closed otherwise); not a VM boundary |
 | `E2BRuntimeProvider` | Add sandboxed execution with E2B | Unlimited (E2B's capacity) | Full sandbox |
 | `DockerRuntimeProvider` | Run each agent in a separate container | Host capacity | Container-level |
 | `KubernetesRuntimeProvider` | Run each agent in a long-lived pod on your own Kubernetes cluster | Cluster capacity | Container-level (pod) |
