@@ -19,6 +19,7 @@ from farna.connectors.base import (
     health_check_failure,
     validate_code_source_number,
     validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.core.ssrf import pinned_async_client_sync
 
@@ -159,18 +160,18 @@ class GiteaConnector(ConnectorBase):
                     data = _safe_records_list(r.json())
                     return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
                 case "repo":
-                    owner_repo = q.filters["repo"]
+                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
                     r = await client.get(f"/repos/{owner_repo}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "ref" | "branch":
-                    owner_repo = q.filters["repo"]
+                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
                     ref = validate_code_source_ref(q.filters.get("ref") or q.filters.get("name") or "")
                     r = await client.get(f"/repos/{owner_repo}/branches/{quote(ref, safe='/')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
-                    owner_repo = q.filters["repo"]
+                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
                     page = _page_from_cursor(q.cursor)
                     params: dict[str, Any] = {"limit": q.limit}
                     if page > 1:
@@ -180,12 +181,12 @@ class GiteaConnector(ConnectorBase):
                     data = _safe_records_list(r.json())
                     return ConnectorResult(records=data, total=len(data), next_cursor=_next_page_cursor(page, len(data), q.limit))
                 case "tree":
-                    owner_repo = q.filters["repo"]
-                    ref = q.filters.get("ref", "main")
+                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     params = {"ref": ref}
                     if q.filters.get("recursive"):
                         params["recursive"] = "true"
-                    r = await client.get(f"/repos/{owner_repo}/git/trees/{ref}", params=params)
+                    r = await client.get(f"/repos/{owner_repo}/git/trees/{quote(ref, safe='/')}", params=params)
                     r.raise_for_status()
                     body = r.json()
                     entries = _safe_records_list(body.get("tree", []) if isinstance(body, dict) else [])
@@ -195,7 +196,7 @@ class GiteaConnector(ConnectorBase):
                         entries = [entry for entry in entries if (entry.get("path") or "").startswith(prefix)]
                     return ConnectorResult(records=entries, total=len(entries))
                 case "pull":
-                    owner_repo = q.filters["repo"]
+                    owner_repo = quote(validate_code_source_segment(q.filters["repo"], "repo", allow_slash=True), safe="/")
                     number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(f"/repos/{owner_repo}/pulls/{number}")
                     r.raise_for_status()
@@ -296,17 +297,17 @@ class GiteaConnector(ConnectorBase):
                     issue: dict[str, Any] = r.json()
                     return issue
                 case "branch":
-                    owner_repo = payload.data["repo"]
+                    owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
                     body = {
-                        "new_branch_name": payload.data["branch"],
-                        "old_branch_name": payload.data.get("from_ref", payload.data.get("ref", "main")),
+                        "new_branch_name": validate_code_source_ref(payload.data["branch"]),
+                        "old_branch_name": validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main"))),
                     }
                     r = await client.post(f"/repos/{owner_repo}/branches", json=body)
                     r.raise_for_status()
                     result = r.json()
                     return result if isinstance(result, dict) else {"result": result}
                 case "review":
-                    owner_repo = payload.data["repo"]
+                    owner_repo = quote(validate_code_source_segment(payload.data["repo"], "repo", allow_slash=True), safe="/")
                     number = validate_code_source_number(payload.data.get("pull_number") or payload.data.get("index"))
                     body = {
                         "event": payload.data["event"],

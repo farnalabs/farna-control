@@ -20,6 +20,7 @@ from farna.connectors.base import (
     ConnectorType,
     validate_code_source_number,
     validate_code_source_ref,
+    validate_code_source_segment,
 )
 
 MAX_LIST_LIMIT = 100
@@ -367,6 +368,13 @@ def _validated_ref(value: str, label: str = "ref") -> str:
         raise CodeSourceValidationError(f"invalid {label}: {exc}") from exc
 
 
+def _validated_segment(value: str, label: str, *, allow_slash: bool = False) -> str:
+    try:
+        return validate_code_source_segment(value, label, allow_slash=allow_slash)
+    except ValueError as exc:
+        raise CodeSourceValidationError(f"invalid {label}: {exc}") from exc
+
+
 def _validated_number(value: str) -> str:
     try:
         return validate_code_source_number(value)
@@ -410,7 +418,10 @@ class CodeSourceAdapter:
             raise CodeSourceError(f"{self.provider.value} operation requires a repository")
         if self.provider is not CodeSourceProvider.GITLAB and not own:
             raise CodeSourceError(f"{self.provider.value} operation requires an owner/workspace/project")
-        return own, repo
+        allows_slash = self.provider is CodeSourceProvider.GITLAB
+        safe_repo = _validated_segment(repo, "repository", allow_slash=allows_slash)
+        safe_owner = _validated_segment(own, "owner", allow_slash=allows_slash) if own else None
+        return safe_owner, safe_repo
 
     def _repository_filters(self, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         own, repo = self._location(repository, owner)
@@ -455,12 +466,12 @@ class CodeSourceAdapter:
             workspace = owner or self._owner
             if not workspace:
                 raise CodeSourceError("bitbucket repository listing requires a workspace")
-            filters["workspace"] = workspace
+            filters["workspace"] = _validated_segment(workspace, "workspace")
         elif self.provider is CodeSourceProvider.AZURE_REPOS:
             project = owner or self._owner
             if not project:
                 raise CodeSourceError("azure_repos repository listing requires a project")
-            filters["project"] = project
+            filters["project"] = _validated_segment(project, "project")
         result = await self._query("list_repositories", list_query_resource(self.provider, "repositories"), filters, limit, cursor)
         return CodeSourceList(provider=self.provider, items=[_normalise_item(self.provider, "repositories", record) for record in result.records], next_cursor=result.next_cursor, limit=limit)
 
@@ -500,7 +511,8 @@ class CodeSourceAdapter:
 
     async def list_files(self, *, ref: str | None = None, subfolder: str | None = None, repository: str | None = None, owner: str | None = None, limit: int = 100) -> CodeSourceList:
         if self.provider is CodeSourceProvider.LOCAL:
-            result = await self._query("list_files", "directory", {"path": subfolder or "."}, limit)
+            local_path = _validated_ref(subfolder, "subfolder") if subfolder else "."
+            result = await self._query("list_files", "directory", {"path": local_path}, limit)
             return CodeSourceList(provider=self.provider, items=result.records, next_cursor=result.next_cursor, limit=limit)
         filters = self._repository_filters(repository, owner)
         filters["ref"] = _validated_ref(ref or "main")

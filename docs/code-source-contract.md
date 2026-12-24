@@ -37,6 +37,10 @@ Capabilities are declared, never inferred from a connector's generic
 `create_branch`, `push_branch`, `create_pull_request`,
 `post_pull_request_review`, `tracker_read`.
 
+`resolve_ref` resolves branches for every forge that declares it. GitHub also
+resolves tags and commit SHAs; GitLab, Gitea, Bitbucket and Azure Repos resolve
+branches only in this release.
+
 An operation a provider does not declare raises
 `UnsupportedCodeSourceCapabilityError` (fail closed). It never falls back to
 another forge's semantics. The matrix in

@@ -648,6 +648,10 @@ async def test_github_cursor_and_branch_write_edges() -> None:
     with pytest.raises(ValueError, match="non-empty 'branch' name"):
         await connector.write(ConnectorPayload(resource="branch", data={"repo": "owner/repo", "branch": " "}))
 
+    respx.get(f"{_GH}/repos/owner/repo/commits/v1.0.0").mock(return_value=httpx.Response(200, json={"sha": "tag-sha"}))
+    tag = await adapter.resolve_ref("v1.0.0")
+    assert tag["commit_sha"] == "tag-sha"
+
 
 @respx.mock
 async def test_gitea_listing_cursors() -> None:
@@ -683,6 +687,10 @@ async def test_gitea_listing_cursors() -> None:
     await adapter.tracker_read(limit=2)
     next_issues = await adapter.tracker_read(limit=2, cursor="2")
     assert next_issues.items[0]["id"] == 4
+
+    respx.get(f"{_GT}/repos/owner/repo/branches/v1.0.0").mock(return_value=httpx.Response(404, text="not found"))
+    with pytest.raises(CodeSourceNotFoundError):
+        await adapter.resolve_ref("v1.0.0")
 
 
 @respx.mock

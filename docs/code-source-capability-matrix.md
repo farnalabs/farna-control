@@ -21,6 +21,12 @@ Declared capabilities column below and fails if it differs from
 | `azure_repos` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request` | `post_pull_request_review`, `tracker_read` |
 | `local` | `read_file`, `list_files` | `resolve_ref`, `repository_metadata`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` |
 
+## Capability semantics
+
+`resolve_ref` resolves branches for every forge that declares it. GitHub
+additionally resolves tags and commit SHAs; GitLab, Gitea, Bitbucket and Azure
+Repos resolve branches only through their branch endpoint in this release.
+
 ## Native terminology
 
 | Provider | Repository noun | Pull request noun | Review noun |

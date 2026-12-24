@@ -83,6 +83,19 @@ def validate_code_source_ref(ref: object) -> str:
     return ref
 
 
+def validate_code_source_segment(value: object, label: str = "segment", *, allow_slash: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    if value.startswith("/") or value.endswith("/") or any(char in value for char in "\\?#\r\n\t"):
+        raise ValueError(f"{label} must not contain path traversal or query characters")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"{label} must not contain empty or traversal path segments")
+    if not allow_slash and len(parts) > 1:
+        raise ValueError(f"{label} must not contain '/'")
+    return value
+
+
 def validate_code_source_number(number: object) -> str:
     """Validate a pull/merge request number as digits only."""
     text = str(number).strip()

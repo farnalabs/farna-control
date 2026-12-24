@@ -17,6 +17,7 @@ from farna.connectors.base import (
     HealthResult,
     validate_code_source_number,
     validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.connectors.code_source import (
     CODE_SOURCE_CAPABILITIES,
@@ -62,6 +63,12 @@ def test_matrix_doc_matches_declared_capabilities() -> None:
         declared, unsupported = rows[provider.value]
         assert declared == {capability.value for capability in capabilities}
         assert unsupported == all_capabilities - declared
+
+
+def test_matrix_documents_resolve_ref_branch_semantics() -> None:
+    matrix_doc = " ".join(_MATRIX_PATH.read_text(encoding="utf-8").lower().split())
+    assert "`resolve_ref` resolves branches" in matrix_doc
+    assert "gitlab, gitea, bitbucket and azure repos resolve" in matrix_doc
 
 
 def test_matrix_exposes_unsupported_operations_for_azure_and_local() -> None:
@@ -127,6 +134,12 @@ def test_code_source_path_segment_validators() -> None:
     for bad_number in ("abc", "", "1/2", "../../1"):
         with pytest.raises(ValueError, match="number"):
             validate_code_source_number(bad_number)
+    assert validate_code_source_segment("group/subgroup", allow_slash=True) == "group/subgroup"
+    for bad_segment in ("a?b", "a#b", "../x", "a/../b", "a/b"):
+        with pytest.raises(ValueError, match="must not"):
+            validate_code_source_segment(bad_segment)
+    with pytest.raises(ValueError, match="non-empty"):
+        validate_code_source_segment("")
 
 
 def test_code_source_location_branches() -> None:
@@ -273,6 +286,27 @@ async def test_adapter_rejects_traversal_refs_numbers_and_paths() -> None:
         await adapter.push_branch("feature", "../evil.py", "x")
     assert connector.query_calls == 0
     assert connector.write_calls == 0
+
+
+async def test_adapter_rejects_provider_location_injection() -> None:
+    cases = [
+        (CodeSourceProvider.GITHUB, ConnectorType.GITHUB, "owner?x=1", "repo"),
+        (CodeSourceProvider.GITHUB, ConnectorType.GITHUB, "owner", "repo/../other"),
+        (CodeSourceProvider.GITLAB, ConnectorType.GITLAB, "group", "repo#fragment"),
+        (CodeSourceProvider.GITEA, ConnectorType.GITEA, "owner", "repo/extra"),
+        (CodeSourceProvider.BITBUCKET, ConnectorType.BITBUCKET, "team/extra", "repo"),
+        (CodeSourceProvider.AZURE_REPOS, ConnectorType.AZURE_REPOS, "project?x=1", "repo"),
+    ]
+    for provider, connector_type, owner, repository in cases:
+        connector = _RecordingConnector(connector_type)
+        adapter = CodeSourceAdapter(connector, provider, owner=owner, repository=repository)
+        with pytest.raises(CodeSourceValidationError):
+            await adapter.list_branches()
+        assert connector.query_calls == 0
+    connector = _RecordingConnector(ConnectorType.BITBUCKET)
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, repository="repo")
+    with pytest.raises(CodeSourceValidationError):
+        await adapter.list_repositories(owner="team?x=1")
 
 
 async def test_single_record_operations_fail_closed_when_connector_returns_nothing() -> None:

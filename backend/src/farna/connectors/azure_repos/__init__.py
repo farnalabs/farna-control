@@ -3,6 +3,7 @@
 import base64
 from collections.abc import Sequence
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -19,6 +20,7 @@ from farna.connectors.base import (
     health_check_failure,
     validate_code_source_number,
     validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
@@ -158,8 +160,8 @@ class AzureReposConnector(ConnectorBase):
                         next_cursor=next_cursor,
                     )
                 case "repo":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}",
                         params={"api-version": "7.0"},
@@ -167,8 +169,8 @@ class AzureReposConnector(ConnectorBase):
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "ref":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
@@ -178,8 +180,8 @@ class AzureReposConnector(ConnectorBase):
                     body = r.json()
                     return ConnectorResult(records=_safe_records(body, "value"))
                 case "branches":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/refs",
                         params={"filter": "heads/", "api-version": "7.0"},
@@ -189,9 +191,9 @@ class AzureReposConnector(ConnectorBase):
                     page_records, next_cursor = _bounded_page(_safe_records(body, "value"), q)
                     return ConnectorResult(records=page_records, next_cursor=next_cursor)
                 case "tree":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
-                    ref = q.filters.get("ref", "main")
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     tree_params: dict[str, Any] = {
                         "recursionLevel": "full",
                         "versionDescriptor.version": ref,
@@ -204,8 +206,8 @@ class AzureReposConnector(ConnectorBase):
                     body = r.json()
                     return ConnectorResult(records=_safe_records(body, "value"))
                 case "pull":
-                    project = q.filters["project"]
-                    repo = q.filters["repo"]
+                    project = quote(validate_code_source_segment(q.filters["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(q.filters["repo"], "repo"), safe="")
                     number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(
                         f"/{project}/_apis/git/repositories/{repo}/pullrequests/{number}",
@@ -273,8 +275,8 @@ class AzureReposConnector(ConnectorBase):
         async with self._client() as client:
             match payload.resource:
                 case "branch":
-                    project = payload.data["project"]
-                    repo = payload.data["repo"]
+                    project = quote(validate_code_source_segment(payload.data["project"], "project"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
                     source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
                     branch_name = validate_code_source_ref(payload.data["branch"])
                     refs_r = await client.get(

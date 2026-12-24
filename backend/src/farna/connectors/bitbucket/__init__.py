@@ -20,6 +20,7 @@ from farna.connectors.base import (
     health_check_failure,
     validate_code_source_number,
     validate_code_source_ref,
+    validate_code_source_segment,
 )
 from farna.connectors.security import basic_auth_wire_secrets
 from farna.core.ssrf import pinned_async_client_sync
@@ -151,29 +152,29 @@ class BitbucketConnector(ConnectorBase):
                 case "repos":
                     return await self._query_repos(client, q)
                 case "repo":
-                    workspace = self._require_filter(q.filters, "workspace", "repo")
-                    repo = self._require_filter(q.filters, "repo", "repo")
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "repo"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "repo"), "repo"), safe="")
                     r = await client.get(f"/repositories/{workspace}/{repo}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "ref":
-                    workspace = self._require_filter(q.filters, "workspace", "ref")
-                    repo = self._require_filter(q.filters, "repo", "ref")
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "ref"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "ref"), "repo"), safe="")
                     ref = validate_code_source_ref(self._require_filter(q.filters, "ref", "ref"))
                     r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(ref, safe='/')}")
                     r.raise_for_status()
                     return ConnectorResult(records=[r.json()])
                 case "branches":
-                    workspace = self._require_filter(q.filters, "workspace", "branches")
-                    repo = self._require_filter(q.filters, "repo", "branches")
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "branches"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "branches"), "repo"), safe="")
                     r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches", params=_page_params(q.cursor, q.limit))
                     r.raise_for_status()
                     body = r.json()
                     return ConnectorResult(records=_safe_records(body, "values"), total=_safe_paging_total(body, "size"), next_cursor=_next_cursor(body))
                 case "tree":
-                    workspace = self._require_filter(q.filters, "workspace", "tree")
-                    repo = self._require_filter(q.filters, "repo", "tree")
-                    ref = q.filters.get("ref", "main")
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "tree"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "tree"), "repo"), safe="")
+                    ref = validate_code_source_ref(q.filters.get("ref", "main"))
                     path = q.filters.get("path", "")
                     r = await client.get(
                         f"/repositories/{workspace}/{repo}/src/{ref}/{path}",
@@ -189,8 +190,8 @@ class BitbucketConnector(ConnectorBase):
                     entries = [{"path": item} if isinstance(item, str) else item for item in body["values"]]
                     return ConnectorResult(records=entries, total=len(entries))
                 case "pull":
-                    workspace = self._require_filter(q.filters, "workspace", "pull")
-                    repo = self._require_filter(q.filters, "repo", "pull")
+                    workspace = quote(validate_code_source_segment(self._require_filter(q.filters, "workspace", "pull"), "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(self._require_filter(q.filters, "repo", "pull"), "repo"), safe="")
                     number = validate_code_source_number(q.filters.get("pull_number") or q.filters.get("number"))
                     r = await client.get(f"/repositories/{workspace}/{repo}/pullrequests/{number}")
                     r.raise_for_status()
@@ -278,8 +279,8 @@ class BitbucketConnector(ConnectorBase):
         async with self._client() as client:
             match payload.resource:
                 case "branch":
-                    workspace = payload.data["workspace"]
-                    repo = payload.data["repo"]
+                    workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
                     source_ref = validate_code_source_ref(payload.data.get("from_ref", payload.data.get("ref", "main")))
                     source_r = await client.get(f"/repositories/{workspace}/{repo}/refs/branches/{quote(source_ref, safe='/')}")
                     source_r.raise_for_status()
@@ -287,14 +288,14 @@ class BitbucketConnector(ConnectorBase):
                     target_hash = source_body.get("target", {}).get("hash", "")
                     r = await client.post(
                         f"/repositories/{workspace}/{repo}/refs/branches",
-                        json={"name": payload.data["branch"], "target": {"hash": target_hash}},
+                        json={"name": validate_code_source_ref(payload.data["branch"]), "target": {"hash": target_hash}},
                     )
                     r.raise_for_status()
                     created_branch: dict[str, Any] = r.json()
                     return created_branch
                 case "pull_review":
-                    workspace = payload.data["workspace"]
-                    repo = payload.data["repo"]
+                    workspace = quote(validate_code_source_segment(payload.data["workspace"], "workspace"), safe="")
+                    repo = quote(validate_code_source_segment(payload.data["repo"], "repo"), safe="")
                     number = validate_code_source_number(payload.data["pull_number"])
                     decision = payload.data.get("decision")
                     if decision in {"approve", "request_changes"}:
