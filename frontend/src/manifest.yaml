@@ -3657,6 +3657,15 @@ elements:
       - testid: admin-users-add-user
         type: button
         dynamic_testid: false
+      - testid: admin-users-system-admin-badge
+        type: element
+        dynamic_testid: false
+      - testid: admin-users-system-admin-cancel
+        type: button
+        dynamic_testid: false
+      - testid: admin-users-system-admin-confirm
+        type: button
+        dynamic_testid: false
       - testid: admin-users-show-deactivated
         type: input
         dynamic_testid: false
