@@ -141,6 +141,10 @@ def _enter_restore_patches(stack: contextlib.ExitStack, lock: MagicMock | None =
         lambda: patch("farna.cli.backup._restore_checkpoints_sync", return_value=0),
         lambda: patch("farna.cli.backup._restore_checkpoint_blobs_sync", return_value=0),
         lambda: patch("farna.cli.backup._run_psql"),
+        # Recording the post-restore schema pin reads the restored database's
+        # alembic revision over a real connection; these tests mock every DB
+        # producer, so there is no cluster to read.
+        lambda: patch("farna.launcher.restore.restored_database_revision", new=lambda _url: "rev1"),
         lambda: patch("farna.cli.backup._ensure_restore_posture"),
         lambda: patch(
             "farna.cli.backup.get_settings",

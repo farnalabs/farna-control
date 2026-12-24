@@ -2,11 +2,11 @@
 
 > Verification deliverable. This document, the model engine
 > `backend/tests/architecture/install_recovery_model.py` and the three tests that
-> read it add **no production behaviour**. The upgrade, restore, snapshot and
-> boot machinery is the fixed subject and is not modified. The five decisions
-> this record carries are implemented by separate behaviour deliveries; this
-> record proves the recovery state machine they decide is a state machine with
-> no undecided cell and no unrecoverable interruption point.
+> read it define the recovery state machine. The five decisions this record
+> carries are implemented by separate behaviour deliveries; the shipped D5
+> schema-pin delivery is mapped in §10. The model proves the recovery state
+> machine the decisions define has no undecided cell and no unrecoverable
+> interruption point.
 
 ## 1. Why a model
 
@@ -55,8 +55,11 @@ seconds, behind a hard `60 s` ceiling.
   `SNAPSHOT_PREFIX`, `SNAPSHOT_MANIFEST_NAME`, `SNAPSHOT_IN_PROGRESS_NAME`,
   `RETENTION_COUNT`;
 - `farna.launcher.restore`: `RESTORE_MARKER_FILENAME`, `RESTORE_MARKER_SCHEMA_VERSION`,
-  `RESTORE_PHASES`, `POST_COMMIT_STEPS`, `RESTORE_COMMIT_SENTINEL_TABLE`;
-- `farna.db.alignment`: `STATE_AHEAD`, `STATE_OK`, `EXIT_DATABASE_AHEAD`.
+  `RESTORE_PHASES`, `POST_COMMIT_STEPS`, `RESTORE_COMMIT_SENTINEL_TABLE`,
+  `SCHEMA_PIN_FILENAME`, `SCHEMA_PIN_SCHEMA_VERSION`, `SCHEMA_PIN_STATE_PINNED`,
+  `SCHEMA_PIN_STATE_CLEARED`;
+- `farna.db.alignment`: `STATE_AHEAD`, `STATE_OK`, `STATE_PIN_REFUSED`,
+  `EXIT_DATABASE_AHEAD`, `EXIT_SCHEMA_PIN_REFUSED`, `FORWARD_UPGRADE_COMMAND`.
 
 `test_vocabulary_and_constants_are_imported_from_production` in
 `backend/tests/unit/launcher/test_recovery_boot_wiring.py` asserts each model
@@ -295,8 +298,41 @@ boot files:
   state, so the next `start` completes the pending post-commit steps.
   `supervisor.collect_status` surfaces the credential-free marker readout
   (`restore_status`), including `mixed_key_pending`.
+  **D5 schema pin (shipped):** `mark_replay_committed` records the restored
+  database's recorded revision (read after the replay commit through
+  `upgrade._database_revisions(strict=True)` by `restored_database_revision`)
+  as `<data-dir>/schema-pin.json` (`record_schema_pin`, state `pinned`) BEFORE
+  the marker leaves `replaying`; an export-only restore (no `database.sql`)
+  records no pin. `schema_pin_path`, `load_schema_pin` and `clear_schema_pin`
+  own the record: clearing writes state `cleared` (still naming the restore
+  marker) so resuming that same restore does not re-pin, and `load_schema_pin`
+  returns only an active (`pinned`) record. `backend/src/farna/launcher/entry.py`
+  `_assert_schema_pin_allows_start` runs first in `run_start` (before the
+  upgrade-marker fallback can re-exec an older release) unless a pending
+  restore marker exists, and again in `_run_foreground` immediately after
+  `_complete_pending_restore_before_boot`, so a pending restore resumed by the
+  next start completes its post-commit steps and records its pin before the
+  same boot refuses above it. It reads the pin through
+  `alignment.evaluate_schema_pin` and raises `SchemaPinRefusedError` (exit
+  `EXIT_SCHEMA_PIN_REFUSED` = 77, listed in the systemd unit's
+  `RestartPreventExitStatus` rendered by
+  `backend/src/farna/launcher/service.py`'s `render_unit`) without ever writing
+  or clearing the pin; `backend/src/farna/cli/main.py`
+  `start --check-upgrade-marker` runs the same gate as the systemd pre-start
+  check (skipped while a pending restore must complete).
+  `upgrade.clear_restore_schema_pin` is the ONLY clearer, called by
+  `upgrade.perform_upgrade` (after the verified pre-upgrade snapshot, before
+  the swap/boot) and by `cli/main.py` `upgrade forward`, which clears the pin
+  and then boots the release so its migrations run
+  (`test_d5_restore_pin_vocabulary_and_refusal_state_are_shipped`,
+  `test_d5_a_boot_cannot_clear_the_pin_and_only_forward_upgrade_clears_it`).
 - **Alignment — `backend/src/farna/db/alignment.py`.** `ensure_release_aligned`
   reports skew with a warning and never refuses on skew (ADR 072).
+  `evaluate_schema_pin` is the mirror-image ceiling check: it compares this
+  release's own migration head with the restored pin using the same
+  `release_revision_ids`/`release_head` primitives and returns
+  `STATE_PIN_REFUSED` when the head would migrate above the pin, so a restored
+  ceiling is refused rather than migrated past.
 
 ## 11. How to run it
 
