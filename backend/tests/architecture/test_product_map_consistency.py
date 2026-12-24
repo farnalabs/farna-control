@@ -429,6 +429,7 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
+        "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",

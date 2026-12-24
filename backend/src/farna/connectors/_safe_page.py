@@ -60,6 +60,25 @@ def safe_records_list(body: object) -> list[dict[str, Any]]:
     return [rec for rec in body if isinstance(rec, dict)]
 
 
+def bounded_page(
+    records: list[dict[str, Any]],
+    cursor: str | None,
+    limit: int,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Slice *records* to one bounded page and return ``(page, next_cursor)``.
+
+    Connectors whose upstream API returns a whole collection (for example a
+    Git tree) still honour the connector query's bounded ``limit``/``cursor``
+    contract by slicing on an offset cursor. A non-numeric cursor starts from
+    offset 0; ``next_cursor`` is the next offset while more records remain.
+    """
+    offset = int(cursor) if cursor and cursor.isdigit() else 0
+    page = records[offset : offset + limit]
+    next_offset = offset + limit
+    next_cursor = str(next_offset) if next_offset < len(records) else None
+    return page, next_cursor
+
+
 def safe_paging_total(body: object, *keys: str) -> int | None:
     """Extract a paging total field from *body* as a safe int.
 

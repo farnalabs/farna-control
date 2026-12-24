@@ -11026,6 +11026,43 @@ async def _sweep_pipeline_decay_alerts(redis_client: AsyncRedis, summary: dict[s
         _log.warning("dispatcher_reconcile.pipeline_decay_alerts_failed", exc_info=True)
 
 
+async def _sweep_audit_chain_continuity(redis_client: AsyncRedis, summary: dict[str, Any]) -> None:
+    """FAR-1465 — audit-chain continuity alerting.
+
+    Evaluates each organisation's audit-chain continuity (the same evaluator
+    the Audit Log read surface and the compliance evidence index use) and
+    alerts once per incident through the shared Notifier when the chain breaks
+    or goes silent while runs are active. Isolated — a failure here is a
+    WARNING, never an abort of the reconcile tick.
+    """
+    try:
+        from farna.core.audit_logger.continuity import evaluate_audit_chain_continuity_alerts
+
+        continuity_alerts = await evaluate_audit_chain_continuity_alerts(
+            factory=_open_system_factory(),
+            redis_client=redis_client,
+        )
+        summary["audit_chain_continuity_orgs"] = continuity_alerts.get("orgs_evaluated", 0)
+        summary["audit_chain_continuity_alerts"] = continuity_alerts.get("alerts", 0)
+        summary["audit_chain_continuity_cleared"] = continuity_alerts.get("cleared", 0)
+        summary["audit_chain_continuity_failed"] = continuity_alerts.get("notify_failed", 0)
+        summary["audit_chain_continuity_budget_exhausted"] = bool(continuity_alerts.get("budget_exhausted", False))
+        if continuity_alerts.get("alerts") or continuity_alerts.get("cleared") or summary["audit_chain_continuity_budget_exhausted"]:
+            _log.info(
+                "dispatcher_reconcile.audit_chain_continuity",
+                extra={
+                    "orgs_evaluated": continuity_alerts.get("orgs_evaluated", 0),
+                    "alerts": continuity_alerts.get("alerts", 0),
+                    "cleared": continuity_alerts.get("cleared", 0),
+                    "budget_exhausted": summary["audit_chain_continuity_budget_exhausted"],
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("dispatcher_reconcile.audit_chain_continuity_failed", exc_info=True)
+
+
 async def _sweep_run_api_keys(summary: dict[str, Any]) -> None:
     """Best-effort run API-key revocation sweep.
 
@@ -11167,6 +11204,7 @@ async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates
     await _sweep_delivery_streaks(redis_client, summary)
     await _sweep_capacity_alerts(redis_client, summary)
     await _sweep_pipeline_decay_alerts(redis_client, summary)
+    await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)

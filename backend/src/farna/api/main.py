@@ -1861,18 +1861,13 @@ def _is_api_path(path: str) -> bool:
     return path.lstrip("/").split("/", 1)[0] == "api"
 
 
-class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
-    """StaticFiles whose 404s fall back to index.html (SPA deep links).
+def _is_scim_path(path: str) -> bool:
+    """True when a SPA-mount-relative ``path`` is on the SCIM surface."""
+    return path.lstrip("/").split("/", 1)[0] == "scim"
 
-    The fallback is scoped to the SPA's own path space. ``/api`` is the
-    application's JSON surface, so an unmatched API path must NOT be answered
-    with the SPA shell: re-raising lets the application's HTTP-exception handler
-    render the RFC 9457 problem document (``urn:problem:modulo:not_found``),
-    which is what makes a client typo visibly a 404 instead of a 200 success
-    (FAR-3054). The mount's own 405 decision is untouched - ``_AllowHeaderStaticFiles``
-    raises it before the fallback is reached, and non-404 statuses still
-    propagate.
-    """
+
+class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
+    """StaticFiles whose 404s outside /api and /scim fall back to index.html."""
 
     async def get_response(self, path: str, scope: MutableMapping[str, Any]) -> Response:
         try:
@@ -1880,7 +1875,7 @@ class _SpaFallbackStaticFiles(_AllowHeaderStaticFiles):
         except StarletteHTTPException as exc:
             if exc.status_code != 404:
                 raise
-            if _is_api_path(path):
+            if _is_api_path(path) or _is_scim_path(path):
                 raise
         return await super().get_response("index.html", scope)
 

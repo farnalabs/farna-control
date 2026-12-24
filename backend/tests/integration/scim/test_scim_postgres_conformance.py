@@ -1246,3 +1246,78 @@ async def test_partial_unique_indexes_enforce_per_org_external_id(
                     "ext": external_id,
                 },
             )
+
+
+async def test_group_mixed_case_write_payloads_round_trip_canonical(
+    scim_client: AsyncClient,
+    scim_seed: ScimSeed,
+) -> None:
+    group_name = _unique_group_name()
+    created_resp = await scim_client.post(
+        "/scim/v2/Groups",
+        json={
+            "SCHEMAS": [_GROUP_SCHEMA],
+            "DISPLAYNAME": group_name,
+            "MEMBERS": [{"VALUE": str(scim_seed.admin_id), "TYPE": "User", "$REF": f"http://test/scim/v2/Users/{scim_seed.admin_id}"}],
+            "EXTERNALID": f"case-group-{uuid.uuid4().hex[:10]}",
+        },
+        headers=scim_headers(),
+    )
+    assert created_resp.status_code == 201, created_resp.text
+    created = created_resp.json()
+    assert created["displayName"] == group_name
+    assert created["members"] == [
+        {
+            "value": str(scim_seed.admin_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.admin_id}",
+            "type": "User",
+        }
+    ]
+    group_id = created["id"]
+
+    replaced_resp = await scim_client.put(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "SCHEMAS": [_GROUP_SCHEMA],
+            "DISPLAYNAME": f"{group_name} Replaced",
+            "MEMBERS": [{"Value": str(scim_seed.live_id), "Type": "User"}],
+            "externalid": f"case-group-{uuid.uuid4().hex[:10]}",
+        },
+        headers=scim_headers(),
+    )
+    assert replaced_resp.status_code == 200, replaced_resp.text
+    replaced = replaced_resp.json()
+    assert replaced["displayName"] == f"{group_name} Replaced"
+    assert replaced["members"] == [
+        {
+            "value": str(scim_seed.live_id),
+            "$ref": f"http://test/scim/v2/Users/{scim_seed.live_id}",
+            "type": "User",
+        }
+    ]
+
+    patched_resp = await scim_client.patch(
+        f"/scim/v2/Groups/{group_id}",
+        json={
+            "SCHEMAS": [_PATCH_SCHEMA],
+            "OPERATIONS": [
+                {"OP": "replace", "PATH": "DISPLAYNAME", "VALUE": f"{group_name} Patched"},
+                {
+                    "OP": "add",
+                    "PATH": "MEMBERS",
+                    "VALUE": [{"VALUE": str(scim_seed.admin_id), "TYPE": "User"}],
+                },
+            ],
+        },
+        headers=scim_headers(),
+    )
+    assert patched_resp.status_code == 200, patched_resp.text
+    patched = patched_resp.json()
+    assert patched["displayName"] == f"{group_name} Patched"
+    member_ids = {member["value"] for member in patched["members"]}
+    assert member_ids == {str(scim_seed.live_id), str(scim_seed.admin_id)}
+
+    fetched = await scim_client.get(f"/scim/v2/Groups/{group_id}", headers=scim_headers())
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["displayName"] == f"{group_name} Patched"
+    assert {member["value"] for member in fetched.json()["members"]} == member_ids

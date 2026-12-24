@@ -69,12 +69,14 @@ class SecretsBackend(ABC):
 
     #: Whether this backend partitions secrets by organisation. The default
     #: ``FernetSecretsBackend`` overrides this to ``True`` — every read/write is
-    #: scoped by ``secrets.organisation_id``. Externally-hosted backends (Vault,
-    #: AWS Secrets Manager) resolve a GLOBAL key namespace (the same key name is
-    #: the same secret for every organisation) and cannot be re-keyed per-org
-    #: without breaking already-stored secrets, so they keep the ``False``
-    #: default. FAR-1640 uses this flag to fail closed on the credential-
-    #: reference path in a multi-org deployment (see ``references``).
+    #: scoped by ``secrets.organisation_id``. The ``OpenBaoSecretsBackend`` is
+    #: also ``True``: every read/write is prefixed with the active organisation
+    #: id. The Vault and AWS Secrets Manager backends resolve a GLOBAL key
+    #: namespace (the same key name is the same secret for every organisation)
+    #: and cannot be re-keyed per-org without breaking already-stored secrets,
+    #: so they keep the ``False`` default. FAR-1640 uses this flag to fail
+    #: closed on the credential-reference path in a multi-org deployment (see
+    #: ``references``).
     organisation_scoped: bool = False
 
     @abstractmethod
@@ -112,15 +114,19 @@ def _warn_if_external_backend_unconfigured(name: str) -> None:
     a genuine misconfiguration fails hard in its constructor rather than
     silently resolving credentials through a different backend.
 
-    Only Vault has a hard "unconfigured" signal (``VAULT_ADDR`` unset — the
-    constructor refuses). AWS resolves credentials through its ambient chain
-    (instance role, web identity, container credentials, …), so a missing
-    static key is not a misconfiguration and must not produce log noise on
-    every factory call.
+    Only Vault and OpenBao have a hard "unconfigured" signal (``VAULT_ADDR`` /
+    ``OPENBAO_ADDR`` unset — the constructor refuses). AWS resolves credentials
+    through its ambient chain (instance role, web identity, container
+    credentials, …), so a missing static key is not a misconfiguration and must
+    not produce log noise on every factory call.
     """
     if name == "vault" and not (os.environ.get("VAULT_ADDR") or "").strip():
         logger.warning(
             "Secrets backend 'vault' is selected but VAULT_ADDR is unset; VaultSecretsBackend construction will fail rather than silently falling back to fernet.",
+        )
+    if name == "openbao" and not (os.environ.get("OPENBAO_ADDR") or "").strip():
+        logger.warning(
+            "Secrets backend 'openbao' is selected but OPENBAO_ADDR is unset; OpenBaoSecretsBackend construction will fail rather than silently falling back to fernet.",
         )
 
 
@@ -136,19 +142,22 @@ def create_secrets_backend(
     Reads *backend_name* (default ``FARNA_CONTROL_SECRETS_BACKEND`` env var, fallback
     ``"fernet"``) and constructs the matching implementation.
 
-    External secrets backends (``vault``, ``aws``) are built whenever they are
-    CONFIGURED. There is no licence gate: external backends are available on
-    every tier, and licence state never changes the backend the instance
-    resolves credentials with (FAR-2059 / FAR-2060 / FAR-2100). A lapse must
-    not quietly switch a configured Vault/AWS deployment to fernet, because
-    that would turn the lapse into credential-resolution failures mid-run.
+    External secrets backends (``vault``, ``openbao``, ``aws``) are built
+    whenever they are CONFIGURED. There is no licence gate: external backends
+    are available on every tier, and licence state never changes the backend
+    the instance resolves credentials with (FAR-2059 / FAR-2060 / FAR-2100). A
+    lapse must not quietly switch a configured Vault/OpenBao/AWS deployment to
+    fernet, because that would turn the lapse into credential-resolution
+    failures mid-run.
 
     Args:
         fernet_key: Fernet encryption key (required only by FernetSecretsBackend).
         old_fernet_key: Optional previous Fernet key for no-downtime rotation.
-            Ignored by ``vault`` and ``aws`` backends.
-        session: Optional SQLAlchemy async session (required by FernetSecretsBackend
-            when storing secrets in the database).
+            Ignored by ``vault``, ``openbao`` and ``aws`` backends.
+        session: Optional SQLAlchemy async session. Required by FernetSecretsBackend
+            when storing secrets in the database; OpenBaoSecretsBackend also uses
+            it to scope every read/write to the active organisation context, so a
+            caller that omits it makes OpenBao operations fail closed.
         backend_name: Override the backend name. If *None* the env var
             ``FARNA_CONTROL_SECRETS_BACKEND`` is read.
 
@@ -157,7 +166,7 @@ def create_secrets_backend(
 
     Raises:
         ValueError: If *backend_name* is not one of ``"fernet"``, ``"vault"``,
-            or ``"aws"``.
+            ``"openbao"``, or ``"aws"``.
 
     """
     name = (backend_name or os.environ.get("FARNA_CONTROL_SECRETS_BACKEND") or "fernet").lower().strip()
@@ -169,7 +178,7 @@ def create_secrets_backend(
             if fernet_key is None:
                 raise ValueError("fernet_key is required when backend_name is 'fernet'")
             return FernetSecretsBackend(fernet_key=fernet_key, session=session, old_key=old_fernet_key)
-        case "vault" | "aws":
+        case "vault" | "openbao" | "aws":
             # Deliberately NO licence check here (FAR-2100): the configured
             # backend is the backend the instance resolves credentials with,
             # on every tier. See the module docstring.
@@ -178,9 +187,13 @@ def create_secrets_backend(
                 from farna.core.secrets_backend.vault import VaultSecretsBackend
 
                 return VaultSecretsBackend()
+            if name == "openbao":
+                from farna.core.secrets_backend.openbao import OpenBaoSecretsBackend
+
+                return OpenBaoSecretsBackend(session=session)
             from farna.core.secrets_backend.aws import AWSSecretsManagerBackend
 
             return AWSSecretsManagerBackend()
         case _:
-            msg = f"Unknown FARNA_CONTROL_SECRETS_BACKEND: {name!r}. Must be one of: 'fernet', 'vault', 'aws'."
+            msg = f"Unknown FARNA_CONTROL_SECRETS_BACKEND: {name!r}. Must be one of: 'fernet', 'vault', 'openbao', 'aws'."
             raise ValueError(msg)

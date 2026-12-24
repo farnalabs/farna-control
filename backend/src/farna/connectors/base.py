@@ -72,6 +72,39 @@ def unrestricted_allowed_operations(value: object) -> bool:
 #     ``qualified_capability`` and ``conformance._canonical_claim``).
 
 
+def validate_code_source_ref(ref: object) -> str:
+    """Validate a ref/branch path segment set before provider URL interpolation."""
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("ref must be a non-empty string")
+    if ref.startswith("/") or any(char in ref for char in "\\?#%\r\n\t"):
+        raise ValueError("ref must not contain path traversal or query characters")
+    parts = ref.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError("ref must not contain empty or traversal segments")
+    return ref
+
+
+def validate_code_source_segment(value: object, label: str = "segment", *, allow_slash: bool = False) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} must be a non-empty string")
+    if value.startswith("/") or value.endswith("/") or any(char in value for char in "\\?#%\r\n\t"):
+        raise ValueError(f"{label} must not contain path traversal or query characters")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise ValueError(f"{label} must not contain empty or traversal path segments")
+    if not allow_slash and len(parts) > 1:
+        raise ValueError(f"{label} must not contain '/'")
+    return value
+
+
+def validate_code_source_number(number: object) -> str:
+    """Validate a pull/merge request number as digits only."""
+    text = str(number).strip()
+    if not text or not text.isascii() or not text.isdigit():
+        raise ValueError("pull request number must contain only ASCII digits")
+    return text
+
+
 def qualified_capability(value: str) -> tuple[str, str] | None:
     """Split a TYPE-QUALIFIED capability spelling into ``(type_id, capability)``.
 
@@ -1131,6 +1164,10 @@ class ConnectorBase(ABC):
     @abstractmethod
     async def write(self, _payload: ConnectorPayload) -> dict[str, Any]:  # NOSONAR python:S7503 — async capability
         """Write data to the external tool. Returns the created/updated resource."""
+
+    async def write_code_source(self, payload: ConnectorPayload) -> dict[str, Any]:  # NOSONAR python:S7503 — async capability
+        """Write a direct operator-supplied code-source payload (no LLM output filter)."""
+        return await self.write(payload)
 
     def on_unknown_for(self, _resource: str) -> str:
         """Effective ``on_unknown`` mode for a connector write to *_resource*

@@ -255,23 +255,32 @@ Evidence: `docs/scim/shared-deployment-prerequisites.md`;
 (AC13, real install); `docs/scim/conformance-matrix.yaml`
 (`rfc7644-per-tenant-tokens`).
 
-## 12. Non-goals and known gaps
+## 12. Non-goals and supported-subset boundary
 
 **Q: What does SCIM deliberately not support?**
 
 A: Bulk operations (`/Bulk`), sorting, ETags/conditional requests, `/Me`,
 `POST /.search`, password change and per-tenant tokens are deliberately not
-supported and are advertised as unsupported in `ServiceProviderConfig`. Known
-gaps: additional stored emails are echoed but `emails.value` filters only the
-primary account email; `manager.$ref` is not echoed; mixed-case write payload
-keys are not remapped to canonical case; and on the native single-port installer
-an unmatched `/scim` path falls through to the SPA fallback when SCIM is
+supported and are advertised as unsupported in `ServiceProviderConfig`. The
+surface is a supported subset of RFC 7643 and RFC 7644, not full protocol
+coverage, and the conformance matrix records no known gaps. The four
+supported-subset gaps previously recorded are closed: `emails.value` filters
+every stored SCIM email value (falling back to the account `userName` email only
+when no email list is stored and matching nothing when emails is explicitly
+unassigned); `manager.$ref` is echoed as the URI of the manager User resource
+whenever a manager value is stored and is accepted on write, with
+`manager.displayName` resolved only for an organisation member;
+mixed-case write attribute keys are persisted and rendered in canonical
+attribute-name case while values keep their case; and the native single-port
+SPA fallback excludes the `/scim` path space so an unmatched `/scim` path is a
+404 JSON/SCIM error rather than `index.html` whether SCIM is enabled or
 disabled.
 
 Evidence: `docs/scim/conformance-matrix.yaml` (`non_goals`, `known_gaps`);
 `docs/scim/conformance-matrix.md`; `backend/src/farna/api/routes/scim.py`
 (`get_service_provider_config`); `backend/src/farna/api/scim/filter.py`;
-`backend/src/farna/api/scim/patch.py`.
+`backend/src/farna/api/scim/validation.py`; `backend/src/farna/api/scim/patch.py`;
+`backend/src/farna/api/main.py`.
 
 ## 13. Validation status
 
