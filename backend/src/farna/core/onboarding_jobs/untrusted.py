@@ -94,7 +94,7 @@ def _scan_indented_block(text: str, newline_index: int, key_indent: int) -> tupl
         line = text[index:] if line_end == -1 else text[index:line_end]
         visible = line.rstrip("\r")
         stripped = visible.lstrip(" \t")
-        if stripped and _indent_width(visible) <= key_indent:
+        if stripped and _indent_width(visible) <= key_indent and not stripped.startswith("-"):
             break
         if stripped:
             if not seen_content:
@@ -114,6 +114,18 @@ def _find_key_before(text: str, separator_index: int) -> tuple[int | None, str |
     if pos < 0:
         return None, None
     quote = text[pos]
+    if quote == "'":
+        start = pos - 1
+        while start >= 0 and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
+            if text[start] == "'":
+                if start - 1 >= 0 and text[start - 1] == "'":
+                    start -= 2
+                    continue
+                break
+            start -= 1
+        if start < 0 or text[start] != quote or pos - start <= 1:
+            return None, None
+        return start, text[start + 1 : pos].replace("''", "'")
     if quote in "\"'":
         start = pos - 1
         while start >= 0 and text[start] != quote and text[start] != "\n" and pos - start <= _MAX_KEY_LEN:
@@ -138,7 +150,7 @@ def _redact_keyed_values(text: str) -> str:
     while index < length:
         if text[index] in ":=":
             key_start, key = _find_key_before(text, index)
-            if key_start is not None and key is not None and key_start >= last and is_sensitive_key(key):
+            if key_start is not None and key is not None and key_start >= last and (is_sensitive_key(key) or is_sensitive_key(key.replace("'", ""))):
                 value_start = index + 1
                 while value_start < length:
                     char = text[value_start]

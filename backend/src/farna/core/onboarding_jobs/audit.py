@@ -68,14 +68,15 @@ _PATH_CHAR = r"""[^\s"'<>()\[\]{},;]"""
 _PATH_BODY = rf"""{_PATH_CHAR}+(?:[ \t]+\(?{_PATH_CHAR}+\)?{_PATH_CHAR}*)*"""
 _HOST_PATH = re.compile(
     rf"""(?:
-        file://[^\s"'<>]+
-        |~[A-Za-z0-9._-]*[\\/](?:{_PATH_BODY})?
+        file://(?:{_PATH_BODY})?
+        |(?<![A-Za-z0-9._/-])~[A-Za-z0-9._-]*[\\/](?:{_PATH_BODY})?
         |\$env:[A-Za-z_][A-Za-z0-9_]*[\\/](?:{_PATH_BODY})?
         |\$\{{env:[A-Za-z_][A-Za-z0-9_]*\}}[\\/](?:{_PATH_BODY})?
         |\$[A-Za-z_][A-Za-z0-9_]*[\\/](?:{_PATH_BODY})?
         |\$\{{[A-Za-z_][A-Za-z0-9_]*\}}[\\/](?:{_PATH_BODY})?
         |%[A-Za-z_][A-Za-z0-9_]*%[\\/](?:{_PATH_BODY})?
-        |(?<![A-Za-z0-9_:/-])/{_PATH_BODY}
+        |(?<![A-Za-z0-9_:-])//{_PATH_BODY}
+        |(?<![A-Za-z0-9_/-])/(?!/){_PATH_BODY}
         |(?<![A-Za-z0-9])[A-Za-z]:[\\/](?:{_PATH_BODY})?
         |(?<![A-Za-z0-9])[A-Za-z]:(?:Users|Windows|Program[ ]Files|ProgramData)(?:[\\/]{_PATH_BODY})?
         |(?<![A-Za-z0-9\\])\\\\{_PATH_BODY}

@@ -210,35 +210,15 @@ def test_audit_scrubs_windows_powershell_and_container_roots() -> None:
                 "FILE://localhost/home/x",
                 "/data/secret",
                 "/src/app/main.py",
+                "cwd:/home/dev/x",
+                "file:/home/dev/x",
             ),
         },
         occurred_at=_AWARE,
     )
     details = dict(event.details)
     assert details["target"] == "See <host-path>"
-    assert details["credential_scopes"] == (
-        "..<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-        "<host-path>",
-    )
+    assert details["credential_scopes"] == ("..<host-path>",) + ("<host-path>",) * 20 + ("cwd:<host-path>", "file:<host-path>")
 
 
 def test_audit_scrubs_terminal_space_paths_and_url_windows_forms() -> None:
