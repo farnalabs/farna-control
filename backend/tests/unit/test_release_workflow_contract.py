@@ -4769,14 +4769,16 @@ def test_the_verifier_release_workflow_is_keyed_by_tool_version_and_fails_on_mis
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
-    # The approval gate and the signing jobs are bound to verifier-release
-    # (FAR-3432). A reusable-workflow caller job cannot declare `environment`
-    # (GitHub rejects it on a `uses` job), so this call passes the secret names
-    # and verifier-binaries.yml's build job declares verifier-release.
+    # The approval gate and the signing jobs use separate environments
+    # (FAR-3432): approve pauses once on verifier-release-approval, while the
+    # signing jobs read verifier-release (main-only, no required reviewers) to
+    # avoid extra approval prompts. A reusable-workflow caller job cannot declare
+    # `environment` (GitHub rejects it on a `uses` job), so this call passes the
+    # secret names and verifier-binaries.yml's build job declares verifier-release.
     assert "environment" not in build
     assert "environment" not in build["with"]
     assert build["with"]["require_signing"] is True
-    assert workflow["jobs"]["approve"]["environment"] == "verifier-release"
+    assert workflow["jobs"]["approve"]["environment"] == "verifier-release-approval"
     assert workflow["jobs"]["release"]["environment"] == "verifier-release"
     assert workflow["jobs"]["release"]["env"]["TAG"] == "verifier-v${{ needs.verify-version.outputs.version }}"
 
@@ -4888,17 +4890,17 @@ _RELEASE_ENV_WORKFLOWS = (
 )
 _VERIFIER_BUILD_ENVIRONMENT = "${{ inputs.require_signing && 'verifier-release' || 'verifier-ci' }}"
 _EXPECTED_RELEASE_ENVIRONMENTS = {
-    ("release-unified.yml", "preflight"): "release",
+    ("release-unified.yml", "preflight"): "release-automation",
     ("release-unified.yml", "final-release-manifest"): "release",
     ("release-unified.yml", "promote-compose"): "release",
     ("release-unified.yml", "publish-pypi"): "pypi",
-    ("macos-staple-retry.yml", "staple"): "release",
-    ("macos-staple-retry.yml", "publish-stapled"): "release",
+    ("macos-staple-retry.yml", "staple"): "release-automation",
+    ("macos-staple-retry.yml", "publish-stapled"): "release-automation",
     ("bundle-release.yml", "publish-release"): "release",
     ("windows-installer.yml", "build"): "release",
     ("windows-installer.yml", "sign"): "release",
     ("macos-installer.yml", "build"): "release",
-    ("signing-canary.yml", "sign-and-verify"): "release",
+    ("signing-canary.yml", "sign-and-verify"): "release-automation",
     ("verifier-release.yml", "release"): "verifier-release",
     ("verifier-release.yml", "publish-pypi"): "pypi",
     ("verifier-binaries.yml", "build-and-smoke"): _VERIFIER_BUILD_ENVIRONMENT,
@@ -4975,13 +4977,31 @@ def test_publish_jobs_keep_the_pypi_environment() -> None:
         assert documents[name]["jobs"]["publish-pypi"]["environment"] == "pypi"
 
 
+def test_unattended_jobs_use_the_reviewer_free_automation_environment_and_verifier_approves_once() -> None:
+    """Scheduled/read-only jobs must not wait on required reviewers; verifier's gate is separate from its signing env."""
+    documents = _release_environment_workflow_documents()
+    assert documents["signing-canary.yml"]["jobs"]["sign-and-verify"]["environment"] == "release-automation"
+    assert documents["macos-staple-retry.yml"]["jobs"]["staple"]["environment"] == "release-automation"
+    assert documents["macos-staple-retry.yml"]["jobs"]["publish-stapled"]["environment"] == "release-automation"
+    assert documents["release-unified.yml"]["jobs"]["preflight"]["environment"] == "release-automation"
+    verifier_jobs = documents["verifier-release.yml"]["jobs"]
+    assert verifier_jobs["approve"]["environment"] == "verifier-release-approval"
+    assert verifier_jobs["release"]["environment"] == "verifier-release"
+    assert "secrets." not in json.dumps(verifier_jobs["approve"])
+
+
 def test_release_process_doc_documents_the_environment_scope_and_azure_subjects() -> None:
     doc = (REPO_ROOT / "docs" / "release-process.md").read_text(encoding="utf-8")
     assert "https://token.actions.githubusercontent.com" in doc
     assert "api://AzureADTokenExchange" in doc
     assert "repo:farnalabs@295734645/farna-control@1355129421:environment:release" in doc
+    assert "repo:farnalabs@295734645/farna-control@1355129421:environment:release-automation" in doc
     assert "repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release" in doc
     assert "`pypi`" in doc
     assert "`release`" in doc
+    assert "`release-automation`" in doc
     assert "`verifier-release`" in doc
+    assert "`verifier-release-approval`" in doc
     assert "`verifier-ci`" in doc
+    assert "BEFORE any secret is moved into it" in doc
+    assert "NO required reviewers on `release-automation` and `verifier-release`" in doc

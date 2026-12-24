@@ -35,22 +35,25 @@
 # The build and release jobs receive that verified SHA as `ref`, never the tag.
 #
 # Operator requirements (approval gate + environment-scoped signing credentials):
+#   * Create the GitHub Environment `verifier-release-approval` RESTRICTED TO THE
+#     `main` BRANCH with REQUIRED REVIEWERS (mandatory: the release's
+#     lightweight `approve` job is bound to it, so a release pauses once for
+#     human approval before the build and release jobs start).
 #   * Create the GitHub Environment `verifier-release` RESTRICTED TO THE `main`
-#     BRANCH (deployment branch rule: main only) with REQUIRED REVIEWERS
-#     (mandatory: the release's lightweight `approve` job is bound to it, so a
-#     release pauses for human approval before the build and release jobs
-#     start). The same environment also holds the verifier release's signing
-#     secrets (FAR-3432): every signing job declares `verifier-release`, so the
+#     BRANCH with NO required reviewers; it holds the verifier release's signing
+#     secrets (FAR-3432). Every signing job declares `verifier-release`, so the
 #     secrets are never repository-scoped and a same-repo pull_request workflow
-#     cannot read them.
+#     cannot read them, but the build and release jobs do not add a second and
+#     third approval prompt after the approve job.
 #   * No new signing credentials are needed: the verifier release reuses the
 #     existing release signing credential values (the same names the product
-#     release workflows read, scoped there to the `release` environment - see
-#     docs/release-process.md), and `PYPI_TOKEN` publishes the farna-verifier
-#     wheel from the `pypi` environment. Because the signing jobs declare
-#     `verifier-release`, their Azure OIDC subject is that environment's
-#     subject; the operator must add the matching Azure federated credential
-#     before a signed verifier release can log in.
+#     release workflows read, scoped there to the `release` and
+#     `release-automation` environments - see docs/release-process.md), and
+#     `PYPI_TOKEN` publishes the farna-verifier wheel from the `pypi`
+#     environment. Because the signing jobs declare `verifier-release`, their
+#     Azure OIDC subject is that environment's subject; the operator must add
+#     the matching Azure federated credential before a signed verifier release
+#     can log in.
 #   * Recommended hardening: a repository tag ruleset (or immutable releases)
 #     blocking force-push and deletion of refs/tags/verifier-v* is the closure
 #     for a force-moved tag. The two `git ls-remote` tag-SHA rechecks in the
@@ -259,13 +262,14 @@ jobs:
     needs: verify-version
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    # The release APPROVAL GATE. Bound to `verifier-release` (the operator
-    # creates it restricted to `main` with required reviewers), so a release
-    # pauses for human approval before the build and release jobs start. This
-    # job carries no secrets and no Azure/OIDC login; the signing jobs also
-    # declare the same environment and read its environment-scoped signing
-    # secrets (FAR-3432).
-    environment: verifier-release
+    # The release APPROVAL GATE. Bound to `verifier-release-approval` (the
+    # operator creates it restricted to `main` with required reviewers), so a
+    # release pauses ONCE for human approval before the build and release jobs
+    # start. This job carries no secrets and no Azure/OIDC login; the signing
+    # jobs declare `verifier-release` (main-only, no required reviewers) to read
+    # the environment-scoped signing secrets without extra approval prompts
+    # (FAR-3432).
+    environment: verifier-release-approval
     permissions:
       contents: read
     steps:

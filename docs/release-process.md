@@ -403,12 +403,16 @@ Two reference shapes do this:
 
 Release signing secrets are not repository-scoped. They live in protected GitHub Environments, so a same-repo `pull_request` workflow that edits a workflow file cannot read them: a job receives an environment secret only when it declares that environment, and the environment's protection rules must pass first.
 
-| Secret(s) | Environment | Reader jobs |
-|-----------|-------------|-------------|
-| `PYPI_TOKEN` | `pypi` | `release-unified.yml` `publish-pypi`, `verifier-release.yml` `publish-pypi` |
-| `MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_DEVELOPER_ID_CERTIFICATE_P12`, `MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_API_KEY_P8`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID` | `release` | `release-unified.yml` `preflight`, `final-release-manifest`, `promote-compose`; `bundle-release.yml` `publish-release`; `windows-installer.yml` `build` and `sign`; `macos-installer.yml` `build`; `macos-staple-retry.yml` `staple` and `publish-stapled`; `signing-canary.yml` `sign-and-verify` |
-| the same signing names, holding the verifier release's own values | `verifier-release` | `verifier-release.yml` `approve` (approval gate) and `release`; `verifier-binaries.yml` `build-and-smoke` when `require_signing` is true |
-| none | `verifier-ci` | `verifier-binaries.yml` `build-and-smoke` for unsigned PR CI (`require_signing: false`) |
+| Secret(s) | Environment | Protection rules | Reader jobs |
+|-----------|-------------|------------------|-------------|
+| `PYPI_TOKEN` | `pypi` | `main`-only, required reviewers | `release-unified.yml` `publish-pypi`, `verifier-release.yml` `publish-pypi` |
+| `MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_DEVELOPER_ID_CERTIFICATE_P12`, `MACOS_DEVELOPER_ID_CERTIFICATE_PASSWORD`, `MACOS_NOTARY_API_KEY_P8`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID` | `release` | `main`-only, required reviewers | `release-unified.yml` `final-release-manifest`, `promote-compose`; `bundle-release.yml` `publish-release`; `windows-installer.yml` `build` and `sign`; `macos-installer.yml` `build` |
+| `MINISIGN_SECRET_KEY`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `MACOS_NOTARY_API_KEY_P8`, `MACOS_NOTARY_KEY_ID`, `MACOS_NOTARY_ISSUER_ID` (the unattended subset) | `release-automation` | `main`-only, no required reviewers | `release-unified.yml` `preflight`; `macos-staple-retry.yml` `staple` and `publish-stapled`; `signing-canary.yml` `sign-and-verify` |
+| the same signing names, holding the verifier release's own values | `verifier-release` | `main`-only, no required reviewers | `verifier-release.yml` `release`; `verifier-binaries.yml` `build-and-smoke` when `require_signing` is true |
+| none | `verifier-release-approval` | `main`-only, required reviewers | `verifier-release.yml` `approve` (the single release approval gate) |
+| none | `verifier-ci` | unprotected | `verifier-binaries.yml` `build-and-smoke` for unsigned PR CI (`require_signing: false`) |
+
+The scheduled and unattended jobs (`signing-canary`, `macos-staple-retry`, the read-only `release-unified.yml` preflight, and the verifier build/release after `approve`) deliberately declare environments WITHOUT required reviewers: a pending approval would stall a scheduled run or add multiple approvals per release. The `main`-only deployment branch policy is their security boundary - it stops a same-repo `pull_request` workflow from deploying into the environment even without a reviewer gate. Required reviewers stay on the interactive release and publish jobs (`release`, `pypi`, `verifier-release-approval`).
 
 Other repository secrets (for example `BUNDLE_MANIFEST_SIGNING_KEY`, `WEBSITE_DEPLOY_HOOK_URL`, `DEVTOOLS_DISPATCH_TOKEN`) are unchanged by this move.
 
@@ -416,19 +420,18 @@ A reusable-workflow calling job cannot declare `environment`; GitHub rejects the
 
 ### Operator steps
 
-1. Create the environment secrets with the same names and values the repository secrets hold today: the `PYPI_TOKEN` and the nine signing secrets in `pypi`, `release` and `verifier-release` as listed above (`verifier-release` gets its own copies of the signing secrets).
-2. Delete the repository-level copies of those names. Verify the repository secret list no longer contains any of them and each environment secret list does.
+The order is mandatory: protect every environment BEFORE any secret is moved into it, and delete the repository-level copies only after protection and the environment secrets are in place. Moving a secret into an unprotected environment leaves it readable by a same-repo PR workflow declaring that environment.
+
+1. Create all six environments and apply their protection rules: deployment branch policy restricted to `main` on `pypi`, `release`, `release-automation`, `verifier-release` and `verifier-release-approval`; required reviewers on `pypi`, `release` and `verifier-release-approval` (prevent self-review); NO required reviewers on `release-automation` and `verifier-release`; leave `verifier-ci` unprotected. Confirm every branch restriction and reviewer rule is active before step 2.
+2. Add the environment secrets with the same names and values the repository secrets hold today, per the table above: `PYPI_TOKEN` in `pypi`; the nine signing secrets in `release`; the seven unattended signing secrets in `release-automation`; and the verifier release's own copies of the signing names in `verifier-release`. Do NOT delete the repository-level copies yet.
 3. Add Azure federated credentials for the new environment OIDC subjects on the signing app registration - issuer `https://token.actions.githubusercontent.com`, audience `api://AzureADTokenExchange`:
    - `repo:farnalabs@295734645/farna-control@1355129421:environment:release`
+   - `repo:farnalabs@295734645/farna-control@1355129421:environment:release-automation`
    - `repo:farnalabs@295734645/farna-control@1355129421:environment:verifier-release`
 
    The existing main-branch federated credential stays for reference and rollback; the signing jobs now mint the environment subjects. Without these credentials, `azure/login` in the Windows installer, signing canary and verifier binary jobs fails.
-4. Protection rules recommended (and required for the move to close the PR exposure):
-   - `release`: keep required reviewers and add a deployment branch policy restricted to `main` (it currently has no branch policy).
-   - `pypi`: add required reviewers and restrict it to `main` (it currently has no protection rules). Until `pypi` is protected, a PR workflow that declares `environment: pypi` can still read `PYPI_TOKEN`.
-   - `verifier-release`: keep the `main`-only branch policy, required reviewers and prevent self-review.
-   - `verifier-ci`: leave unprotected; it holds no secrets.
-5. Read the environment secret lists, the repository secret list and a signed run's Azure login back to confirm the move. Every job that declares `release` or `verifier-release` now pauses for the environment's required reviewers - including the `release-unified.yml` preflight job, even on a dry-run.
+4. Only after steps 1-3 pass, delete the repository-level copies of those names. Verify the repository secret list no longer contains any of them and each environment secret list does.
+5. Read the environment secret lists, the repository secret list and a signed run's Azure login back to confirm the move. The interactive `release`, `pypi` and `verifier-release-approval` jobs pause for approval; the scheduled signing canary, staple-retry backstop and release preflight (including dry-run) run unattended.
 
 ## Running a release
 

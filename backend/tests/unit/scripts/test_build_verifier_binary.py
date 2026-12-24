@@ -4,9 +4,10 @@ These checks are deliberately fast and offline: the real proof is the local
 build and the per-platform workflow run. They pin the build entry, that the
 PyInstaller spec packages the ONE canonical verifier script, that the reusable
 workflow matrix covers all five supported targets and runs the golden-fixture
-smoke on each, that the release approval gate and signing jobs are bound to the
-`verifier-release` environment (while unsigned CI binds `verifier-ci`), that the
-verifier release is keyed by the verifier's TOOL_VERSION
+smoke on each, that the release approval gate is bound to
+`verifier-release-approval` and the signing jobs to `verifier-release` (while
+unsigned CI binds `verifier-ci`), that the verifier release is keyed by the
+verifier's TOOL_VERSION
 and built from an immutable SHA resolved once, and that code signing is
 secret-gated with all-empty/warn-or-fail, partial/fail and complete/sign-and-
 verify behaviour.
@@ -61,7 +62,8 @@ MACOS_SECRETS = (
     "MACOS_NOTARY_ISSUER_ID",
 )
 EXPECTED_CALL_SECRETS = set(WINDOWS_SECRETS) | set(MACOS_SECRETS)
-PROTECTED_ENVIRONMENT = "verifier-release"
+APPROVAL_ENVIRONMENT = "verifier-release-approval"
+SIGNING_ENVIRONMENT = "verifier-release"
 PYPI_ENVIRONMENT = "pypi"
 ATTEST_ACTION_SHA = "4d101475d8b20a2381f78447822ac1eab6504dd8"
 AZURE_LOGIN_ACTION_SHA = "a641126d1b8aa4d1fa005f4f92df94a3a4c4c906"
@@ -500,9 +502,10 @@ def test_the_reusable_workflow_is_workflow_call_only_with_an_explicit_ref_and_si
 
     call = triggers["workflow_call"]
     inputs = call["inputs"]
-    # The release approval gate and signing jobs share the verifier-release
-    # environment; the reusable workflow binds require_signing=true runs to it
-    # and require_signing=false runs to the unprotected verifier-ci environment.
+    # The approval gate is separate; the signing environment is verifier-release
+    # (main-only, no required reviewers). The reusable workflow binds
+    # require_signing=true runs to it and require_signing=false runs to the
+    # unprotected verifier-ci environment.
     assert set(inputs) == {"ref", "require_signing"}
     assert inputs["ref"]["required"] is True
     assert inputs["ref"]["type"] == "string"
@@ -564,7 +567,7 @@ def test_the_ci_workflow_triggers_on_pr_and_push_paths_and_passes_no_secrets() -
 
 
 def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job() -> None:
-    """The PR path supplies NO secrets; the approval gate and signing jobs share the verifier-release environment."""
+    """The PR path supplies NO secrets; one approval gate precedes the main-only reviewer-free signing environment."""
     ci_workflow = _load_workflow(CI_WORKFLOW)
     for job in ci_workflow["jobs"].values():
         assert isinstance(job, dict)
@@ -574,10 +577,10 @@ def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job()
     release_workflow = _load_workflow(RELEASE_WORKFLOW)
     jobs = release_workflow["jobs"]
 
-    # The approval gate: a lightweight job bound to verifier-release, with no
-    # secrets and no Azure/OIDC login.
+    # The approval gate: a lightweight job bound to verifier-release-approval,
+    # with no secrets and no Azure/OIDC login.
     approve_job = jobs["approve"]
-    assert approve_job["environment"] == PROTECTED_ENVIRONMENT
+    assert approve_job["environment"] == APPROVAL_ENVIRONMENT
     assert approve_job["needs"] == "verify-version"
     assert approve_job["permissions"] == {"contents": "read"}
     assert "secrets" not in approve_job
@@ -603,17 +606,18 @@ def test_the_pr_path_passes_no_secrets_and_the_approval_gate_is_a_separate_job()
     assert "uses" in build_job
 
     # The release job signs with the environment-scoped MINISIGN_SECRET_KEY, so
-    # it declares verifier-release too.
+    # it declares verifier-release (main-only, no required reviewers, so it adds
+    # no second approval prompt after approve).
     release_job = jobs["release"]
     assert set(release_job["needs"]) == {"verify-version", "approve", "build"}
-    assert release_job["environment"] == PROTECTED_ENVIRONMENT
+    assert release_job["environment"] == SIGNING_ENVIRONMENT
 
-    # The approval gate and the release job declare verifier-release; the PyPI
-    # job declares its own product `pypi` environment.
+    # The approval gate and the release job declare their separate environments;
+    # the PyPI job declares its own product `pypi` environment.
     environments = {job_id: job["environment"] for job_id, job in jobs.items() if "environment" in job}
     assert environments == {
-        "approve": PROTECTED_ENVIRONMENT,
-        "release": PROTECTED_ENVIRONMENT,
+        "approve": APPROVAL_ENVIRONMENT,
+        "release": SIGNING_ENVIRONMENT,
         "publish-pypi": PYPI_ENVIRONMENT,
     }
 
@@ -1152,8 +1156,9 @@ def test_the_release_workflow_resolves_and_proves_the_tag_before_checking_it_out
     build = workflow["jobs"]["build"]
     assert build["uses"] == "./.github/workflows/verifier-binaries.yml"
     # The build job receives the resolved SHA, never the mutable tag ref, and
-    # needs the approval gate (approve is bound to verifier-release). The caller
-    # job cannot declare `environment`; the called build job declares it.
+    # needs the approval gate (approve is bound to verifier-release-approval).
+    # The caller job cannot declare `environment`; the called build job declares
+    # verifier-release.
     assert set(build["needs"]) == {"verify-version", "approve"}
     assert build["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "refs/tags" not in build["with"]["ref"]
@@ -1166,7 +1171,7 @@ def test_the_release_workflow_resolves_and_proves_the_tag_before_checking_it_out
     assert release["env"]["VERSION"] == "${{ needs.verify-version.outputs.version }}"
     assert release["env"]["RELEASE_SHA"] == "${{ needs.verify-version.outputs.sha }}"
     assert set(release["needs"]) == {"verify-version", "approve", "build"}
-    assert release["environment"] == PROTECTED_ENVIRONMENT
+    assert release["environment"] == SIGNING_ENVIRONMENT
     release_checkout = next(step for step in release["steps"] if str(step.get("uses", "")).startswith("actions/checkout@"))
     assert release_checkout["with"]["ref"] == "${{ needs.verify-version.outputs.sha }}"
     assert "needs.verify-version.outputs.ref" not in str(release_checkout["with"]["ref"])

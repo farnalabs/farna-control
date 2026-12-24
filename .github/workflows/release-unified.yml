@@ -27,16 +27,26 @@ name: "Release: Unified Pipeline"
 # then this workflow pushes the bundle-v* tag and creates the GitHub Release.
 #
 # Release signing secrets are scoped to GitHub Environments (FAR-3432):
-#   pypi             - PYPI_TOKEN, read only by the publish-pypi jobs.
-#   release          - the product release signing secrets (MINISIGN_SECRET_KEY,
-#                      AZURE_*, MACOS_*), read by the product release, bundle,
-#                      Windows installer, macOS installer, staple-retry and
-#                      signing-canary jobs.
-#   verifier-release - the verifier release signing secrets (MINISIGN, AZURE_*,
-#                      MACOS_*), read by verifier-release.yml and the verifier
-#                      binaries build; already gated by the approve job.
-#   verifier-ci      - the unsigned reusable verifier binaries build used by
-#                      PR/push CI (no signing secrets).
+#   pypi                      - PYPI_TOKEN, read only by the publish-pypi jobs.
+#   release                   - the product release signing secrets
+#                               (MINISIGN_SECRET_KEY, AZURE_*, MACOS_*), read by
+#                               the interactive release, bundle, Windows
+#                               installer and macOS installer jobs.
+#   release-automation        - the signing secrets the unattended jobs read
+#                               (release preflight, signing-canary and
+#                               macos-staple-retry); main-only, no required
+#                               reviewers so scheduled runs never await manual
+#                               approval.
+#   verifier-release          - the verifier release signing secrets (MINISIGN,
+#                               AZURE_*, MACOS_*), read by verifier-release.yml
+#                               and the verifier binaries build; main-only, no
+#                               required reviewers.
+#   verifier-release-approval - the verifier release approval gate; main-only
+#                               with required reviewers, no secrets.
+#   verifier-ci               - the unsigned reusable verifier binaries build
+#                               used by PR/push CI (no signing secrets).
+# Required reviewers stay on the interactive release/publish jobs only; the
+# scheduled automation gets a main-branch-restricted environment without them.
 # A reusable-workflow caller job cannot declare `environment`; it passes the
 # secret names (`secrets: inherit` or an explicit mapping) and the called job
 # declares the environment, where the environment secret takes precedence.
@@ -927,7 +937,9 @@ jobs:
     needs: [schema-gate]
     runs-on: ubicloud-standard-2
     timeout-minutes: 60
-    environment: release
+    # Read-only discovery gate: main-only without required reviewers so a
+    # dry-run never becomes an approval stop (FAR-3432).
+    environment: release-automation
     permissions:
       contents: read
       # The discovery gate queries the Actions API to prove CI results on the

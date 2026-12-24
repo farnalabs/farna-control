@@ -16,11 +16,12 @@
 #
 # Signing credentials (FAR-3448 / FAR-3432): the verifier release REUSES the
 # existing release signing credentials - no new credentials are needed. The
-# signing secrets live in the `verifier-release` GitHub Environment for the
-# verifier release and are read by this workflow's `build-and-smoke` job, which
-# declares that environment when the caller requires signing
-# (`require_signing: true`). The names are shared with the product release
-# workflows, which scope them to the `release` environment:
+# signing secrets live in the `verifier-release` GitHub Environment (main-only,
+# no required reviewers) for the verifier release and are read by this
+# workflow's `build-and-smoke` job, which declares that environment when the
+# caller requires signing (`require_signing: true`). The names are shared with
+# the product release workflows, which scope them to the `release` and
+# `release-automation` environments:
 #   * Windows: Azure Trusted Signing via OIDC federation, using the signing
 #     secrets AZURE_CLIENT_ID, AZURE_TENANT_ID and AZURE_SUBSCRIPTION_ID. The
 #     Azure/trusted-signing-action call mirrors signing-canary.yml and
@@ -35,19 +36,20 @@
 # which also declares the `verifier-release` environment.
 #
 # Approval gate and OIDC subject (FAR-3262 / FAR-3432): verifier-release.yml runs
-# a lightweight `approve` job bound to the `verifier-release` GitHub Environment,
-# which the verifier release REQUIRES an operator to create RESTRICTED TO THE
-# `main` BRANCH with REQUIRED REVIEWERS (mandatory: a release pauses for human
-# approval before the build and release jobs start). The signing jobs also
-# declare `verifier-release`, so they read the environment secrets and mint the
-# environment's Azure OIDC subject; the operator adds the matching Azure
-# federated credential (see docs/release-process.md). The unsigned PR-CI caller
-# (verifier-ci.yml, `require_signing: false`) binds `build-and-smoke` to the
-# unprotected `verifier-ci` environment instead, so it reads no signing secrets
-# and is not gated by the release environment rules. A reusable-workflow caller
-# job cannot declare `environment`; the caller passes the secret names and this
-# called job declares the environment, where the environment secret takes
-# precedence.
+# a lightweight `approve` job bound to the `verifier-release-approval` GitHub
+# Environment, which the verifier release REQUIRES an operator to create
+# RESTRICTED TO THE `main` BRANCH with REQUIRED REVIEWERS (mandatory: a release
+# pauses ONCE for human approval before the build and release jobs start). The
+# signing jobs declare `verifier-release` (main-only, no required reviewers), so
+# they read the environment secrets and mint the environment's Azure OIDC
+# subject without adding further approval prompts; the operator adds the
+# matching Azure federated credential (see docs/release-process.md). The
+# unsigned PR-CI caller (verifier-ci.yml, `require_signing: false`) binds
+# `build-and-smoke` to the unprotected `verifier-ci` environment instead, so it
+# reads no signing secrets and is not gated by the release environment rules. A
+# reusable-workflow caller job cannot declare `environment`; the caller passes
+# the secret names and this called job declares the environment, where the
+# environment secret takes precedence.
 #
 # Code signing: the Windows binary is Authenticode signed with Azure Trusted
 # Signing and the macOS binaries are Developer ID signed and notarized with the
