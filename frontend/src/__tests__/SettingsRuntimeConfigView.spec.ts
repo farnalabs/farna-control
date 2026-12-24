@@ -488,6 +488,16 @@ describe('SettingsRuntimeConfigView', () => {
     expect(wrapper.text()).not.toContain('Failed to reload config')
   })
 
+  // ─── Reload row spacing ───────────────────────────────────────────────
+
+  it('applies bottom margin to the reload row', async () => {
+    const wrapper = mountView()
+    await nextTick()
+    const reload = wrapper.get('[data-testid="settings-runtime-config-reload"]')
+    const row = reload.element.parentElement
+    expect(row?.classList.contains('mb-4')).toBe(true)
+  })
+
   // ─── Loading state ────────────────────────────────────────────────────
 
   it('shows the shared table skeleton while fetching', async () => {
