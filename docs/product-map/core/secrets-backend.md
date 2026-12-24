@@ -65,7 +65,7 @@ rather than in the manifest registry.
       ALL tiers with no entitlement or license gate (FAR-2100): a configured
       backend is always constructed and is never silently downgraded to
       ``fernet`` on a license lapse (FAR-2059 / FAR-2060) - an unconfigured
-      external backend fails hard in its own constructor instead
+      OpenBao or Vault backend fails hard in its own constructor instead
       <!-- behaviour: secrets-backend-04 | tests: backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_created_by_name, backend/tests/unit/secrets_backend/test_factory.py::test_external_backend_constructed_regardless_of_fernet_key, backend/tests/unit/secrets_backend/test_factory.py::test_unconfigured_vault_backend_fails_hard_not_silently, backend/tests/unit/secrets_backend/test_factory.py::test_unconfigured_openbao_backend_fails_hard_not_silently, backend/tests/unit/secrets_backend/test_factory.py::test_external_secrets_flag_is_not_registered -->
 - [x] ``fernet`` backend encrypts values with ``cryptography.fernet.Fernet``
       and persists them in the ``secrets`` table with an
