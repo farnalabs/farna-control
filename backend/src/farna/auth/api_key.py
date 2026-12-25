@@ -51,6 +51,18 @@ from farna.auth.permissions import (
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
 from farna.core.feature_flags import get_registry
 from farna.db.models.account import KIND_SERVICE, Account
+from farna.db.models.api_key import (
+    REVOCATION_REASON_ACCOUNT_DECOMMISSIONED as _ACCOUNT_DECOMMISSIONED,
+)
+from farna.db.models.api_key import (
+    REVOCATION_REASON_KEY_ROTATION as _KEY_ROTATION,
+)
+from farna.db.models.api_key import (
+    REVOCATION_REASON_OPERATOR as _OPERATOR,
+)
+from farna.db.models.api_key import (
+    REVOCATION_REASON_RUN_TEARDOWN as _RUN_TEARDOWN,
+)
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.organisation import Organisation
 from farna.db.models.run import TERMINAL_STATUSES, Run
@@ -59,11 +71,16 @@ from farna.util.uuid import coerce_uuid
 
 _log = logging.getLogger(__name__)
 
-#: KEYS-04 revocation reasons recorded on ``org_api_keys.revocation_reason``.
-REVOCATION_REASON_OPERATOR = "operator"
-REVOCATION_REASON_KEY_ROTATION = "key_rotation"
-REVOCATION_REASON_RUN_TEARDOWN = "run_teardown"
-REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = "account_decommissioned"
+# Explicit re-exports for callers (service accounts, admin routes, docs)
+# importing the revocation reasons from the API-key service; mypy requires the
+# module-level assignments for an explicit export.
+REVOCATION_REASON_ACCOUNT_DECOMMISSIONED = _ACCOUNT_DECOMMISSIONED
+REVOCATION_REASON_KEY_ROTATION = _KEY_ROTATION
+REVOCATION_REASON_OPERATOR = _OPERATOR
+REVOCATION_REASON_RUN_TEARDOWN = _RUN_TEARDOWN
+
+# KEYS-04/KEYS-05 revocation reasons are defined in ``farna.db.models.api_key``
+# and re-exported here so every existing importer keeps the same name.
 
 
 class ApiKeyInvalidError(PermissionError):
@@ -100,6 +117,10 @@ class ApiKeyTtlError(ValueError):
     a silent clamp, which would mint or extend a key the caller did not ask
     for.
     """
+
+
+class ApiKeyLifecyclePolicyError(ValueError):
+    """Raised when a key lifecycle policy value is not a positive day interval."""
 
 
 _PREFIX_LEN = 8
@@ -157,6 +178,11 @@ USER_KEY_MAX_TTL_DAYS = 90
 # deferred Phase-2 TTL decision). Shorter TTLs (e.g. the per-run sandbox
 # keys' 300s-24h window) are always fine; only a LONGER request is refused.
 SERVICE_KEY_MAX_TTL_DAYS = 365
+#: Upper bound for ``rotation_interval_days`` so the derived ``rotation_due_at``
+#: stays representable (``timedelta`` and the integer column both overflow on
+#: unbounded input) and a policy cannot schedule a rotation beyond any real
+#: key lifetime. Ten years.
+MAX_ROTATION_INTERVAL_DAYS = 3650
 
 
 async def api_key_grants_enabled(org_id: uuid.UUID, *, strict: bool = False) -> bool:
@@ -252,6 +278,40 @@ async def _enforce_service_key_ttl(
             raise ApiKeyTtlError(f"Keys owned by a service account expire within {SERVICE_KEY_MAX_TTL_DAYS} days")
 
 
+def _validate_rotation_interval(rotation_interval_days: int | None) -> None:
+    """Refuse a non-positive or unbounded rotation interval before any row is built."""
+    if rotation_interval_days is None:
+        return
+    if isinstance(rotation_interval_days, bool) or not isinstance(rotation_interval_days, int) or rotation_interval_days < 1 or rotation_interval_days > MAX_ROTATION_INTERVAL_DAYS:
+        raise ApiKeyLifecyclePolicyError(f"rotation_interval_days must be a positive integer number of days (1-{MAX_ROTATION_INTERVAL_DAYS})")
+
+
+def _rotation_due_at(now: datetime, rotation_interval_days: int | None) -> datetime | None:
+    """Derive the next scheduled rotation timestamp for *rotation_interval_days*."""
+    if rotation_interval_days is None:
+        return None
+    return now + timedelta(days=rotation_interval_days)
+
+
+def _as_utc(value: datetime) -> datetime:
+    """Normalise a datetime (SQLite drops tzinfo) to an aware UTC value."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _expiry_instant_changed(current: datetime | None, incoming: datetime) -> bool:
+    """Return True only when *incoming* is a different instant from *current*.
+
+    An update that echoes the stored expiry (for example a rename carrying the
+    current value back in the PUT payload) must not count as a new expiry
+    window: only a real change resets ``expiry_notice_sent_at``.
+    """
+    if current is None:
+        return True
+    return _as_utc(current) != _as_utc(incoming)
+
+
 async def create_api_key(
     session: AsyncSession,
     *,
@@ -263,6 +323,7 @@ async def create_api_key(
     expires_at: datetime | None = None,
     scope: str = "org",
     grants: Iterable[str] | None = None,
+    rotation_interval_days: int | None = None,
 ) -> tuple[OrgApiKey, str]:
     """Create an API key. Returns (OrgApiKey, full_key). full_key is shown once.
 
@@ -284,6 +345,7 @@ async def create_api_key(
     role_violation = api_key_role_violation(role, scope, team_id)
     if role_violation is not None:
         raise ApiKeyScopeError(role_violation)
+    _validate_rotation_interval(rotation_interval_days)
     # FAR-1478 / ADR 058 tiered TTL: a key owned by a SERVICE principal may
     # live at most SERVICE_KEY_MAX_TTL_DAYS. Checked at this choke point so
     # REST, MCP, on-behalf mints and any future surface all refuse the same
@@ -304,6 +366,8 @@ async def create_api_key(
         account_id=account_id,
         team_id=team_id,
         expires_at=expires_at,
+        rotation_interval_days=rotation_interval_days,
+        rotation_due_at=_rotation_due_at(datetime.now(UTC), rotation_interval_days),
     )
     session.add(key)
     await session.flush()
@@ -956,6 +1020,7 @@ async def update_api_key(
     role: str | None = None,
     team_id: uuid.UUID | object | None = _UNSET,
     expires_at: datetime | None = None,
+    rotation_interval_days: int | object | None = _UNSET,
 ) -> OrgApiKey | None:
     """Update an API key's metadata. Returns None if the key was not found.
 
@@ -1004,13 +1069,25 @@ async def update_api_key(
         role_violation = _updated_key_role_violation(key, role, team_id)
         if role_violation is not None:
             raise ApiKeyScopeError(role_violation)
+    if rotation_interval_days is not _UNSET:
+        _validate_rotation_interval(cast("int | None", rotation_interval_days))
     if name is not None:
         key.name = name
     if role is not None:
         key.role = role
     if team_id is not _UNSET:
         key.team_id = cast(uuid.UUID | None, team_id)
-    if expires_at is not None:
+    if expires_at is not None and _expiry_instant_changed(key.expires_at, expires_at):
         key.expires_at = expires_at
+        # A changed expiry is a new notice window: allow the sweep to notify
+        # once for the updated expiry. An unchanged expiry (a rename or echo
+        # update carrying the current timestamp) keeps expiry_notice_sent_at
+        # so the next sweep does not send a duplicate notice.
+        key.expiry_notice_sent_at = None
+    if rotation_interval_days is not _UNSET:
+        interval = cast("int | None", rotation_interval_days)
+        if interval != key.rotation_interval_days:
+            key.rotation_interval_days = interval
+            key.rotation_due_at = _rotation_due_at(datetime.now(UTC), interval)
     await session.flush()
     return key

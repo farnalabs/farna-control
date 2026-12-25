@@ -962,7 +962,7 @@ def test_cancel_run_revokes_run_credentials_in_the_cancel_transaction(client: Te
         patch("farna.api.routes.runs.get_run", return_value=run),
         patch("farna.api.routes.runs.request_cancellation"),
         patch("farna.api.routes.runs.set_rls_org"),
-        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new_callable=AsyncMock) as revoke,
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock) as revoke,
     ):
         resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
 
@@ -978,7 +978,7 @@ def test_cancel_run_credential_revoke_failure_is_fail_closed(client: TestClient)
         patch("farna.api.routes.runs.get_run", return_value=run),
         patch("farna.api.routes.runs.request_cancellation"),
         patch("farna.api.routes.runs.set_rls_org"),
-        patch("farna.core.run_teardown.revoke_run_credentials_in_session", new_callable=AsyncMock, side_effect=RuntimeError("revoke failed")),
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock, side_effect=RuntimeError("revoke failed")),
     ):
         resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
 

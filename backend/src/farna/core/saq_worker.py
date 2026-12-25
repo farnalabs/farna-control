@@ -2487,6 +2487,97 @@ async def health_readiness_alert(_ctx: dict[str, Any]) -> dict[str, Any]:
     return await run_health_alert_check()
 
 
+async def _record_key_lifecycle_audit(
+    factory: Any,
+    org_id: Any,
+    summary: dict[str, Any],
+    totals: dict[str, int],
+) -> None:
+    from farna.core.system_audit_logger import append_system_audit_event
+
+    try:
+        async with factory() as audit_session, audit_session.begin():
+            await append_system_audit_event(
+                audit_session,
+                event_type="api_key_lifecycle_run",
+                org_id=org_id,
+                resource_type="organisation",
+                resource_id=org_id,
+                payload_json=summary,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        totals["errors"] += 1
+        _log.exception(
+            "saq.key_lifecycle_automation_audit_failed",
+            extra={"org_id": str(org_id), "event_type": "api_key_lifecycle_run"},
+        )
+
+
+async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — API-key lifecycle automation and offboarding reconciliation.
+
+    Runs the KEYS-05 sweep per active organisation: reconcile active keys
+    whose owner is no longer an active identity (revoke with
+    ``account_decommissioned``), rotate keys whose scheduled rotation is due,
+    and emit one expiry notice per key entering the notice window. Uses the
+    dedicated ``farna_control_system`` session factory (BYPASSRLS) because the
+    sweep is cross-org; each org's work runs under ``_bound_org`` for error
+    attribution and one org cannot abort the fleet.
+
+    The sweep owns its transactions: each rotation commits before its one-time
+    secret email is sent, so a later failure (another key, a notice or the
+    audit append) cannot roll back a rotation whose email was already sent. If
+    delivery fails, the sweep compensates by restoring the old key and
+    dropping the undelivered replacement. Each organisation whose sweep
+    performed an action writes ONE metadata-only ``api_key_lifecycle_run``
+    system audit event in its own transaction (counts and key ids, never key
+    material); an audit-append failure is logged and counted but does NOT undo
+    an already-delivered rotation. Rotated key secrets are delivered by the
+    lifecycle service's email seam and are never persisted or logged. A
+    per-organisation failure is logged and counted without aborting the
+    remaining organisations.
+    """
+    from sqlalchemy import select as sa_select
+
+    from farna.auth.key_lifecycle import run_key_lifecycle_sweep as _sweep_for_org
+    from farna.core.cron_helpers import _bound_org
+    from farna.db.models.organisation import Organisation
+
+    factory = _make_system_session_factory()
+    async with factory() as session, session.begin():
+        org_ids = list((await session.execute(sa_select(Organisation.id).where(Organisation.status == "active"))).scalars())
+    totals: dict[str, int] = {
+        "organisations": len(org_ids),
+        "rotated": 0,
+        "expiry_notices": 0,
+        "orphaned_keys_found": 0,
+        "orphaned_keys_revoked": 0,
+        "errors": 0,
+    }
+    for org_id in org_ids:
+        async with _bound_org(org_id):
+            try:
+                result = await _sweep_for_org(factory, org_id=org_id)
+                summary = result.summary()
+                totals["rotated"] += summary["rotated"]
+                totals["expiry_notices"] += summary["expiry_notices"]
+                totals["orphaned_keys_found"] += summary["orphaned_keys_found"]
+                totals["orphaned_keys_revoked"] += summary["orphaned_keys_revoked"]
+                totals["errors"] += len(summary.get("failed_stages") or [])
+                if result.has_actions:
+                    await _record_key_lifecycle_audit(factory, org_id, summary, totals)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                totals["errors"] += 1
+                _log.exception("saq.key_lifecycle_automation_org_failed", extra={"org_id": str(org_id)})
+    if totals["errors"] or any(totals[key] for key in ("rotated", "expiry_notices", "orphaned_keys_revoked")):
+        _log.info("saq.key_lifecycle_automation", extra=totals)
+    return totals
+
+
 # ---------------------------------------------------------------------------
 # Worker settings
 # ---------------------------------------------------------------------------
@@ -2687,7 +2778,7 @@ def _build_worker_ready_app(worker: Worker[Any]) -> Any:
     return app
 
 
-async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:  # NOSONAR S7503 - SAQ async lifecycle callback seam
     """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
 
     Runs unconditionally (not only when the Kubernetes readiness endpoint is
@@ -3107,6 +3198,7 @@ def _system_functions() -> list[Any]:
         metrics_dump,
         connector_health_checks,
         health_readiness_alert,
+        key_lifecycle_automation,
         memory_monitor_cron,
         run_kill_switch_drill,
         legacy_agent_return_sweep,
@@ -3441,6 +3533,19 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
             cron=_CRON_EVERY_5_MINUTES,
             unique=True,
             timeout=120,
+            heartbeat=30,
+            retries=2,
+            ttl=300,
+        ),
+        # key_lifecycle_automation: hourly (KEYS-05) — reconcile orphaned keys,
+        # rotate keys whose scheduled rotation is due, and emit expiry notices.
+        # Hourly keeps notice latency bounded while the sweep stays metadata-only
+        # and idempotent across ticks (expiry_notice_sent_at + revoked state).
+        CronJob(
+            key_lifecycle_automation,
+            cron=_CRON_HOURLY,
+            unique=True,
+            timeout=300,
             heartbeat=30,
             retries=2,
             ttl=300,
