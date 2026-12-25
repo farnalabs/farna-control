@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "64b6bb74cf4e5e1587de353bf44f05fe02bef345",
-  "batch_head_sha": "64b6bb74cf4e5e1587de353bf44f05fe02bef345",
+  "batch_head_sha": "0e03f3f5eb39361186881938e77e405a000d4cd8",
   "batch_id": "1798164866-f55f46c8",
   "branch": "batch/1798164866-f55f46c8",
   "checkpointed_at": "2026-12-25T02:14:39Z",
@@ -137,12 +137,7 @@
       "title": "fix(FAR-3494): align the native runner matrix with the two-worker default and portable timeout"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3387-workspace-rules-surface",
       "head_sha": "ea55f903da2cdcd497713bde9ca69af5f074af5f",
@@ -158,7 +153,13 @@
       ],
       "number": 4740,
       "title": "feat(FAR-3387): build read-only Workspace rules surface with drift states"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3567-onboarding-model-step",
       "head_sha": "c8a9c3de4b27e74d114ab732caf77423303c5a26",
@@ -191,6 +192,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T02:14:43Z",
+  "updated_at": "2026-12-25T02:19:00Z",
   "version": 1
 }
