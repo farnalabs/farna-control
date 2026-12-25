@@ -261,8 +261,8 @@
       "title": "feat(FAR-3373): add TypeScript pnpm vitest supported stack with live proof receipt"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T22:45:52Z",
+  "updated_at": "2026-12-25T22:45:57Z",
   "version": 1
 }
