@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "a6dfb28b3a858ce8121f4c799b130695a5c100ce",
+  "batch_head_sha": "4c9da7738878866e2ff504f5d9f07adec3ec8a87",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -286,7 +286,102 @@
       "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/snippet.py"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:lock_inventory",
+      "group_total": 2,
+      "partial": false,
+      "sha": "4c9da7738878866e2ff504f5d9f07adec3ec8a87"
+    }
+  ],
+  "repair_commit": "4c9da7738878866e2ff504f5d9f07adec3ec8a87",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "lock_inventory"
+        ],
+        "key": "preflight:lock_inventory",
+        "kind": "preflight",
+        "paths": [
+          "db/crud/snippet.py"
+        ]
+      },
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0350_baseline_schema.py",
+          "backend/src/farna/db/migrations/versions/0351_baseline_rls.py",
+          "backend/src/farna/db/migrations/versions/0352_baseline_privileges.py",
+          "backend/src/farna/db/migrations/versions/0353_baseline_seed_data.py",
+          "backend/src/farna/db/migrations/versions/0354_policy_gate_reason.py",
+          "backend/src/farna/db/migrations/versions/0355_drop_library_sync_state.py",
+          "backend/src/farna/db/migrations/versions/0356_soft_delete_community_library_primitives.py",
+          "backend/src/farna/db/migrations/versions/0357_rebrand_library_seed_copy.py",
+          "backend/src/farna/db/migrations/versions/0358_community_flag_tiers.py",
+          "backend/src/farna/db/migrations/versions/0359_registry_sourced_drop_index.py",
+          "backend/src/farna/db/migrations/versions/0360_free_schema_history_retire_pipeline_delete.py",
+          "backend/src/farna/db/migrations/versions/0362_rename_legacy_db_objects.py",
+          "backend/src/farna/db/migrations/versions/0363_lower_operational_flag_tiers.py",
+          "backend/src/farna/db/migrations/versions/0364_rewrite_legacy_persisted_values.py",
+          "backend/src/farna/db/migrations/versions/0365_runs_family_owner_team.py",
+          "backend/src/farna/db/migrations/versions/0366_onboarding_progress_rls_setting.py",
+          "backend/src/farna/db/migrations/versions/0367_scoped_bootstrap_pre_auth_policies.py",
+          "backend/src/farna/db/migrations/versions/0368_invitations_quarantine_rls.py",
+          "backend/src/farna/db/migrations/versions/0369_pipeline_family_owner_team.py",
+          "backend/src/farna/db/migrations/versions/0370_redact_error_detail_tracebacks.py",
+          "backend/src/farna/db/migrations/versions/0371_hitl_claims_revision.py",
+          "backend/src/farna/db/migrations/versions/0372_collection_install_owner_team.py",
+          "backend/src/farna/db/migrations/versions/0373_licence_gate.py",
+          "backend/src/farna/db/migrations/versions/0374_continuous_improvement.py",
+          "backend/src/farna/db/migrations/versions/0375_eval_collection_pins.py",
+          "backend/src/farna/db/migrations/versions/0376_run_events.py",
+          "backend/src/farna/db/migrations/versions/0377_hitl_claims_expiry_evidence_recorded.py",
+          "backend/src/farna/db/migrations/versions/0378_hitl_claims_pending_expiry_redrive.py",
+          "backend/src/farna/db/migrations/versions/0379_schema_release_identity.py",
+          "backend/src/farna/db/migrations/versions/0380_pipeline_create_idempotency.py",
+          "backend/src/farna/db/migrations/versions/0381_runs_admission_deferred.py",
+          "backend/src/farna/db/migrations/versions/0382_onboarding_dismissal.py",
+          "backend/src/farna/db/migrations/versions/0383_observation_captures.py",
+          "backend/src/farna/db/migrations/versions/0384_scim_external_id.py",
+          "backend/src/farna/db/migrations/versions/0385_run_binding_snapshots.py",
+          "backend/src/farna/db/migrations/versions/0386_eval_to_check_rename.py",
+          "backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py",
+          "backend/src/farna/db/migrations/versions/0388_detection_only_outputs.py",
+          "backend/src/farna/db/migrations/versions/0389_policy_decisions.py",
+          "backend/src/farna/db/migrations/versions/0390_org_api_keys_revocation_reason.py",
+          "backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py",
+          "backend/src/farna/db/migrations/versions/0393_agent_catalogue_source.py",
+          "backend/src/farna/db/migrations/versions/0393_login_lockouts.py",
+          "backend/src/farna/db/migrations/versions/0393_snapshot_agent_pins.py",
+          "backend/src/farna/db/migrations/versions/0393_ticket_to_pr_deliveries.py",
+          "backend/src/farna/db/migrations/versions/0394_agent_bundle_grants.py",
+          "backend/src/farna/db/migrations/versions/0395_node_environment_profile_pins.py",
+          "backend/src/farna/db/migrations/versions/0395_secret_use_grandfather.py",
+          "backend/src/farna/db/migrations/versions/0396_scim_unassigned.py",
+          "backend/src/farna/db/migrations/versions/0398_pipeline_config_json.py",
+          "backend/src/farna/db/migrations/versions/0399_farna_agent_schema.py",
+          "backend/src/farna/db/migrations/versions/0400_workspace_rules.py",
+          "backend/src/farna/db/migrations/versions/0401_farna_agent_backfill.py",
+          "backend/src/farna/db/migrations/versions/0402_agent_version_purge_triggers.py",
+          "backend/src/farna/db/migrations/versions/0403_agent_version_remove_modes.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:lock_inventory"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-25T12:31:33Z",
+  "updated_at": "2026-12-25T12:35:45Z",
   "version": 1
 }
