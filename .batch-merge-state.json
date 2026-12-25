@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
-  "batch_head_sha": "04e0422635f063f31de8815a29f3f54fbe2842ad",
+  "batch_head_sha": "a169ff0a20f3bfc3b2ddb7f8e93c3e098e566d08",
   "batch_id": "1798224158-980c31ab",
   "branch": "batch/1798224158-980c31ab",
   "checkpointed_at": "2026-12-25T18:42:56Z",
@@ -205,13 +205,7 @@
       ],
       "number": 4768,
       "title": "docs(FAR-3592): add the container and Homebrew routes; fix PYPI_TOKEN scope comments"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-next-decomp",
       "head_sha": "9b1f01f512dfdf7913044d8aef9f1209e0087fd2",
@@ -225,8 +219,23 @@
       "title": "refactor(FAR-3293) [partial]: extract layout ownership and arrange logic from PipelineEditorView"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0400_bundled_runner_capabilities.py",
+        "backend/src/farna/db/migrations/versions/0395_secret_use_grandfather.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0395_bundled_runner_capabilities (backend/src/farna/db/migrations/versions/0400_bundled_runner_capabilities.py), 0395_secret_use_grandfather (backend/src/farna/db/migrations/versions/0395_secret_use_grandfather.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-25T22:22:46Z",
+  "updated_at": "2026-12-25T22:23:30Z",
   "version": 1
 }
