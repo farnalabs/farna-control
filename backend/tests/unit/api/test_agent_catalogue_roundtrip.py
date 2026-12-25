@@ -40,6 +40,7 @@ _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000103")
 _TABLE_NAMES = {
     "accounts",
     "agents",
+    "agent_versions",
     "audit_events",
     "audit_chain_heads",
     "checks",
@@ -193,6 +194,8 @@ async def test_catalogue_lists_prebuilt_runtime_and_persona_bundles(asgi_client:
         assert item["version"] == "1.0.0"
         assert item["digest"].startswith("sha256:")
         assert item["provenance_class"] == "observed"
+        assert item["target_stack_tuple"] == "python-uv-pytest"
+        assert item["required_capabilities"]
         for forbidden in ("rating", "average_rating", "review_count", "download_count", "price"):
             assert forbidden not in item
 

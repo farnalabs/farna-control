@@ -1,16 +1,11 @@
-"""Unit tests for the native matrix's Docker evidence helpers (FAR-3494).
-
-A Docker engine/client error must never look like "container absent" or an
-empty live-container sample: teardown and liveness assertions would pass on a
-broken engine.
-"""
-
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -55,7 +50,6 @@ class _NeverSubscriber:
 
 class _FakeEvents:
     def __init__(self) -> None:
-        # JSON stream already open: start() need not poll.
         self.json_stream: object | None = object()
         self.subscriber = _NeverSubscriber()
         self.stopped = False
@@ -73,6 +67,38 @@ class _FakeEngineDocker:
         self.events = _FakeEvents()
 
 
+def test_mxc_probe_prefix_matches_the_ci_probe_helper() -> None:
+    from farna.core.runtime_provider.process_sandbox import MXC_PROBE_CONTAINER_PREFIX
+
+    source = (Path(__file__).resolve().parents[5] / "scripts" / "mxc_request.py").read_text(encoding="utf-8")
+    assert f'prefix="{MXC_PROBE_CONTAINER_PREFIX}"' in source
+    assert f'container_id=f"{MXC_PROBE_CONTAINER_PREFIX}{{uuid.uuid4().hex[:8]}}"' in source
+
+
+def test_read_composed_env_parses_dotenv_and_normalises_the_admin_url(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    (data_dir / "config.env").write_text(
+        '# comment\nDATABASE_ADMIN_URL="postgresql://owner:secret@localhost:5432/farna_control"\nUNQUOTED=value\n',
+        encoding="utf-8",
+    )
+    config = NativeMatrixConfig(
+        base_url="http://127.0.0.1:1",
+        data_dir=data_dir,
+        install_root=tmp_path / "root",
+        admin_email="matrix@example.test",
+        admin_password="secret",
+    )
+    assert config.database_admin_url == "postgresql+asyncpg://owner:secret@localhost:5432/farna_control"
+    assert _native_matrix.read_composed_env(data_dir)["UNQUOTED"] == "value"
+
+
+def test_read_composed_env_raises_when_config_is_missing(tmp_path: Path) -> None:
+    data_dir = tmp_path / "missing"
+    with pytest.raises(_native_matrix.NativeMatrixError, match="cannot read the install's composed config"):
+        _native_matrix.read_composed_env(data_dir)
+
+
 async def test_container_absent_returns_true_only_for_docker_404() -> None:
     absent = _FakeDocker(DockerError(404, "No such container"))
     assert await container_absent(absent, "cid", deadline_seconds=1.0) is True
@@ -83,6 +109,28 @@ async def test_container_absent_returns_true_only_for_docker_404() -> None:
 
     with pytest.raises(ConnectionError):
         await container_absent(_FakeDocker(ConnectionError("engine gone")), "cid", deadline_seconds=1.0)
+
+
+async def test_docker_observer_parses_live_containers_with_the_reconciler_label_reader() -> None:
+    run_id = uuid.uuid4()
+    container = SimpleNamespace(_container={"Labels": {_native_matrix.RUN_LABEL_KEY: str(run_id)}})
+    listed = asyncio.Event()
+
+    class _Containers:
+        async def list(self, *, filters: str = "") -> list[object]:
+            listed.set()
+            return [container]
+
+    docker = SimpleNamespace(containers=_Containers())
+    observer = DockerEngineObserver(docker, poll_seconds=30.0)
+    task = asyncio.create_task(observer._sample_containers())
+    try:
+        await asyncio.wait_for(listed.wait(), timeout=5.0)
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+    assert observer.samples == [frozenset({str(run_id)})]
 
 
 async def test_docker_observer_surfaces_a_container_list_failure_from_stop() -> None:
@@ -105,12 +153,6 @@ def test_docker_observer_never_fabricates_an_interval_end() -> None:
 
 
 class _PinnedClock:
-    """Stand-in for the ``time`` module with a pinned ``monotonic`` clock.
-
-    Replaces only the module under test's ``time`` reference: patching the
-    stdlib ``time.monotonic`` directly would also pin asyncio's event-loop clock.
-    """
-
     def __init__(self, now: float) -> None:
         self.now = now
 
@@ -122,13 +164,6 @@ class _PinnedClock:
 
 
 async def test_api_reauthenticates_before_the_access_token_expires(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A fresh client logs in on first use; the token refreshes only after the window.
-
-    The pinned clock starts 120s after boot: a ``0.0`` issued-at sentinel would
-    read that as "issued 120s ago" and skip the first login on a freshly booted
-    host. The first call goes through a real API method (``get_concurrency``), so
-    deleting its ``_ensure_fresh_token()`` call leaves it unauthenticated.
-    """
     config = NativeMatrixConfig(
         base_url="http://127.0.0.1:1",
         data_dir=tmp_path / "data",

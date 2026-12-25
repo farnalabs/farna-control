@@ -15,38 +15,12 @@
       </li>
     </ul>
 
-    <section class="space-y-2" aria-labelledby="first-run-wizard-model-heading">
-      <h3 id="first-run-wizard-model-heading" class="text-sm font-semibold">{{ $t('components.onboarding.FirstRunWizard.model_heading') }}</h3>
-      <p v-if="presetsError" class="text-sm text-destructive" data-testid="first-run-wizard-presets-error">
-        {{ $t('components.onboarding.FirstRunWizard.presets_error') }}
-        <Button variant="link" size="sm" class="ml-2 underline" data-testid="first-run-wizard-presets-retry" @click="() => void loadPresets()">
-          {{ $t('components.onboarding.FirstRunWizard.retry') }}
-        </Button>
-      </p>
-      <ModelBackendFormFields
-        :form-data="formData"
-        :mode="mode ?? 'create'"
-        :provider-options="providerOptions"
-        :show-base-url="showBaseUrl"
-        compact
-        :summary="$t('components.onboarding.FirstRunWizard.model_configured')"
-        v-model:collapsed="collapsed"
-        id-prefix="first-run-wizard-model"
-        name-testid="first-run-wizard-model-name"
-        display-name-testid="first-run-wizard-model-display-name"
-        provider-testid="first-run-wizard-model-provider"
-        model-id-testid="first-run-wizard-model-model-id"
-        base-url-testid="first-run-wizard-model-base-url"
-        allow-insecure-http-testid="first-run-wizard-model-allow-insecure-http"
-        api-key-testid="first-run-wizard-model-api-key"
-        api-key-reveal-testid="first-run-wizard-model-api-key-reveal"
-        default-params-testid="first-run-wizard-model-params"
-        visibility-testid="first-run-wizard-model-visibility"
-        change-testid="first-run-wizard-model-change"
-        @update="patchForm"
-      />
-      <p v-if="formError" class="text-sm text-destructive" data-testid="first-run-wizard-model-error">{{ formError }}</p>
-    </section>
+    <OnboardingModelStep
+      @update:ready="handleModelStepReady"
+      @ready="handleModelBackendReady"
+      @update:saving="modelStepSaving = $event"
+      @update:error="modelStepError = $event"
+    />
 
     <div class="space-y-1">
       <label for="first-run-wizard-spec-input" class="block text-sm font-medium">{{ $t('components.onboarding.FirstRunWizard.spec_label') }}</label>
@@ -125,13 +99,13 @@
     <p v-if="dismissError" class="text-sm text-destructive" data-testid="first-run-wizard-dismiss-error">{{ dismissError }}</p>
 
     <div class="flex flex-wrap items-center gap-3">
-      <Button type="button" :disabled="!canRun" :loading="saving" data-testid="first-run-wizard-run" @click="handleRun">
-        {{ saving ? $t('components.onboarding.FirstRunWizard.running_start') : $t('components.onboarding.FirstRunWizard.run') }}
+      <Button type="button" :disabled="!canRun" :loading="effectiveSaving" data-testid="first-run-wizard-run" @click="handleRun">
+        {{ effectiveSaving ? $t('components.onboarding.FirstRunWizard.running_start') : $t('components.onboarding.FirstRunWizard.run') }}
       </Button>
       <Button
         variant="plain"
         type="button"
-        :disabled="saving || dismissing"
+        :disabled="effectiveSaving || dismissing"
         data-testid="first-run-wizard-skip"
         @click="emit('dismiss')"
       >
@@ -146,23 +120,21 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
 import { formatApiError } from '@/lib/api/formatError'
-import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
+import OnboardingModelStep from './OnboardingModelStep.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Notice from '../shared/Notice.vue'
 import Input from '../ui/Input.vue'
 import Textarea from '../ui/Textarea.vue'
 import Button from '../ui/Button.vue'
-import { useModelBackendForm, type ProviderOption } from '../../composables/useModelBackendForm'
 
 const props = defineProps<{
-  modelBackendConfigured: boolean
   runnerReadiness: components['schemas']['RunnerReadiness'] | null
   dismissing: boolean
   dismissError: string | null
 }>()
 
 const emit = defineEmits<{
-  (e: 'run', payload: { modelBackendName: string | null }): void
+  (e: 'run', payload: { modelBackendId: string | null; modelBackendName: string | null }): void
   (e: 'dismiss'): void
   (e: 'update:saving', value: boolean): void
   (e: 'update:error', value: string | null): void
@@ -176,56 +148,17 @@ function updateSpec(value: unknown): void {
 
 const { t } = useI18n()
 
-const createdLocally = ref(false)
-const configured = computed(() => props.modelBackendConfigured || createdLocally.value)
-const collapsed = ref(props.modelBackendConfigured)
+const modelStepReady = ref(false)
+const modelStepBackendId = ref<string | null>(null)
+const modelStepBackendName = ref<string | null>(null)
+const modelStepSaving = ref(false)
+const modelStepError = ref<string | null>(null)
+const configured = computed(() => modelStepReady.value)
+const effectiveSaving = computed(() => modelStepSaving.value)
+const effectiveError = computed(() => modelStepError.value)
 
-const presetProviderChoices = ref<ProviderOption[]>([])
-
-const {
-  formData,
-  mode,
-  saving,
-  formError,
-  showBaseUrl,
-  providerOptions,
-  presets,
-  presetsError,
-  loadPresets,
-  canSubmitCreate,
-  openAddForm,
-  patchForm,
-  createBackend,
-  closeForm,
-} = useModelBackendForm(presetProviderChoices)
-
-watch(presets, (list) => {
-  const seen = new Set<string>()
-  const choices: ProviderOption[] = []
-  for (const preset of list) {
-    if (seen.has(preset.provider)) continue
-    seen.add(preset.provider)
-    choices.push({ value: preset.provider, label: preset.display_name })
-  }
-  presetProviderChoices.value = choices
-  if (list.length > 0 && !seen.has(formData.provider)) {
-    const first = list[0]
-    patchForm({
-      provider: first.provider,
-      model_id: formData.model_id || first.default_model_id,
-      display_name: formData.display_name || first.display_name,
-    })
-  }
-}, { immediate: true })
-
-if (!configured.value) openAddForm()
-
-watch(collapsed, (value) => {
-  if (!value && !mode.value) openAddForm()
-})
-
-watch(saving, (value) => emit('update:saving', value), { immediate: true })
-watch(formError, (value) => emit('update:error', value), { immediate: true })
+watch(effectiveSaving, (value) => emit('update:saving', value), { immediate: true })
+watch(effectiveError, (value) => emit('update:error', value), { immediate: true })
 
 const modelStateText = computed(() =>
   configured.value
@@ -270,10 +203,10 @@ watch(repositoryPath, () => {
 })
 
 const canRun = computed(() => {
-  if (saving.value || props.dismissing) return false
+  if (modelStepSaving.value || props.dismissing) return false
   if (probeLoading.value || probeDeclined.value) return false
   if (!spec.value.trim()) return false
-  return configured.value || canSubmitCreate.value
+  return modelStepReady.value
 })
 
 const COMMAND_ROLE_KEYS: Record<components['schemas']['CommandRole'], string> = {
@@ -321,30 +254,31 @@ async function checkRepository(): Promise<components['schemas']['RepositoryProbe
   }
 }
 
+function handleModelStepReady(value: boolean): void {
+  modelStepReady.value = value
+  if (!value) {
+    modelStepBackendId.value = null
+    modelStepBackendName.value = null
+  }
+}
+
+function handleModelBackendReady(payload: { backendId: string; backendName: string }): void {
+  modelStepBackendId.value = payload.backendId
+  modelStepBackendName.value = payload.backendName
+}
+
 async function handleRun(): Promise<void> {
   if (repositoryPath.value.trim() && probeResult.value?.outcome !== 'pass') {
     const result = await checkRepository()
     if (result?.outcome !== 'pass') return
   }
-  if (configured.value) {
-    // An already-configured org may have several backends; the wizard has not
-    // observed which one the materialised pipeline will resolve, so do not
-    // infer a producer name from the list. The result screen shows the generic
-    // model note unless this run's own creation supplied an observed name.
-    emit('run', { modelBackendName: null })
-    return
-  }
-  const created = await createBackend()
-  if (!created) return
-  createdLocally.value = true
-  collapsed.value = true
-  closeForm()
-  emit('run', { modelBackendName: created.display_name || created.name })
+  emit('run', {
+    modelBackendId: modelStepBackendId.value,
+    modelBackendName: modelStepBackendName.value,
+  })
 }
 
 onBeforeUnmount(() => {
-  patchForm({ api_key: '' })
-  closeForm()
   emit('update:saving', false)
   emit('update:error', null)
 })

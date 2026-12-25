@@ -430,7 +430,7 @@ class TestHealthCheckSurfacesEnrichedError:
     async def test_enriched_error_shown_in_detail(self) -> None:
         """When the stats blob carries an enriched error, the health check
         shows it in the detail string."""
-        from farna.api.routes.health import _check_sweep_stats_advisory
+        from farna.core.health import _check_sweep_stats_advisory
 
         enriched_error = "sweep_failed (RunnerMarkerSweepError: org_index failed)"
         stats = {
@@ -445,13 +445,13 @@ class TestHealthCheckSurfacesEnrichedError:
 
         with (
             patch(
-                "farna.api.routes.health.get_settings",
+                "farna.core.health.get_settings",
                 return_value=_make_settings(
                     health_redis_timeout_seconds=0,
                     health_timeout_seconds=5.0,
                 ),
             ),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake_redis),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake_redis),
         ):
             result = await _check_sweep_stats_advisory(
                 "saq:cron:stats:runner_marker_sweep",
@@ -467,7 +467,7 @@ class TestHealthCheckSurfacesEnrichedError:
     @pytest.mark.asyncio
     async def test_legacy_sweep_failed_still_shown(self) -> None:
         """Older stats blobs with plain 'sweep_failed' still display."""
-        from farna.api.routes.health import _check_sweep_stats_advisory
+        from farna.core.health import _check_sweep_stats_advisory
 
         stats = {
             "last_run_at": datetime.now(UTC).isoformat(),
@@ -480,13 +480,13 @@ class TestHealthCheckSurfacesEnrichedError:
 
         with (
             patch(
-                "farna.api.routes.health.get_settings",
+                "farna.core.health.get_settings",
                 return_value=_make_settings(
                     health_redis_timeout_seconds=0,
                     health_timeout_seconds=5.0,
                 ),
             ),
-            patch("farna.api.routes.health.aioredis.Redis.from_url", return_value=fake_redis),
+            patch("farna.core.health.aioredis.Redis.from_url", return_value=fake_redis),
         ):
             result = await _check_sweep_stats_advisory(
                 "saq:cron:stats:runner_workspace_reconcile",

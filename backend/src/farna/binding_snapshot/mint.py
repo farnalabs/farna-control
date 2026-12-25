@@ -16,7 +16,9 @@ from farna.binding_snapshot.schema import (
     SlotBindingSnapshot,
     validate_complete_slot_set,
 )
+from farna.catalogue_bundle_requirements import SlotCapabilityFacts, validate_catalogue_bundle_requirements
 from farna.db.background import background_session
+from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.check import Check
@@ -27,7 +29,7 @@ from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
-from farna.reference_bindings import BETA_SOURCE_HOST_BINDING, BETA_TRACKER_BINDING
+from farna.reference_bindings import SOURCE_HOST_BINDING_IDENTIFIERS, TRACKER_BINDING_IDENTIFIERS
 from farna.tracker_source_host_bindings import build_configured_source_host_binding, build_configured_tracker_binding
 
 
@@ -300,18 +302,22 @@ async def _load_conformance_agent_surfaces(  # NOSONAR S3776 - one conformance-a
         raw_backend_id = getattr(row, "model_backend_id", None)
         raw_refs = getattr(row, "connector_type_refs", None)
         collection_install_id = getattr(row, "collection_install_id", None)
-        surfaces.append(
-            {
-                "agent_id": str(agent_id),
-                "present": True,
-                "name": str(getattr(row, "name", "") or ""),
-                "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
-                "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
-                "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
-                "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
-                "runner_bindings": agent_bindings,
-            }
-        )
+        catalogue_source = getattr(row, "catalogue_source", None)
+        surface: dict[str, Any] = {
+            "agent_id": str(agent_id),
+            "present": True,
+            "name": str(getattr(row, "name", "") or ""),
+            "required_environment_capabilities": [str(value) for value in raw_caps] if isinstance(raw_caps, list | tuple) else [],
+            "model_backend_id": str(raw_backend_id) if raw_backend_id is not None else None,
+            "connector_type_refs": list(raw_refs) if isinstance(raw_refs, list | tuple) else [],
+            "registry_gated": collection_install_id is not None and str(collection_install_id) in gated_installs,
+            "runner_bindings": agent_bindings,
+        }
+        if isinstance(catalogue_source, Mapping):
+            surface["catalogue_source"] = dict(catalogue_source)
+        elif catalogue_source is not None:
+            surface["catalogue_source"] = catalogue_source
+        surfaces.append(surface)
     return tuple(surfaces)
 
 
@@ -419,21 +425,34 @@ async def _load_conformance_connector_surfaces(
     return tuple(surfaces)
 
 
+def _configured_connector_type_ids(
+    connector_type_id: str | None,
+    connector_type_ids: tuple[str, ...] | list[str] | None,
+) -> frozenset[str]:
+    if connector_type_ids is not None:
+        return frozenset(str(value).strip().lower() for value in connector_type_ids)
+    return frozenset({str(connector_type_id).strip().lower()}) if connector_type_id is not None else frozenset()
+
+
 def resolve_configured_slot_binding(
     conformance_connectors: tuple[dict[str, Any], ...],
     *,
-    connector_type_id: str,
+    connector_type_id: str | None = None,
+    connector_type_ids: tuple[str, ...] | list[str] | None = None,
     build_adapter: Callable[[str, Mapping[str, Any]], Any | None],
 ) -> Any | None:
     """Resolve one tracker/source-host adapter from an active graph-bound connector surface.
 
     A connector surface is the frozen graph's connector-binding instance loaded
-    from the organisation's configured connector rows. No surface (or only a
-    missing/disabled/non-matching connector) yields ``None`` so the mint records
-    the honest unbound slot state instead of claiming reference capabilities.
-    The concrete adapter builder is supplied by the caller (the run-creation DB
-    seam) so the snapshot package itself stays adapter-free.
+    from the organisation's configured connector rows. Only connector types
+    with a named binding are eligible; the first eligible active surface whose
+    builder returns an adapter wins. No surface (or only a missing/disabled/
+    non-matching connector) yields ``None`` so the mint records the honest
+    unbound slot state instead of claiming reference capabilities. The concrete
+    adapter builder is supplied by the caller (the run-creation DB seam) so the
+    snapshot package itself stays adapter-free.
     """
+    allowed_types = _configured_connector_type_ids(connector_type_id, connector_type_ids)
     for surface in conformance_connectors:
         if not isinstance(surface, Mapping):
             continue
@@ -442,7 +461,7 @@ def resolve_configured_slot_binding(
         if str(surface.get("status", "active") or "active").strip().lower() != "active":
             continue
         raw_type = surface.get("connector_type_id")
-        if not isinstance(raw_type, str) or raw_type.strip().lower() != connector_type_id:
+        if not isinstance(raw_type, str) or raw_type.strip().lower() not in allowed_types:
             continue
         adapter = build_adapter(raw_type, surface)
         if adapter is not None:
@@ -458,12 +477,12 @@ def _resolve_configured_connector_bindings(
 ) -> tuple[Any | None, Any | None]:
     tracker = resolve_configured_slot_binding(
         conformance_connectors,
-        connector_type_id=BETA_TRACKER_BINDING,
+        connector_type_ids=TRACKER_BINDING_IDENTIFIERS,
         build_adapter=build_configured_tracker_binding,
     )
     source_host = resolve_configured_slot_binding(
         conformance_connectors,
-        connector_type_id=BETA_SOURCE_HOST_BINDING,
+        connector_type_ids=SOURCE_HOST_BINDING_IDENTIFIERS,
         build_adapter=build_configured_source_host_binding,
     )
     return tracker, source_host
@@ -517,6 +536,8 @@ async def mint_run_binding_snapshot_in_session(
         org_id=org_id,
         conformance_agents=conformance_agents,
     )
+    workspace_rules = await load_workspace_rules(session, organisation_id=org_id)
+    compiled_rules_digest = getattr(workspace_rules, "compiled_artefact_digest", None)
     resolved_tracker_binding = tracker_binding
     resolved_source_host_binding = source_host_binding
     if resolved_tracker_binding is None or resolved_source_host_binding is None:
@@ -537,8 +558,18 @@ async def mint_run_binding_snapshot_in_session(
         runner_binding_backends=runner_binding_backends,
         tracker_binding=resolved_tracker_binding,
         source_host_binding=resolved_source_host_binding,
+        compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
     )
     validate_complete_slot_set(snapshots)
+    slot_capabilities = tuple(
+        SlotCapabilityFacts(
+            slot=slot_snapshot.slot,
+            adapter_identifier=slot_snapshot.adapter_identifier,
+            resolved_capabilities=slot_snapshot.resolved_capabilities,
+        )
+        for slot_snapshot in snapshots
+    )
+    validate_catalogue_bundle_requirements(slot_capabilities, conformance_agents)
     for slot_snapshot in snapshots:
         session.add(RunBindingSnapshot(run_id=run_id, **slot_snapshot.to_record()))
     await session.flush()

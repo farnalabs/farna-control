@@ -41,6 +41,8 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 import farna.connectors.github as github_connectors
+import farna.connectors.gitlab as gitlab_connectors
+import farna.connectors.jira as jira_connectors
 import farna.connectors.linear as linear_connectors
 import farna.connectors.ticket_tracker.github as github_ticket_tracker_connectors
 from farna.core.policy_decision import DEFAULT_DENY_REASON, author_policy_bundle
@@ -75,6 +77,11 @@ _TREE_SHA = "b" * 40
 _COMMIT_SHA = "c" * 40
 _LINEAR_TOKEN = "lin_api_ticket_to_pr_integration_token"
 _GITHUB_TOKEN = "ghp_" + "g" * 36
+_JIRA_TOKEN = "jira_ticket_to_pr_integration_token"
+_GITLAB_TOKEN = "glpat-" + "g" * 20
+_JIRA_TICKET_REF = "PROJ-123"
+_JIRA_BRANCH = "farna/ticket/proj-123"
+_JIRA_PR_URL = "https://gitlab.example.test/acme/repo/-/merge_requests/17"
 
 _MINIMAL_GRAPH_NODES = [
     {
@@ -118,6 +125,39 @@ def _post_linear(
             "Content-Type": "application/json",
             "Linear-Signature": _linear_signature(body),
             "Linear-Delivery": delivery_id,
+        },
+    )
+
+
+def _jira_issue_body(*, issue_key: str = _JIRA_TICKET_REF, event: str = "jira:issue_created") -> bytes:
+    return json.dumps(
+        {
+            "webhookEvent": event,
+            "issue": {
+                "key": issue_key,
+                "fields": {
+                    "summary": "Governed Jira ticket-to-PR integration proof",
+                    "status": {"name": "In Progress"},
+                },
+            },
+        }
+    ).encode()
+
+
+def _post_jira(
+    client: AsyncClient,
+    trigger_id: uuid.UUID,
+    body: bytes,
+    *,
+    delivery_id: str,
+) -> Response:
+    return client.post(
+        f"/api/v1/triggers/{trigger_id}/tracker/jira",
+        content=body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature": f"sha256={_linear_signature(body)}",
+            "X-Atlassian-Webhook-Identifier": delivery_id,
         },
     )
 
@@ -340,6 +380,94 @@ def _provider_wire() -> Generator[_ProviderWire, None, None]:
             wire.pull_request_creates = counters["pull_request_creates"]
 
 
+@contextmanager
+def _jira_gitlab_provider_wire() -> Generator[dict[str, int], None, None]:
+    """In-process wire fixtures for the real Jira and GitLab connectors."""
+    counters = {
+        "issue_queries": 0,
+        "comment_mutations": 0,
+        "branch_creates": 0,
+        "merge_request_creates": 0,
+    }
+
+    def _jira_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == f"/rest/api/3/issue/{_JIRA_TICKET_REF}":
+            counters["issue_queries"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "id": "10001",
+                    "key": _JIRA_TICKET_REF,
+                    "self": "https://jira.example.test/rest/api/3/issue/10001",
+                    "fields": {
+                        "summary": "Governed Jira ticket-to-PR integration proof",
+                        "status": {"name": "In Progress"},
+                        "assignee": {"displayName": "Dana Tait"},
+                        "updated": "2026-12-24T10:00:00.000+0000",
+                    },
+                },
+            )
+        if request.method == "POST" and path == f"/rest/api/3/issue/{_JIRA_TICKET_REF}/comment":
+            counters["comment_mutations"] += 1
+            body = json.loads(request.content).get("body")
+            return httpx.Response(201, json={"id": "10003", "body": body})
+        if request.method == "GET" and path == f"/rest/api/3/issue/{_JIRA_TICKET_REF}/comment":
+            return httpx.Response(
+                200,
+                json={"comments": [], "total": 0, "startAt": 0, "maxResults": 50},
+            )
+        raise AssertionError(f"unexpected Jira request: {request.method} {request.url}")
+
+    def _gitlab_handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "GET" and path == "/oauth/token/info":
+            return httpx.Response(200, json={"scope": ["read_api", "write_repository", "api"]})
+        if request.method == "POST" and path == f"/api/v4/projects/{_REPO}/repository/branches":
+            counters["branch_creates"] += 1
+            branch = json.loads(request.content).get("branch", "")
+            return httpx.Response(
+                201,
+                json={
+                    "name": branch,
+                    "commit": {"id": _BASE_SHA},
+                    "web_url": f"https://gitlab.example.test/{_REPO}/-/tree/{branch}",
+                },
+            )
+        if request.method == "POST" and path == f"/api/v4/projects/{_REPO}/merge_requests":
+            counters["merge_request_creates"] += 1
+            payload = json.loads(request.content)
+            return httpx.Response(
+                201,
+                json={
+                    "id": 4201,
+                    "iid": 17,
+                    "title": payload.get("title"),
+                    "state": "opened",
+                    "source_branch": payload.get("source_branch"),
+                    "target_branch": payload.get("target_branch"),
+                    "web_url": _JIRA_PR_URL,
+                },
+            )
+        if request.method == "GET" and path == f"/api/v4/projects/{_REPO}/merge_requests":
+            return httpx.Response(200, json=[])
+        raise AssertionError(f"unexpected GitLab request: {request.method} {request.url}")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "jira.example.test":
+            return _jira_handler(request)
+        if request.url.host == "gitlab.example.test":
+            return _gitlab_handler(request)
+        raise AssertionError(f"unexpected provider request: {request.method} {request.url}")
+
+    factory = _mock_client_factory(_handler)
+    with (
+        patch.object(jira_connectors, "pinned_async_client_sync", factory),
+        patch.object(gitlab_connectors, "pinned_async_client_sync", factory),
+    ):
+        yield counters
+
+
 async def _seed_org(db_engine: AsyncEngine) -> uuid.UUID:
     org_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
@@ -355,13 +483,14 @@ async def _seed_pipeline_and_trigger(
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     *,
+    provider: str = _PROVIDER,
     trigger_config: dict[str, Any] | None = None,
 ) -> tuple[uuid.UUID, uuid.UUID]:
     from tests.helpers.run_binding import insert_local_profile
 
     pipeline_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
-    config: dict[str, Any] = {"tracker_provider": _PROVIDER, "hmac_secret": _SECRET}
+    config: dict[str, Any] = {"tracker_provider": provider, "hmac_secret": _SECRET}
     if trigger_config is not None:
         config.update(trigger_config)
     async with db_engine.connect() as conn, conn.begin():
@@ -405,13 +534,14 @@ async def _seed_connector(
     *,
     connector_type_id: str,
     token: str,
+    config_json: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     connector_id = uuid.uuid4()
     ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps({"token": token}).encode())
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, :ctype, :aid, :cred, '{}'::json, '[]'::json, 'active')",
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active')",
             ),
             {
                 "id": str(connector_id),
@@ -420,6 +550,7 @@ async def _seed_connector(
                 "ctype": connector_type_id,
                 "aid": str(account_id),
                 "cred": ciphertext,
+                "config": json.dumps(config_json or {}),
             },
         )
     return connector_id
@@ -544,6 +675,81 @@ async def test_governed_ticket_to_pr_proof_run_records_evidence_with_provenance(
                 DEDUPE_OUTCOME_EVIDENCE_KEY,
             }
             assert evidence[DEDUPE_OUTCOME_EVIDENCE_KEY]["outcome"] == "created"
+    finally:
+        await _cleanup_orgs(db_engine, org_id)
+
+
+async def test_governed_ticket_to_pr_selects_jira_and_gitlab_bindings_with_no_pipeline_change(
+    db_engine: AsyncEngine,
+    test_user: uuid.UUID,
+    integration_client: AsyncClient,
+) -> None:
+    org_id = await _seed_org(db_engine)
+    jira_connector_id = await _seed_connector(
+        db_engine,
+        org_id,
+        test_user,
+        connector_type_id="jira",
+        token=_JIRA_TOKEN,
+        config_json={"instance": "jira.example.test"},
+    )
+    gitlab_connector_id = await _seed_connector(
+        db_engine,
+        org_id,
+        test_user,
+        connector_type_id="gitlab",
+        token=_GITLAB_TOKEN,
+        config_json={"base_url": "https://gitlab.example.test/api/v4"},
+    )
+    _pipeline_id, trigger_id = await _seed_pipeline_and_trigger(
+        db_engine,
+        org_id,
+        test_user,
+        provider="jira",
+        trigger_config={
+            "ticket_to_pr": {
+                "repository": _REPO,
+                "base_branch": "main",
+                "tracker_connector_instance_id": str(jira_connector_id),
+                "source_host_connector_instance_id": str(gitlab_connector_id),
+            },
+        },
+    )
+    try:
+        body = _jira_issue_body()
+        with _jira_gitlab_provider_wire() as counters:
+            response = await _post_jira(integration_client, trigger_id, body, delivery_id=str(uuid.uuid4()))
+        assert response.status_code == 202, response.text
+        payload = response.json()
+        assert payload["status"] == "accepted"
+        run_id = uuid.UUID(str(payload["run_id"]))
+        assert counters["issue_queries"] == 1
+        assert counters["comment_mutations"] == 1
+        assert counters["branch_creates"] == 1
+        assert counters["merge_request_creates"] == 1
+
+        factory = async_sessionmaker(db_engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            await set_rls_org(session, org_id)
+            run = await _load_run(session, run_id)
+            assert run.work_item_refs is not None
+            assert run.work_item_refs[0]["ref"] == _JIRA_TICKET_REF
+            delivery = (await session.execute(select(TicketToPrDelivery).where(TicketToPrDelivery.organisation_id == org_id))).scalar_one()
+            assert delivery.status == DELIVERY_STATUS_COMPLETED
+            assert delivery.ticket_ref == _JIRA_TICKET_REF
+            assert delivery.repository == _REPO
+            assert delivery.branch_name == _JIRA_BRANCH
+            assert delivery.pull_request_url == _JIRA_PR_URL
+            assert delivery.pull_request_number == 17
+            linkage_records = {record["field"]: record for record in delivery.ticket_linkage_evidence["provenance"]}
+            assert linkage_records["ticket_title"]["value"] == "Governed Jira ticket-to-PR integration proof"
+            assert linkage_records["ticket_status"]["value"] == "In Progress"
+            assert linkage_records["link_comment_id"]["value"] == "10003"
+            pr_records = {record["field"]: record for record in delivery.pull_request_evidence["provenance"]}
+            assert pr_records["branch_name"]["provenance_class"] == "derived"
+            assert pr_records["branch_name"]["value"] == _JIRA_BRANCH
+            assert pr_records["pull_request_url"]["value"] == _JIRA_PR_URL
+            assert pr_records["pull_request_number"]["value"] == "17"
     finally:
         await _cleanup_orgs(db_engine, org_id)
 

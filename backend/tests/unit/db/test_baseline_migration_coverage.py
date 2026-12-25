@@ -65,7 +65,24 @@ _RENAME_MIGRATION = _load_version_module("0362_rename_legacy_db_objects.py")
 _EVAL_TO_CHECK_MIGRATION = _load_version_module("0386_eval_to_check_rename.py")
 
 
-_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset({"invitations", "onboarding_dismissal", "policy_decisions", "ticket_to_pr_deliveries"})
+_POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
+    {
+        "invitations",
+        "onboarding_dismissal",
+        "policy_decisions",
+        "ticket_to_pr_deliveries",
+        "snippet_folders",
+        "snippets",
+        "snippet_versions",
+        "tags",
+        "snippet_tags",
+        "agent_versions",
+        "agent_version_snippets",
+        "agent_version_files",
+        "agent_version_mcp_servers",
+        "agent_version_secret_refs",
+    }
+)
 
 
 def _org_scoped_tables() -> set[str]:

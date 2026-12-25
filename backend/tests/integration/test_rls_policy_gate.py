@@ -150,7 +150,7 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
     "token_families": "refresh-token rotation and credential-change revocation, pinned to (family_id, account_id)",
 }
 
-_EXPECTED_TENANT_TABLE_COUNT = 113
+_EXPECTED_TENANT_TABLE_COUNT = 123
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {
@@ -652,7 +652,7 @@ async def _load_census_from(conn: AsyncConnection) -> dict[str, TablePolicies]:
 
 @pytest_asyncio.fixture(scope="session")
 async def tenant_policy_census(db_engine: AsyncEngine) -> dict[str, TablePolicies]:
-    """Session-cached census so the 102-table sweep queries the catalog once."""
+    """Session-cached census so the tenant-table sweep queries the catalog once."""
     return await _load_tenant_policy_census(db_engine)
 
 
@@ -920,7 +920,7 @@ async def test_org_guc_reads_outside_the_tenant_census_are_null_safe(
     """The invariant must not stop at the census boundary.
 
     ``collection_install_entity`` and ``organisation_cost_state`` are RLS-enabled
-    but are keyed by another tenant column, so they sit outside the 113-table
+    but are keyed by another tenant column, so they sit outside the tenant
     census — yet their policies read ``app.organisation_id`` and would raise on an
     unset context in exactly the way 0366 fixed. Sweeping every RLS policy (not
     just the census) is what makes the rule a property of the *read* rather than

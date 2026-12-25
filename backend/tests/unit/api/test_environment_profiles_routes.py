@@ -1566,13 +1566,16 @@ def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.Monke
     from farna.api.routes import environment_profiles as routes
 
     captured: list[int] = []
+    real_build_hub = routes.build_hub
 
-    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
-        captured.append(max_local_concurrency)
-        return SimpleNamespace()
+    def fake_build_hub(max_local_concurrency: int | None = None) -> Any:
+        hub = real_build_hub(max_local_concurrency=max_local_concurrency)
+        captured.append(hub.get("local")._max_concurrency)
+        return hub
 
     monkeypatch.setattr(routes, "build_hub", fake_build_hub)
-    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+    monkeypatch.setattr(key_bridge, "get_override", lambda key: "3" if key == "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" else None)
     monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
     monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
     monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)

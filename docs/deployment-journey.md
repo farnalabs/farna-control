@@ -35,9 +35,9 @@ the first `up` – compose refuses to start without one (FAR-2181):
 For a full walkthrough, see `docs/quickstart.md`.
 
 ### Limits
-- No sandbox isolation (agents run as subprocesses on your machine)
-- Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2)
-- No horizontal scaling (single process)
+- `LocalRuntimeProvider` executes every command through the OS process sandbox (MXC); not a VM boundary (the host kernel is shared). The native bundle ships the MXC executor, and the Linux host must provide `bwrap` (bubblewrap 0.5.0+) with unprivileged user namespaces; a container deployment must supply `bwrap` and `FARNA_CONTROL_MXC_EXECUTOR` (or an executor on `PATH`). There is no unsandboxed fallback
+- Concurrency capped at `FARNA_CONTROL_MAX_LOCAL_CONCURRENCY` (default 2, split across the two default `saq-runs` workers)
+- No horizontal scaling (single machine; the native launcher runs two `saq-runs` workers and one `saq-system` worker)
 
 ### When to outgrow this
 You want to share the instance with a team, deploy it somewhere always-on,
@@ -63,7 +63,7 @@ without managing servers or databases.
 │  │(managed) │  │(managed) │  │ App (Docker)    │ │
 │  └──────────┘  └──────────┘  └────────┬────────┘ │
 │                                       │          │
-│                  LocalRuntimeProvider │(in-proc) │
+│                  LocalRuntimeProvider │(MXC)     │
 │                   max_concurrency = 2 │          │
 └───────────────────────────────────────┴──────────┘
 ```
@@ -107,9 +107,14 @@ Set the same env vars in the Railway dashboard.
 
 ### How agents run
 
-By default, agents run **in-process** via `LocalRuntimeProvider`. The app
-container runs them as subprocesses, capped at 2 concurrent. No sandbox,
-no isolation, no scaling – but it's free and works immediately.
+By default, agents run via `LocalRuntimeProvider` on the app host, capped at
+2 concurrent with no scaling. `LocalRuntimeProvider` executes each command
+through the OS process sandbox (MXC; not a VM boundary) and fails closed when
+its executor or bubblewrap is missing: the native bundle ships the executor,
+but the host still needs `bwrap` (bubblewrap 0.5.0+) with unprivileged user
+namespaces, and the Fly/Railway container image ships neither — supply
+`bwrap` and `FARNA_CONTROL_MXC_EXECUTOR` (or an executor on `PATH`), or use the
+Docker runner overlay or E2B for sandboxed agents.
 
 **To add sandboxed agents:** set `FARNA_CONTROL_E2B_API_KEY` as an env var and restart.
 The `RuntimeProviderHub` auto-detects the key and makes E2B available for
@@ -122,12 +127,12 @@ the ABC (abstract base class) hides the backend.
 |---|---|---|
 | Postgres | 1 GB (Fly downsize) | Scale as needed |
 | Redis | 30 MB (Upstash free) | Scale as needed |
-| Concurrency | 2 in-process agents | 2 in-process + N E2B sandboxes |
+| Concurrency | 2 local sandboxed agents (executor + bwrap required) | 2 local sandboxed agents + N E2B sandboxes |
 | Uptime | Always-on | Always-on |
 
 ### When to outgrow this
-You need more than 2 concurrent agents, sandbox isolation for security,
-or want to deploy on your own infrastructure (Docker Compose / VM).
+You need more than 2 concurrent agents, stronger isolation (a container or VM
+boundary), or want to deploy on your own infrastructure (Docker Compose / VM).
 
 ---
 
@@ -165,7 +170,7 @@ data residency, air-gapped).
 
 | Provider | When to use | Concurrency | Isolation |
 |---|---|---|---|
-| `LocalRuntimeProvider` | Default; single-host, no sandbox | Capped (default 2) | None |
+| `LocalRuntimeProvider` | Default; single-host | Capped (default 2) | OS process sandbox (MXC) when an executor and `bwrap` + unprivileged user namespaces are available (fails closed otherwise); not a VM boundary |
 | `E2BRuntimeProvider` | Add sandboxed execution with E2B | Unlimited (E2B's capacity) | Full sandbox |
 | `DockerRuntimeProvider` | Run each agent in a separate container | Host capacity | Container-level |
 | `KubernetesRuntimeProvider` | Run each agent in a long-lived pod on your own Kubernetes cluster | Cluster capacity | Container-level (pod) |
@@ -213,7 +218,7 @@ you want to offer Farna Control as a service to external teams.
                         ┌──────────────────────┐
                         │  Cloud – New Infra    │
                         │  (Fly.io / Railway)   │
-                        │  ~2 in-process agents │
+                        │  ~2 local agents     │
                         │  + opt-in E2B for     │
                         │  sandboxed scaling    │
                         └──────────┬───────────┘

@@ -1735,11 +1735,15 @@ async def test_materialize_syncs_node_agent_commands_into_bound_agent_row(
 
     audit = AsyncMock()
     monkeypatch.setattr(mod, "append_audit_event", audit)
+    append_version = AsyncMock()
+    monkeypatch.setattr("farna.core.agent_command_sync.append_published_version", append_version)
+    fake_session = _FakeSession(agent_row_result)
 
-    await materialize_import(_FakeSession(agent_row_result), _ORG_ID, _ACCOUNT_ID, bundle)
+    await materialize_import(fake_session, _ORG_ID, _ACCOUNT_ID, bundle)
 
     assert created["agent"].await_args.kwargs["agent_commands"] == [bundle_command]
     assert created_agent.agent_commands == [node_command]
+    append_version.assert_awaited_once_with(fake_session, created_agent, source="authored")
     # FAR-2008: import is the untrusted-input writer, so the sync that rewrites
     # a created Agent row leaves a durable audit event naming the changed row.
     audit.assert_awaited_once()
