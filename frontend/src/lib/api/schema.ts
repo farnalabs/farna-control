@@ -5870,6 +5870,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspace-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Workspace Rules
+         * @description Return the read-only compiled rule artefact, source and named drift state.
+         */
+        get: operations["get_workspace_rules_api_v1_workspace_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Workspace Rules
+         * @description Resolve a run's compiled rule digest from its frozen binding snapshot only.
+         */
+        get: operations["get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -26691,6 +26731,266 @@ export interface components {
             /** Items */
             items?: components["schemas"]["WorkItemEnrichmentItem"][];
         };
+        /**
+         * WorkspaceRuleRepositorySource
+         * @description The repository source the compiled rule artefact was produced from.
+         */
+        WorkspaceRuleRepositorySource: {
+            /** Url */
+            url?: string | null;
+            /** Ref */
+            ref?: string | null;
+            /** Files */
+            files?: components["schemas"]["WorkspaceRuleSourceFile"][];
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRuleSourceFile
+         * @description One repository rule-source file shown read-only beside the artefact.
+         */
+        WorkspaceRuleSourceFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+        };
+        /**
+         * WorkspaceRulesCompiledArtefact
+         * @description The immutable compiled rule artefact, always exposed read-only.
+         */
+        WorkspaceRulesCompiledArtefact: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Source Digest */
+            source_digest: string;
+            /** Digest */
+            digest: string;
+            /** Source Digests */
+            source_digests?: {
+                [key: string]: unknown;
+            }[];
+            /** Documents */
+            documents?: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Read Only
+             * @default true
+             * @constant
+             */
+            read_only: true;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesDriftState
+         * @description The named drift state between repository source and compiled artefact.
+         */
+        WorkspaceRulesDriftState: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "in_sync" | "source_changed" | "compiled_stale" | "source_missing";
+            /** Label */
+            label: string;
+            /** Source Digest */
+            source_digest?: string | null;
+            /** Compiled Digest */
+            compiled_digest?: string | null;
+            /** Detail */
+            detail: string;
+        };
+        /**
+         * WorkspaceRulesProjectedFile
+         * @description One projected rule file labelled reported detection-only data.
+         */
+        WorkspaceRulesProjectedFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+            /** Content Digest */
+            content_digest: string;
+            /** Author */
+            author: string;
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesProvenance
+         * @description Reported provenance naming the author and detection-only label.
+         */
+        WorkspaceRulesProvenance: {
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /** Author */
+            author: string;
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+        };
+        /**
+         * WorkspaceRulesResponse
+         * @description The read-only Workspace rules state with drift, source and provenance.
+         */
+        WorkspaceRulesResponse: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            repository_source?: components["schemas"]["WorkspaceRuleRepositorySource"] | null;
+            compiled_artefact?: components["schemas"]["WorkspaceRulesCompiledArtefact"] | null;
+            /** Compiled At */
+            compiled_at?: string | null;
+            drift: components["schemas"]["WorkspaceRulesDriftState"];
+            /** Projected Files */
+            projected_files?: components["schemas"]["WorkspaceRulesProjectedFile"][];
+            /** Detection Only Outputs */
+            detection_only_outputs?: {
+                [key: string]: unknown;
+            }[];
+            provenance: components["schemas"]["WorkspaceRulesProvenance"];
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+        };
+        /**
+         * WorkspaceRulesRunSnapshotResponse
+         * @description The compiled rule artefact digest resolved from one run's frozen snapshot.
+         */
+        WorkspaceRulesRunSnapshotResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Slot
+             * @default rules_projection
+             * @constant
+             */
+            slot: "rules_projection";
+            /** Compiled Artefact Digest */
+            compiled_artefact_digest?: string | null;
+            /** Snapshot Available */
+            snapshot_available: boolean;
+            /**
+             * Resolved From
+             * @default run_snapshot
+             * @constant
+             */
+            resolved_from: "run_snapshot";
+            /**
+             * Digest Provenance
+             * @default unavailable
+             * @enum {string}
+             */
+            digest_provenance: "derived" | "unavailable";
+            /**
+             * Provenance Class
+             * @default reported
+             * @constant
+             */
+            provenance_class: "reported";
+            /**
+             * Detection Only
+             * @default true
+             * @constant
+             */
+            detection_only: true;
+            /**
+             * Label
+             * @default detection-only
+             * @constant
+             */
+            label: "detection-only";
+            /**
+             * Disclosure
+             * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
+             */
+            disclosure: string;
+        };
         /** WsTokenResponse */
         WsTokenResponse: {
             /** Ws Token */
@@ -39063,6 +39363,70 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DetectionOnlyOutputsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_workspace_rules_api_v1_workspace_rules_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceRulesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceRulesRunSnapshotResponse"];
                 };
             };
             /** @description Validation Error */

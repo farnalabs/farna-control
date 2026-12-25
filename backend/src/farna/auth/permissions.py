@@ -95,6 +95,9 @@ PERMISSIONS: dict[str, str] = {
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
+    # repository source and drift states; viewer-floor read, never a write.
+    "workspace_rules.read": "viewer",
     # FAR-582: the per-node artifact *listing* is a distinct read from the
     # single-artifact download — separate audit code keeps trails readable.
     "runs.list_run_artifacts": "runner",

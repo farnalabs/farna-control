@@ -17,6 +17,7 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.db.background import background_session
+from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.models.agent import Agent
 from farna.db.models.agent_runner_binding import AgentRunnerBinding
 from farna.db.models.check import Check
@@ -530,6 +531,8 @@ async def mint_run_binding_snapshot_in_session(
         org_id=org_id,
         conformance_agents=conformance_agents,
     )
+    workspace_rules = await load_workspace_rules(session, organisation_id=org_id)
+    compiled_rules_digest = getattr(workspace_rules, "compiled_artefact_digest", None)
     resolved_tracker_binding = tracker_binding
     resolved_source_host_binding = source_host_binding
     if resolved_tracker_binding is None or resolved_source_host_binding is None:
@@ -550,6 +553,7 @@ async def mint_run_binding_snapshot_in_session(
         runner_binding_backends=runner_binding_backends,
         tracker_binding=resolved_tracker_binding,
         source_host_binding=resolved_source_host_binding,
+        compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
     )
     validate_complete_slot_set(snapshots)
     for slot_snapshot in snapshots:

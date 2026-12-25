@@ -258,6 +258,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "detection_only_run",
     },
     {
+        # RULES-01/02/03: the read-only Workspace rules surface answers 200 with
+        # reported provenance and detection-only wording (source_missing on a
+        # fresh org).
+        "path": "/api/v1/workspace-rules",
+        "method": "get",
+        "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
@@ -1436,6 +1444,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
     {
+        # RULES-02: historical reads resolve the compiled rule digest from a
+        # seeded run snapshot, so pin the deterministic wire shape.
+        "path": "/api/v1/runs/{run_id}/workspace-rules",
+        "method": "get",
+        "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
+    },
+    {
         "path": "/api/v1/connectors/{connector_id}/code-source",
         "method": "get",
         "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
@@ -1461,6 +1476,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
 )
+
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
 #: with a non-2xx status and declare only that status. There is no response
@@ -3203,6 +3219,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "recorded_at": "2026-12-19T12:00:00Z",
             }
         ],
+    },
+    "/api/v1/workspace-rules": {
+        "stack_tuple": "python-uv-pytest",
+        "repository_source": {
+            "url": "https://github.com/farnalabs/farna-control",
+            "ref": "main",
+            "files": [{"path": ".farna/resources/rules/house.md", "content": "House rule."}],
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_artefact": {
+            "stack_tuple": "python-uv-pytest",
+            "source_digest": "sha256:" + "a" * 64,
+            "digest": "sha256:" + "b" * 64,
+            "source_digests": [{"path": ".farna/resources/rules/house.md", "digest": "sha256:" + "c" * 64}],
+            "documents": [{"target_path": "AGENTS.md"}],
+            "read_only": True,
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_at": "2026-12-24T12:00:00Z",
+        "drift": {
+            "state": "in_sync",
+            "label": "In sync",
+            "source_digest": "sha256:" + "a" * 64,
+            "compiled_digest": "sha256:" + "b" * 64,
+            "detail": "repository rule source and compiled rule artefact are in sync",
+        },
+        "projected_files": [
+            {
+                "path": "AGENTS.md",
+                "content": "House rule.",
+                "content_digest": "sha256:" + "d" * 64,
+                "author": "python-workspace-rules",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+            }
+        ],
+        "detection_only_outputs": [],
+        "provenance": {
+            "provenance_class": "reported",
+            "author": "python-workspace-rules",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "slot": "rules_projection",
+        "compiled_artefact_digest": "sha256:" + "b" * 64,
+        "snapshot_available": True,
+        "resolved_from": "run_snapshot",
+        "digest_provenance": "derived",
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},
