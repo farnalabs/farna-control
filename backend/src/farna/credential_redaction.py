@@ -55,25 +55,30 @@ def _mask_basic_auth(match: re.Match[str]) -> str:
 # A secret value must START a token, never appear inside a longer hyphenated
 # word: without this boundary ``task-orchestration-pipeline`` contains
 # ``sk-orchestration-pipeline`` and ``risk-assessment-and-mitigation`` contains
-# ``sk-assessment-and-mitigation`` — ordinary prose would be masked.
+# ``sk-assessment-and-mitigation`` — ordinary prose would be masked. Applied
+# ONLY to the hyphenated ``sk-`` family: its short prefix occurs as the tail of
+# ordinary words. Every other prefix stays UNBOUNDED so a credential adjacent
+# to filler text (``"x" * 4990 + token``) is still masked and cannot persist
+# into durable sinks just because an alphanumeric character precedes it.
 _TOKEN_START = r"(?<![A-Za-z0-9])"
 
 SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
-    (re.compile(_TOKEN_START + AWS_ACCESS_KEY_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
-    # GitHub tokens stay unbounded: error-detail truncation tests append a
-    # secret directly after filler text (``"x" * 4990 + secret``) and require it
-    # to be masked across the cut. The underscore-delimited prefix does not
-    # collide with ordinary hyphenated prose.
+    (AWS_ACCESS_KEY_PATTERN, SENSITIVE_VALUE_MASK),
+    (re.compile(r"AIza[0-9A-Za-z_\-]{35}"), SENSITIVE_VALUE_MASK),
+    # GitHub tokens (classic ``gh*_`` and fine-grained ``github_pat_``) stay
+    # unbounded: error-detail truncation tests append a secret directly after
+    # filler text (``"x" * 4990 + secret``) and require it to be masked across
+    # the cut. The underscore-delimited prefix does not collide with ordinary
+    # hyphenated prose.
     (re.compile(r"gh[pousr]_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + GITHUB_PAT_PATTERN.pattern, re.ASCII), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"lin_api_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"npm_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
+    (GITHUB_PAT_PATTERN, SENSITIVE_VALUE_MASK),
+    (re.compile(r"glpat-[A-Za-z0-9_-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"lin_api_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"npm_[A-Za-z0-9]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"secret_[A-Za-z0-9]{16,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"xapp-[A-Za-z0-9-]{10,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"xox[baprs]-[0-9A-Za-z-]{8,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{16,}"), SENSITIVE_VALUE_MASK),
     # The body class includes ``-`` so hyphenated vendor prefixes (sk-proj-…,
     # sk-or-v1-…, sk-svcacct-…) are matched; the 20-char minimum still leaves
     # short non-secret strings untouched, and the token-start boundary keeps
@@ -85,10 +90,10 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     # not require a token-start boundary before the label itself.
     (re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"), SENSITIVE_VALUE_MASK),
-    (re.compile(_TOKEN_START + r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(r"u\+[0-9A-Fa-f]{20,}"), SENSITIVE_VALUE_MASK),
     (re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"), SENSITIVE_VALUE_MASK),
     (
-        re.compile(_TOKEN_START + r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
+        re.compile(r"eyJ[A-Za-z0-9_\-]+\.eyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+"),
         SENSITIVE_VALUE_MASK,
     ),
     (PRIVATE_KEY_PATTERN, SENSITIVE_VALUE_MASK),

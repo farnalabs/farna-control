@@ -11,6 +11,7 @@ from farna.credential_redaction import (
     SENSITIVE_VALUE_MASK,
     is_sensitive_field_name,
     is_sensitive_key,
+    mask_secret_values_in_text,
     scrub_credentials,
     scrub_text_credentials,
 )
@@ -473,3 +474,60 @@ def test_plural_credential_containers_are_scrubbed_at_every_leaf() -> None:
     assert changed is True
     assert scrubbed["tokens"] == [REDACTED_VALUE, REDACTED_VALUE]
     assert scrubbed["ssh_private_keys"]["cert"] == REDACTED_VALUE
+
+
+@pytest.mark.parametrize(
+    "secret",
+    [
+        "github_pat_" + ("A" * 60),
+        "AKIAIOSFODNN7EXAMPLE",
+        "AIza" + ("B" * 35),
+        "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature",
+        "glpat-" + ("c" * 20),
+        "lin_api_" + ("d" * 24),
+        "npm_" + ("e" * 24),
+        "secret_" + ("f" * 20),
+        "xapp-" + ("g" * 14),
+        "xoxb-1234567890-abcdefghij",
+        "sk_live_" + ("a" * 24),
+        "rk_live_" + ("a" * 24),
+        "u+" + ("1" * 24),
+    ],
+    ids=[
+        "github-pat",
+        "aws",
+        "google",
+        "jwt",
+        "glpat",
+        "lin-api",
+        "npm",
+        "secret",
+        "xapp",
+        "slack",
+        "sk-live",
+        "rk-live",
+        "u-plus",
+    ],
+)
+def test_filler_adjacent_secrets_are_masked(secret: str) -> None:
+    """FAR-3421: a credential immediately preceded by an alphanumeric filler
+    char (no separator) must still be masked so it cannot persist into a
+    durable sink (error_detail, audit payloads, run events)."""
+    for filler in ("x" * 10, "x" * 4990):
+        text = filler + secret
+        masked = mask_secret_values_in_text(text)
+        assert secret not in masked
+        assert SENSITIVE_VALUE_MASK in masked
+        scrubbed = scrub_text_credentials(text)
+        assert scrubbed is not None
+        assert secret not in scrubbed
+
+
+def test_scrub_credentials_masks_filler_adjacent_github_pat() -> None:
+    secret = "github_pat_" + ("A" * 60)
+    payload = {"error_detail": ("x" * 4990) + secret}
+
+    scrubbed, changed = scrub_credentials(payload)
+
+    assert changed is True
+    assert secret not in str(scrubbed)

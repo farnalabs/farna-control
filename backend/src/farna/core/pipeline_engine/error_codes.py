@@ -1670,9 +1670,13 @@ def known_error_codes() -> set[str]:
 # still caps every other sanitizer caller (stack traces, context JSON, ...).
 _ERROR_DETAIL_HARD_LIMIT = 5000
 
-# ``_TOKEN_START`` (imported above) is the shared token-start boundary: a secret
-# value must START a token, never appear inside a longer hyphenated word
+# ``_TOKEN_START`` (imported above) is the shared token-start boundary applied
+# ONLY to the hyphenated ``sk-`` family: a secret value must START a token,
+# never appear inside a longer hyphenated word
 # (``task-orchestration-pipeline`` contains ``sk-orchestration-pipeline``).
+# Every other prefix stays UNBOUNDED so a credential adjacent to filler text
+# (``"x" * 4990 + token``) is still redacted and cannot persist into a durable
+# sink just because an alphanumeric character precedes it.
 
 # Redaction patterns — char-class-only, NO alternations with nested quantifiers
 # (the codebase's own (a|b)+ ReDoS lesson). Each pattern is a single anchored
@@ -1693,35 +1697,35 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     # unaffected: the 8-char minimum still applies to the whole body.
     re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{8,}"),
     re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    re.compile(_TOKEN_START + r"(?:sk|rk)_live_[A-Za-z0-9]{8,}"),
+    re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{8,}"),
     re.compile(r"ghp_[A-Za-z0-9]{20,}"),
     re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
-    re.compile(_TOKEN_START + r"glpat-[A-Za-z0-9_-]{8,}"),
-    re.compile(_TOKEN_START + AWS_ACCESS_KEY_PATTERN.pattern, re.ASCII),
-    re.compile(_TOKEN_START + r"AIza[0-9A-Za-z_-]{20,}"),
+    re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
+    AWS_ACCESS_KEY_PATTERN,
+    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
     # ``r`` (Slack rotateable tokens) aligned with the canonical shared list
     # in :mod:`farna.credential_redaction` (re-exported by
     # :mod:`farna.core.secret_patterns`) (``xox[baprs]-``) — the two sites had
     # drifted apart and a ``xoxr-`` token escaped this sanitizer.
-    re.compile(_TOKEN_START + r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    re.compile(_TOKEN_START + r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
     # Canonical full PEM block first; any remaining header (truncated fragment,
     # or a block cut by the input cap) is masked by mask_private_key_fragments
     # after the pattern loop, preserving text after a malformed END label.
     PRIVATE_KEY_PATTERN,
     re.compile(r"://[^:\s@]*:[^@\s]+@"),
-    re.compile(_TOKEN_START + r"secret_[A-Za-z0-9]{16,}"),
-    re.compile(_TOKEN_START + r"npm_[A-Za-z0-9]{20,}"),
-    re.compile(_TOKEN_START + GITHUB_PAT_PATTERN.pattern, re.ASCII),
+    re.compile(r"secret_[A-Za-z0-9]{16,}"),
+    re.compile(r"npm_[A-Za-z0-9]{20,}"),
+    GITHUB_PAT_PATTERN,
     # Vendor connector credential formats (FAR-513 defense-in-depth). These
     # mirror the credential values the vendor connectors hold so a token that
     # escapes a connector boundary is still caught by the sanitizer even when
     # the value-based connector redaction was not applied.
-    re.compile(_TOKEN_START + r"lin_api_[A-Za-z0-9]{20,}"),
+    re.compile(r"lin_api_[A-Za-z0-9]{20,}"),
     re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"),
     re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"),
-    re.compile(_TOKEN_START + r"u\+[0-9A-Fa-f]{20,}"),
-    re.compile(_TOKEN_START + r"xapp-[A-Za-z0-9-]{10,}"),
+    re.compile(r"u\+[0-9A-Fa-f]{20,}"),
+    re.compile(r"xapp-[A-Za-z0-9-]{10,}"),
     re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"),
 )
 

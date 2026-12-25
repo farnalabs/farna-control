@@ -20,6 +20,8 @@ Indirect callers (runs masking, error-code sanitisation, the API-layer
 would silently leak secrets on every read surface.
 """
 
+import pytest
+
 from farna.core.secret_patterns import (
     CONNECTION_STRING_PATTERN,
     CORRUPTED_MASK_RUN_FLOOR,
@@ -80,6 +82,52 @@ class TestFlatPatternFamilies:
     def test_does_not_mask_short_github_pat(self) -> None:
         # The fine-grained pattern requires 50+ chars after the prefix.
         assert mask_secret_values_in_text("github_pat_11ABC") == "github_pat_11ABC"
+
+    def test_masks_github_fine_grained_pat_after_filler_text(self) -> None:
+        # FAR-3421: a token adjacent to filler alphanumerics (including across
+        # the 5000-char truncation cut) must still be masked.
+        secret = "github_pat_" + ("A" * 60)
+        for text in (("x" * 10) + secret, ("x" * 4990) + secret):
+            masked = mask_secret_values_in_text(text)
+            assert secret not in masked
+            assert MASK in masked
+
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            "AKIAIOSFODNN7EXAMPLE",
+            "AIza" + ("B" * 35),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature",
+            "glpat-" + ("c" * 20),
+            "lin_api_" + ("d" * 24),
+            "npm_" + ("e" * 24),
+            "secret_" + ("f" * 20),
+            "xapp-" + ("g" * 14),
+            "xoxb-1234567890-abcdefghij",
+            "sk_live_" + ("a" * 24),
+            "rk_live_" + ("a" * 24),
+            "u+" + ("1" * 24),
+        ],
+        ids=[
+            "aws",
+            "google",
+            "jwt",
+            "glpat",
+            "lin-api",
+            "npm",
+            "secret",
+            "xapp",
+            "slack",
+            "sk-live",
+            "rk-live",
+            "u-plus",
+        ],
+    )
+    def test_masks_non_sk_prefixes_after_filler_text(self, secret: str) -> None:
+        text = ("x" * 4990) + secret
+        masked = mask_secret_values_in_text(text)
+        assert secret not in masked
+        assert MASK in masked
 
     def test_masks_slack_tokens(self) -> None:
         for prefix in ("xoxb", "xoxa", "xoxp", "xoxr", "xoxs"):

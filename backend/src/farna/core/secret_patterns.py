@@ -1,4 +1,4 @@
-"""Canonical secret-format VALUE redaction patterns (single source of truth).
+"""Re-export shim for the canonical secret-format VALUE redaction patterns.
 
 The canonical patterns and the tree scrubber live in the dependency-free leaf
 :mod:`farna.credential_redaction` so both ``farna.core`` and the DB/capture

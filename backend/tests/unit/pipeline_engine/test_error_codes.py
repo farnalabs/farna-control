@@ -433,9 +433,42 @@ def test_sanitize_still_redacts_secrets_after_identifier_separators_and_prefixed
         assert secret not in sanitized, text
 
 
+def test_sanitize_redacts_filler_adjacent_secrets():
+    """FAR-3421: a token immediately preceded by an alphanumeric filler char
+    must still be redacted — the token-start boundary applies only to the
+    hyphenated ``sk-`` family, never to non-hyphenating prefixes."""
+    cases = (
+        ("x" * 10 + "github_pat_" + ("A" * 60), "github_pat_" + ("A" * 60)),
+        ("x" * 10 + "AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
+        ("x" * 10 + "AIza" + ("B" * 35), "AIza" + ("B" * 35)),
+        ("x" * 10 + "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature"),
+        ("x" * 10 + "glpat-" + ("c" * 20), "glpat-" + ("c" * 20)),
+        ("x" * 10 + "lin_api_" + ("d" * 24), "lin_api_" + ("d" * 24)),
+        ("x" * 10 + "npm_" + ("e" * 24), "npm_" + ("e" * 24)),
+        ("x" * 10 + "secret_" + ("f" * 20), "secret_" + ("f" * 20)),
+        ("x" * 10 + "xapp-" + ("g" * 14), "xapp-" + ("g" * 14)),
+        ("x" * 10 + "xoxb-1234567890-abcdefghij", "xoxb-1234567890-abcdefghij"),
+        ("x" * 10 + "sk_live_" + ("a" * 24), "sk_live_" + ("a" * 24)),
+        ("x" * 10 + "rk_live_" + ("a" * 24), "rk_live_" + ("a" * 24)),
+        ("x" * 10 + "u+" + ("1" * 24), "u+" + ("1" * 24)),
+    )
+    for text, secret in cases:
+        sanitized = sanitize_error_text(text)
+        assert "<redacted>" in sanitized, secret
+        assert secret not in sanitized, secret
+
+
+def test_sanitize_redacts_filler_adjacent_github_pat_past_default_cap():
+    secret = "github_pat_" + ("A" * 60)
+    sanitized = sanitize_error_text(("x" * 4990) + secret, limit=None)
+    assert "<redacted>" in sanitized
+    assert secret not in sanitized
+
+
 def test_sanitize_redacts_slack_rotateable_token_shape():
     """The ``xox`` Slack pattern is aligned with the canonical shared list in
-    ``farna.core.secret_patterns`` (``xox[baprs]-``) — the ``r`` (rotateable)
+    ``farna.credential_redaction`` (re-exported by ``farna.core.secret_patterns``)
+    (``xox[baprs]-``) — the ``r`` (rotateable)
     shape had drifted out of the sanitizer's char class."""
     sanitized = sanitize_error_text("token xoxr-abcdefghij1234 here")
     assert "<redacted>" in sanitized
