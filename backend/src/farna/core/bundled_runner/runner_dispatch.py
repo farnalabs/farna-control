@@ -857,6 +857,52 @@ async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, cont
         raise RuntimeError(f"Bundled Runner workspace file write failed for {path} (exit {result.exit_code}): {(result.stderr or '')[:200]}")
 
 
+async def _assert_runner_runtime_preflight(provider: Any, provider_ref: str) -> None:
+    """Fail closed when a BYO runner image lacks the wrapper runtime."""
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import RUNNER_RUNTIME_PREFLIGHT_SCRIPT
+
+    script = RUNNER_RUNTIME_PREFLIGHT_SCRIPT
+    try:
+        result = await provider.exec_command(provider_ref, ["sh", "-c", script], cmd_timeout=30)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError("bootstrap.runtime_missing", f"runner runtime preflight failed: {type(exc).__name__}") from exc
+    if getattr(result, "exit_code", None) != 0:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
+        )
+
+
+async def _raise_on_runner_wrapper_error(
+    provider: Any,
+    provider_ref: str,
+    *,
+    exit_code: int,
+    stderr_tail: str,
+) -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
+
+    raw = await _read_file_via_exec(provider, provider_ref, ERROR_FILE)
+    payload: dict[str, Any] | None = None
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("error_code"), str) and parsed["error_code"]:
+            payload = parsed
+    if payload is not None:
+        code = str(payload["error_code"])
+        detail = str(payload.get("detail") or stderr_tail or code)[:500]
+        raise AgentBundleGrantError(code, detail)
+    if exit_code == 78:
+        raise AgentBundleGrantError("bootstrap.wrapper_failed", stderr_tail or "runner wrapper exited without a typed error envelope")
+
+
 async def _read_file_via_exec(provider: Any, provider_ref: str, path: str) -> str:
     """Read a file from the workspace via ``cat`` ("" on absence/error)."""
     try:
@@ -2348,7 +2394,31 @@ async def run_bundled_runner_node(
                 or rendered_agent_command
             )
 
-        wrapped_command = f"( {effective_command} ) 2>&1"
+        bootstrap = next((item for item in bootstrap_sink if item is not None), None)
+        wrapper_used = bootstrap is not None
+        if bootstrap is not None:
+            await _assert_runner_runtime_preflight(provider, provider_ref)
+            from farna.core.bundled_runner.runner_wrapper import (
+                RUNNER_COMMAND_PATH,
+                RUNNER_MANIFEST_PATH,
+                build_manifest_payload,
+                runner_wrapper_command,
+            )
+
+            manifest = build_manifest_payload(
+                agent_version_id=str(bootstrap.grant.agent_version_id),
+                expected_bundle_digest=bootstrap.grant.bundle_digest,
+                harness=bootstrap.grant.agent_harness or str(node_def.get("harness") or "opencodev1"),
+                persona=bootstrap.grant.agent_persona or str(node_def.get("persona") or "default"),
+                model=bootstrap.grant.model_id or str(node_def.get("_resolved_model") or node_def.get("model") or "default"),
+                prompt_path=_PROMPT_PATH,
+                source="farna-control",
+            )
+            await _write_file_via_exec(provider, provider_ref, RUNNER_MANIFEST_PATH, json.dumps(manifest, sort_keys=True))
+            await _write_file_via_exec(provider, provider_ref, RUNNER_COMMAND_PATH, effective_command)
+            wrapped_command = runner_wrapper_command(RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH)
+        else:
+            wrapped_command = f"( {effective_command} ) 2>&1"
         stall_timeout = _resolve_stall_timeout(stall_timeout_override)
         stall = _configure_stall_detector(
             enable_heartbeat=config.enable_heartbeat,
@@ -2358,7 +2428,6 @@ async def run_bundled_runner_node(
             sandbox_mode=sandbox_mode,
         )
         stream_broker = _run_broker_for(run_id)
-        bootstrap = bootstrap_sink[0] if bootstrap_sink else None
         if bootstrap is not None:
             from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
 
@@ -2435,6 +2504,13 @@ async def run_bundled_runner_node(
             sandbox_timeout=sandbox_timeout,
             node_id=node_id,
         )
+        if wrapper_used:
+            await _raise_on_runner_wrapper_error(
+                provider,
+                provider_ref,
+                exit_code=exit_code,
+                stderr_tail=agent_stderr_raw[-200:],
+            )
 
         output_json = await _read_and_validate_output(
             _OutputReadRequest(

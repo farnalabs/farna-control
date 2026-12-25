@@ -27,8 +27,14 @@ from farna.core.agent_bundle_grants import (
     AgentBundleBootstrap,
     AgentBundleGrantError,
     IssuedAgentBundleGrant,
+    _bootstrap_error_path,
+    _is_local_or_unspecified_host,
+    _is_loopback_or_unspecified_address,
     _kill_bootstrap_process,
+    _parse_legacy_ipv4_host,
+    _read_bootstrap_error,
     _revoke_live_grants_in_session,
+    _typed_bootstrap_error,
     active_dispatch_attempt_key,
     bundle_token_prefix,
     compute_agent_bundle_grant_ttl_seconds,
@@ -170,6 +176,72 @@ class TestControlUrl:
     def test_docker_explicit_host_route_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_urls(monkeypatch, bundle_url="http://192.168.1.20:8000")
         assert resolve_agent_bundle_control_url("runner_docker") == "http://192.168.1.20:8000"
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "127.0.0.1",
+            "127.0.0.2",
+            "127.255.255.254",
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "017700000001",
+            "::1",
+            "localhost",
+            "localhost.",
+            "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
+            "::",
+            "::ffff:127.0.0.1",
+        ],
+        ids=[
+            "canonical-ipv4",
+            "ipv4-low",
+            "ipv4-high",
+            "short-ipv4",
+            "decimal-ipv4",
+            "hex-ipv4",
+            "octal-ipv4",
+            "ipv6-loopback",
+            "localhost",
+            "localhost-fqdn",
+            "ipv4-unspecified",
+            "ipv6-unspecified",
+            "ipv4-mapped-loopback",
+        ],
+    )
+    @pytest.mark.parametrize("provider", ["e2b", "kubernetes", None], ids=["e2b", "kubernetes", "default-e2b"])
+    def test_container_providers_refuse_every_local_or_unspecified_form(
+        self,
+        host: str,
+        provider: str | None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        bracketed = f"[{host}]" if ":" in host else host
+        _patch_urls(monkeypatch, public=f"http://{bracketed}:8000")
+        with pytest.raises(AgentBundleGrantError, match="agent_bundle_control_url_unreachable"):
+            resolve_agent_bundle_control_url(provider)
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "127.1",
+            "2130706433",
+            "0x7f000001",
+            "localhost.",
+            "0.0.0.0",  # noqa: S104 - host input under test, not a bind address
+            "::",
+        ],
+        ids=["short-ipv4", "decimal-ipv4", "hex-ipv4", "localhost-fqdn", "ipv4-unspecified", "ipv6-unspecified"],
+    )
+    def test_docker_rewrites_every_local_or_unspecified_form(
+        self,
+        host: str,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        bracketed = f"[{host}]" if ":" in host else host
+        _patch_urls(monkeypatch, bundle_url=f"http://{bracketed}:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "http://host.docker.internal:8000"
 
     def test_url_with_credentials_or_bad_scheme_is_refused(self, monkeypatch: pytest.MonkeyPatch) -> None:
         for url, code in (
@@ -461,8 +533,10 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     digest = hashlib.sha256(body).hexdigest()
     server, port = _serve_bundle(body)
     target = tmp_path / "nested" / "agent-bundle.json"
+    error_path = tmp_path / "errors" / "bootstrap-error.json"
     env = {
         "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
         CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
         AGENT_BUNDLE_TOKEN_ENV: "good-token",
         AGENT_BUNDLE_VERSION_ENV: "v1",
@@ -487,24 +561,103 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     finally:
         server.shutdown()
         server.server_close()
-    assert mismatch.returncode == 2
+    assert mismatch.returncode == 78
     assert "digest_mismatch" in mismatch.stderr
     assert "good-token" not in mismatch.stderr
     assert not (tmp_path / "wrong.json").exists()
+    mismatch_error = json.loads(error_path.read_text(encoding="utf-8"))
+    assert mismatch_error["error_code"] == "agent_bundle.digest_mismatch"
 
-    missing = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env={"PATH": os.environ.get("PATH", "")}, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script
-    assert missing.returncode == 2
+    missing_env = {k: v for k, v in env.items() if k not in {CONTROL_URL_ENV, AGENT_BUNDLE_TOKEN_ENV, AGENT_BUNDLE_VERSION_ENV, AGENT_BUNDLE_DIGEST_ENV}}
+    missing_env["FARNA_BOOTSTRAP_ERROR_PATH"] = str(tmp_path / "missing-error.json")
+    missing = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=missing_env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script
+    assert missing.returncode == 78
     assert "missing_config" in missing.stderr
+    assert json.loads((tmp_path / "missing-error.json").read_text(encoding="utf-8"))["error_code"] == "bootstrap.control_url_missing"
 
     server, port = _serve_bundle(body, status=500)
-    env = {**env, CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: digest, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "badstatus.json")}
+    env = {**env, "FARNA_BOOTSTRAP_ERROR_PATH": str(tmp_path / "bad-error.json"), CONTROL_URL_ENV: f"http://127.0.0.1:{port}", AGENT_BUNDLE_DIGEST_ENV: digest, AGENT_BUNDLE_PATH_ENV: str(tmp_path / "badstatus.json")}
     try:
         bad_status = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
     finally:
         server.shutdown()
         server.server_close()
-    assert bad_status.returncode == 2
+    assert bad_status.returncode == 78
+    assert json.loads((tmp_path / "bad-error.json").read_text(encoding="utf-8"))["error_code"] == "agent_bundle.unreachable"
     assert not (tmp_path / "badstatus.json").exists()
+
+
+def test_bootstrap_fetch_script_wrong_token_maps_auth_failed_without_bundle(tmp_path) -> None:
+    body = json.dumps({"schemaVersion": 1, "agentVersionId": "v1"}).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    server, port = _serve_bundle(body)
+    target = tmp_path / "wrong-token" / "agent-bundle.json"
+    error_path = tmp_path / "wrong-token" / "bootstrap-error.json"
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
+        CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
+        AGENT_BUNDLE_TOKEN_ENV: "bad-token",
+        AGENT_BUNDLE_VERSION_ENV: "v1",
+        AGENT_BUNDLE_DIGEST_ENV: digest,
+        AGENT_BUNDLE_PATH_ENV: str(target),
+    }
+    try:
+        completed = subprocess.run([sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT], env=env, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - fixed test script and local fixture server
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert completed.returncode == 78
+    assert "http_status" in completed.stderr
+    assert "bad-token" not in completed.stderr
+    payload = json.loads(error_path.read_text(encoding="utf-8"))
+    assert payload["error_code"] == "agent_bundle.auth_failed"
+    assert payload["detail"] == "401"
+    assert "bad-token" not in error_path.read_text(encoding="utf-8")
+    assert not target.exists()
+
+
+def test_bootstrap_fetch_script_clears_stale_error_envelope_on_successful_retry(tmp_path) -> None:
+    body = json.dumps({"schemaVersion": 1, "agentVersionId": "v1"}).encode("utf-8")
+    digest = hashlib.sha256(body).hexdigest()
+    server, port = _serve_bundle(body)
+    target = tmp_path / "retry" / "agent-bundle.json"
+    error_path = tmp_path / "retry" / "bootstrap-error.json"
+    base_env = {
+        "PATH": os.environ.get("PATH", ""),
+        "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
+        CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
+        AGENT_BUNDLE_VERSION_ENV: "v1",
+        AGENT_BUNDLE_DIGEST_ENV: digest,
+        AGENT_BUNDLE_PATH_ENV: str(target),
+    }
+    try:
+        failed = subprocess.run(  # noqa: S603 - fixed test script and local fixture server
+            [sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT],
+            env={**base_env, AGENT_BUNDLE_TOKEN_ENV: "bad-token"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        assert failed.returncode == 78
+        assert json.loads(error_path.read_text(encoding="utf-8"))["error_code"] == "agent_bundle.auth_failed"
+        assert not target.exists()
+
+        succeeded = subprocess.run(  # noqa: S603 - fixed test script and local fixture server
+            [sys.executable, "-c", BOOTSTRAP_FETCH_SCRIPT],
+            env={**base_env, AGENT_BUNDLE_TOKEN_ENV: "good-token"},
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert succeeded.returncode == 0, succeeded.stderr
+    assert target.read_bytes() == body
+    assert not error_path.exists()
 
 
 class TestDispatchMarkerTeardown:
@@ -600,3 +753,145 @@ class TestDispatchMarkerTeardown:
 
         with pytest.raises(asyncio.CancelledError):
             await _kill_bootstrap_process(_CancellingKill())
+
+
+class TestTypedBootstrapErrorParsing:
+    async def test_read_bootstrap_error_returns_dict_or_none(self) -> None:
+        class _Provider:
+            def __init__(self, stdout: object) -> None:
+                self._stdout = stdout
+
+            async def exec_command(self, *_args: object, **_kwargs: object):
+                return SimpleNamespace(stdout=self._stdout)
+
+        class ProviderUnreachableError(RuntimeError):
+            pass
+
+        class _RaisingProvider:
+            def __init__(self, error: BaseException) -> None:
+                self._error = error
+
+            async def exec_command(self, *_args: object, **_kwargs: object):
+                raise self._error
+
+        assert await _read_bootstrap_error(_Provider('{"error_code": "agent_bundle.invalid"}'), "sbx", "/x") == {"error_code": "agent_bundle.invalid"}
+        assert await _read_bootstrap_error(_Provider("[]"), "sbx", "/x") is None
+        assert await _read_bootstrap_error(_Provider("not-json"), "sbx", "/x") is None
+        assert await _read_bootstrap_error(object(), "sbx", "/x") is None
+        assert await _read_bootstrap_error(_RaisingProvider(ProviderUnreachableError("provider down")), "sbx", "/x") is None
+        with pytest.raises(asyncio.CancelledError):
+            await _read_bootstrap_error(_RaisingProvider(asyncio.CancelledError()), "sbx", "/x")
+
+    def test_bootstrap_error_path_prefers_env_and_falls_back_to_bundle_sibling(self) -> None:
+        bootstrap = _bootstrap()
+        assert _bootstrap_error_path(bootstrap).endswith("bootstrap-error.json")
+
+        with_env = AgentBundleBootstrap(
+            grant=bootstrap.grant,
+            fetch_env={"FARNA_BOOTSTRAP_ERROR_PATH": "/tmp/custom-error.json"},
+            bundle_path="/tmp/nested/bundle.json",
+        )
+        assert _bootstrap_error_path(with_env) == "/tmp/custom-error.json"
+
+    def test_typed_bootstrap_error_maps_raw_codes_and_fallbacks(self) -> None:
+        assert _typed_bootstrap_error(None, "exit 3: detail").code == "agent_bundle_bootstrap_failed"
+        assert _typed_bootstrap_error({"error_code": "digest_mismatch", "detail": "d"}, "x").code == "agent_bundle.digest_mismatch"
+        assert _typed_bootstrap_error({"error_code": "missing_config"}, "x").code == "bootstrap.control_url_missing"
+        assert "x" in str(_typed_bootstrap_error({"error_code": "bootstrap.token_missing"}, "x"))
+        assert "bad" in str(_typed_bootstrap_error({"error_code": "agent_bundle.invalid", "detail": "bad"}, "x"))
+        assert _typed_bootstrap_error({"error_code": "token_missing"}, "x").code == "token_missing"
+
+
+class TestHostClassificationHelpers:
+    @pytest.mark.parametrize(
+        ("host", "expected"),
+        [
+            ("127.1", "127.0.0.1"),
+            ("127.0.0.2", "127.0.0.2"),
+            ("2130706433", "127.0.0.1"),
+            ("0x7f000001", "127.0.0.1"),
+            ("017700000001", "127.0.0.1"),
+            ("0.0.0.0", "0.0.0.0"),  # noqa: S104 - host input under test
+            ("127.1.2.3", "127.1.2.3"),
+        ],
+        ids=["short", "full", "decimal", "hex", "octal", "unspecified", "mixed"],
+    )
+    def test_parse_legacy_ipv4_host_accepts_numeric_forms(self, host: str, expected: str) -> None:
+        parsed = _parse_legacy_ipv4_host(host)
+        assert parsed is not None
+        assert str(parsed) == expected
+
+    @pytest.mark.parametrize(
+        "host",
+        [
+            "",
+            "127.0.0.1.5",
+            "1..2",
+            "not-an-ip",
+            "127.0.0.256",
+            "256.0.0.1",
+            "4294967296",
+            "-1",
+            "127.0.0.1.1",
+            "127.1.16777216",
+            "127.0.0.4294967296",
+            "fe80::1",
+        ],
+        ids=[
+            "empty",
+            "too-many-parts",
+            "empty-part",
+            "non-numeric",
+            "final-octet-overflow",
+            "first-octet-overflow",
+            "single-decimal-overflow",
+            "negative",
+            "four-parts-with-trailing-dot-value",
+            "two-part-overflow",
+            "four-part-last-overflow",
+            "ipv6",
+        ],
+    )
+    def test_parse_legacy_ipv4_host_rejects_invalid(self, host: str) -> None:
+        assert _parse_legacy_ipv4_host(host) is None
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("127.0.0.1", True),
+            ("0.0.0.0", True),  # noqa: S104 - host input under test
+            ("::1", True),
+            ("::", True),
+            ("::ffff:127.0.0.1", True),
+            ("::ffff:0.0.0.0", True),
+            ("192.168.1.1", False),
+            ("not-an-ip", False),
+        ],
+        ids=[
+            "loopback-v4",
+            "unspecified-v4",
+            "loopback-v6",
+            "unspecified-v6",
+            "mapped-loopback",
+            "mapped-unspecified",
+            "private",
+            "invalid",
+        ],
+    )
+    def test_is_loopback_or_unspecified_address(self, value: str, expected: bool) -> None:
+        assert _is_loopback_or_unspecified_address(value) is expected
+
+    def test_is_local_host_handles_dns_error_and_empty_results(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        import socket as socket_mod
+
+        assert _is_local_or_unspecified_host("   ") is False
+        monkeypatch.setattr(socket_mod, "getaddrinfo", lambda *_args, **_kwargs: (_ for _ in ()).throw(socket_mod.gaierror("dns down")))
+        assert _is_local_or_unspecified_host("unresolvable.invalid") is False
+        monkeypatch.setattr(socket_mod, "getaddrinfo", lambda *_args, **_kwargs: [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", ())])
+        assert _is_local_or_unspecified_host("empty-sockaddr.invalid") is False
+        monkeypatch.setattr(
+            socket_mod,
+            "getaddrinfo",
+            lambda *_args, **_kwargs: [(socket_mod.AF_INET, socket_mod.SOCK_STREAM, 6, "", ("127.0.0.1", 0))],
+        )
+        assert _is_local_or_unspecified_host("alias.invalid") is True

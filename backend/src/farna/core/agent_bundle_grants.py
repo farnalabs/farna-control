@@ -13,15 +13,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
 import re
 import secrets
+import socket
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -51,19 +54,23 @@ AGENT_BUNDLE_TOKEN_ENV = "FARNA_CONTROL_AGENT_BUNDLE_TOKEN"
 AGENT_BUNDLE_VERSION_ENV = "FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID"
 AGENT_BUNDLE_DIGEST_ENV = "FARNA_CONTROL_AGENT_BUNDLE_DIGEST"
 AGENT_BUNDLE_PATH_ENV = "FARNA_CONTROL_AGENT_BUNDLE_PATH"
+AGENT_BUNDLE_ERROR_ENV = "FARNA_BOOTSTRAP_ERROR_PATH"
 AGENT_BUNDLE_STAGED_PATH = "/home/user/.farna/agent-bundle.json"
+AGENT_BUNDLE_ERROR_PATH = "/home/user/.farna/bootstrap-error.json"
 AGENT_BUNDLE_MAX_BYTES = 2 * 1024 * 1024
 AGENT_BUNDLE_GRANT_NODE_MARGIN_SECONDS = 60
 AGENT_BUNDLE_GRANT_MAX_TTL_SECONDS = 86400
 _ACTIVE_DISPATCH_STATES = frozenset({"dispatching", "script_executing"})
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_LOOPBACK_HOSTS = frozenset({"localhost"})
 _DOCKER_PROVIDERS = frozenset({"runner_docker", "docker", "local_docker"})
 _CONTAINER_PROVIDERS = frozenset({"e2b", "kubernetes", ""})
 
 BOOTSTRAP_FETCH_SCRIPT = """
 import hashlib
+import json
 import os
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -75,18 +82,51 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _fail(code):
-    sys.stderr.write("agent_bundle_bootstrap: " + code + "\\n")
-    sys.exit(2)
+bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH", "/home/user/.farna/agent-bundle.json")
+
+
+def _error_path():
+    return Path(
+        os.environ.get("FARNA_BOOTSTRAP_ERROR_PATH")
+        or str(Path(bundle_path).with_name("bootstrap-error.json"))
+    )
+
+
+def _fail(kind, detail="", error_code=None):
+    payload = {
+        "schema_version": 1,
+        "stage": "fetch",
+        "error_code": error_code or ("bootstrap." + kind),
+        "detail": detail,
+    }
+    error_path = _error_path()
+    try:
+        error_path.parent.mkdir(parents=True, exist_ok=True)
+        error_path.write_text(json.dumps(payload, sort_keys=True) + "\\n", encoding="utf-8")
+    except OSError as exc:
+        sys.stderr.write("agent_bundle_bootstrap: error file write failed: " + type(exc).__name__ + "\\n")
+    sys.stderr.write("agent_bundle_bootstrap: " + kind + "\\n")
+    sys.exit(78)
+
+
+try:
+    _error_path().unlink()
+except FileNotFoundError:
+    pass
+except OSError as exc:
+    _fail("clear_failed", type(exc).__name__, "bootstrap.wrapper_failed")
 
 
 base = os.environ.get("FARNA_CONTROL_URL", "").rstrip("/")
 token = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_TOKEN", "")
 version_id = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_VERSION_ID", "")
 expected_digest = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_DIGEST", "")
-bundle_path = os.environ.get("FARNA_CONTROL_AGENT_BUNDLE_PATH", "/home/user/.farna/agent-bundle.json")
-if not base or not token or not version_id or len(expected_digest) != 64:
-    _fail("missing_config")
+if not base:
+    _fail("missing_config", "control URL is missing", "bootstrap.control_url_missing")
+if not token:
+    _fail("missing_config", "bundle token is missing", "agent_bundle.auth_failed")
+if not version_id or len(expected_digest) != 64:
+    _fail("missing_config", "bundle version or digest is incomplete", "agent_bundle.invalid")
 request = urllib.request.Request(
     base + "/api/v1/agent-versions/" + version_id + "/bundle",
     headers={"Authorization": "Bearer " + token},
@@ -95,14 +135,20 @@ request = urllib.request.Request(
 try:
     with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30) as response:
         if response.status != 200:
-            _fail("http_status")
+            if response.status in (401, 403):
+                _fail("http_status", str(response.status), "agent_bundle.auth_failed")
+            _fail("http_status", str(response.status), "agent_bundle.unreachable")
         data = response.read(MAX_BYTES + 1)
-except Exception:
-    _fail("fetch_failed")
+except urllib.error.HTTPError as exc:
+    if exc.code in (401, 403):
+        _fail("http_status", str(exc.code), "agent_bundle.auth_failed")
+    _fail("http_status", str(exc.code), "agent_bundle.unreachable")
+except Exception as exc:
+    _fail("fetch_failed", type(exc).__name__, "agent_bundle.unreachable")
 if len(data) > MAX_BYTES:
-    _fail("too_large")
+    _fail("too_large", str(len(data)), "agent_bundle.too_large")
 if hashlib.sha256(data).hexdigest() != expected_digest:
-    _fail("digest_mismatch")
+    _fail("digest_mismatch", "raw bundle bytes did not match expected digest", "agent_bundle.digest_mismatch")
 target = Path(bundle_path)
 target.parent.mkdir(parents=True, exist_ok=True)
 tmp = target.with_suffix(target.suffix + ".tmp")
@@ -143,6 +189,9 @@ class IssuedAgentBundleGrant:
     audience: str
     expires_at: datetime
     secret: str = field(repr=False, compare=False)
+    agent_harness: str = ""
+    agent_persona: str = ""
+    model_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -219,6 +268,79 @@ def active_dispatch_attempt_key(marker: Any) -> str | None:
     return attempt_key
 
 
+def _parse_legacy_ipv4_host(host: str) -> ipaddress.IPv4Address | None:
+    """Parse legacy numeric IPv4 forms (``127.1``, decimal, hex, octal)."""
+    if not host or ":" in host:
+        return None
+    parts = host.split(".")
+    if len(parts) > 4:
+        return None
+    values: list[int] = []
+    for part in parts:
+        if not part:
+            return None
+        lowered = part.lower()
+        try:
+            if lowered.startswith("0x"):
+                value = int(lowered, 16)
+            elif len(lowered) > 1 and lowered.startswith("0"):
+                value = int(lowered, 8)
+            else:
+                value = int(lowered, 10)
+        except ValueError:
+            return None
+        if value < 0:
+            return None
+        values.append(value)
+    if len(values) == 1:
+        if values[0] > 0xFFFFFFFF:
+            return None
+        return ipaddress.IPv4Address(values[0])
+    if any(value > 255 for value in values[:-1]):
+        return None
+    final_bytes = 5 - len(values)
+    if values[-1] >= 256**final_bytes:
+        return None
+    packed = 0
+    for value in values[:-1]:
+        packed = (packed << 8) | value
+    packed = (packed << (8 * final_bytes)) | values[-1]
+    return ipaddress.IPv4Address(packed)
+
+
+def _is_loopback_or_unspecified_address(value: str) -> bool:
+    try:
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address = ipaddress.ip_address(value.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return bool(address.is_loopback or address.is_unspecified)
+
+
+def _is_local_or_unspecified_host(host: str) -> bool:
+    """Classify loopback/unspecified hosts across literal and DNS forms."""
+    normalized = host.strip().lower().rstrip(".")
+    if not normalized:
+        return False
+    if normalized in _LOOPBACK_HOSTS:
+        return True
+    legacy = _parse_legacy_ipv4_host(normalized)
+    if legacy is not None:
+        return bool(legacy.is_loopback or legacy.is_unspecified)
+    if _is_loopback_or_unspecified_address(normalized):
+        return True
+    try:
+        infos = socket.getaddrinfo(normalized, 0, socket.AF_UNSPEC, socket.SOCK_STREAM)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    for info in infos:
+        sockaddr = info[4]
+        if sockaddr and _is_loopback_or_unspecified_address(str(sockaddr[0])):
+            return True
+    return False
+
+
 def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
     """Resolve the runner-reachable control URL for bundle fetches."""
     from farna.core.runtime_config.key_bridge import get_public_url
@@ -237,16 +359,49 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must not carry credentials")
     host = parsed.hostname.lower()
     provider = (provider_type or "").strip().lower()
-    if host in _LOOPBACK_HOSTS:
+    if _is_local_or_unspecified_host(host):
         if provider in _DOCKER_PROVIDERS:
             netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
             raw = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
         elif provider != "local":
             raise AgentBundleGrantError(
                 "agent_bundle_control_url_unreachable",
-                f"loopback control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
+                f"loopback or unspecified control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
             )
     return raw.rstrip("/")
+
+
+def _bootstrap_error_path(bootstrap: AgentBundleBootstrap) -> str:
+    return str(bootstrap.fetch_env.get(AGENT_BUNDLE_ERROR_ENV) or Path(bootstrap.bundle_path).with_name("bootstrap-error.json"))
+
+
+async def _read_bootstrap_error(provider: Any, provider_ref: str, path: str) -> dict[str, Any] | None:
+    try:
+        result = await provider.exec_command(provider_ref, ["sh", "-c", f"cat {path!r}"], cmd_timeout=10)
+        raw = str(getattr(result, "stdout", "") or "")
+        payload = json.loads(raw)
+        return payload if isinstance(payload, dict) else None
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return None
+
+
+def _typed_bootstrap_error(payload: dict[str, Any] | None, tail: str) -> AgentBundleGrantError:
+    raw_error_code = payload.get("error_code") if payload else None
+    raw_code = raw_error_code.strip() if isinstance(raw_error_code, str) else ""
+    raw_detail = payload.get("detail") if payload else None
+    detail = raw_detail if isinstance(raw_detail, str) else str(tail)
+    if not raw_code:
+        return AgentBundleGrantError("agent_bundle_bootstrap_failed", detail)
+    code = raw_code
+    if code == "digest_mismatch":
+        code = "agent_bundle.digest_mismatch"
+    elif code == "missing_config":
+        code = "bootstrap.control_url_missing"
+    elif code.startswith("bootstrap.") and "." not in code.removeprefix("bootstrap."):
+        code = "bootstrap." + code.removeprefix("bootstrap.")
+    return AgentBundleGrantError(code, detail)
 
 
 def compute_agent_bundle_grant_ttl_seconds(
@@ -424,6 +579,12 @@ async def mint_agent_bundle_grant(
                 "expires_at": expires_at.isoformat(),
             },
         )
+        raw_resolved = getattr(version, "resolved_json", None)
+        resolved: dict[str, Any] = raw_resolved if isinstance(raw_resolved, dict) else {}
+        raw_agent = resolved.get("agent")
+        resolved_agent: dict[str, Any] = raw_agent if isinstance(raw_agent, dict) else {}
+        raw_model = resolved.get("model")
+        resolved_model: dict[str, Any] = raw_model if isinstance(raw_model, dict) else {}
         return IssuedAgentBundleGrant(
             grant_id=grant.id,
             run_id=run_uuid,
@@ -435,6 +596,9 @@ async def mint_agent_bundle_grant(
             audience=audience,
             expires_at=expires_at,
             secret=full_token,
+            agent_harness=str(getattr(version, "harness", None) or ""),
+            agent_persona=str(resolved_agent.get("personaId") or ""),
+            model_id=str(resolved_model.get("modelId") or ""),
         )
 
 
@@ -791,6 +955,7 @@ async def prepare_agent_bundle_bootstrap(
         AGENT_BUNDLE_VERSION_ENV: str(issued.agent_version_id),
         AGENT_BUNDLE_DIGEST_ENV: issued.bundle_digest,
         AGENT_BUNDLE_PATH_ENV: AGENT_BUNDLE_STAGED_PATH,
+        AGENT_BUNDLE_ERROR_ENV: AGENT_BUNDLE_ERROR_PATH,
         "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
         "HOME": "/home/user",
     }
@@ -852,11 +1017,13 @@ async def run_agent_bundle_bootstrap_fetch(
         await _kill_bootstrap_process(process)
         raise
     if getattr(process, "error", None):
-        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", str(process.error)[:200])
+        payload = await _read_bootstrap_error(provider, provider_ref, _bootstrap_error_path(bootstrap))
+        raise _typed_bootstrap_error(payload, str(process.error)[:200])
     exit_code = getattr(process, "exit_code", None)
     if exit_code != 0:
         tail = "".join(chunks)[-200:]
         token = bootstrap.fetch_env.get(AGENT_BUNDLE_TOKEN_ENV, "")
         if token:
             tail = tail.replace(token, "[redacted]")
-        raise AgentBundleGrantError("agent_bundle_bootstrap_failed", f"exit {exit_code}: {tail}")
+        payload = await _read_bootstrap_error(provider, provider_ref, _bootstrap_error_path(bootstrap))
+        raise _typed_bootstrap_error(payload, f"exit {exit_code}: {tail}")

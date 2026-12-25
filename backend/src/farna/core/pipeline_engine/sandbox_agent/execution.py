@@ -2089,6 +2089,81 @@ async def _sandbox_wrap_command_with_bridge(
     return _bridge_wrapped_command
 
 
+async def _maybe_wrap_agent_bundle_command(
+    _state: _SandboxDispatchState,
+    rendered_command: str,
+    *,
+    _resolved_provider: str,
+) -> str:
+    """Wrap a pinned agent bundle node through the runner wrapper contract."""
+    if _state.agent_bundle_bootstrap is None:
+        return rendered_command
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import (
+        RUNNER_COMMAND_PATH,
+        RUNNER_MANIFEST_PATH,
+        RUNNER_RUNTIME_PREFLIGHT_SCRIPT,
+        build_manifest_payload,
+        runner_wrapper_command,
+    )
+
+    try:
+        preflight = await asyncio.wait_for(
+            _provider_seams._exec_command_via_provider(
+                _state.sandbox_id,
+                ["bash", "-c", RUNNER_RUNTIME_PREFLIGHT_SCRIPT],
+                provider_type=_resolved_provider,
+                borrowed_provider=_state.dispatch_provider,
+                cmd_timeout=30,
+            ),
+            timeout=_SANDBOX_IO_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            f"runner runtime preflight failed: {type(exc).__name__}",
+        ) from exc
+    if getattr(preflight, "exit_code", None) != 0:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
+        )
+
+    _bootstrap_grant = _state.agent_bundle_bootstrap.grant
+    manifest = build_manifest_payload(
+        agent_version_id=str(_bootstrap_grant.agent_version_id),
+        expected_bundle_digest=_bootstrap_grant.bundle_digest,
+        harness=_bootstrap_grant.agent_harness or "opencodev1",
+        persona=_bootstrap_grant.agent_persona or "default",
+        model=_bootstrap_grant.model_id or "default",
+        prompt_path="/home/user/prompt.md",
+        source="farna-control",
+    )
+    await asyncio.wait_for(
+        _provider_seams._write_file_via_provider(
+            _state.sandbox_id,
+            RUNNER_MANIFEST_PATH,
+            json.dumps(manifest, sort_keys=True),
+            provider_type=_resolved_provider,
+            borrowed_provider=_state.dispatch_provider,
+        ),
+        timeout=_SANDBOX_IO_TIMEOUT,
+    )
+    await asyncio.wait_for(
+        _provider_seams._write_file_via_provider(
+            _state.sandbox_id,
+            RUNNER_COMMAND_PATH,
+            rendered_command,
+            provider_type=_resolved_provider,
+            borrowed_provider=_state.dispatch_provider,
+        ),
+        timeout=_SANDBOX_IO_TIMEOUT,
+    )
+    return runner_wrapper_command(RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH)
+
+
 async def _sandbox_final_drain_and_drift(
     _state: _SandboxDispatchState,
     *,
@@ -2283,6 +2358,11 @@ async def _sandbox_prepare_command(
         _state.dispatch_provider,
         _state.sandbox_id or "",
         sandbox_envs,
+    )
+    _bridge_wrapped_command = await _maybe_wrap_agent_bundle_command(
+        _state,
+        _bridge_wrapped_command,
+        _resolved_provider=_resolved_provider,
     )
     wrapped_command = _wrap_sandbox_command_with_log_redirect(_bridge_wrapped_command, _SANDBOX_LOG_PATH)
     return _SandboxPreparedCommand(
@@ -2575,6 +2655,10 @@ async def _sandbox_apply_policy_and_exec(
             # ``sandbox.no_output_json``.
             raise
         except Exception as _cee:
+            from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+            if isinstance(_cee, AgentBundleGrantError):
+                raise
             _log.exception(
                 "sandbox_agent.command_failed",
                 extra={
@@ -2979,6 +3063,48 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
         ),
     )
     return command_error, _stall_source
+
+
+async def _raise_on_runner_wrapper_error(
+    _state: _SandboxDispatchState,
+    *,
+    provider_type: str,
+) -> None:
+    """Consume the typed wrapper error envelope before output.json handling."""
+    if _state.agent_bundle_bootstrap is None:
+        return
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
+
+    raw = ""
+    try:
+        raw = await asyncio.wait_for(
+            _provider_seams._read_file_via_provider(
+                _state.sandbox_id,
+                ERROR_FILE,
+                provider_type=provider_type,
+                borrowed_provider=_state.dispatch_provider,
+            ),
+            timeout=_SANDBOX_IO_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        raw = ""
+    payload: dict[str, Any] | None = None
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("error_code"), str) and parsed["error_code"]:
+            payload = parsed
+    if payload is not None:
+        code = str(payload["error_code"])
+        detail = str(payload.get("detail") or code)[:500]
+        raise AgentBundleGrantError(code, detail)
+    if _state.exit_code == 78:
+        raise AgentBundleGrantError("bootstrap.wrapper_failed", "runner wrapper exited without a typed error envelope")
 
 
 async def _sandbox_read_output_json(

@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         RuntimeProvider,
     )
 
+from farna.core.agent_bundle_grants import AgentBundleGrantError
 from farna.core.capability_scope import filter_run_context_scope
 from farna.core.egress_broker import EgressTokenMintDeniedError
 from farna.core.guardrails.loop_intercept import (
@@ -1638,6 +1639,10 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         # the executor maps it to ``egress.broker_token_denied`` — never hides
         # it in a synthetic failed-node envelope (which would surface as
         # ``sandbox.agent_failed``) or misclassifies it as retryable.
+        raise
+    except AgentBundleGrantError:
+        # FAR-3522: bundle/bootstrap failures are typed fail-closed errors;
+        # propagate so the executor records their canonical run error code.
         raise
     except Exception as _exc:
         # FAR-310: refresh this arm's locals from ``_state`` (see the
