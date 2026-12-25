@@ -210,11 +210,7 @@ const router = createRouter({
       name: 'governance-stack',
       component: GovernanceStackView,
     },
-    {
-      path: '/workspace-rules',
-      name: 'workspace-rules',
-      component: () => import('../views/WorkspaceRulesView.vue'),
-    },
+    { path: '/workspace-rules', name: 'workspace-rules', component: () => import('../views/WorkspaceRulesView.vue') },
     {
       path: '/analytics',
       name: 'analytics',

@@ -6,7 +6,7 @@ code:
   - backend/src/farna/workspace_rules.py
   - backend/src/farna/db/models/organisation.py
   - backend/src/farna/db/crud/workspace_rules.py
-  - backend/src/farna/db/migrations/versions/0399_workspace_rules.py
+  - backend/src/farna/db/migrations/versions/0400_workspace_rules.py
   - backend/src/farna/composition_root/workspace_rules.py
   - backend/src/farna/api/routes/workspace_rules.py
   - backend/src/farna/binding_snapshot/build.py

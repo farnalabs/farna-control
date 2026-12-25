@@ -1,4 +1,4 @@
-"""0399_workspace_rules - read-only workspace rules state on the organisation row.
+"""0400_workspace_rules - read-only workspace rules state on the organisation row.
 
 Adds the nullable ``organisations.workspace_rules_json`` JSONB column: one
 organisation-scoped document holding the repository rule source, the compiled
@@ -22,8 +22,8 @@ Downgrade
 Drops ``organisations.workspace_rules_json``. **DATA LOSS** for every workspace
 rules state recorded after this migration.
 
-Revision ID: 0399_workspace_rules
-Revises: 0398_pipeline_config_json
+Revision ID: 0400_workspace_rules
+Revises: 0399_farna_agent_schema
 Create Date: 2026-12-24
 """
 
@@ -33,8 +33,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0399_workspace_rules"
-down_revision: str | None = "0398_pipeline_config_json"
+revision: str = "0400_workspace_rules"
+down_revision: str | None = "0399_farna_agent_schema"
 branch_labels = None
 depends_on = None
 
