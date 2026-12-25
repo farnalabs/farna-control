@@ -911,7 +911,7 @@ async def update_draft_version_service(
     )
     if cleaned:
         updates = {key: value for key, value in cleaned.items() if key != "kind"}
-        await update_agent_version_fields(version, updates)
+        update_agent_version_fields(version, updates)
     await replace_agent_version_children(
         session,
         org_id=org_id,
