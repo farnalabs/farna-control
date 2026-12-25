@@ -391,20 +391,21 @@ async def test_readiness_unavailable_logs_structured_reason(
     reports unavailable, and must persist WHICH checks failed in the
     structured reason record."""
     from farna.api.routes import health as health_routes
+    from farna.core import health as health_core
 
-    ok = health_routes.CheckResult(status="ok")
-    db_down = health_routes.CheckResult(status="unavailable", detail="database unreachable")
+    ok = health_core.CheckResult(status="ok")
+    db_down = health_core.CheckResult(status="unavailable", detail="database unreachable")
     with (
-        patch.object(health_routes, "_check_database", new_callable=AsyncMock, return_value=db_down),
-        patch.object(health_routes, "_check_redis", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_checkpointer", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_migrations", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_db_hygiene", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_saq_workers", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_system_crons", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_dispatcher_reconcile", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_stale_run_recovery", new_callable=AsyncMock, return_value=ok),
-        patch.object(health_routes, "_check_schema_alignment", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_database", new_callable=AsyncMock, return_value=db_down),
+        patch.object(health_core, "_check_redis", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_checkpointer", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_migrations", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_db_hygiene", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_saq_workers", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_system_crons", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_dispatcher_reconcile", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_stale_run_recovery", new_callable=AsyncMock, return_value=ok),
+        patch.object(health_core, "_check_schema_alignment", new_callable=AsyncMock, return_value=ok),
         caplog.at_level(logging.WARNING),
     ):
         response = Response()

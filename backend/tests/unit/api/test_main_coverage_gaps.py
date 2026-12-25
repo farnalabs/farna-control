@@ -343,7 +343,7 @@ def _checkpointer_mock() -> MagicMock:
 
 @pytest.mark.anyio
 async def test_init_checkpointer_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    from farna.api.routes import health as health_mod
+    from farna.core import health as health_mod
 
     monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
     cls = _checkpointer_mock()
@@ -355,7 +355,7 @@ async def test_init_checkpointer_success(monkeypatch: pytest.MonkeyPatch) -> Non
 
 @pytest.mark.anyio
 async def test_init_checkpointer_failure_is_non_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
-    from farna.api.routes import health as health_mod
+    from farna.core import health as health_mod
 
     monkeypatch.setattr(health_mod, "_checkpointer_boot_state", dict(health_mod._checkpointer_boot_state))
     cls = MagicMock()

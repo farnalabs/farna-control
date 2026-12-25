@@ -14,10 +14,14 @@ tests are deliberately NOT covered - they run against real Postgres and
 exercise the genuine append.
 """
 
-from types import SimpleNamespace
+import importlib
+from collections.abc import Callable
+from types import ModuleType, SimpleNamespace
 from typing import Self
 
 import pytest
+
+AUDIT_SESSION_DOUBLE_MARKER_ATTR = "_farna_audit_session_double"
 
 #: Bind object whose dialect is NOT postgresql, so ``set_rls_org`` /
 #: ``set_rls_user_context`` take their generic ``session.info`` branch instead
@@ -92,7 +96,27 @@ class _AuditTestSession:
         self.added.append(obj)
 
 
-def install_audit_session_double(monkeypatch: pytest.MonkeyPatch) -> None:
+def _audit_session_double_factory() -> type[_AuditTestSession]:
+    return _AuditTestSession
+
+
+setattr(_audit_session_double_factory, AUDIT_SESSION_DOUBLE_MARKER_ATTR, True)
+
+
+def _resolve_audit_coverage_module() -> ModuleType:
+    found: object = importlib.import_module("farna")
+    used = "farna"
+    for part in ("core", "audit_coverage"):
+        used = f"{used}.{part}"
+        try:
+            found = getattr(found, part)
+        except AttributeError:
+            found = importlib.import_module(used)
+    assert isinstance(found, ModuleType)
+    return found
+
+
+def install_audit_session_double(monkeypatch: pytest.MonkeyPatch) -> Callable[[], None]:
     """Route the ``audited(...)`` fresh-session write to the in-memory double.
 
     ``audit_coverage.audit_session`` builds its session from
@@ -101,7 +125,15 @@ def install_audit_session_double(monkeypatch: pytest.MonkeyPatch) -> None:
     tests that ``dependency_overrides.clear()`` mid-test, which would defeat a
     dependency override on ``audit_session`` itself.
     """
+    audit_coverage = _resolve_audit_coverage_module()
+    original = audit_coverage._shared_session_factory
     monkeypatch.setattr(
-        "farna.core.audit_coverage._shared_session_factory",
-        lambda: _AuditTestSession,
+        audit_coverage,
+        "_shared_session_factory",
+        _audit_session_double_factory,
     )
+
+    def uninstall() -> None:
+        audit_coverage._shared_session_factory = original
+
+    return uninstall

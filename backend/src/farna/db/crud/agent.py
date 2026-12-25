@@ -9,9 +9,16 @@ from datetime import UTC, datetime
 from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import func, select
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.agent_runner_binding import delete_all_bindings_for_agent
+from farna.db.crud.agent_version import (
+    FROZEN_CONTENT_FIELDS,
+    append_published_version,
+    create_initial_published_version,
+    generate_unique_agent_slug,
+)
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
@@ -55,6 +62,19 @@ class CreateAgentOptions(TypedDict, total=False):
     catalogue_source: dict[str, Any] | None
 
 
+_SLUG_ALLOCATION_ATTEMPTS = 5
+
+
+def _is_agent_slug_conflict(exc: IntegrityError) -> bool:
+    """Whether an IntegrityError is the live agent slug uniqueness conflict."""
+    orig = getattr(exc, "orig", None)
+    diag = getattr(orig, "diag", None)
+    if getattr(diag, "constraint_name", None) == "uq_agents_org_slug_live":
+        return True
+    message = str(exc)
+    return "uq_agents_org_slug_live" in message or "agents.organisation_id, agents.slug" in message
+
+
 async def create_agent(
     session: AsyncSession,
     *,
@@ -89,39 +109,57 @@ async def create_agent(
     if unknown_options:
         raise TypeError(f"unexpected create_agent options: {sorted(unknown_options)}")
 
-    agent = Agent(
-        organisation_id=org_id,
-        name=name,
-        account_id=account_id,
-        is_executable=is_executable,
-        input_schema_id=input_schema_id,
-        input_schema_version=input_schema_version,
-        output_schema_id=output_schema_id,
-        output_schema_version=output_schema_version,
-        prompt_template=prompt_template,
-        model_backend_id=model_backend_id,
-        description=description,
-        connector_type_refs=connector_type_refs or [],
-        checks=checks,
-        retry_policy=retry_policy or {},
-        token_budget=token_budget,
-        max_input_length=max_input_length,
-        library_id=library_id,
-        prompt_always_visible=prompt_always_visible,
-        template_id=coerce_uuid(template_id),
-        agent_commands=agent_commands,
-        required_environment_capabilities=required_environment_capabilities or [],
-        schema_profile=schema_profile,
-        parameter_schema_id=parameter_schema_id,
-        catalogue_source=catalogue_source,
-    )
-    session.add(agent)
-    await session.flush()
+    def _build_agent(candidate_slug: str) -> Agent:
+        return Agent(
+            organisation_id=org_id,
+            name=name,
+            slug=candidate_slug,
+            account_id=account_id,
+            is_executable=is_executable,
+            input_schema_id=input_schema_id,
+            input_schema_version=input_schema_version,
+            output_schema_id=output_schema_id,
+            output_schema_version=output_schema_version,
+            prompt_template=prompt_template,
+            model_backend_id=model_backend_id,
+            description=description,
+            connector_type_refs=connector_type_refs or [],
+            checks=checks,
+            retry_policy=retry_policy or {},
+            token_budget=token_budget,
+            max_input_length=max_input_length,
+            library_id=library_id,
+            prompt_always_visible=prompt_always_visible,
+            template_id=coerce_uuid(template_id),
+            agent_commands=agent_commands,
+            required_environment_capabilities=required_environment_capabilities or [],
+            schema_profile=schema_profile,
+            parameter_schema_id=parameter_schema_id,
+            catalogue_source=catalogue_source,
+        )
+
+    slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
+    attempt = 0
+    while True:
+        candidate = _build_agent(slug)
+        try:
+            async with session.begin_nested():
+                session.add(candidate)
+                await session.flush()
+            agent = candidate
+            break
+        except IntegrityError as exc:
+            if not _is_agent_slug_conflict(exc) or attempt >= _SLUG_ALLOCATION_ATTEMPTS - 1:
+                raise
+            attempt += 1
+            slug = await generate_unique_agent_slug(session, org_id=org_id, name=name)
+    await create_initial_published_version(session, agent, source="authored")
+
     return agent
 
 
 async def get_agent(session: AsyncSession, agent_id: uuid.UUID) -> Agent | None:
-    result = await session.execute(select(Agent).where(Agent.id == agent_id))
+    result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.deleted_at.is_(None)))
     return result.scalar_one_or_none()
 
 
@@ -140,10 +178,11 @@ async def list_agents(
     # shared/sentinel-org agent), so the clamp hides nothing it should show and
     # closes the BYPASSRLS / misconfigured-RLS hole. ``org_id`` is REQUIRED so a
     # future caller cannot fall back to the RLS-only shape.
-    predicates = [Agent.organisation_id == org_id]
+    predicates = [Agent.organisation_id == org_id, Agent.deleted_at.is_(None)]
     if catalogue_only:
         predicates.append(Agent.catalogue_source.is_not(None))
     base = select(Agent).where(*predicates)
+
     if cursor is not None:
         paginator = CursorPaginator()
         cp = await paginator.paginate(
@@ -168,6 +207,7 @@ async def list_agents(
     except ProgrammingError:
         return PageResult(items=[], total=0, page=page, page_size=page_size)
     items = list((await session.execute(select(Agent).where(*predicates).order_by(Agent.created_at.desc()).offset(offset).limit(page_size))).scalars())
+
     has_more = (offset + len(items)) < total
     return PageResult(items=items, total=total, page=page, page_size=page_size, has_more=has_more)
 
@@ -191,6 +231,7 @@ async def list_agents_by_name(
         select(Agent).where(
             Agent.organisation_id == org_id,
             func.lower(Agent.name) == name.lower(),
+            Agent.deleted_at.is_(None),
         )
     )
     return list(result.scalars().all())
@@ -200,12 +241,23 @@ async def update_agent(
     session: AsyncSession,
     agent_id: uuid.UUID,
     updates: dict[str, Any],
+    *,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
-    agent = await get_agent(session, agent_id)
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+
+    await set_mutation_row_lock_timeout(session)
+    result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True))
+    agent = result.scalar_one_or_none()
     if agent is None:
         return None
+    previous = {field: getattr(agent, field) for field in FROZEN_CONTENT_FIELDS}
     apply_updates(agent, updates)
-    await session.flush()
+    content_changed = any(field in updates and getattr(agent, field) != previous[field] for field in FROZEN_CONTENT_FIELDS)
+    if content_changed or agent.current_version_id is None:
+        await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
+    else:
+        await session.flush()
     return agent
 
 
@@ -213,7 +265,8 @@ async def delete_agent(session: AsyncSession, agent_id: uuid.UUID) -> bool:
     agent = await get_agent(session, agent_id)
     if agent is None:
         return False
-    await session.delete(agent)
+    agent.deleted_at = datetime.now(UTC)
+    await delete_all_bindings_for_agent(session, agent_id=agent_id)
     await session.flush()
     return True
 
@@ -227,6 +280,7 @@ async def add_prompt_version(
     version_label: str | None = None,
     optimized_from: str | None = None,
     check_result_ids: list[uuid.UUID] | None = None,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
     """Append a new entry to the agent's prompt_version_history and update prompt_template.
 
@@ -259,7 +313,7 @@ async def add_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = new_template
-    await session.flush()
+    await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     return agent
 
 
@@ -298,6 +352,8 @@ async def rollback_prompt_version(
     session: AsyncSession,
     agent_id: uuid.UUID,
     target_version: str,
+    *,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
     """Rollback the agent's prompt to a specific historical version.
 
@@ -357,7 +413,7 @@ async def rollback_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = target_template
-    await session.flush()
+    await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     return agent
 
 
