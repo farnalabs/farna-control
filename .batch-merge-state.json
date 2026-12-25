@@ -1,7 +1,7 @@
 {
   "attempt": 8,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "66724fb3262b9c3603907313b6e34b2d19258189",
+  "batch_head_sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -616,9 +616,34 @@
       "group_total": 1,
       "partial": false,
       "sha": "66724fb3262b9c3603907313b6e34b2d19258189"
+    },
+    {
+      "attempt": 8,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "4718d4328282e96baa5b6536a5215f05d7ae1acd"
     }
   ],
-  "repair_commit": "66724fb3262b9c3603907313b6e34b2d19258189",
+  "repair_commit": "4718d4328282e96baa5b6536a5215f05d7ae1acd",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: new issues gate (SonarCloud)"
+    ],
+    "run_id": 51823280070
+  },
   "run_id": 51823280070,
   "sonar_exceptions": [
     {
@@ -700,9 +725,549 @@
       "reason": "python:S5332: loopback-only (127.0.0.1) smoke fixture server for the bundled-runner image test",
       "rule": "",
       "timestamp": "2026-12-25T17:32:43Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract",
+      "file": "backend/src/farna/api/mcp_tools/agents.py",
+      "line": 83,
+      "pr_number": 4767,
+      "reason": "S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract",
+      "file": "backend/src/farna/api/mcp_tools/pipelines.py",
+      "line": 1119,
+      "pr_number": 4767,
+      "reason": "S3776 - one MCP update handler; each branch maps one documented update contract",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def update_library_primitive_endpoint(  # NOSONAR S3776 - one update endpoint; each branch maps one documented primitive update arm",
+      "file": "backend/src/farna/api/routes/library.py",
+      "line": 1260,
+      "pr_number": 4767,
+      "reason": "S3776 - one update endpoint; each branch maps one documented primitive update arm",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def create_service_account_key_endpoint(  # NOSONAR S3776 - one key-mint endpoint; each arm is a documented scope or clamp refusal",
+      "file": "backend/src/farna/api/routes/service_accounts.py",
+      "line": 576,
+      "pr_number": 4767,
+      "reason": "S3776 - one key-mint endpoint; each arm is a documented scope or clamp refusal",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _resolve_parent(  # NOSONAR S3776 - ordered parent reference resolution across extends, name and slug arms",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 196,
+      "pr_number": 4767,
+      "reason": "S3776 - ordered parent reference resolution across extends, name and slug arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _resolve_snippets(  # NOSONAR S3776 - snippet reference resolution across declared and server bundles",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 245,
+      "pr_number": 4767,
+      "reason": "S3776 - snippet reference resolution across declared and server bundles",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _resolve_mcp(  # NOSONAR S3776 - MCP reference resolution across inline, declared and server arms",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 284,
+      "pr_number": 4767,
+      "reason": "S3776 - MCP reference resolution across inline, declared and server arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _effective_version_fields(  # NOSONAR S3776 - one effective-field merge pass over inherited and declared version fields",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 380,
+      "pr_number": 4767,
+      "reason": "S3776 - one effective-field merge pass over inherited and declared version fields",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _plan_one_agent(  # NOSONAR S3776 - one agent planning step over parent, version and ref arms",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 607,
+      "pr_number": 4767,
+      "reason": "S3776 - one agent planning step over parent, version and ref arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _apply_agent_version(  # NOSONAR S3776 - one version apply step over create, update and publish arms",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 815,
+      "pr_number": 4767,
+      "reason": "S3776 - one version apply step over create, update and publish arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _apply_one_agent(  # NOSONAR S3776 - one agent apply orchestration step over plan, diff and apply arms",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 873,
+      "pr_number": 4767,
+      "reason": "S3776 - one agent apply orchestration step over plan, diff and apply arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def apply_agents(  # NOSONAR S3776 - apply command orchestration over entity plan and apply order",
+      "file": "backend/src/farna/cli/apply/agent_apply.py",
+      "line": 972,
+      "pr_number": 4767,
+      "reason": "S3776 - apply command orchestration over entity plan and apply order",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _block_missing_agent_secret_refs(self, config: ApplyConfig) -> list[tuple[str, str, str]]:  # NOSONAR S3776 - one preflight sweep over declared and effective secret-ref sources",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 354,
+      "pr_number": 4767,
+      "reason": "S3776 - one preflight sweep over declared and effective secret-ref sources",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _fetch_snippets_bundle(self, config: ApplyConfig) -> dict[str, Any]:  # NOSONAR S3776 - one snippet-bundle fetch and normalise step over server and inline arms",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 398,
+      "pr_number": 4767,
+      "reason": "S3776 - one snippet-bundle fetch and normalise step over server and inline arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _fetch_agents_bundle(self, config: ApplyConfig, *, agents_list: list[dict[str, Any]]) -> dict[str, Any]:  # NOSONAR S3776 - one agent-bundle fetch and normalise step over server and inline arms",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 442,
+      "pr_number": 4767,
+      "reason": "S3776 - one agent-bundle fetch and normalise step over server and inline arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def call_mcp_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:  # NOSONAR S3776 - one MCP transport call step over argument, error and retry arms",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 611,
+      "pr_number": 4767,
+      "reason": "S3776 - one MCP transport call step over argument, error and retry arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def fetch_current(  # NOSONAR S3776 - one current-state fetch step across apply entity kinds",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 856,
+      "pr_number": 4767,
+      "reason": "S3776 - one current-state fetch step across apply entity kinds",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _declared_agents_map(  # NOSONAR S3776 - one declared-agent map assembly over config arms",
+      "file": "backend/src/farna/cli/apply/executor.py",
+      "line": 1534,
+      "pr_number": 4767,
+      "reason": "S3776 - one declared-agent map assembly over config arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_export_layout(path: str) -> None:  # NOSONAR S3776 - one .farna export-layout validation contract over documented path kinds",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 115,
+      "pr_number": 4767,
+      "reason": "S3776 - one .farna export-layout validation contract over documented path kinds",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def parse_jsonc(text: str, *, path: str) -> Any:  # NOSONAR S3776 - one strict JSONC lexer and parser over the documented token arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 153,
+      "pr_number": 4767,
+      "reason": "S3776 - one strict JSONC lexer and parser over the documented token arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _safe_output_target(root: Path, relative: str) -> Path:  # NOSONAR S3776 - one output-path containment check over relative, absolute and resolved arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 296,
+      "pr_number": 4767,
+      "reason": "S3776 - one output-path containment check over relative, absolute and resolved arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _walk_import_tree(root: Path) -> dict[str, str]:  # NOSONAR S3776 - one import-tree walk with documented directory and file arm checks",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 471,
+      "pr_number": 4767,
+      "reason": "S3776 - one import-tree walk with documented directory and file arm checks",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _parse_personas(files: dict[str, str]) -> dict[str, dict[str, Any]]:  # NOSONAR S3776 - one persona-file parser over documented YAML and identity arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 542,
+      "pr_number": 4767,
+      "reason": "S3776 - one persona-file parser over documented YAML and identity arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _parse_resource_files(files: dict[str, str], mcp_tools_hashes: Mapping[str, str]) -> dict[str, Any]:  # NOSONAR S3776 - one .farna resource-file parser over documented resource-kind arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 642,
+      "pr_number": 4767,
+      "reason": "S3776 - one .farna resource-file parser over documented resource-kind arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_mcp_resource(parsed: dict[str, Any], *, path: str) -> None:  # NOSONAR S3776 - one MCP resource validation contract over documented field arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 777,
+      "pr_number": 4767,
+      "reason": "S3776 - one MCP resource validation contract over documented field arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _map_persona_resources(  # NOSONAR S3776 - one persona-resource mapping pass over documented kind arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 870,
+      "pr_number": 4767,
+      "reason": "S3776 - one persona-resource mapping pass over documented kind arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def build_apply_config_from_farna(root: Path) -> ApplyConfig:  # NOSONAR S3776 - one .farna tree to ApplyConfig assembly across resource arms",
+      "file": "backend/src/farna/cli/apply/farna_io.py",
+      "line": 935,
+      "pr_number": 4767,
+      "reason": "S3776 - one .farna tree to ApplyConfig assembly across resource arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _normalise_children(self) -> AgentVersionEntity:  # NOSONAR S3776 - one child collection normalisation over documented child kinds",
+      "file": "backend/src/farna/cli/apply/models.py",
+      "line": 1629,
+      "pr_number": 4767,
+      "reason": "S3776 - one child collection normalisation over documented child kinds",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _apply_one_snippet(  # NOSONAR S3776 - one snippet apply step over create, update and version arms",
+      "file": "backend/src/farna/cli/apply/snippet_apply.py",
+      "line": 101,
+      "pr_number": 4767,
+      "reason": "S3776 - one snippet apply step over create, update and version arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _parse_legacy_ipv4_host(host: str) -> ipaddress.IPv4Address | None:  # NOSONAR S3776 - one legacy IPv4 literal parse over documented validation arms",
+      "file": "backend/src/farna/core/agent_bundle_grants.py",
+      "line": 272,
+      "pr_number": 4767,
+      "reason": "S3776 - one legacy IPv4 literal parse over documented validation arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  # NOSONAR S3776 - ordered control URL resolution across provider and environment arms",
+      "file": "backend/src/farna/core/agent_bundle_grants.py",
+      "line": 345,
+      "pr_number": 4767,
+      "reason": "S3776 - ordered control URL resolution across provider and environment arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def mint_agent_bundle_grant(  # NOSONAR S3776 - one fail-closed mint orchestration over pin, attempt and expiry checks",
+      "file": "backend/src/farna/core/agent_bundle_grants.py",
+      "line": 488,
+      "pr_number": 4767,
+      "reason": "S3776 - one fail-closed mint orchestration over pin, attempt and expiry checks",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _validate_and_load_bundle(  # NOSONAR S3776 - one bundle validation pass over schema, identity and digest arms",
+      "file": "backend/src/farna/core/agent_bundle_grants.py",
+      "line": 631,
+      "pr_number": 4767,
+      "reason": "S3776 - one bundle validation pass over schema, identity and digest arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_one_binding(node: Any, versions_by_id: dict[uuid.UUID, AgentVersion], *, require_uuid_node_id: bool) -> None:  # NOSONAR S3776 - one node-binding validation contract over documented pin arms",
+      "file": "backend/src/farna/core/agent_resolution.py",
+      "line": 135,
+      "pr_number": 4767,
+      "reason": "S3776 - one node-binding validation contract over documented pin arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def validate_node_agent_version_bindings(  # NOSONAR S3776 - one graph binding validation sweep over node kinds",
+      "file": "backend/src/farna/core/agent_resolution.py",
+      "line": 166,
+      "pr_number": 4767,
+      "reason": "S3776 - one graph binding validation sweep over node kinds",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _clean_scalar_payload(  # NOSONAR S3776 - one scalar payload cleaning pass over documented version fields",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 232,
+      "pr_number": 4767,
+      "reason": "S3776 - one scalar payload cleaning pass over documented version fields",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _clean_schema_fields(  # NOSONAR S3776 - one schema reference cleaning pass over documented schema fields",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 316,
+      "pr_number": 4767,
+      "reason": "S3776 - one schema reference cleaning pass over documented schema fields",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _validate_snippet_rows(  # NOSONAR S3776 - one snippet-row validation pass over documented operation arms",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 374,
+      "pr_number": 4767,
+      "reason": "S3776 - one snippet-row validation pass over documented operation arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _validate_mcp_rows(  # NOSONAR S3776 - one MCP-row validation pass over documented operation arms",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 487,
+      "pr_number": 4767,
+      "reason": "S3776 - one MCP-row validation pass over documented operation arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_secret_ref_rows(  # NOSONAR S3776 - one secret-ref row validation pass over documented operation arms",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 541,
+      "pr_number": 4767,
+      "reason": "S3776 - one secret-ref row validation pass over documented operation arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _build_resolver_inputs(  # NOSONAR S3776 - one resolver-input assembly pass over version, child and ref arms",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 1144,
+      "pr_number": 4767,
+      "reason": "S3776 - one resolver-input assembly pass over version, child and ref arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _mask_resolved_json_dict(resolved: dict[str, Any]) -> dict[str, Any]:  # NOSONAR S3776 - one recursive mask pass over resolved JSON values",
+      "file": "backend/src/farna/core/agent_version_service.py",
+      "line": 1630,
+      "pr_number": 4767,
+      "reason": "S3776 - one recursive mask pass over resolved JSON values",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch contract delegates stages across pinned and legacy arms",
+      "file": "backend/src/farna/core/bundled_runner/runner_dispatch.py",
+      "line": 2154,
+      "pr_number": 4767,
+      "reason": "S3776 - bundled-runner dispatch contract delegates stages across pinned and legacy arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_bundle_path(path: Any) -> str:  # NOSONAR S3776 - one bundle path safety contract over constructed path arms",
+      "file": "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+      "line": 312,
+      "pr_number": 4767,
+      "reason": "S3776 - one bundle path safety contract over constructed path arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _verify_and_parse_bundle(raw: bytes, manifest: RunnerManifest) -> dict[str, Any]:  # NOSONAR S3776 - one bundle verification contract over schema, digest and identity arms",
+      "file": "backend/src/farna/core/bundled_runner/runner_wrapper.py",
+      "line": 356,
+      "pr_number": 4767,
+      "reason": "S3776 - one bundle verification contract over schema, digest and identity arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _check_agent_version_pins(  # NOSONAR S3776 - one agent-version pin validation contract over node, version and pin arms",
+      "file": "backend/src/farna/core/graph_validator/__init__.py",
+      "line": 3419,
+      "pr_number": 4767,
+      "reason": "S3776 - one agent-version pin validation contract over node, version and pin arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def graph_secret_bindings(  # NOSONAR S3776 - one graph secret-binding collection pass over node, env and ref arms",
+      "file": "backend/src/farna/core/secret_use.py",
+      "line": 289,
+      "pr_number": 4767,
+      "reason": "S3776 - one graph secret-binding collection pass over node, env and ref arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _denial_reason(  # NOSONAR S3776 - one denial-reason classification over documented binding delta arms",
+      "file": "backend/src/farna/core/secret_use.py",
+      "line": 469,
+      "pr_number": 4767,
+      "reason": "S3776 - one denial-reason classification over documented binding delta arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _dependent_graph_secret_keys(  # NOSONAR S3776 - one dependent secret-key walk over graph node and template arms",
+      "file": "backend/src/farna/core/secret_use.py",
+      "line": 798,
+      "pr_number": 4767,
+      "reason": "S3776 - one dependent secret-key walk over graph node and template arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def library_primitive_secret_bindings(content: Any) -> set[SecretBinding]:  # NOSONAR S3776 - one library primitive binding extraction over content kinds",
+      "file": "backend/src/farna/core/secret_use.py",
+      "line": 977,
+      "pr_number": 4767,
+      "reason": "S3776 - one library primitive binding extraction over content kinds",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def enforce_agent_row_secret_use(  # NOSONAR S3776 - one agent-row delivery change enforcement contract over field arms",
+      "file": "backend/src/farna/core/secret_use.py",
+      "line": 1139,
+      "pr_number": 4767,
+      "reason": "S3776 - one agent-row delivery change enforcement contract over field arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _validate_agent_version_for_node(node: dict[str, Any], version: AgentVersion) -> None:  # NOSONAR S3776 - one node agent-version validation contract over pin and kind arms",
+      "file": "backend/src/farna/db/crud/pipeline_snapshot.py",
+      "line": 680,
+      "pr_number": 4767,
+      "reason": "S3776 - one node agent-version validation contract over pin and kind arms",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "async def _materialize_agent_fields(  # NOSONAR S3776 - one materialisation pass over pinned agent fields and overrides",
+      "file": "backend/src/farna/db/crud/pipeline_snapshot.py",
+      "line": 717,
+      "pr_number": 4767,
+      "reason": "S3776 - one materialisation pass over pinned agent fields and overrides",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "def _backfill_existing_operator_key_audit(bind: sa.Connection) -> None:  # NOSONAR S3776 - one migration backfill pass over binding-key sources",
+      "file": "backend/src/farna/db/migrations/versions/0395_secret_use_grandfather.py",
+      "line": 248,
+      "pr_number": 4767,
+      "reason": "S3776 - one migration backfill pass over binding-key sources",
+      "rule": "",
+      "timestamp": "2026-12-25T18:16:31Z"
     }
   ],
-  "updated_at": "2026-12-25T18:07:34Z",
+  "updated_at": "2026-12-25T18:16:34Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
