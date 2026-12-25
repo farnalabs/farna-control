@@ -952,7 +952,6 @@ async def _ground_human_gate_evidence(
 #: interrupt payloads) or the briefing. A sliced member carries the shared
 #: truncation marker (WITHIN the cap).
 _CONDITION_RESULT_FIELD_MAX_CHARS = 2000
-#: Sentinel for credential values redacted in HITL interrupt payloads.
 _REDACTED_SENTINEL = "<redacted>"
 
 

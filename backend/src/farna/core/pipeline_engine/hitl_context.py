@@ -97,7 +97,6 @@ _NAME_FIELD_MAX_CHARS = 255
 TRUNCATION_MARKER = "…(truncated)"
 #: ``reason`` fallback when a node gate's raising output carries no reasoning.
 REASON_ABSENT = "no reasoning provided"
-#: Sentinel for credential values redacted in captured HITL context.
 _REDACTED_SENTINEL = "<redacted>"
 
 #: Node ids referenced by a condition expression. Covers the conventional
