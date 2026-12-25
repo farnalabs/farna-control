@@ -165,21 +165,15 @@ def _model_id_matches(requested: str, listed: str) -> bool:
     return False
 
 
-def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None, dict[str, str] | None, bool] | None:
-    try:
-        body = response.json()
-    except ValueError:
-        return None
-    if not isinstance(body, dict):
-        return None
-    items: list[Any] | None = None
+def _listing_items(body: dict[str, Any]) -> list[Any] | None:
     for key in ("data", "models"):
         candidate = body.get(key)
         if isinstance(candidate, list):
-            items = candidate
-            break
-    if items is None:
-        return None
+            return candidate
+    return None
+
+
+def _listing_model_ids(items: list[Any]) -> set[str]:
     model_ids: set[str] = set()
     for item in items:
         if not isinstance(item, dict):
@@ -189,31 +183,64 @@ def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None,
             if isinstance(value, str) and value:
                 model_ids.add(_normalise_model_id(value))
                 break
-    has_more = body.get("has_more") is True or body.get("hasMore") is True
-    next_url: str | None = None
+    return model_ids
+
+
+def _listing_next_url(body: dict[str, Any]) -> str | None:
     for key in ("next", "next_url"):
         candidate_url = body.get(key)
         if isinstance(candidate_url, str) and candidate_url:
-            next_url = candidate_url
-            break
-    if next_url is None:
-        paging = body.get("paging")
-        if isinstance(paging, dict):
-            candidate_url = paging.get("next")
-            if isinstance(candidate_url, str) and candidate_url:
-                next_url = candidate_url
-    next_params: dict[str, str] | None = None
-    if next_url is None:
-        for key, param_name in (("next_page_token", "page_token"), ("nextPageToken", "pageToken")):
-            token = body.get(key)
-            if isinstance(token, str) and token:
-                next_params = {param_name: token}
-                break
-    if next_url is None and next_params is None and has_more:
+            return candidate_url
+    paging = body.get("paging")
+    if isinstance(paging, dict):
+        candidate_url = paging.get("next")
+        if isinstance(candidate_url, str) and candidate_url:
+            return candidate_url
+    return None
+
+
+def _listing_next_params(body: dict[str, Any], has_more: bool) -> dict[str, str] | None:
+    for key, param_name in (("next_page_token", "page_token"), ("nextPageToken", "pageToken")):
+        token = body.get(key)
+        if isinstance(token, str) and token:
+            return {param_name: token}
+    if has_more:
         last_id = body.get("last_id") or body.get("lastId")
         if isinstance(last_id, str) and last_id:
-            next_params = {"after_id": last_id}
+            return {"after_id": last_id}
+    return None
+
+
+def _model_listing_page(response: httpx.Response) -> tuple[set[str], str | None, dict[str, str] | None, bool] | None:
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    items = _listing_items(body)
+    if items is None:
+        return None
+    model_ids = _listing_model_ids(items)
+    has_more = body.get("has_more") is True or body.get("hasMore") is True
+    next_url = _listing_next_url(body)
+    next_params = _listing_next_params(body, has_more) if next_url is None else None
     return model_ids, next_url, next_params, has_more
+
+
+async def _fetch_listing_page(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    next_url: str | None,
+    next_params: dict[str, str] | None,
+) -> httpx.Response | None:
+    if next_url is not None:
+        target = next_url if "://" in next_url else urljoin(url, next_url)
+        if urlparse(target)[:2] != urlparse(url)[:2]:
+            return None
+        return await client.get(target, headers=headers)
+    return await client.get(url, params=next_params, headers=headers)
 
 
 async def _collect_model_ids(
@@ -236,19 +263,40 @@ async def _collect_model_ids(
             return model_ids, not has_more
         if pages_loaded >= _MODEL_LIST_MAX_PAGES:
             return model_ids, False
-        if next_url is not None:
-            target = next_url if "://" in next_url else urljoin(url, next_url)
-            if urlparse(target)[:2] != urlparse(url)[:2]:
-                return model_ids, False
-            response = await client.get(target, headers=headers)
-        else:
-            response = await client.get(url, params=next_params, headers=headers)
-        if not response.is_success:
+        response = await _fetch_listing_page(client, url, headers, next_url, next_params)
+        if response is None or not response.is_success:
             return model_ids, False
         parsed_next = _model_listing_page(response)
         if parsed_next is None:
             return model_ids, False
         page = parsed_next
+
+
+async def _check_configured_model(
+    client: httpx.AsyncClient,
+    url: str,
+    headers: dict[str, str],
+    response: httpx.Response,
+    model_id: str,
+    server_time: datetime | None,
+    proxy_via: str | None,
+) -> HealthResult | None:
+    collected = await _collect_model_ids(client, url, headers, response)
+    if collected is None:
+        return None
+    model_ids, complete = collected
+    if any(_model_id_matches(model_id, listed) for listed in model_ids):
+        return None
+    if complete:
+        return HealthResult(
+            ok=False,
+            detail=f"Configured model '{model_id}' was not found in the provider's model list",
+            status_code=404,
+            server_time=server_time,
+            proxy_via=proxy_via,
+        )
+    logger.warning("Configured model %r was not present in an incomplete provider model list; treating the reachable endpoint as healthy", model_id)
+    return None
 
 
 async def openai_compatible_health_check(
@@ -283,30 +331,20 @@ async def openai_compatible_health_check(
             response = await client.get(url, headers=headers)
             server_time = _parse_server_time(response.headers)
             proxy_via = _proxy_via(response.headers)
-            if response.is_success:
-                if model_id:
-                    collected = await _collect_model_ids(client, url, headers, response)
-                    if collected is not None:
-                        model_ids, complete = collected
-                        if not any(_model_id_matches(model_id, listed) for listed in model_ids):
-                            if complete:
-                                return HealthResult(
-                                    ok=False,
-                                    detail=f"Configured model '{model_id}' was not found in the provider's model list",
-                                    status_code=404,
-                                    server_time=server_time,
-                                    proxy_via=proxy_via,
-                                )
-                            logger.warning("Configured model %r was not present in an incomplete provider model list; treating the reachable endpoint as healthy", model_id)
+            if not response.is_success:
                 return HealthResult(
-                    ok=True,
+                    ok=False,
+                    detail=response.text[:HEALTH_DETAIL_MAX_LENGTH],
                     status_code=response.status_code,
                     server_time=server_time,
                     proxy_via=proxy_via,
                 )
+            if model_id:
+                failure = await _check_configured_model(client, url, headers, response, model_id, server_time, proxy_via)
+                if failure is not None:
+                    return failure
             return HealthResult(
-                ok=False,
-                detail=response.text[:HEALTH_DETAIL_MAX_LENGTH],
+                ok=True,
                 status_code=response.status_code,
                 server_time=server_time,
                 proxy_via=proxy_via,

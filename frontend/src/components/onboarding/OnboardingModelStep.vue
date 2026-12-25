@@ -229,7 +229,7 @@ function applyFirstPreset(): void {
 }
 
 function retryPresets(): void {
-  void loadPresets()
+  loadPresets()
 }
 
 watch(presets, (list) => {

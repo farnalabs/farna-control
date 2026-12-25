@@ -280,6 +280,30 @@ def test_list_model_backends_returns_200(client: TestClient) -> None:
     assert resp.json()["total"] == 1
 
 
+@pytest.mark.parametrize(
+    ("raw_status", "expected_status"),
+    [
+        ("active", "active"),
+        ("disabled", "disabled"),
+        (None, "active"),
+        ("", "active"),
+        (object(), "active"),
+    ],
+)
+def test_list_model_backends_normalises_missing_status(client: TestClient, raw_status: object, expected_status: str) -> None:
+    backend = _make_backend()
+    backend.status = raw_status
+    page_result = MagicMock(items=[backend], total=1, page=1, page_size=20)
+    with (
+        patch("farna.api.routes.model_backends.list_model_backends", return_value=page_result),
+        patch("farna.api.routes.model_backends.set_rls_org"),
+        patch("farna.api.routes.model_backends.set_rls_user_context"),
+    ):
+        resp = client.get("/api/v1/model-backends")
+    assert resp.status_code == 200
+    assert resp.json()["items"][0]["status"] == expected_status
+
+
 def test_list_model_backends_default_excludes_in_dev(client: TestClient) -> None:
     """The list endpoint defaults to the CRUD in_dev exclusion (excluded_tiers=None)."""
     page_result = MagicMock(items=[_make_backend()], total=1, page=1, page_size=20)
