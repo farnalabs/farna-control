@@ -119,6 +119,8 @@ def llamacpp_service() -> Iterator[ContainerHandle]:
                     command=[
                         "-m",
                         "/models/qwen2.5-0.5b.gguf",
+                        "--alias",
+                        "qwen2.5-0.5b-instruct",
                         "--host",
                         "0.0.0.0",  # noqa: S104 - container server must bind all interfaces inside the container
                         "--port",
