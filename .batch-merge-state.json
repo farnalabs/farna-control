@@ -17,18 +17,18 @@
   ],
   "conflict_retries": {
     "1798189772-dd15bdd1::4690": {
-      "agent_returncode": -9,
-      "attempts": 1,
+      "agent_returncode": 124,
+      "attempts": 2,
       "batch_id": "1798189772-dd15bdd1",
       "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "cret_use_denial=role_denial,\\\"}]\\nwith open(p, \\\"w\\\", encoding=\\\"utf-8\\\", newline=\\\"\\\\n\\\") as f:\\n    f.writelines(out)\\nprint(\\\"removed\\\", len(lines) - len(out))\\nPY\\ngrep -n \\\"secret_use_allowed\\\\|secret_use_denial\\\\|secret_use_actor\\\" backend/tests/unit/db/test_farna_agent_services.py | head -20 && tail -80 backend/tests/unit/db/test_farna_agent_services.py | nl -ba\",\"time\":{\"start\":1798193856005,\"end\":1798193856070}},\"id\":\"prt_2acb4b91a001dQjWjr4JItTvni\",\"sessionID\":\"ses_d53567565ffemxAP65Qx6i5pwb\",\"messageID\":\"msg_2acb4a032001Fyeq0J7xz4eVRl\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798193856130,\"sessionID\":\"ses_d53567565ffemxAP65Qx6i5pwb\",\"part\":{\"id\":\"prt_2acb4be4a001wTQnMaL3dIyNsu\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2acb4a032001Fyeq0J7xz4eVRl\",\"sessionID\":\"ses_d53567565ffemxAP65Qx6i5pwb\",\"type\":\"step-finish\",\"tokens\":{\"total\":232895,\"input\":2819,\"output\":304,\"reasoning\":396,\"cache\":{\"write\":0,\"read\":229376}},\"cost\":0.001530978}}\n{\"type\":\"step_start\",\"timestamp\":1798193858664,\"sessionID\":\"ses_d53567565ffemxAP65Qx6i5pwb\",\"part\":{\"id\":\"prt_2acb4c861001HGN2FokxYhCY4h\",\"messageID\":\"msg_2acb4be75001UxTT1fW7Xq8hFM\",\"sessionID\":\"ses_d53567565ffemxAP65Qx6i5pwb\",\"type\":\"step-start\"}}\n"
       },
       "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T10:01:33Z",
-      "last_reason": "conflict_agent_exit",
+      "last_failure_at": "2026-12-25T10:17:46Z",
+      "last_reason": "conflict_agent_timeout",
       "pr_number": 4690,
-      "timed_out": false,
+      "timed_out": true,
       "timeout_seconds": 900.0
     }
   },
@@ -248,6 +248,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T10:02:23Z",
+  "updated_at": "2026-12-25T10:17:46Z",
   "version": 1
 }
