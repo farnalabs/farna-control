@@ -456,18 +456,9 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     provider client.
     """
     from farna.composition_root.selection import select_execution_environment_provider
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import effective_local_concurrency, get_settings
 
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
-    concurrency = override_int_or(
-        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
-        int(getattr(settings, "max_local_concurrency", 2) or 2),
-    )
-    concurrency = effective_local_concurrency(concurrency)
     try:
-        hub = build_hub(max_local_concurrency=concurrency)
+        hub = build_hub()
     except ProviderNotConfiguredError as exc:
         raise SandboxDispatchUnboundError(str(exc)) from exc
     try:

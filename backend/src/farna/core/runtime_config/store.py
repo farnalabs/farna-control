@@ -95,12 +95,7 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY": _KeyConfig(
         default="2",
         hot_reloadable=True,
-        consumers=(
-            "farna.api.routes.environment_profiles:_get_hub",
-            "farna.core.bundled_runner.runner_dispatch:resolve_sandbox_dispatch_route",
-            "farna.core.runtime_provider.local:create_local_provider_from_env",
-            "farna.core.runtime_provider.local:resolve_max_local_concurrency",
-        ),
+        consumers=("farna.core.runtime_provider.local:resolve_max_local_concurrency",),
     ),
     # Bridged with BOTH read sites moved together (FAR-1159): the
     # provider-registration gate and the node-runner enforcement check
