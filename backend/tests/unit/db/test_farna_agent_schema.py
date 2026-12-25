@@ -855,10 +855,10 @@ def test_remove_mode_migration_metadata_and_gate() -> None:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     assert module.revision == "0403_agent_version_remove_modes"
-    assert module.down_revision == "0402_agent_version_purge_triggers"
+    assert module.down_revision == "0394_agent_bundle_grants"
     assert not classify_file(_REMOVE_MODE_MIGRATION_PATH)
     assert classify_stop(_REMOVE_MODE_MIGRATION_PATH) is None
-    assert assert_single_linear_head(script_directory()) == "0403_agent_version_remove_modes"
+    assert assert_single_linear_head(script_directory()) == "0395_secret_use_grandfather"
 
 
 async def test_remove_mode_columns_accept_null_payloads_and_reject_missing_include_payloads(db: AsyncEngine) -> None:

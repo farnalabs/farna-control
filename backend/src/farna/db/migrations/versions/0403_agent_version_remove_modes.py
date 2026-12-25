@@ -8,7 +8,7 @@ for ``remove`` rows; a ``mode`` payload CHECK keeps every include/override row
 carrying its full data.  Existing rows default to ``include``.
 
 Revision ID: 0403_agent_version_remove_modes
-Revises: 0402_agent_version_purge_triggers
+Revises: 0394_agent_bundle_grants
 Create Date: 2026-12-22
 """
 
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0403_agent_version_remove_modes"
-down_revision: str | None = "0402_agent_version_purge_triggers"
+down_revision: str | None = "0394_agent_bundle_grants"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

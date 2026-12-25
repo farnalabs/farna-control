@@ -1,7 +1,7 @@
 """FAR-3519 - snapshot agent version pinning and pinned materialisation schema.
 
-Adds the additive storage for snapshot agent version pins on top of
-``0390_farna_agent_schema``:
+Adds the additive storage for snapshot agent version pins on top of the
+``0399_farna_agent_schema``..``0402_agent_version_purge_triggers`` chain:
 
 * ``pipeline_snapshots.agent_pins_json`` (nullable JSONB) carrying the
   API/evidence summary of the pinned agent versions.
@@ -15,7 +15,7 @@ Adds the additive storage for snapshot agent version pins on top of
 Legacy snapshots keep NULL ``agent_pins_json`` and no pin rows.
 
 Revision ID: 0393_snapshot_agent_pins
-Revises: 0390_farna_agent_schema
+Revises: 0402_agent_version_purge_triggers
 Create Date: 2026-12-22
 """
 
@@ -26,7 +26,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0393_snapshot_agent_pins"
-down_revision: str | None = "0390_farna_agent_schema"
+down_revision: str | None = "0402_agent_version_purge_triggers"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

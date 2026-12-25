@@ -59,7 +59,7 @@ def test_snapshot_agent_pins_is_declared_org_global() -> None:
 def test_migration_declares_identity_and_parent() -> None:
     module = _load_migration()
     assert module.revision == "0393_snapshot_agent_pins"
-    assert module.down_revision == "0390_farna_agent_schema"
+    assert module.down_revision == "0402_agent_version_purge_triggers"
     assert module._TABLE == "snapshot_agent_pins"
 
 

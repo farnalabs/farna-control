@@ -17,7 +17,7 @@ any new binding key or target, new resource/version/node, copy/fork/import or
 delivery-context change requires ``secret.use``.
 
 Revision ID: 0395_secret_use_grandfather
-Revises: 0394_agent_version_remove_modes
+Revises: 0403_agent_version_remove_modes
 Create Date: 2026-12-22
 """
 
@@ -29,7 +29,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "0395_secret_use_grandfather"
-down_revision: str | None = "0394_agent_version_remove_modes"
+down_revision: str | None = "0403_agent_version_remove_modes"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

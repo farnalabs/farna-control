@@ -89,7 +89,7 @@ def grandfather_db_url(migrated_db_url: str) -> Generator[str, None, None]:
 
 @pytest.mark.asyncio
 async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them(grandfather_db_url: str) -> None:
-    _run_alembic(grandfather_db_url, "0394_agent_version_remove_modes")
+    _run_alembic(grandfather_db_url, "0403_agent_version_remove_modes")
     engine = create_async_engine(grandfather_db_url, poolclass=NullPool)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     node = {"id": "node-1", "node_type": "sandbox_agent", "env_vars": {"API_KEY": "{{ secrets.PIPE_KEY }}"}}
@@ -394,7 +394,7 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
 async def test_migration_0395_cycle_guard_handles_cyclic_agent_version_parent_chain(
     grandfather_db_url: str,
 ) -> None:
-    _run_alembic(grandfather_db_url, "0394_agent_version_remove_modes")
+    _run_alembic(grandfather_db_url, "0403_agent_version_remove_modes")
     engine = create_async_engine(grandfather_db_url, poolclass=NullPool)
     factory = async_sessionmaker(engine, expire_on_commit=False)
     parent_a = uuid.uuid4()
