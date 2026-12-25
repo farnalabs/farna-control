@@ -2538,6 +2538,7 @@ async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
                 totals["expiry_notices"] += summary["expiry_notices"]
                 totals["orphaned_keys_found"] += summary["orphaned_keys_found"]
                 totals["orphaned_keys_revoked"] += summary["orphaned_keys_revoked"]
+                totals["errors"] += len(summary.get("failed_stages") or [])
                 if result.has_actions:
                     try:
                         async with factory() as audit_session, audit_session.begin():

@@ -196,6 +196,7 @@ class KeyLifecycleRunResult:
     orphan_reconciliation: OrphanReconciliationResult
     rotation: ScheduledRotationResult
     expiry_notices: ExpiryNoticeResult
+    failed_stages: tuple[str, ...] = ()
 
     @property
     def has_actions(self) -> bool:
@@ -211,6 +212,7 @@ class KeyLifecycleRunResult:
             "orphaned_keys_found": len(self.orphan_reconciliation.report.orphaned_keys),
             "orphaned_keys_revoked": self.orphan_reconciliation.revoked_count,
             "orphaned_key_ids": [str(key_id) for key_id in self.orphan_reconciliation.revoked_key_ids],
+            "failed_stages": list(self.failed_stages),
         }
 
 
@@ -658,17 +660,12 @@ async def _rotate_one_due_key(
         return None
     old_key_id, replacement, full_key, interval_days = committed
     replacement_id = replacement.id
-    try:
-        delivered = await _attempt_delivery(deliver, replacement, full_key, org_id=org_id)
-    except asyncio.CancelledError:
-        await _compensate_failed_delivery(
-            session_factory,
-            org_id=org_id,
-            old_key_id=old_key_id,
-            replacement_id=replacement_id,
-            moment=moment,
-        )
-        raise
+    # Cancellation propagates from _attempt_delivery without compensation: the
+    # send may be running in a non-cancellable thread (smtplib via
+    # asyncio.to_thread) and still deliver, so compensating could delete a
+    # secret the recipient just received. The replacement stays committed and
+    # due (pending_delivery) for the next sweep to rotate and re-send.
+    delivered = await _attempt_delivery(deliver, replacement, full_key, org_id=org_id)
     if not delivered:
         await _compensate_failed_delivery(
             session_factory,
@@ -803,28 +800,49 @@ async def run_key_lifecycle_sweep(
     3. emit expiry notices.
 
     A later key failure, notice failure or audit failure cannot roll back a
-    rotation whose email was already sent. *deliver* is injectable for tests;
-    the default sends the one-time secret via :func:`deliver_rotated_key_email`
-    only after the rotation transaction has committed.
+    rotation whose email was already sent. Rotation/notice stage failures
+    after an earlier committed stage are logged and recorded in
+    ``failed_stages`` so the completed actions are still counted and audited.
+    *deliver* is injectable for tests; the default sends the one-time secret
+    via :func:`deliver_rotated_key_email` only after the rotation transaction
+    has committed (and after its recipient read transaction closed).
     """
     moment = now or datetime.now(UTC)
     async with session_factory() as session, session.begin():
         reconciliation = await reconcile_orphaned_keys(session, org_id=org_id, now=moment)
+    failed_stages: list[str] = []
     delivery = deliver if deliver is not None else _make_email_delivery(session_factory, org_id=org_id)
-    rotation = await _sweep_scheduled_rotation(
-        session_factory,
-        org_id=org_id,
-        moment=moment,
-        deliver=delivery,
-        limit=limit,
-    )
-    async with session_factory() as session, session.begin():
-        notices = await send_expiry_notices(session, org_id=org_id, now=moment)
+    rotation: ScheduledRotationResult
+    try:
+        rotation = await _sweep_scheduled_rotation(
+            session_factory,
+            org_id=org_id,
+            moment=moment,
+            deliver=delivery,
+            limit=limit,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("api_key.scheduled_rotation_sweep_failed", extra={"org_id": str(org_id)})
+        failed_stages.append("rotation")
+        rotation = ScheduledRotationResult(rotated=())
+    notices: ExpiryNoticeResult
+    try:
+        async with session_factory() as session, session.begin():
+            notices = await send_expiry_notices(session, org_id=org_id, now=moment)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("api_key.expiry_notices_failed", extra={"org_id": str(org_id)})
+        failed_stages.append("expiry_notices")
+        notices = ExpiryNoticeResult(notices=())
     return KeyLifecycleRunResult(
         organisation_id=org_id,
         orphan_reconciliation=reconciliation,
         rotation=rotation,
         expiry_notices=notices,
+        failed_stages=tuple(failed_stages),
     )
 
 

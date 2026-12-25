@@ -1213,6 +1213,15 @@ async def test_run_key_lifecycle_sweep_delivers_rotated_keys_after_commit(
     assert send_email.call_count == 1
     assert send_email.call_args.args[1] == [owner_email]
     assert result.rotation.rotated[0].key.rotation_due_at == now + timedelta(days=7)
+    replacement_id = result.rotation.rotated[0].key.id
+    async with maker() as check_session, check_session.begin():
+        persisted = await check_session.get(OrgApiKey, replacement_id)
+        assert persisted is not None
+        assert persisted.rotation_due_at is not None
+        assert _aware(persisted.rotation_due_at) == now + timedelta(days=7)
+    second = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now + timedelta(minutes=1))
+    assert second.rotation.count == 0
+    assert send_email.call_count == 1
 
 
 # ---------------------------------------------------------------------------
@@ -1654,15 +1663,17 @@ async def test_sweep_delivery_exception_compensates(
         assert await validate_api_key(check_session, raw, org_id) is old_row
 
 
-async def test_sweep_delivery_cancellation_compensates_and_propagates(
+async def test_sweep_delivery_cancellation_leaves_rotation_pending_and_propagates(
     engine: AsyncEngine,
     session: AsyncSession,
 ) -> None:
     org_id, key, raw = await _seed_due_key(session, label="delivery-cancel", name="delivery-cancel-key")
     maker = async_sessionmaker(engine, expire_on_commit=False)
     now = datetime.now(UTC)
+    replacement_ids: list[uuid.UUID] = []
 
     async def deliver_cancelled(replacement: OrgApiKey, full_key: str) -> bool:
+        replacement_ids.append(replacement.id)
         raise asyncio.CancelledError
 
     with pytest.raises(asyncio.CancelledError):
@@ -1671,11 +1682,17 @@ async def test_sweep_delivery_cancellation_compensates_and_propagates(
     async with maker() as check_session, check_session.begin():
         old_row = await check_session.get(OrgApiKey, key.id)
         assert old_row is not None
-        assert old_row.revoked_at is None
+        assert old_row.revoked_at is not None
+        assert old_row.revocation_reason == REVOCATION_REASON_KEY_ROTATION
         keys = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
-        assert [row.id for row in keys] == [key.id]
-        _make_expiry_aware(old_row)
-        assert await validate_api_key(check_session, raw, org_id) is old_row
+        assert len(keys) == 2
+        replacement_row = next(row for row in keys if row.id != key.id)
+        assert replacement_row.revoked_at is None
+        assert replacement_row.id in replacement_ids
+        assert replacement_row.rotation_due_at is not None
+        assert _aware(replacement_row.rotation_due_at) == now
+        with pytest.raises(ApiKeyInvalidError):
+            await validate_api_key(check_session, raw, org_id)
 
 
 async def test_rotate_one_due_key_propagates_commit_cancellation(engine: AsyncEngine) -> None:
@@ -1765,6 +1782,105 @@ async def test_make_email_delivery_rejects_missing_or_foreign_replacement(
 
     foreign_org_delivery = key_lifecycle_module._make_email_delivery(maker, org_id=uuid.uuid4())
     assert await foreign_org_delivery(key, "mk_never_sent") is False
+
+
+async def test_key_lifecycle_sweep_notice_failure_preserves_committed_rotation_and_cron_audit(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    import farna.core.saq_worker as sw
+
+    org_id, key, raw = await _seed_due_key(session, label="notice-stage-fail", name="notice-stage-fail-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    with (
+        patch.object(sw, "_make_system_session_factory", return_value=maker),
+        patch("farna.settings.get_settings", return_value=SimpleNamespace(smtp_host="smtp.example")),
+        patch("farna.auth.key_lifecycle._send_rotated_key_email", new=AsyncMock(return_value=True)),
+        patch("farna.auth.key_lifecycle.send_expiry_notices", new=AsyncMock(side_effect=RuntimeError("notices down"))),
+        patch("farna.core.system_audit_logger.append_system_audit_event", new=AsyncMock()) as audit,
+    ):
+        totals = await sw.key_lifecycle_automation({})
+
+    assert totals["rotated"] == 1
+    assert totals["errors"] == 1
+    assert audit.await_count == 1
+    assert audit.await_args.kwargs["payload_json"]["failed_stages"] == ["expiry_notices"]
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is not None
+        with pytest.raises(ApiKeyInvalidError):
+            await validate_api_key(check_session, raw, org_id)
+
+
+async def test_key_lifecycle_sweep_rotation_stage_failure_preserves_orphan_revocation(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id = await _seed_org(session)
+    now = datetime.now(UTC)
+    orphan_owner = await _seed_owner(
+        session,
+        org_id,
+        label="rotation-stage-orphan",
+        membership_deactivated_at=now - timedelta(days=1),
+    )
+    orphan_key, _raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=orphan_owner,
+        name="rotation-stage-orphan-key",
+        expires_at=now + timedelta(days=30),
+    )
+    await session.flush()
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    with patch.object(
+        key_lifecycle_module,
+        "_sweep_scheduled_rotation",
+        new=AsyncMock(side_effect=RuntimeError("rotation stage down")),
+    ):
+        result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now)
+
+    assert result.orphan_reconciliation.revoked_count == 1
+    assert result.rotation.count == 0
+    assert result.failed_stages == ("rotation",)
+    assert result.summary()["failed_stages"] == ["rotation"]
+    async with maker() as check_session, check_session.begin():
+        orphan_row = await check_session.get(OrgApiKey, orphan_key.id)
+        assert orphan_row is not None
+        assert orphan_row.revoked_at is not None
+
+
+async def test_key_lifecycle_sweep_propagates_stage_cancellations(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id = await _seed_org(session)
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    with (
+        patch.object(
+            key_lifecycle_module,
+            "_sweep_scheduled_rotation",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await run_key_lifecycle_sweep(maker, org_id=org_id, now=datetime.now(UTC))
+
+    with (
+        patch.object(
+            key_lifecycle_module,
+            "send_expiry_notices",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await run_key_lifecycle_sweep(maker, org_id=org_id, now=datetime.now(UTC))
 
 
 async def test_make_email_delivery_handles_disabled_smtp_and_no_recipients(
