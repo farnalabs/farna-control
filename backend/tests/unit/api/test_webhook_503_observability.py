@@ -70,8 +70,8 @@ def _make_settings() -> Settings:
 
 
 def _structured_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
-    """All structured 503 records (API helper or core readiness evaluator)."""
-    return [r for r in caplog.records if r.name == _ERROR_REPORTING_LOGGER or getattr(r, "service_unavailable", None) is not None]
+    """All structured records emitted by the shared 503-reporting helper."""
+    return [r for r in caplog.records if r.name == _ERROR_REPORTING_LOGGER]
 
 
 def _apply_common_overrides() -> None:

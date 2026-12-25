@@ -434,14 +434,27 @@ def _timeout_result(
     )
 
 
+def _get_shared_engine() -> Any:
+    """Import the DB session module and return the ONE shared engine (BLOCKING).
+
+    Runs in a worker thread (via ``asyncio.to_thread``): importing
+    ``farna.db.session`` runs its module body, which builds a module-level
+    engine and imports the DBAPI driver, so it must not execute on the event
+    loop on a cold first boot.
+    """
+    from farna.db.session import get_shared_engine
+
+    return get_shared_engine()
+
+
 async def _get_engine(settings: Settings) -> Any:
     """Acquire the shared async engine in a worker thread.
 
     Calls the ONE process-wide shared engine factory
     (``farna.db.session.get_shared_engine``, default 20/10 pool sizing) — the
     same engine ``farna.api.dependencies.get_or_create_engine`` delegates to —
-    without importing the API layer. The lazy import also keeps the first
-    DB-driver import off the event loop.
+    without importing the API layer. The lazy import stays inside the worker
+    thread so the first DB-driver import never runs on the event loop.
 
     The engine factory is synchronous, and its first call in a process
     does real blocking work: it lazily imports ``farna.db.session`` (which
@@ -455,9 +468,7 @@ async def _get_engine(settings: Settings) -> Any:
     so the construction never runs on the loop thread; the process-wide
     engine cache makes the call cheap after the first one.
     """
-    from farna.db.session import get_shared_engine
-
-    return await asyncio.to_thread(get_shared_engine)
+    return await asyncio.to_thread(_get_shared_engine)
 
 
 class _ReadinessRedisHolder:
