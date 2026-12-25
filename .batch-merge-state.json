@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "e29cc65b3af014a3570b195dfb65fce4653cfc4a",
-  "batch_head_sha": "e29cc65b3af014a3570b195dfb65fce4653cfc4a",
+  "batch_head_sha": "0468a8ac08de38ea4622103e44e6207aba08d901",
   "batch_id": "1798161327-90e0e031",
   "branch": "batch/1798161327-90e0e031",
-  "checkpointed_at": "2026-12-25T01:15:39Z",
+  "checkpointed_at": "2026-12-25T01:15:44Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-25T01:15:44Z",
+      "head_sha": "0468a8ac08de38ea4622103e44e6207aba08d901",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 4749
+    }
+  ],
   "created_at": "2026-12-25T01:15:27Z",
   "dispatched_at": null,
   "excluded": [
@@ -143,12 +151,7 @@
       "title": "feat(FAR-3567): onboarding model step with bounded health check and backend selection"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3392-tracker-source-bindings",
       "head_sha": "020c62946ee01c979fb01f2fc38637f5207f30e5",
@@ -163,7 +166,13 @@
       ],
       "number": 4749,
       "title": "feat(FAR-3392): add conformance-proven Jira and GitLab bindings"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3574-strict-scim-gate",
       "head_sha": "6e5898cb2960f78ae64f1129cd7eb76cf9251555",
@@ -181,6 +190,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-25T01:15:39Z",
+  "updated_at": "2026-12-25T01:15:44Z",
   "version": 1
 }
