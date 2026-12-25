@@ -694,6 +694,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     tracker_binding: Any = None,
     source_host_binding: Any = None,
     policy_bundle_pin: PolicyBundlePin | None = None,
+    compiled_rules_digest: str | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
@@ -817,6 +818,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
+        elif slot == Port.RULES_PROJECTION.value:
+            binding_config = {"compiled_artefact_digest": compiled_rules_digest}
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,
