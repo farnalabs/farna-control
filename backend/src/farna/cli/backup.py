@@ -2809,7 +2809,11 @@ def _run_restore(opts: _RestoreOptions) -> None:
     ordered teardown that stops the bundled PostgreSQL — the replay used to run
     against a server the same command had just stopped. Launcher data-dir
     adoption happens after the database restore succeeded, and a posture
-    failure FAILS the restore. Any failure is logged, echoed, and re-raised as
+    failure FAILS the restore. Completion is then gated on the adopted
+    config.env's FERNET_KEY matching the key the restore recorded in its
+    marker: a mismatch refuses completion loudly and leaves the restore
+    pending instead of booting on a key that cannot decrypt the restored
+    credentials. Any failure is logged, echoed, and re-raised as
     a ClickException; a data-dir lock is always released. The exact START
     command is printed for every exit path — success, failure and interrupt —
     and nothing is auto-restarted.
@@ -2883,6 +2887,10 @@ def _run_restore(opts: _RestoreOptions) -> None:
             _mark_restore_step(data_dir, "posture_rerun")
 
         _restore_data_dir(opts, manifest)
+        # Launcher adoption may install an archive config.env whose FERNET_KEY
+        # differs from the key the restored credentials were re-encrypted to;
+        # refuse completion loudly rather than boot on the wrong key.
+        _verify_adopted_key_matches_marker(data_dir)
         _mark_restore_step(data_dir, "data_dir_adoption")
 
         click.echo("\nRestore complete.")
@@ -3239,6 +3247,57 @@ def _restore_data_dir(opts: _RestoreOptions, manifest: dict[str, Any]) -> None:
     _adopt_launcher_files(opts.backup_dir, opts.data_dir, manifest)
 
 
+def _adopted_key_mismatch_message(data_dir: Path, marker: dict[str, Any]) -> str:
+    """Operator-facing refusal for an adopted config.env key mismatch.
+
+    Names no key and no hash: the comparison is already recorded in the marker,
+    and an error message must never carry credential material.
+    """
+    archive = Path(marker["backup_dir"])
+    return (
+        f"Refusing to complete the restore: the adopted launcher config.env in {data_dir} carries a FERNET_KEY that differs from the key "
+        "the restored credentials are encrypted to (the restore marker's target key). Starting the installation with the adopted key "
+        "would leave every restored credential undecryptable, so the restore is NOT marked complete and stays pending at "
+        "data_dir_adoption. Reconcile the keys explicitly, then let the restore finish:\n"
+        f"  1. edit the archive's config.env ({archive / _LAUNCHER_CONF_FILE}) so its FERNET_KEY is the key this restore targeted, then "
+        f"run `farna-control start --data-dir {data_dir}` to re-adopt it and complete the restore; or\n"
+        f"  2. re-run `farna-control restore {archive} --data-dir {data_dir} --yes` so the restore targets the adopted key and restores "
+        "the archive's credentials under it."
+    )
+
+
+def _refuse_on_adopted_key_mismatch(data_dir: Path, marker: dict[str, Any]) -> None:
+    """Fail closed when the adopted config.env's FERNET_KEY is not the restore's target key.
+
+    After launcher-artefact adoption, ``<data-dir>/config.env`` carries the
+    FERNET_KEY the next boot will use, while the restored credential rows are
+    encrypted under the key the marker recorded as ``target_fernet_key_hash``.
+    If the adopted key resolves to a different key, completion is refused and
+    the marker stays at ``data_dir_adoption`` pending.
+    """
+    if _fernet_key_hash(_resolve_fernet_key(data_dir)) == marker["target_fernet_key_hash"]:
+        return
+    raise click.ClickException(_adopted_key_mismatch_message(data_dir, marker))
+
+
+def _verify_adopted_key_matches_marker(data_dir: Path | None) -> None:
+    """Load the restore marker and verify the adopted config.env key against it.
+
+    Without a data dir no launcher artefact is adopted, so there is nothing to
+    compare. A missing marker is left for the following ``_mark_restore_step``
+    to refuse (it fails closed reading the marker).
+    """
+    if data_dir is None:
+        return
+    try:
+        marker = restore_protocol.load_restore_marker(data_dir)
+    except restore_protocol.RestoreProtocolError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if marker is None:
+        return
+    _refuse_on_adopted_key_mismatch(data_dir, marker)
+
+
 # ── Resumable restore protocol (marker writes + next-start completion) ───────
 
 
@@ -3382,7 +3441,10 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
     (ClickException / RestoreProtocolError / the step's own error) so the boot
     refuses loudly instead of serving a half-restored database. The marker's
     recorded progress survives the failure, so the next start retries only the
-    steps still pending.
+    steps still pending. Launcher adoption is followed by the same FERNET_KEY
+    check the CLI restore applies: an adopted config.env whose key differs from
+    the marker's target key refuses completion and leaves the adoption step
+    pending.
     """
     try:
         marker = restore_protocol.load_restore_marker(data_dir)
@@ -3428,6 +3490,9 @@ def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> 
     # steps are always a suffix of POST_COMMIT_STEPS: an incomplete marker
     # therefore always still has it pending (a completed one returned above).
     _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
+    # Adoption may have installed an archive config.env carrying a different
+    # FERNET_KEY than the one the marker records: never complete on a mismatch.
+    _refuse_on_adopted_key_mismatch(data_dir, marker)
     _mark_restore_step(data_dir, "data_dir_adoption")
     click.echo(f"Completed the pending restore from {backup_dir}.")
     return True

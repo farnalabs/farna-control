@@ -9,6 +9,7 @@ resume entry point the launcher start calls, including every fail-closed exit.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from pathlib import Path
@@ -712,3 +713,139 @@ def test_complete_pending_restore_opens_bundled_window_before_sentinel_check(tmp
     assert backup_mod.complete_pending_restore(data_dir) is True
     assert order[0] == "window"
     assert order[1] == "sentinel"
+
+
+# ── Adopted config.env FERNET_KEY vs the restore marker's target key ─────────
+
+_ADOPTED_KEY = base64.urlsafe_b64encode(b"b" * 32).decode("ascii")
+
+
+def _archive_with_config_env(tmp_path: Path, fernet_key: str) -> Path:
+    archive = _archive(tmp_path)
+    (archive / "config.env").write_text(f"FERNET_KEY={fernet_key}\n", encoding="utf-8")
+    return archive
+
+
+def _resume_archive_with_config_env(tmp_path: Path, fernet_key: str) -> Path:
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    (archive / "backup-info.json").write_text(json.dumps({"schema_versions": [], "file_checksums": {}}), encoding="utf-8")
+    (archive / "config.env").write_text(f"FERNET_KEY={fernet_key}\n", encoding="utf-8")
+    return archive
+
+
+def _pending_adoption_marker(tmp_path: Path) -> Path:
+    data_dir = tmp_path / "data"
+    restore_protocol.begin_restore(
+        data_dir,
+        backup_dir=tmp_path / "archive",
+        marker_id=_MARKER_ID,
+        previous_fernet_key=None,
+        db_url="postgresql://owner:pw@127.0.0.1:5432/farna_control",
+        admin_url="postgresql://owner@localhost/db",
+        app_url="postgresql://app:pw@127.0.0.1:5432/farna_control",
+        reencryption_required=False,
+        target_fernet_key_hash=backup_mod._fernet_key_hash(_FERNET_KEY),
+    )
+    restore_protocol.mark_replay_committed(data_dir)
+    for step in restore_protocol.POST_COMMIT_STEPS[:-1]:
+        restore_protocol.mark_post_commit_step_completed(data_dir, step)
+    return data_dir
+
+
+def _settings_must_not_construct() -> Any:
+    raise AssertionError("the post-adoption key check must read the adopted config.env, not Settings")
+
+
+def test_restore_refuses_to_complete_when_the_adopted_config_env_key_differs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _archive_with_config_env(tmp_path, _ADOPTED_KEY)
+    data_dir = tmp_path / "data"
+    _patch_restore_phases(monkeypatch)
+    monkeypatch.setattr(backup_mod, "_run_psql", lambda *_a, **_k: None)
+    monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
+
+    with pytest.raises(click.ClickException) as excinfo:
+        backup_mod._run_restore(_options(archive, data_dir))
+
+    message = str(excinfo.value)
+    assert "adopted launcher config.env" in message
+    assert "data_dir_adoption" in message
+    assert _FERNET_KEY not in message
+    assert _ADOPTED_KEY not in message
+    assert backup_mod._fernet_key_hash(_FERNET_KEY) not in message
+    assert backup_mod._fernet_key_hash(_ADOPTED_KEY) not in message
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_ADOPTED_KEY}\n"
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_POST_COMMIT
+    assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS[:-1])
+    assert marker["completed_at"] is None
+    status_json = json.dumps(restore_protocol.restore_status(data_dir))
+    assert _FERNET_KEY not in status_json
+    assert _ADOPTED_KEY not in status_json
+    assert backup_mod._fernet_key_hash(_FERNET_KEY) not in status_json
+    assert backup_mod._fernet_key_hash(_ADOPTED_KEY) not in status_json
+
+
+def test_restore_completes_when_the_adopted_config_env_key_matches_the_marker_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = _archive_with_config_env(tmp_path, _FERNET_KEY)
+    data_dir = tmp_path / "data"
+    _patch_restore_phases(monkeypatch)
+    monkeypatch.setattr(backup_mod, "_run_psql", lambda *_a, **_k: None)
+    monkeypatch.setattr(restore_protocol, "restored_database_revision", lambda _url: "rev1")
+
+    backup_mod._run_restore(_options(archive, data_dir))
+
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED
+    assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS)
+    assert marker["completed_at"] is not None
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_FERNET_KEY}\n"
+
+
+def test_resume_refuses_to_complete_when_the_adopted_config_env_key_differs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resume_archive_with_config_env(tmp_path, _ADOPTED_KEY)
+    data_dir = _pending_adoption_marker(tmp_path)
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: False)
+    monkeypatch.setattr(backup_mod, "_ensure_restore_posture", lambda *_a, **_k: None)
+    monkeypatch.setattr(backup_mod, "get_settings", _settings_must_not_construct)
+
+    with pytest.raises(click.ClickException, match=r"adopted launcher config\.env"):
+        backup_mod.complete_pending_restore(data_dir)
+
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_POST_COMMIT
+    assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS[:-1])
+    assert restore_protocol.pending_steps(marker) == ("data_dir_adoption",)
+    assert restore_protocol.restore_is_pending(data_dir) is True
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_ADOPTED_KEY}\n"
+    with pytest.raises(click.ClickException, match=r"adopted launcher config\.env"):
+        backup_mod.complete_pending_restore(data_dir)
+
+
+def test_resume_completes_when_the_adopted_config_env_key_matches_the_marker_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _resume_archive_with_config_env(tmp_path, _FERNET_KEY)
+    data_dir = _pending_adoption_marker(tmp_path)
+    monkeypatch.setattr(backup_mod, "_target_is_bundled_cluster", lambda *_a, **_k: False)
+    monkeypatch.setattr(backup_mod, "get_settings", _settings_must_not_construct)
+
+    assert backup_mod.complete_pending_restore(data_dir) is True
+
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED
+    assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS)
+    assert marker["completed_at"] is not None
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_FERNET_KEY}\n"
+
+
+def test_verify_adopted_key_tolerates_no_marker_and_surfaces_a_corrupt_marker(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    backup_mod._verify_adopted_key_matches_marker(None)
+    backup_mod._verify_adopted_key_matches_marker(data_dir)
+    (data_dir / restore_protocol.RESTORE_MARKER_FILENAME).write_text("{not-json", encoding="utf-8")
+    with pytest.raises(click.ClickException):
+        backup_mod._verify_adopted_key_matches_marker(data_dir)
