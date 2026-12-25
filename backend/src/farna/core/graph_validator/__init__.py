@@ -35,6 +35,14 @@ from farna.connectors.base import (
     node_routes_binding_to_connector,
 )
 from farna.connectors.rest import _DEFAULT_MAX_FANOUT_CARDINALITY, _DEFAULT_TIMEOUT
+from farna.core.agent_validation import (
+    AgentVersionValidationError,
+    required_capabilities_for_pin_entry,
+    required_capabilities_for_version,
+    validate_agent_version_definition,
+    validate_capability_tokens,
+    validate_harness_target,
+)
 from farna.core.graph_validator._types import (
     _GRAPH_EDGE_FIELDS,
     _GRAPH_NODE_FIELDS,
@@ -66,18 +74,18 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import SchemaVersion
 from farna.db.models.snapshot_agent_pin import (
     AGENT_VERSION_AGENT_MISMATCH,
-    AGENT_VERSION_HARNESS_UNSUPPORTED,
     AGENT_VERSION_KIND_MISMATCH,
     AGENT_VERSION_KIND_NODE_TYPES,
     AGENT_VERSION_MODEL_CLASS_MISMATCH,
     AGENT_VERSION_MODEL_CLASS_MISSING,
+    AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
     AGENT_VERSION_NOT_FOUND,
     AGENT_VERSION_NOT_PUBLISHED,
     AGENT_VERSION_PIN_MISMATCH,
     AGENT_VERSION_PIN_MISSING,
     NODE_AGENT_VERSION_INVALID,
     agent_pin_for_node,
-    agent_version_required_capabilities,
+    effective_model_class_for_version,
     parse_agent_pins,
 )
 from farna.db.soft_delete import include_soft_deleted
@@ -622,16 +630,10 @@ def _check_agent_capabilities(
 
 def _version_required_capabilities(version: AgentVersion | None, pin_entry: dict[str, Any] | None) -> tuple[str, list[str]]:
     if pin_entry is not None:
-        caps = [str(cap) for cap in (pin_entry.get("capabilities") or [])]
-        if pin_entry.get("kind") == "harness" and pin_entry.get("harness"):
-            caps.append(f"harness:{pin_entry.get('harness')}")
-        return f"Agent version '{pin_entry.get('agent_version_id')}'", caps
+        return f"Agent version '{pin_entry.get('agent_version_id')}'", required_capabilities_for_pin_entry(pin_entry)
     if version is None:
         return "Agent version", []
-    caps = agent_version_required_capabilities(version)
-    if version.kind == "harness" and version.harness:
-        caps.append(f"harness:{version.harness}")
-    return f"Agent version '{version.id}'", caps
+    return f"Agent version '{version.id}'", required_capabilities_for_version(version)
 
 
 async def _load_agent_versions_for_validation(
@@ -928,7 +930,7 @@ def _check_sandbox_model_var(
         return
     if not node_references_model_var(node):
         return
-    if node.get("model_class"):
+    if node.get("model_class") or node.get("agent_version_id"):
         return
     baked = node.get("_resolved_model")
     if isinstance(baked, str) and baked.strip():
@@ -3496,6 +3498,28 @@ class GraphValidator:
                         f"Node '{node_id}' agent_id '{raw_agent_id}' does not match the snapshot pin agent '{entry.get('agent_id')}'",
                         node_id,
                     )
+                try:
+                    validate_capability_tokens(entry.get("capabilities") or [], subject=f"Node '{node_id}' snapshot agent pin")
+                except AgentVersionValidationError as exc:
+                    result.error(exc.code, exc.detail, node_id)
+                if str(entry.get("kind")) == "harness":
+                    try:
+                        validate_harness_target(entry.get("harness"), subject=f"Node '{node_id}' snapshot agent pin")
+                    except AgentVersionValidationError as exc:
+                        result.error(exc.code, exc.detail, node_id)
+                    if not entry.get("model_class"):
+                        result.error(
+                            AGENT_VERSION_MODEL_CLASS_MISSING,
+                            f"Node '{node_id}' snapshot agent pin for harness version '{version_id}' has no model class",
+                            node_id,
+                        )
+                    model_id = entry.get("model_id")
+                    if not isinstance(model_id, str) or not model_id.strip():
+                        result.error(
+                            AGENT_VERSION_MODEL_CLASS_UNRESOLVED,
+                            f"Node '{node_id}' snapshot agent pin for harness version '{version_id}' has no resolved model id",
+                            node_id,
+                        )
             return
 
         versions_by_id = await _load_agent_versions_for_validation(session, org_id, {version_id for _, _, version_id in declared if version_id is not None})
@@ -3528,25 +3552,26 @@ class GraphValidator:
                     node_id,
                 )
             if version.kind == "harness":
-                if version.harness is None:
-                    result.error(
-                        AGENT_VERSION_HARNESS_UNSUPPORTED,
-                        f"Node '{node_id}' pins harness version '{version_id}' with no harness target",
-                        node_id,
-                    )
-                if version.model_class is None:
-                    result.error(
-                        AGENT_VERSION_MODEL_CLASS_MISSING,
-                        f"Node '{node_id}' pins harness version '{version_id}' with no model class",
-                        node_id,
-                    )
+                effective_model_class = effective_model_class_for_version(version)
                 declared_model_class = node.get("model_class")
-                if version.model_class is not None and declared_model_class is not None and str(declared_model_class) != str(version.model_class):
+                if declared_model_class is not None and str(declared_model_class) != str(effective_model_class):
                     result.error(
                         AGENT_VERSION_MODEL_CLASS_MISMATCH,
-                        f"Node '{node_id}' model_class '{declared_model_class}' conflicts with pinned version model class '{version.model_class}'",
+                        f"Node '{node_id}' model_class '{declared_model_class}' conflicts with pinned version model class '{effective_model_class}'",
                         node_id,
                     )
+                try:
+                    validate_agent_version_definition(
+                        kind="harness",
+                        harness=version.harness,
+                        model_class=version.model_class,
+                        required_environment_capabilities=version.required_environment_capabilities,
+                        resolved_json=version.resolved_json if isinstance(getattr(version, "resolved_json", None), dict) else None,
+                        registry_path=settings.get_settings().model_class_registry_path,
+                        subject=f"Node '{node_id}' pinned harness version '{version_id}'",
+                    )
+                except AgentVersionValidationError as exc:
+                    result.error(exc.code, exc.detail, node_id)
 
     # ------------------------------------------------------------------
     # Environment capabilities
