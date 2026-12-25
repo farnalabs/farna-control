@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "afa1ffee57ea4f50e3d7c69b10d042e767a4ec7c",
-  "batch_head_sha": "afa1ffee57ea4f50e3d7c69b10d042e767a4ec7c",
+  "batch_head_sha": "72691ab752e6cbd2dbc5e0257bc7c502e1a28a58",
   "batch_id": "1798157609-d9f02aab",
   "branch": "batch/1798157609-d9f02aab",
   "checkpointed_at": "2026-12-25T00:13:40Z",
@@ -131,12 +131,7 @@
       "title": "feat(FAR-3387): build read-only Workspace rules surface with drift states"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3513-agent-schema",
       "head_sha": "92b3684ab7e4c81d617c43f8db0881e66bee6a2e",
@@ -151,7 +146,13 @@
       ],
       "number": 4584,
       "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-assistant-skill-spec",
       "head_sha": "f7f01ae52cafd6e7213e136b535348e37e58015a",
@@ -189,6 +190,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T00:13:44Z",
+  "updated_at": "2026-12-25T00:17:59Z",
   "version": 1
 }
