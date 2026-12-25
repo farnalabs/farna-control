@@ -1375,32 +1375,41 @@ execution-environment manifest and routes registration through that gate with
 
 ### Tracker and source-host bindings
 
-The tracker and source-host ports carry the named Beta proof bindings in
-`farna.reference_bindings` and the pinned version manifest: `linear` for the
-tracker port (required `ticket.link`, `ticket.read` and `ticket.write`; optional
-`work_item.list` recorded as a capability delta) and `github` for the source-host
-port (required `branch.create`, `commit.create`, `pull_request.create`,
-`pull_request.read` and `repo.read`; optional `repo.write`). The concrete
-`TrackerAdapter` and `SourceHostAdapter` live under `farna.adapters` and are
-assembled only by `farna.composition_root.tracker` and
-`farna.composition_root.source_host`. Each adapter exposes a closed capability
+The tracker and source-host ports carry named bindings in
+`farna.reference_bindings` and the pinned version manifest. The Beta proof
+tracker binding is `linear` and the added named tracker binding is `jira`
+(each requires `ticket.link`, `ticket.read` and `ticket.write`; optional
+`work_item.list` is recorded as a capability delta with the declared degraded
+mode). The Beta proof source-host binding is `github` and the added named
+source-host binding is `gitlab` (each requires `branch.create`, `commit.create`,
+`pull_request.create`, `pull_request.read` and `repo.read`; optional
+`repo.write`). The concrete `TrackerAdapter`/`JiraTrackerAdapter` and
+`SourceHostAdapter`/`GitLabSourceHostAdapter` live under `farna.adapters` and
+are assembled only by `farna.composition_root.tracker` and
+`farna.composition_root.source_host`; the added bindings use the existing real
+`JiraConnector` and `GitLabConnector` (the GitLab connector exposes single-project
+read and branch-create resources for the source-host port). Each adapter exposes a closed capability
 manifest and a structural probe over its bound connector; `require_tracker_binding`
 and `require_source_host_binding` judge the binding through the core controller
 and fail closed with a named `BindingRefusedError` when a required capability is
-absent. The conformance kit runs for both bindings with synthetic reference wire
-fixtures stored beside each adapter package `reference_wire_fixtures.json` and
-declared with provenance `recorded_from_live_provider: false` and
+absent. The conformance kit runs for all four named bindings with synthetic reference
+wire fixtures stored beside each adapter package (`reference_wire_fixtures.json`
+for the Beta bindings, `jira_reference_wire_fixtures.json` and
+`gitlab_reference_wire_fixtures.json` for the added bindings) and declared with
+provenance `recorded_from_live_provider: false` and
 `live_parity_claimed: false`. They are hand-authored from the connector
 implementation and the provider API contract, not recorded live captures, and
 cover every required tracker operation (`read_ticket`, `write_ticket_status`,
-`write_ticket_comment`, `link_ticket`) and every required/optional source-host
-capability operation (`read_repository`, `read_repository_file`,
-`read_pull_request`, `create_pull_request`, `create_branch`, `create_commit`,
+`write_ticket_comment`, `link_ticket`, `find_ticket_link`) and every
+required/optional source-host capability operation (`read_repository`,
+`read_repository_file`, `read_pull_request`, `find_pull_request`,
+`create_pull_request`, `create_branch`, `read_branch`, `create_commit`,
 `write_repository_file`). Each replays through the real connector with exact
 method, path, request body shape and response assertions; request or response
 drift fails the kit's wire-fixture component. Production mint resolves the
 tracker and source-host slots only from the frozen graph's active configured
-connectors of type `linear` and `github`. API-created runs resolve the concrete
+connectors matching a port's named binding types (`linear` or `jira` for tracker;
+`github` or `gitlab` for source-host). API-created runs resolve the concrete
 adapters through `farna.composition_root.tracker` / `source_host` and pass that
 resolver into run creation; core-originated runs build the same closed manifest
 and structural probe facts through the neutral shared binding module
@@ -1426,20 +1435,25 @@ labelling port, adapter, capability, requirement, reason, effect and snapshot
 reference. A single-seam swap proof runs the production run-binding snapshot
 builder (`build_slot_snapshots`) with the same binding-agnostic pipeline graph
 definition and swaps one slot to an explicitly reference-derived test adapter
-(not a second shipped named binding and not a live end-to-end cell), proving the
+(not a shipped named binding and not a live end-to-end cell), proving the
 pipeline graph definition is unchanged and the capability decision and governance
-fields match.
+fields match. Each added named binding (`jira` tracker, `gitlab` source host)
+also has a single-seam swap cell resolved through the production configured-
+connector resolver and swapped through the same snapshot builder with no
+pipeline change; no live parity is claimed for these low-risk ports.
 
 ### Governed ticket-to-PR loop
 
 `backend/src/farna/core/ticket_to_pr/` implements the governed ticket-to-PR
 loop against a run created by the tracker event intake path. A tracker
 `webhook` trigger opts in through `config_json.ticket_to_pr` naming the
-repository, base branch and the Linear tracker and GitHub source-host connector
-instances; `backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves
-those connectors through `ConnectorHub` (credentials decrypted once for the
-delivery and discarded) and wraps them in the composition-root tracker and
-source-host adapters. The control-plane policy decision point authors the
+repository, base branch and the tracker and source-host connector instances;
+`backend/src/farna/api/services/ticket_to_pr_delivery.py` resolves those
+connectors through `ConnectorHub` (credentials decrypted once for the delivery
+and discarded), selects the named composition-root adapter for each bound
+connector type (`linear`/`jira` for tracker, `github`/`gitlab` for source host)
+and honours the run's mint snapshot binding, refusing a configured connector
+whose type conflicts with the bound slot. The control-plane policy decision point authors the
 `farna-control-ticket-to-pr-writes` bundle and, before any external write,
 records and enforces an allowing decision for `source_host.branch.create`,
 `source_host.pull_request.create` and `tracker.ticket.link`. A deny or a
@@ -1453,9 +1467,10 @@ original base branch. Before each external write the
 loop records a durable per-step intent on the delivery row (branch, pull request
 or ticket link), and each completed step is recorded in its own transaction, so
 a partial failure keeps a visible pending claim that refuses a duplicate write.
-Creating the branch seeds an initial empty commit above the base commit (the
-`source_host.branch.create` write action covers the branch and that initial
-commit) so the branch differs from its base before the pull request is opened.
+For the GitHub binding, creating the branch seeds an initial empty commit above
+the base commit (the `source_host.branch.create` write action covers the branch
+and that initial commit) so the branch differs from its base before the pull
+request is opened.
 An explicit policy gate resumes a pending delivery only after re-verifying the
 recorded policy decisions: each recorded decision id must exist in the
 organisation with an allowing outcome that covers all three write actions, and
@@ -1572,6 +1587,23 @@ architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`
 fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
+
+### Workspace rules surface
+
+The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+`/workspace-rules`) renders the read-only compiled rule artefact and links its
+repository source. `GET /api/v1/workspace-rules` returns the state from
+`organisations.workspace_rules_json` (migration `0400_workspace_rules`),
+evaluates the four named drift states through the rules-projection port and
+labels projected rule files as reported detection-only data. Only GET routes
+exist for the surface, so an edit attempt to the compiled artefact answers 405,
+and the ORM raises when a whole-value update changes a recorded compiled
+artefact field. The run binding
+snapshot records the compiled artefact digest in the `rules_projection` slot at
+mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
+the immutable snapshot rows only. The copy/architecture check
+(`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
+prevention claim is attached to projected rules or hook outputs.
 
 ### Boundary exceptions
 

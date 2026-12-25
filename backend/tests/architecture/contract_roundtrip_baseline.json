@@ -351,7 +351,6 @@
     "post /api/v1/metrics/web-vitals",
     "post /api/v1/model-backends",
     "post /api/v1/model-backends/{backend_id}/complete-setup",
-    "post /api/v1/model-backends/{backend_id}/health-check",
     "post /api/v1/node-categories",
     "post /api/v1/node-categories/{category_id}/restore",
     "post /api/v1/notifications",

@@ -4,6 +4,9 @@ import { capturePageFixture, captureScreen, prepareCapturePage } from './setup/c
 import type { Page, Route } from '@playwright/test'
 
 const FIRST_RUN_URL = '**/api/v1/onboarding/first-run'
+const PRESETS_URL = '**/api/v1/model-backends/presets'
+const MODEL_BACKENDS_URL = /\/api\/v1\/model-backends(?:\?.*)?$/
+const MODEL_BACKEND_HEALTH_URL = /\/api\/v1\/model-backends\/[^/]+\/health-check(?:\?.*)?$/
 const LIBRARIES_LIST_URL = /\/api\/v1\/libraries(\?.*)?$/
 const ONBOARDING_PIPELINE_URL = '**/api/v1/libraries/lib-simplest/onboarding-pipeline'
 const RUNS_CREATE_URL = /\/api\/v1\/runs(?:\?.*)?$/
@@ -53,6 +56,33 @@ const materialised = {
   warnings: [],
 }
 
+const configuredModelBackend = {
+  id: 'backend-1',
+  organisation_id: 'org-1',
+  name: 'primary',
+  display_name: 'Onboarding Model',
+  provider: 'openai',
+  model_id: 'gpt-4o',
+  has_credentials: true,
+  status: 'active',
+  base_url: null,
+  default_params: {},
+  visibility: 'org',
+  owner_team_id: null,
+  tier: 'native',
+  fallback_backend_ids: null,
+  created_by: 'user-1',
+  created_at: '2026-01-01T00:00:00Z',
+  updated_at: '2026-01-01T00:00:00Z',
+}
+
+const healthyHealthCheck = {
+  status: 'healthy',
+  detail: null,
+  reason_code: null,
+  checked_at: '2026-01-01T00:00:00Z',
+}
+
 const completedRun = {
   run_id: 'run-1',
   status: 'complete',
@@ -80,16 +110,28 @@ function fulfilJson(route: Route, body: unknown) {
 
 async function stubFirstRunChrome(page: Page, readiness: Record<string, unknown>): Promise<void> {
   await page.route(FIRST_RUN_URL, (route) => fulfilJson(route, readiness))
-  await page.route('**/api/v1/model-backends/presets', (route) =>
+  await page.route(PRESETS_URL, (route) =>
     fulfilJson(route, { items: [], base_url_providers: [] }),
   )
+  const configured = readiness.model_backend_configured === true
+  await page.route(MODEL_BACKENDS_URL, (route) =>
+    fulfilJson(route, {
+      items: configured ? [configuredModelBackend] : [],
+      total: configured ? 1 : 0,
+      page: 1,
+      page_size: 100,
+    }),
+  )
+  await page.route(MODEL_BACKEND_HEALTH_URL, (route) => fulfilJson(route, healthyHealthCheck))
 }
 
 async function expectInitialFirstRunWizard(page: Page): Promise<void> {
   await expect(page.getByTestId('first-run-wizard-dialog')).toBeVisible({ timeout: 30_000 })
   await expect(page.getByTestId('first-run-wizard-heading')).toContainText('Run your first agent')
   await expect(page.getByTestId('first-run-wizard-action-screen')).toBeVisible()
+  await expect(page.getByTestId('first-run-wizard-model-step')).toBeVisible()
   await expect(page.getByTestId('first-run-wizard-model-state')).toHaveText('Not configured')
+  await expect(page.getByTestId('first-run-wizard-model-name')).toBeVisible()
   await expect(page.getByTestId('first-run-wizard-runner-fact')).toContainText('bundled-runner')
   await expect(page.getByTestId('first-run-wizard-spec-input')).not.toHaveValue('')
   await expect(page.getByTestId('first-run-wizard-run')).toBeDisabled()
@@ -207,7 +249,9 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
     await page.goto('/')
 
     await expect(page.getByTestId('first-run-wizard-dialog')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('first-run-wizard-model-step')).toBeVisible()
     await expect(page.getByTestId('first-run-wizard-model-state')).toHaveText('Configured')
+    await expect(page.getByTestId('first-run-wizard-model-health-pass')).toBeVisible()
     await expect(page.getByTestId('first-run-wizard-model-change')).toBeVisible()
     await expect(page.getByTestId('first-run-wizard-model-name')).toHaveCount(0)
     await expect(page.getByTestId('first-run-wizard-run')).toBeEnabled()
@@ -219,6 +263,8 @@ test.describe('First-run onboarding modal', { tag: '@regression' }, () => {
 
     await page.goto('/')
     await expect(page.getByTestId('first-run-wizard-dialog')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('first-run-wizard-model-health-pass')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('first-run-wizard-run')).toBeEnabled()
 
     await page.getByTestId('first-run-wizard-run').click()
 
@@ -257,6 +303,8 @@ captureTest.describe('First-run onboarding screenshot captures', { tag: '@captur
 
     await page.goto('/')
     await expect(page.getByTestId('first-run-wizard-dialog')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('first-run-wizard-model-health-pass')).toBeVisible({ timeout: 30_000 })
+    await expect(page.getByTestId('first-run-wizard-run')).toBeEnabled()
 
     await page.getByTestId('first-run-wizard-run').click()
 

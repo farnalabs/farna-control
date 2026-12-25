@@ -2114,6 +2114,7 @@
     "tracker-source-host-bindings-04": "9b247f9aebdc056c",
     "tracker-source-host-bindings-05": "eac375f9e535e027",
     "tracker-source-host-bindings-06": "bb0ee46d47742ff7",
+    "tracker-source-host-bindings-07": "8a69ef5c1e91871c",
     "trigger-engine-01": "5772fa3d67e1a22b",
     "trigger-engine-02": "1b14ed601309ed40",
     "trigger-engine-03": "0ff9ce1b187c80cd",
@@ -2153,7 +2154,10 @@
     "variants-10": "746e0c24712668c8",
     "variants-11": "3a945038e8cb7667",
     "variants-12": "d4aa7016c39c8494",
-    "variants-13": "ccc5f1ddfc8b8e18"
+    "variants-13": "ccc5f1ddfc8b8e18",
+    "workspace-rules-01": "215bfff38547f6eb",
+    "workspace-rules-02": "b73f01ba3b4e3207",
+    "workspace-rules-03": "de39423250d6cd92"
   },
   "approved_removals": []
 }
