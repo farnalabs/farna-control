@@ -424,6 +424,7 @@
             id="agent-editor-capabilities"
             :label="$t('views.AgentEditorView.required_environment_capabilities')"
             :help="$t('views.AgentEditorView.required_environment_capabilities_help')"
+            :error="fieldErrors.capabilities"
           >
             <Input
               v-model="form.required_environment_capabilities"
@@ -462,6 +463,100 @@
               {{ $t('views.AgentEditorView.executable_help') }}
             </p>
           </div>
+        </fieldset>
+
+        <fieldset v-if="form.kind === 'harness'" class="space-y-5" data-testid="agent-editor-resources">
+          <legend class="text-base font-semibold">{{ $t('views.AgentEditorView.resources') }}</legend>
+
+          <AgentInheritanceSummary
+            v-if="showInheritanceSection"
+            :preview="displayPreview"
+            :parent-label="inheritanceParentLabel"
+            :parent-newer-version="parentNewerVersion"
+            :can-rebase="canEditAgent"
+            :rebasing="rebasing"
+            :show-parent-check="showParentCheck"
+            :checking-parent="checkingParent"
+            :check-message="parentCheckMessage"
+            :check-error="parentCheckError"
+            @rebase="rebaseOntoNewerParent"
+            @check-parent="checkParentUpdates"
+          />
+          <Notice
+            v-if="inheritanceNotice"
+            variant="success"
+            live="polite"
+            data-testid="agent-inheritance-notice"
+          >
+            {{ inheritanceNotice }}
+          </Notice>
+          <AgentResolvedPreview
+            v-if="showInheritanceSection"
+            :preview="displayPreview"
+            :loading="previewLoading"
+            :error="previewError"
+            :on-retry="refreshPreview"
+          />
+          <p v-else class="text-xs text-muted-foreground" data-testid="agent-editor-preview-hint">
+            {{ $t('views.AgentEditorView.preview_after_save') }}
+          </p>
+
+          <div class="space-y-3 rounded-lg border border-border p-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.role_guidance_snippets') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.snippets_help') }}</p>
+            <ErrorAlert
+              v-if="snippetCatalogError"
+              :message="snippetCatalogError"
+              :retryable="false"
+              data-testid="agent-editor-snippet-catalog-error"
+            />
+            <AgentSnippetEditor
+              v-model="snippetOps"
+              :catalog="snippetCatalog"
+              :inherited="inheritedSnippets"
+            />
+          </div>
+
+          <div class="space-y-3 rounded-lg border border-border p-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.skills_files') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.skills_files_help') }}</p>
+            <AgentFileEditor v-model="fileOps" :inherited="inheritedFiles" />
+          </div>
+
+          <div class="space-y-3 rounded-lg border border-border p-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.mcp_servers') }}</h3>
+            <p class="text-xs text-muted-foreground">{{ $t('views.AgentEditorView.mcp_servers_help') }}</p>
+            <ErrorAlert
+              v-if="mcpCatalogError"
+              :message="mcpCatalogError"
+              :retryable="false"
+              data-testid="agent-editor-mcp-catalog-error"
+            />
+            <AgentMcpEditor v-model="mcpOps" :servers="mcpServers" :inherited="inheritedMcp" />
+          </div>
+
+          <div class="space-y-3 rounded-lg border border-border p-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.secret_references') }}</h3>
+            <AgentSecretEditor
+              v-model="secretOps"
+              :inherited="inheritedSecrets"
+              :can-use-secrets="canEditSecrets"
+            />
+          </div>
+
+          <div class="space-y-3 rounded-lg border border-border p-3">
+            <h3 class="text-sm font-semibold">{{ $t('views.AgentEditorView.tool_permissions') }}</h3>
+            <AgentPermissionsEditor v-model="localPermissions" :preview="displayPreview" />
+          </div>
+
+          <p
+            v-if="resourceValidationError"
+            class="text-sm text-destructive"
+            role="alert"
+            data-testid="agent-editor-resource-error"
+          >
+            {{ resourceValidationError }}
+          </p>
         </fieldset>
 
         <ErrorAlert
@@ -516,12 +611,44 @@ import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import Notice from '../components/shared/Notice.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
+import AgentFileEditor from '../components/agents/AgentFileEditor.vue'
+import AgentInheritanceSummary from '../components/agents/AgentInheritanceSummary.vue'
+import AgentMcpEditor from '../components/agents/AgentMcpEditor.vue'
+import AgentPermissionsEditor from '../components/agents/AgentPermissionsEditor.vue'
+import AgentResolvedPreview from '../components/agents/AgentResolvedPreview.vue'
+import AgentSecretEditor from '../components/agents/AgentSecretEditor.vue'
+import AgentSnippetEditor from '../components/agents/AgentSnippetEditor.vue'
 import Badge from '../components/ui/Badge.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
+import {
+  findNewerPublishedParent,
+  inheritedPermissionValues,
+  provenanceOf,
+  resolvedModelOf,
+  type AgentPreviewView,
+  type ResolvedFileEntry,
+  type ResolvedMcpServerEntry,
+  type ResolvedSecretRefEntry,
+  type ResolvedSnippetEntry,
+} from '../composables/useAgentInheritance'
+import {
+  filePathError,
+  isMaskedSecretValue,
+  isPermissionValue,
+  isPermissionWidening,
+  isValidCapability,
+  normalizeAgentSecretReference,
+  targetEnvVarError,
+  type AgentFileOperation,
+  type AgentMcpOperation,
+  type AgentPermissionValue,
+  type AgentSecretRefOperation,
+  type AgentSnippetOperation,
+} from '../composables/useAgentResources'
 
 type AgentResponse = components['schemas']['AgentResponse']
 type AgentCreate = components['schemas']['AgentCreate']
@@ -532,10 +659,25 @@ type AgentVersionUpdate = components['schemas']['AgentVersionUpdate']
 type LibraryPrimitive = components['schemas']['LibraryPrimitiveResponse']
 type ModelBackendResponse = components['schemas']['ModelBackendResponse']
 type SchemaResponse = components['schemas']['farna__api__routes__schemas__SchemaResponse']
+type SnippetResponse = components['schemas']['SnippetResponse']
+type McpServerResponse = components['schemas']['McpServerResponse']
 
 interface SelectOption {
   value: string
   label: string
+}
+
+interface ParentNewerVersion {
+  id: string
+  version_no: number
+  agentName?: string
+}
+
+interface ParentContext {
+  agentId: string
+  agentName: string
+  versionId: string
+  versions: AgentVersionResponse[]
 }
 
 const route = useRoute()
@@ -618,6 +760,33 @@ const startFromLibraryId = ref<string | null>(null)
 const sourceAgentsLoaded = ref(false)
 const sourceExamplesLoaded = ref(false)
 
+const snippetOps = ref<AgentSnippetOperation[]>([])
+const fileOps = ref<AgentFileOperation[]>([])
+const mcpOps = ref<AgentMcpOperation[]>([])
+const secretOps = ref<AgentSecretRefOperation[]>([])
+const localPermissions = ref<Record<string, AgentPermissionValue | null>>({})
+const snippetCatalog = ref<SnippetResponse[]>([])
+const snippetCatalogError = ref<string | null>(null)
+const mcpServers = ref<McpServerResponse[]>([])
+const mcpCatalogError = ref<string | null>(null)
+const previewData = ref<AgentPreviewView | null>(null)
+const previewLoading = ref(false)
+const previewError = ref<string | null>(null)
+const previewIsBase = ref(false)
+const previewVersionId = ref<string | null>(null)
+const parentNewerVersion = ref<ParentNewerVersion | null>(null)
+const parentContext = ref<ParentContext | null>(null)
+const parentAgentId = ref<string | null>(null)
+const parentAgentName = ref('')
+const parentChecked = ref(false)
+const parentCheckMessage = ref('')
+const parentCheckError = ref(false)
+const checkingParent = ref(false)
+const rebasing = ref(false)
+const inheritanceNotice = ref<string | null>(null)
+const snippetCatalogLoaded = ref(false)
+const mcpServersLoaded = ref(false)
+
 const modelBackendOptions = computed<SelectOption[]>(() =>
   modelBackends.value.map((backend) => ({ value: backend.id, label: backend.display_name || backend.name })),
 )
@@ -640,6 +809,606 @@ const basedOnText = computed(() => {
   }
   if (basedOnParentNo.value == null) return ''
   return t('views.AgentEditorView.based_on', { agent: form.name, version: basedOnParentNo.value })
+})
+
+const canEditAgent = computed(() => {
+  const permission = isEdit.value ? 'agent.update' : 'agent.create'
+  return planStore.userPermissions.includes(permission)
+})
+const canEditSecrets = computed(
+  () => planStore.permissionsSource === 'server' && planStore.userPermissions.includes('secret.use'),
+)
+const showInheritanceSection = computed(() => isEdit.value || Boolean(selectedAgentVersionId.value))
+
+const inheritanceParentLabel = computed(() => {
+  if (!isEdit.value) {
+    const version = publishedSourceVersions.value.find((item) => item.id === selectedAgentVersionId.value)
+    if (startMode.value !== 'existing' || !selectedAgent.value || !version) return ''
+    return `${selectedAgent.value.name} v${version.version_no}`
+  }
+  if (basedOnParentNo.value == null) return ''
+  const parentIsOwnVersion = agentVersions.value.some((version) => version.id === parentVersionId.value)
+  const parentName = parentAgentName.value || parentContext.value?.agentName || (parentIsOwnVersion ? form.name : '')
+  if (!parentName) return t('views.AgentEditorView.parent_version_label', { version: basedOnParentNo.value })
+  return `${parentName} v${basedOnParentNo.value}`
+})
+
+function markOriginParent<T extends { origin?: string }>(entries: T[] | undefined): T[] | undefined {
+  if (!entries) return entries
+  return entries.map((entry) => ({ ...entry, origin: 'parent' }))
+}
+
+function normaliseBasePreview(preview: AgentPreviewView): AgentPreviewView {
+  const resolved = resolvedModelOf(preview)
+  const provenance = provenanceOf(preview)
+  const permissionExisting = new Map((provenance.permission ?? []).map((entry) => [entry.targetKey, entry.versionId]))
+  const capabilityExisting = new Map((provenance.capability ?? []).map((entry) => [entry.targetKey, entry.versionId]))
+  const snippetExisting = new Map((provenance.snippet ?? []).map((entry) => [entry.targetKey, entry.versionId]))
+  const permission = Object.entries(resolved.permissions ?? {}).map(([targetKey, value]) => ({
+    targetKey,
+    value: String(value),
+    origin: 'parent',
+    versionId: permissionExisting.get(targetKey),
+  }))
+  const capability = (resolved.requiredEnvironmentCapabilities ?? []).map((targetKey) => ({
+    targetKey: String(targetKey),
+    origin: 'parent',
+    versionId: capabilityExisting.get(String(targetKey)),
+  }))
+  const snippet = [
+    ...(resolved.roleSnippets ?? []).map((entry) => ({
+      field: 'role',
+      targetKey: entry.targetKey,
+      snippetId: entry.snippetId,
+      snippetVersionId: entry.snippetVersionId,
+      origin: 'parent',
+      versionId: snippetExisting.get(entry.targetKey),
+    })),
+    ...(resolved.guidanceSnippets ?? []).map((entry) => ({
+      field: 'guidance',
+      targetKey: entry.targetKey,
+      snippetId: entry.snippetId,
+      snippetVersionId: entry.snippetVersionId,
+      origin: 'parent',
+      versionId: snippetExisting.get(entry.targetKey),
+    })),
+  ]
+  const nextResolved = {
+    ...resolved,
+    roleSnippets: markOriginParent(resolved.roleSnippets),
+    guidanceSnippets: markOriginParent(resolved.guidanceSnippets),
+    files: markOriginParent(resolved.files),
+    mcpServers: markOriginParent(resolved.mcpServers),
+    secretRefs: markOriginParent(resolved.secretRefs),
+  }
+  const nextProvenance = { ...provenance, snippet, permission, capability, override: [], removed: [] }
+  return {
+    ...preview,
+    resolved_json: { ...nextResolved, provenance: nextProvenance },
+    provenance: nextProvenance,
+  }
+}
+
+const displayPreview = computed<AgentPreviewView | null>(() => {
+  if (!previewData.value) return null
+  return previewIsBase.value ? normaliseBasePreview(previewData.value) : previewData.value
+})
+
+const inheritedSnippets = computed<ResolvedSnippetEntry[]>(() => {
+  const resolved = resolvedModelOf(displayPreview.value)
+  return [...(resolved.roleSnippets ?? []), ...(resolved.guidanceSnippets ?? [])].filter(
+    (entry) => entry.origin === 'parent',
+  )
+})
+const inheritedFiles = computed<ResolvedFileEntry[]>(() =>
+  (resolvedModelOf(displayPreview.value).files ?? []).filter((entry) => entry.origin === 'parent'),
+)
+const inheritedMcp = computed<ResolvedMcpServerEntry[]>(() =>
+  (resolvedModelOf(displayPreview.value).mcpServers ?? []).filter((entry) => entry.origin === 'parent'),
+)
+const inheritedSecrets = computed<ResolvedSecretRefEntry[]>(() =>
+  (resolvedModelOf(displayPreview.value).secretRefs ?? []).filter((entry) => entry.origin === 'parent'),
+)
+
+const showParentCheck = computed(
+  () =>
+    isEdit.value
+    && Boolean(parentVersionId.value)
+    && !parentChecked.value
+    && !parentNewerVersion.value
+    && !parentContext.value,
+)
+
+function asPreview(data: unknown): AgentPreviewView | null {
+  if (!data || typeof data !== 'object') return null
+  const record = data as Record<string, unknown>
+  if (!('resolved_json' in record) && !('provenance' in record)) return null
+  return data as AgentPreviewView
+}
+
+async function loadPreview(targetAgentId: string, versionId: string, isBase = false): Promise<void> {
+  previewVersionId.value = versionId
+  previewIsBase.value = isBase
+  previewLoading.value = true
+  previewError.value = null
+  try {
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions/{version_id}/preview', {
+      params: { path: { agent_id: targetAgentId, version_id: versionId } },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    previewData.value = asPreview(response.data)
+  } catch (err) {
+    previewError.value = formatApiError(err)
+    previewData.value = null
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function refreshPreview(): void {
+  const versionId = previewVersionId.value
+  if (!versionId) return
+  if (isEdit.value || draftVersionId.value) {
+    void loadPreview(agentId.value, versionId, previewIsBase.value)
+    return
+  }
+  void loadPreview(selectedAgentId.value, versionId, previewIsBase.value)
+}
+
+async function loadSnippetCatalog(): Promise<void> {
+  if (snippetCatalogLoaded.value) return
+  snippetCatalogError.value = null
+  try {
+    const response = await api.GET('/api/v1/snippets', { params: { query: { limit: 100 } } })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const items = response.data?.items
+    snippetCatalog.value = Array.isArray(items) ? (items as SnippetResponse[]) : []
+    snippetCatalogLoaded.value = true
+  } catch (err) {
+    snippetCatalogError.value = formatApiError(err)
+  }
+}
+
+async function loadMcpServers(): Promise<void> {
+  if (mcpServersLoaded.value) return
+  mcpCatalogError.value = null
+  try {
+    const response = await api.GET('/api/v1/mcp-servers', { params: { query: { page: 1, page_size: 100 } } })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const items = response.data?.items
+    mcpServers.value = Array.isArray(items) ? (items as McpServerResponse[]) : []
+    mcpServersLoaded.value = true
+  } catch (err) {
+    mcpCatalogError.value = formatApiError(err)
+  }
+}
+
+async function ensureResourceCatalogs(): Promise<void> {
+  await Promise.all([loadSnippetCatalog(), loadMcpServers()])
+}
+
+function setParentNewerFromVersions(
+  agentName: string,
+  versions: AgentVersionResponse[],
+  currentParentVersionNo: number | null,
+): void {
+  const newer = findNewerPublishedParent(versions, currentParentVersionNo)
+  if (newer && newer.id && newer.version_no != null) {
+    parentNewerVersion.value = {
+      id: newer.id,
+      version_no: newer.version_no,
+      agentName,
+    }
+  } else {
+    parentNewerVersion.value = null
+  }
+}
+
+function recomputeParentNewer(): void {
+  const parentId = parentVersionId.value
+  if (!parentId) {
+    parentNewerVersion.value = null
+    return
+  }
+  const ownParent = agentVersions.value.find((version) => version.id === parentId)
+  if (ownParent) {
+    parentChecked.value = true
+    setParentNewerFromVersions(form.name, agentVersions.value, ownParent.version_no)
+    return
+  }
+  const context = parentContext.value
+  if (context && context.versions.some((version) => version.id === parentId)) {
+    const parent = context.versions.find((version) => version.id === parentId)!
+    parentChecked.value = true
+    setParentNewerFromVersions(context.agentName, context.versions, parent.version_no)
+    return
+  }
+  if (!isEdit.value) {
+    const sourceParent = sourceVersions.value.find((version) => version.id === parentId)
+    if (sourceParent) {
+      parentChecked.value = true
+      setParentNewerFromVersions(parentAgentName.value, sourceVersions.value, sourceParent.version_no)
+      return
+    }
+  }
+  parentNewerVersion.value = null
+}
+
+async function fetchAllParentVersions(targetAgentId: string): Promise<AgentVersionResponse[]> {
+  const items: AgentVersionResponse[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < 50; page += 1) {
+    const query: { limit: number; cursor?: string } = { limit: 100 }
+    if (cursor) query.cursor = cursor
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions', {
+      params: {
+        path: { agent_id: targetAgentId },
+        query,
+      },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    const batch = (response.data?.items ?? []) as AgentVersionResponse[]
+    items.push(...batch)
+    if (!response.data?.has_more) break
+    const nextCursor: string | null = response.data?.next_cursor ?? null
+    if (!nextCursor || nextCursor === cursor) break
+    cursor = nextCursor
+  }
+  return items
+}
+
+async function loadParentContext(
+  versionIdParent: string,
+  targetAgentId: string,
+  targetAgentName: string,
+): Promise<AgentVersionResponse | null> {
+  const versions = await fetchAllParentVersions(targetAgentId)
+  const parentVersion = versions.find((version) => version.id === versionIdParent) ?? null
+  if (!parentVersion) {
+    parentContext.value = null
+    return null
+  }
+  parentContext.value = {
+    agentId: targetAgentId,
+    agentName: targetAgentName,
+    versionId: versionIdParent,
+    versions,
+  }
+  recomputeParentNewer()
+  return parentVersion
+}
+
+async function checkParentUpdates(): Promise<void> {
+  if (checkingParent.value) return
+  const parentId = parentVersionId.value
+  if (!isEdit.value || !parentId) return
+  checkingParent.value = true
+  parentCheckMessage.value = ''
+  parentCheckError.value = false
+  try {
+    if (parentAgentId.value) {
+      const name = parentAgentName.value || parentAgentId.value.slice(0, 8)
+      const parentVersion = await loadParentContext(parentId, parentAgentId.value, name)
+      if (!parentVersion) {
+        parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
+      } else if (!parentNewerVersion.value) {
+        parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
+      }
+      return
+    }
+    let resolved = false
+    for (let page = 1; page <= 50 && !resolved; page += 1) {
+      const agentsResponse = await api.GET('/api/v1/agents', { params: { query: { page, page_size: 100 } } })
+      if (agentsResponse.error) throw new Error(formatApiError(agentsResponse.error))
+      const candidates = agentsResponse.data?.items ?? []
+      if (candidates.length === 0) break
+      for (const candidate of candidates) {
+        if (candidate.id === agentId.value) continue
+        let versions: AgentVersionResponse[]
+        try {
+          versions = await fetchAllParentVersions(candidate.id)
+        } catch {
+          continue
+        }
+        const parentVersion = versions.find((version) => version.id === parentId)
+        if (!parentVersion) continue
+        parentAgentId.value = candidate.id
+        parentAgentName.value = candidate.name
+        parentContext.value = {
+          agentId: candidate.id,
+          agentName: candidate.name,
+          versionId: parentId,
+          versions,
+        }
+        parentChecked.value = true
+        setParentNewerFromVersions(candidate.name, versions, parentVersion.version_no ?? null)
+        if (!parentNewerVersion.value) {
+          parentCheckMessage.value = t('views.AgentEditorView.no_newer_parent')
+        }
+        resolved = true
+        break
+      }
+      const total = agentsResponse.data?.total ?? candidates.length
+      if (page * 100 >= total) break
+    }
+    if (!resolved) {
+      parentCheckMessage.value = t('views.AgentEditorView.parent_not_resolved')
+    }
+  } catch (err) {
+    parentCheckError.value = true
+    parentCheckMessage.value = formatApiError(err)
+  } finally {
+    checkingParent.value = false
+  }
+}
+
+async function rebaseOntoNewerParent(): Promise<void> {
+  const newer = parentNewerVersion.value
+  if (!newer || rebasing.value) return
+  if (!canEditAgent.value) return
+  submitError.value = null
+  inheritanceNotice.value = null
+  if (!isEdit.value) {
+    selectedAgentVersionId.value = newer.id
+    parentVersionId.value = newer.id
+    basedOnParentNo.value = newer.version_no
+    parentNewerVersion.value = null
+    inheritanceNotice.value = t('views.AgentEditorView.parent_updated_notice', {
+      version: newer.version_no,
+    })
+    return
+  }
+  rebasing.value = true
+  try {
+    const id = agentId.value
+    const existingDraftId = draftVersionId.value
+    if (existingDraftId) {
+      const body = versionUpdateBody({ omitSecretRefs: true })
+      body.parent_version_id = newer.id
+      const { error: err } = await api.PATCH('/api/v1/agents/{agent_id}/versions/{version_id}', {
+        params: { path: { agent_id: id, version_id: existingDraftId } },
+        body,
+      })
+      if (err) {
+        submitError.value = formatApiError(err)
+        return
+      }
+      parentVersionId.value = newer.id
+      basedOnParentNo.value = newer.version_no
+      parentNewerVersion.value = null
+        agentVersions.value = agentVersions.value.map((version) =>
+        version.id === existingDraftId
+          ? {
+              ...version,
+              parent_version_id: newer.id,
+              parent_version_no: newer.version_no,
+              parent_agent_id: parentAgentId.value,
+              parent_agent_name: parentAgentName.value || null,
+            }
+          : version,
+      )
+      inheritanceNotice.value = t('views.AgentEditorView.parent_updated_notice', {
+        version: newer.version_no,
+      })
+      await loadPreview(id, existingDraftId, false)
+      return
+    }
+    const body = versionCreateBody()
+    body.parent_version_id = newer.id
+    const { data, error: err } = await api.POST('/api/v1/agents/{agent_id}/versions', {
+      params: { path: { agent_id: id } },
+      body,
+    })
+    if (err) {
+      submitError.value = formatApiError(err)
+      return
+    }
+    if (!data?.id) {
+      submitError.value = t('views.AgentEditorView.create_failed')
+      return
+    }
+    draftVersionId.value = data.id
+    parentVersionId.value = newer.id
+    basedOnParentNo.value = newer.version_no
+    parentNewerVersion.value = null
+    agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
+    inheritanceNotice.value = t('views.AgentEditorView.parent_updated_notice', {
+      version: newer.version_no,
+    })
+    await loadPreview(id, data.id, false)
+  } catch (err) {
+    submitError.value = formatApiError(err)
+  } finally {
+    rebasing.value = false
+  }
+}
+
+function applyVersionResources(version: AgentVersionResponse): void {
+  snippetOps.value = (version.snippets ?? []).map((row) => ({
+    mode: (row.mode as AgentSnippetOperation['mode']) || 'include',
+    target_key: row.target_key,
+    snippet_version_id: row.snippet_version_id ?? null,
+    ordinal: row.ordinal ?? 0,
+  }))
+  fileOps.value = (version.files ?? []).map((row) => ({
+    path: row.path,
+    mode: (row.mode as AgentFileOperation['mode']) || 'include',
+    content: row.content ?? null,
+    sha256: row.sha256 ?? null,
+  }))
+  mcpOps.value = (version.mcp_servers ?? []).map((row) => ({
+    mcp_server_id: row.mcp_server_id,
+    mode: (row.mode as AgentMcpOperation['mode']) || 'include',
+    tools_hash: row.tools_hash ?? null,
+    allowed_tools: row.allowed_tools ?? null,
+  }))
+  secretOps.value = (version.secret_refs ?? []).map((row) => ({
+    env_var: row.env_var,
+    mode: (row.mode as AgentSecretRefOperation['mode']) || 'include',
+    secret_key: row.secret_key ?? null,
+    purpose: row.purpose ?? null,
+  }))
+  const nextPermissions: Record<string, AgentPermissionValue | null> = {}
+  for (const [key, value] of Object.entries(version.permissions_json ?? {})) {
+    if (value === null) nextPermissions[key] = null
+    else if (isPermissionValue(value)) nextPermissions[key] = value
+  }
+  localPermissions.value = nextPermissions
+}
+
+function resetResourceState(): void {
+  snippetOps.value = []
+  fileOps.value = []
+  mcpOps.value = []
+  secretOps.value = []
+  localPermissions.value = {}
+  previewData.value = null
+  previewLoading.value = false
+  previewError.value = null
+  previewIsBase.value = false
+  previewVersionId.value = null
+  parentNewerVersion.value = null
+  parentContext.value = null
+  parentAgentId.value = null
+  parentAgentName.value = ''
+  parentChecked.value = false
+  parentCheckMessage.value = ''
+  parentCheckError.value = false
+  checkingParent.value = false
+  rebasing.value = false
+  inheritanceNotice.value = null
+}
+
+function cleanPermissions(): Record<string, AgentPermissionValue | null> {
+  const result: Record<string, AgentPermissionValue | null> = {}
+  for (const [key, value] of Object.entries(localPermissions.value)) {
+    result[key] = value === null ? null : value
+  }
+  return result
+}
+
+function cleanSnippetOps(): AgentSnippetOperation[] {
+  return snippetOps.value.map((op, index) => ({
+    mode: op.mode,
+    target_key: op.target_key.trim(),
+    snippet_version_id: op.mode === 'remove' ? null : op.snippet_version_id,
+    ordinal: index,
+  }))
+}
+
+function cleanFileOps(): AgentFileOperation[] {
+  return fileOps.value.map((op) => ({
+    path: op.path.trim(),
+    mode: op.mode,
+    content: op.mode === 'remove' ? null : op.content,
+    sha256: null,
+  }))
+}
+
+function cleanMcpOps(): AgentMcpOperation[] {
+  return mcpOps.value.map((op) => ({
+    mcp_server_id: op.mcp_server_id,
+    mode: op.mode,
+    tools_hash: op.mode === 'remove' ? null : op.tools_hash,
+    allowed_tools: op.mode === 'remove' ? null : op.allowed_tools,
+  }))
+}
+
+function cleanSecretOps(): AgentSecretRefOperation[] {
+  return secretOps.value.map((op) => ({
+    env_var: op.env_var.trim().toUpperCase(),
+    mode: op.mode,
+    secret_key: op.mode === 'remove' ? null : op.secret_key,
+    purpose: op.purpose ?? null,
+  }))
+}
+
+function inheritedPermissionValue(category: string): AgentPermissionValue | undefined {
+  const raw = inheritedPermissionValues(displayPreview.value)[category]
+  return isPermissionValue(raw) ? raw : undefined
+}
+
+const resourceValidationError = computed(() => {
+  if (form.kind !== 'harness') return ''
+  const capabilityInvalid = splitCapabilities(form.required_environment_capabilities).find(
+    (capability) => !isValidCapability(capability),
+  )
+  if (capabilityInvalid) {
+    return t('views.AgentEditorView.capability_invalid', { capability: capabilityInvalid })
+  }
+  const seenFiles = new Set<string>()
+  for (const op of fileOps.value) {
+    const path = op.path.trim()
+    const code = filePathError(path)
+    if (code) return t(`components.agents.AgentFileEditor.${code}`)
+    const key = path.toLowerCase()
+    if (seenFiles.has(key)) return t('components.agents.AgentFileEditor.path_duplicate')
+    seenFiles.add(key)
+    if (op.mode !== 'remove' && !(op.content ?? '').trim()) {
+      return t('components.agents.AgentFileEditor.content_required')
+    }
+  }
+  const seenSnippetTargets = new Set<string>()
+  for (const op of snippetOps.value) {
+    const target = op.target_key.trim()
+    if (!target) return t('components.agents.AgentSnippetEditor.error_select_snippet')
+    if (seenSnippetTargets.has(target)) {
+      return t('components.agents.AgentSnippetEditor.error_duplicate_target')
+    }
+    seenSnippetTargets.add(target)
+    if (op.mode !== 'remove' && !op.snippet_version_id) {
+      return t('components.agents.AgentSnippetEditor.error_select_snippet')
+    }
+  }
+  const seenMcp = new Set<string>()
+  for (const op of mcpOps.value) {
+    if (seenMcp.has(op.mcp_server_id)) {
+      return t('components.agents.AgentMcpEditor.error_duplicate')
+    }
+    seenMcp.add(op.mcp_server_id)
+  }
+  if (canEditSecrets.value) {
+    const seenEnv = new Set<string>()
+    for (const op of secretOps.value) {
+      const envName = op.env_var.trim().toUpperCase()
+      const envError = targetEnvVarError(envName)
+      if (envError) return t(`components.agents.AgentSecretEditor.${envError}`)
+      if (seenEnv.has(envName)) return t('components.agents.AgentSecretEditor.error_duplicate')
+      seenEnv.add(envName)
+      if (op.mode !== 'remove') {
+        const key = op.secret_key ?? ''
+        const masked = /^\u2022+$/.test(key)
+        if (!masked && normalizeAgentSecretReference(key) === null) {
+          return t('components.agents.AgentSecretEditor.reference_invalid')
+        }
+      }
+    }
+  }
+  if ('*' in localPermissions.value && Object.keys(localPermissions.value).length > 1) {
+    return t('components.agents.AgentPermissionsEditor.wildcard_combined_error')
+  }
+  for (const [category, value] of Object.entries(localPermissions.value)) {
+    if (value === null) {
+      const inherited = inheritedPermissionValue(category)
+      if (inherited === 'ask' || inherited === 'deny') {
+        return t('components.agents.AgentPermissionsEditor.widening_error', {
+          category,
+          inherited,
+          value: 'remove',
+        })
+      }
+      continue
+    }
+    const inherited = inheritedPermissionValue(category)
+    if (isPermissionWidening(inherited, value)) {
+      return t('components.agents.AgentPermissionsEditor.widening_error', {
+        category,
+        inherited,
+        value,
+      })
+    }
+  }
+  return ''
 })
 
 /** Split a comma/whitespace separated string into a de-duplicated list. */
@@ -680,6 +1449,7 @@ function resetForm(): void {
   originalSchemas.output_schema_id = null
   createdId.value = null
   draftVersionId.value = null
+  resetResourceState()
 }
 
 function clearSourceSelection(): void {
@@ -761,7 +1531,13 @@ function applySourceVersion(): void {
   if (!version.output_schema_id && agent.output_schema_id) form.output_schema_id = agent.output_schema_id
   parentVersionId.value = version.id
   basedOnParentNo.value = version.version_no
+  parentAgentId.value = agent.id
+  parentAgentName.value = agent.name
   startFromLibraryId.value = null
+  if (form.kind === 'harness' && selectedAgentId.value) {
+    void ensureResourceCatalogs()
+    void loadPreview(selectedAgentId.value, version.id, true)
+  }
 }
 
 function applySourceExample(): void {
@@ -799,6 +1575,7 @@ function applySourceExample(): void {
   parentVersionId.value = ''
   basedOnParentNo.value = null
   startFromLibraryId.value = example.id
+  resetResourceState()
 }
 
 async function loadSourceAgents(): Promise<void> {
@@ -874,13 +1651,15 @@ watch(selectedAgentId, (id) => {
 watch(selectedAgentVersionId, () => applySourceVersion())
 watch(selectedExampleId, () => applySourceExample())
 watch(parentVersionId, (id) => {
-  if (!isEdit.value) return
-  if (!id) {
-    basedOnParentNo.value = null
-    return
+  if (isEdit.value) {
+    if (!id) {
+      basedOnParentNo.value = null
+    } else {
+      const version = agentVersions.value.find((item) => item.id === id)
+      if (version) basedOnParentNo.value = version.version_no
+    }
   }
-  const version = agentVersions.value.find((item) => item.id === id)
-  if (version) basedOnParentNo.value = version.version_no
+  recomputeParentNewer()
 })
 
 const { loading, error, fetched, load: reload } = useDataFetch<null>(
@@ -911,24 +1690,47 @@ const { loading, error, fetched, load: reload } = useDataFetch<null>(
         if (draft) {
           draftVersionId.value = draft.id
           applyVersionConfig(draft)
+          applyVersionResources(draft)
           parentVersionId.value = draft.parent_version_id ?? ''
           basedOnParentNo.value = draft.parent_version_no ?? null
+          parentAgentId.value = draft.parent_agent_id ?? null
+          parentAgentName.value = draft.parent_agent_name ?? ''
         } else {
           const current = agentVersions.value.find((version) => version.id === agentResp.data.current_version_id)
           if (current) {
             applyVersionConfig(current)
             parentVersionId.value = current.id
             basedOnParentNo.value = current.version_no
+            parentAgentId.value = agentId.value
+            parentAgentName.value = agentResp.data.name
           } else {
             parentVersionId.value = agentResp.data.current_version_id ?? ''
             basedOnParentNo.value = null
+            parentAgentId.value = null
+            parentAgentName.value = ''
+          }
+        }
+        await ensureResourceCatalogs()
+        if (draft) {
+          await loadPreview(agentId.value, draft.id, false)
+        } else if (agentResp.data.current_version_id) {
+          await loadPreview(agentId.value, agentResp.data.current_version_id, true)
+        }
+        recomputeParentNewer()
+        if (draft && parentAgentId.value && parentAgentId.value !== agentId.value && parentVersionId.value) {
+          try {
+            await loadParentContext(parentVersionId.value, parentAgentId.value, parentAgentName.value)
+          } catch (err) {
+            parentCheckError.value = true
+            parentCheckMessage.value = formatApiError(err)
           }
         }
       }
     } else if (startMode.value === 'existing') {
       await loadSourceAgents()
-    } else if (startMode.value === 'seeded') {
-      await loadSourceExamples()
+    } else {
+      if (startMode.value === 'seeded') await loadSourceExamples()
+      await ensureResourceCatalogs()
     }
     return { data: null }
   },
@@ -951,6 +1753,7 @@ watch(
     parentVersionId.value = ''
     basedOnParentNo.value = null
     agentVersions.value = []
+    resetResourceState()
     if (fetched.value) void reload()
   },
 )
@@ -968,6 +1771,7 @@ const fieldErrors = computed(() => {
       template_id: '',
       harness: '',
       model_class: '',
+      capabilities: '',
     }
   }
   const derivedSlug = normalizedSlug()
@@ -976,6 +1780,9 @@ const fieldErrors = computed(() => {
       ? ''
       : t('views.AgentEditorView.slug_invalid')
   const publishOnly = publishAttempted.value && form.kind === 'harness'
+  const invalidCapability = splitCapabilities(form.required_environment_capabilities).find(
+    (capability) => !isValidCapability(capability),
+  )
   return {
     name: form.name.trim() ? '' : t('views.AgentEditorView.name_required'),
     description: form.description.trim() ? '' : t('views.AgentEditorView.description_required'),
@@ -989,6 +1796,9 @@ const fieldErrors = computed(() => {
     template_id: templateIdError(form.template_id),
     harness: publishOnly && !form.harness ? t('views.AgentEditorView.harness_required') : '',
     model_class: publishOnly && !form.model_class.trim() ? t('views.AgentEditorView.model_class_required') : '',
+    capabilities: invalidCapability
+      ? t('views.AgentEditorView.capability_invalid', { capability: invalidCapability })
+      : '',
   }
 })
 
@@ -1077,14 +1887,24 @@ function versionCreateBody(): AgentVersionCreate {
     required_environment_capabilities: splitCapabilities(form.required_environment_capabilities),
     input_schema_id: form.input_schema_id,
     output_schema_id: form.output_schema_id,
+    permissions_json: cleanPermissions(),
+    snippets: cleanSnippetOps(),
+    files: cleanFileOps(),
+    mcp_servers: cleanMcpOps(),
+  }
+  if (canEditSecrets.value) {
+    const explicitSecrets = cleanSecretOps().filter(
+      (op) => op.mode === 'remove' || !isMaskedSecretValue(op.secret_key),
+    )
+    if (explicitSecrets.length > 0) body.secret_refs = explicitSecrets
   }
   if (parentVersionId.value) body.parent_version_id = parentVersionId.value
   return body
 }
 
-function versionUpdateBody(): AgentVersionUpdate {
+function versionUpdateBody(options: { omitSecretRefs?: boolean } = {}): AgentVersionUpdate {
   const created = versionCreateBody()
-  return {
+  const body: AgentVersionUpdate = {
     parent_version_id: parentVersionId.value || null,
     harness: created.harness,
     model_class: created.model_class,
@@ -1094,7 +1914,13 @@ function versionUpdateBody(): AgentVersionUpdate {
     required_environment_capabilities: created.required_environment_capabilities,
     input_schema_id: created.input_schema_id,
     output_schema_id: created.output_schema_id,
+    permissions_json: created.permissions_json,
+    snippets: created.snippets,
+    files: created.files,
+    mcp_servers: created.mcp_servers,
   }
+  if (canEditSecrets.value && !options.omitSecretRefs) body.secret_refs = cleanSecretOps()
+  return body
 }
 
 async function saveAgentBasics(): Promise<string | null> {
@@ -1134,7 +1960,9 @@ async function saveHarnessDraft(id: string): Promise<string | null> {
       submitError.value = formatApiError(err)
       return null
     }
-    return data?.id ?? draftVersionId.value
+    const savedId = data?.id ?? draftVersionId.value
+    void loadPreview(id, savedId, false)
+    return savedId
   }
   const { data, error: err } = await api.POST('/api/v1/agents/{agent_id}/versions', {
     params: { path: { agent_id: id } },
@@ -1149,6 +1977,7 @@ async function saveHarnessDraft(id: string): Promise<string | null> {
     return null
   }
   draftVersionId.value = data.id
+  void loadPreview(id, data.id, false)
   return data.id
 }
 
@@ -1157,8 +1986,13 @@ async function submit(): Promise<void> {
   publishAttempted.value = false
   submitError.value = null
   publishedNotice.value = null
+  inheritanceNotice.value = null
   if (hasFieldErrors.value) {
     submitError.value = t('views.AgentEditorView.validation_failed')
+    return
+  }
+  if (resourceValidationError.value) {
+    submitError.value = resourceValidationError.value
     return
   }
   saving.value = true
@@ -1192,8 +2026,13 @@ async function publishCurrent(): Promise<void> {
   publishAttempted.value = true
   submitError.value = null
   publishedNotice.value = null
+  inheritanceNotice.value = null
   if (hasFieldErrors.value) {
     submitError.value = t('views.AgentEditorView.validation_failed')
+    return
+  }
+  if (resourceValidationError.value) {
+    submitError.value = resourceValidationError.value
     return
   }
   saving.value = true
@@ -1217,7 +2056,10 @@ async function publishCurrent(): Promise<void> {
     draftVersionId.value = null
     parentVersionId.value = data.id
     basedOnParentNo.value = data.version_no
+    parentAgentId.value = agentId.value
+    parentAgentName.value = form.name
     agentVersions.value = [data, ...agentVersions.value.filter((version) => version.id !== data.id)]
+    void loadPreview(id, data.id, true)
     const notice = t('views.AgentEditorView.publish_success', {
       version: data.version_no,
       digest: data.bundle_digest || data.resolved_digest || t('common.not_available'),

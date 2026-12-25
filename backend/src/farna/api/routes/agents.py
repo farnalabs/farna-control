@@ -222,6 +222,8 @@ class AgentResponse(BaseModel):
     current_version_status: str | None = None
     current_version_digest: str | None = None
     current_version_parent_no: int | None = None
+    current_version_parent_agent_id: uuid.UUID | None = None
+    current_version_parent_agent_name: str | None = None
     current_version_harness: str | None = None
     used_by_count: int | None = None
     created_by: uuid.UUID = Field(validation_alias="account_id")
@@ -246,11 +248,24 @@ class AgentResponse(BaseModel):
         "current_version_status",
         "current_version_digest",
         "current_version_harness",
+        "current_version_parent_agent_name",
         mode="before",
     )
     @classmethod
     def _coerce_str_version_metadata(cls, value: Any) -> str | None:
         return value if isinstance(value, str) else None
+
+    @field_validator("current_version_parent_agent_id", mode="before")
+    @classmethod
+    def _coerce_parent_agent_id(cls, value: Any) -> uuid.UUID | None:
+        if isinstance(value, uuid.UUID):
+            return value
+        if isinstance(value, str):
+            try:
+                return uuid.UUID(value)
+            except ValueError:
+                return None
+        return None
 
     @field_validator("catalogue_source", mode="before")
     @classmethod
@@ -551,18 +566,41 @@ async def _agent_version_metadata(
         version_rows = (await session.execute(select(AgentVersion).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(version_ids)))).scalars().all()
         versions_by_id = {version.id: version for version in version_rows}
     parent_ids = {version.parent_version_id for version in versions_by_id.values() if version.parent_version_id is not None}
-    parent_nos: dict[uuid.UUID, int] = {}
+    parent_metadata: dict[uuid.UUID, tuple[int, uuid.UUID]] = {}
+    parent_names: dict[uuid.UUID, str] = {}
     if parent_ids:
-        parent_rows = (await session.execute(select(AgentVersion.id, AgentVersion.version_no).where(AgentVersion.organisation_id == org_id, AgentVersion.id.in_(parent_ids)))).all()
-        parent_nos = {row[0]: row[1] for row in parent_rows}
+        parent_rows = (
+            await session.execute(
+                select(AgentVersion.id, AgentVersion.version_no, AgentVersion.agent_id).where(
+                    AgentVersion.organisation_id == org_id,
+                    AgentVersion.id.in_(parent_ids),
+                )
+            )
+        ).all()
+        parent_metadata = {row[0]: (row[1], row[2]) for row in parent_rows}
+        parent_agent_ids = {parent_agent_id for _, parent_agent_id in parent_metadata.values()}
+        if parent_agent_ids:
+            agent_name_rows = (
+                await session.execute(
+                    select(Agent.id, Agent.name).where(
+                        Agent.organisation_id == org_id,
+                        Agent.id.in_(parent_agent_ids),
+                    )
+                )
+            ).all()
+            parent_names = {row[0]: row[1] for row in agent_name_rows}
     metadata: dict[uuid.UUID, dict[str, Any]] = {}
     for agent in agents:
         version = versions_by_id.get(agent.current_version_id) if agent.current_version_id is not None else None
+        parent_meta = parent_metadata.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None
+        parent_agent_id = parent_meta[1] if parent_meta is not None else None
         metadata[agent.id] = {
             "current_version_no": version.version_no if version is not None else None,
             "current_version_status": version.status if version is not None else None,
             "current_version_digest": (version.bundle_digest or version.resolved_digest) if version is not None else None,
-            "current_version_parent_no": parent_nos.get(version.parent_version_id) if version is not None and version.parent_version_id is not None else None,
+            "current_version_parent_no": parent_meta[0] if parent_meta is not None else None,
+            "current_version_parent_agent_id": parent_agent_id,
+            "current_version_parent_agent_name": parent_names.get(parent_agent_id) if parent_agent_id is not None else None,
             "current_version_harness": version.harness if version is not None else None,
             "used_by_count": usage.get(agent.id, 0),
         }

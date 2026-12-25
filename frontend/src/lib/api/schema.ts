@@ -13062,6 +13062,10 @@ export interface components {
             current_version_digest?: string | null;
             /** Current Version Parent No */
             current_version_parent_no?: number | null;
+            /** Current Version Parent Agent Id */
+            current_version_parent_agent_id?: string | null;
+            /** Current Version Parent Agent Name */
+            current_version_parent_agent_name?: string | null;
             /** Current Version Harness */
             current_version_harness?: string | null;
             /** Used By Count */
@@ -13298,6 +13302,10 @@ export interface components {
             parent_version_id?: string | null;
             /** Parent Version No */
             parent_version_no?: number | null;
+            /** Parent Agent Id */
+            parent_agent_id?: string | null;
+            /** Parent Agent Name */
+            parent_agent_name?: string | null;
             /** Harness */
             harness?: string | null;
             /** Model Class */

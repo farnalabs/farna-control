@@ -56,6 +56,21 @@
           <pre class="mt-3 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-xs">{{ safePreview(previewText) }}</pre>
         </section>
       </div>
+      <div class="mt-4 space-y-4">
+        <AgentInheritanceSummary
+          v-if="agent.kind === 'harness'"
+          :preview="preview"
+          :parent-label="parentLabel"
+          :can-rebase="false"
+        />
+        <AgentResolvedPreview
+          v-if="agent.kind === 'harness'"
+          :preview="preview"
+          :loading="previewLoading"
+          :error="previewError"
+          :on-retry="loadPreview"
+        />
+      </div>
     </template>
   </div>
 </template>
@@ -67,12 +82,15 @@ import type { components } from '../../lib/api/client'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import BackLink from '../../components/BackLink.vue'
+import AgentInheritanceSummary from '../../components/agents/AgentInheritanceSummary.vue'
+import AgentResolvedPreview from '../../components/agents/AgentResolvedPreview.vue'
 import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import PageHeader from '../../components/shared/PageHeader.vue'
 import Button from '../../components/ui/Button.vue'
 import { usePlanStore } from '../../stores/planStore'
 import { useAgentDisplay } from '../../composables/useAgentDisplay'
+import { asAgentPreviewView, type AgentPreviewView } from '../../composables/useAgentInheritance'
 
 type Agent = components['schemas']['AgentResponse']
 type AgentVersion = components['schemas']['AgentVersionResponse']
@@ -86,6 +104,9 @@ void planStore.fetchPermissions()
 
 const agent = ref<Agent | null>(null)
 const currentVersion = ref<AgentVersion | null>(null)
+const preview = ref<AgentPreviewView | null>(null)
+const previewLoading = ref(false)
+const previewError = ref<string | null>(null)
 const loading = ref(true)
 const error = ref<string | null>(null)
 const permissionsReady = computed(() => planStore.permissionsSource !== 'none')
@@ -101,15 +122,51 @@ const usedByLabel = computed(() => {
   const count = agent.value?.used_by_count
   return count != null ? t('views.AgentDetailView.used_by_count', { count }) : t('common.not_available')
 })
+const parentLabel = computed(() => {
+  const parentNo = currentVersion.value?.parent_version_no ?? agent.value?.current_version_parent_no
+  if (parentNo == null) return ''
+  const parentName =
+    currentVersion.value?.parent_agent_name
+    ?? agent.value?.current_version_parent_agent_name
+    ?? ''
+  if (parentName) return `${parentName} v${parentNo}`
+  return t('views.AgentDetailView.parent_version_label', { version: parentNo })
+})
 
 function statusLabel(status: string): string {
   const key = `views.AgentVersionsView.status.${status}`
   return te(key) ? t(key) : status
 }
+
+async function loadPreview(): Promise<void> {
+  const versionId = currentVersion.value?.id ?? agent.value?.current_version_id
+  if (!versionId || agent.value?.kind !== 'harness') {
+    preview.value = null
+    previewError.value = null
+    return
+  }
+  previewLoading.value = true
+  previewError.value = null
+  try {
+    const response = await api.GET('/api/v1/agents/{agent_id}/versions/{version_id}/preview', {
+      params: { path: { agent_id: String(route.params.id), version_id: versionId } },
+    })
+    if (response.error) throw new Error(formatApiError(response.error))
+    preview.value = asAgentPreviewView(response.data)
+  } catch (err) {
+    previewError.value = formatApiError(err)
+    preview.value = null
+  } finally {
+    previewLoading.value = false
+  }
+}
+
 async function load(): Promise<void> {
   loading.value = true
   error.value = null
   currentVersion.value = null
+  preview.value = null
+  previewError.value = null
   try {
     const response = await api.GET('/api/v1/agents/{agent_id}', { params: { path: { agent_id: String(route.params.id) } } })
     if (response.error) throw new Error(formatApiError(response.error))
@@ -121,6 +178,9 @@ async function load(): Promise<void> {
       })
       if (versionResponse.error) throw new Error(formatApiError(versionResponse.error))
       currentVersion.value = versionResponse.data ?? null
+    }
+    if (agent.value?.kind === 'harness' && versionId) {
+      await loadPreview()
     }
   } catch (err) {
     error.value = formatApiError(err)

@@ -37,6 +37,7 @@ from farna.db.crud.agent_version import (
     get_agent_version,
     list_agent_versions,
 )
+from farna.db.models.agent import Agent
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -162,6 +163,8 @@ class AgentVersionResponse(BaseModel):
     kind: str
     parent_version_id: uuid.UUID | None = None
     parent_version_no: int | None = None
+    parent_agent_id: uuid.UUID | None = None
+    parent_agent_name: str | None = None
     harness: str | None = None
     model_class: str | None = None
     model_backend_id: uuid.UUID | None = None
@@ -219,20 +222,40 @@ class AgentExportResponse(BaseModel):
     files: list[AgentExportFile]
 
 
-async def _parent_version_numbers(
+async def _parent_version_metadata(
     session: AsyncSession,
     versions: list[AgentVersion],
     *,
     org_id: uuid.UUID,
-) -> dict[uuid.UUID, int]:
+) -> dict[uuid.UUID, tuple[int, uuid.UUID]]:
     parent_ids = {version.parent_version_id for version in versions if version.parent_version_id is not None}
     if not parent_ids:
         return {}
     rows = (
         await session.execute(
-            select(AgentVersion.id, AgentVersion.version_no).where(
+            select(AgentVersion.id, AgentVersion.version_no, AgentVersion.agent_id).where(
                 AgentVersion.organisation_id == org_id,
                 AgentVersion.id.in_(parent_ids),
+            )
+        )
+    ).all()
+    return {row[0]: (row[1], row[2]) for row in rows}
+
+
+async def _parent_agent_names(
+    session: AsyncSession,
+    metadata: dict[uuid.UUID, tuple[int, uuid.UUID]],
+    *,
+    org_id: uuid.UUID,
+) -> dict[uuid.UUID, str]:
+    agent_ids = {parent_agent_id for _, parent_agent_id in metadata.values()}
+    if not agent_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Agent.id, Agent.name).where(
+                Agent.organisation_id == org_id,
+                Agent.id.in_(agent_ids),
             )
         )
     ).all()
@@ -246,9 +269,17 @@ async def _version_response(
     *,
     org_id: uuid.UUID,
 ) -> AgentVersionResponse:
-    parent_nos = await _parent_version_numbers(session, [version], org_id=org_id)
-    parent_version_no = parent_nos.get(version.parent_version_id) if version.parent_version_id is not None else None
-    return _build_version_response(version, children, parent_version_no=parent_version_no)
+    metadata = await _parent_version_metadata(session, [version], org_id=org_id)
+    parent_meta = metadata.get(version.parent_version_id) if version.parent_version_id is not None else None
+    parent_agent_id = parent_meta[1] if parent_meta is not None else None
+    names = await _parent_agent_names(session, metadata, org_id=org_id)
+    return _build_version_response(
+        version,
+        children,
+        parent_version_no=parent_meta[0] if parent_meta is not None else None,
+        parent_agent_id=parent_agent_id,
+        parent_agent_name=names.get(parent_agent_id) if parent_agent_id is not None else None,
+    )
 
 
 def _build_version_response(
@@ -256,6 +287,8 @@ def _build_version_response(
     children: AgentVersionChildren,
     *,
     parent_version_no: int | None,
+    parent_agent_id: uuid.UUID | None = None,
+    parent_agent_name: str | None = None,
 ) -> AgentVersionResponse:
     resolved, secret_rows = mask_version_artifacts(version, children)
     return AgentVersionResponse(
@@ -267,6 +300,8 @@ def _build_version_response(
         kind=version.kind,
         parent_version_id=version.parent_version_id,
         parent_version_no=parent_version_no,
+        parent_agent_id=parent_agent_id,
+        parent_agent_name=parent_agent_name,
         harness=version.harness,
         model_class=version.model_class,
         model_backend_id=version.model_backend_id,
@@ -356,13 +391,16 @@ async def list_agent_versions_endpoint(
             org_id=principal.organisation_id,
             version_ids=[item.id for item in page.items],
         )
-        parent_nos = await _parent_version_numbers(session, list(page.items), org_id=principal.organisation_id)
+        parent_metadata = await _parent_version_metadata(session, list(page.items), org_id=principal.organisation_id)
+        parent_names = await _parent_agent_names(session, parent_metadata, org_id=principal.organisation_id)
     return AgentVersionListResponse(
         items=[
             _build_version_response(
                 item,
                 children[item.id],
-                parent_version_no=parent_nos.get(item.parent_version_id) if item.parent_version_id is not None else None,
+                parent_version_no=parent_metadata[item.parent_version_id][0] if item.parent_version_id in parent_metadata else None,
+                parent_agent_id=parent_metadata[item.parent_version_id][1] if item.parent_version_id in parent_metadata else None,
+                parent_agent_name=parent_names.get(parent_metadata[item.parent_version_id][1]) if item.parent_version_id in parent_metadata else None,
             )
             for item in page.items
         ],

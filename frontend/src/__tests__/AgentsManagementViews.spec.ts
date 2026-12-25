@@ -611,6 +611,312 @@ describe('agent management views', () => {
     await vm.loadMore()
     wrapper.unmount()
   })
+
+  it('renders inheritance and resolved preview provenance on the detail page', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list', 'agent.update'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        return Promise.resolve({
+          data: {
+            resolved_digest: 'resolved-detail-digest',
+            bundle_digest: 'bundle-detail-digest',
+            resolved_json: {
+              harness: 'opencodev1',
+              model: { modelClass: 'builder', modelId: 'gpt-test' },
+              roleSnippets: [{ targetKey: 'role-base', slug: 'base-role', name: 'Base Role', body: 'Base role body', origin: 'parent' }],
+              guidanceSnippets: [{ targetKey: 'guide-new', slug: 'guide-new', name: 'Guide', body: 'Local guide', origin: 'version' }],
+              files: [],
+              mcpServers: [],
+              secretRefs: [],
+              permissions: { read: 'ask' },
+              requiredEnvironmentCapabilities: ['harness:opencodev1'],
+            },
+            provenance: {
+              version: { versionId: 'version-1', versionNo: 2 },
+              parent: { versionId: 'parent-1', chain: ['parent-1'], depth: 1 },
+              snippet: [
+                { field: 'role', targetKey: 'role-base', origin: 'parent' },
+                { field: 'guidance', targetKey: 'guide-new', origin: 'version' },
+              ],
+              permission: [{ targetKey: 'read', value: 'ask', origin: 'parent' }],
+              capability: [{ targetKey: 'harness:opencodev1', origin: 'parent' }],
+              override: [],
+              removed: [],
+            },
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({
+          data: {
+            id: 'version-1',
+            version_no: 2,
+            status: 'published',
+            kind: 'harness',
+            parent_version_id: 'parent-1',
+            parent_version_no: 1,
+            harness: 'opencodev1',
+            bundle_digest: 'sha256:version-digest',
+            prompt_template: 'Version prompt preview',
+          },
+        })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 2,
+          current_version_status: 'published',
+          current_version_parent_no: 1,
+          current_version_digest: 'sha256:version-digest',
+          current_version_harness: 'opencodev1',
+          used_by_count: 1,
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-summary"]').text()).toContain('Based on version 1')
+    expect(wrapper.find('[data-testid="agent-inheritance-inherited-list"]').text()).toContain('role-base')
+    expect(wrapper.find('[data-testid="agent-inheritance-changed-list"]').text()).toContain('guide-new')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('resolved-detail-digest')
+    expect(wrapper.find('[data-testid="agent-resolved-preview-bundle-digest"]').text()).toBe('bundle-detail-digest')
+    expect(wrapper.find('[data-testid="agent-detail-preview"]').text()).toContain('Version prompt preview')
+    wrapper.unmount()
+  })
+
+  it('renders the parent agent name on the detail page when provided', async () => {
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        return Promise.resolve({ data: { resolved_json: {}, provenance: {} } })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({
+          data: {
+            id: 'version-1',
+            version_no: 2,
+            status: 'published',
+            kind: 'harness',
+            parent_version_id: 'parent-1',
+            parent_version_no: 1,
+            parent_agent_id: 'base-agent',
+            parent_agent_name: 'Base Reviewer',
+            harness: 'opencodev1',
+            bundle_digest: 'digest',
+          },
+        })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'Reviews diffs',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 2,
+          current_version_status: 'published',
+          current_version_parent_no: 1,
+          current_version_parent_agent_id: 'base-agent',
+          current_version_parent_agent_name: 'Base Reviewer',
+          current_version_harness: 'opencodev1',
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-inheritance-based-on"]').text()).toContain('Based on Base Reviewer v1')
+    wrapper.unmount()
+  })
+
+  it('compares two agent versions read-only from the versions page', async () => {
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { version_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'digest-2', parent_version_no: 1, prompt_template: 'V2' },
+              { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'digest-1', parent_version_no: null, prompt_template: 'V1' },
+            ],
+            total: 2,
+            has_more: false,
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        const versionId = init?.params?.path?.version_id
+        if (versionId === 'version-1') {
+          return Promise.resolve({
+            data: {
+              resolved_digest: 'resolved-1',
+              resolved_json: { harness: 'opencodev1', model: { modelClass: 'builder' }, permissions: { read: 'allow' }, roleSnippets: [], guidanceSnippets: [], files: [], mcpServers: [], secretRefs: [], requiredEnvironmentCapabilities: [] },
+            },
+          })
+        }
+        return Promise.resolve({
+          data: {
+            resolved_digest: 'resolved-2',
+            resolved_json: { harness: 'opencodev1', model: { modelClass: 'reviewer' }, permissions: { read: 'deny' }, roleSnippets: [{ targetKey: 'role-new', snippetVersionId: 'sv-2', bodySha256: 'h2' }], guidanceSnippets: [], files: [], mcpServers: [], secretRefs: [], requiredEnvironmentCapabilities: [] },
+          },
+        })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-versions-compare-controls"]').exists()).toBe(true)
+    await wrapper.find('[data-testid="agent-versions-compare-base"]').setValue('version-1')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-2')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="agent-version-compare-added"]').text()).toContain('role-new')
+    expect(wrapper.find('[data-testid="agent-version-compare-changed"]').text()).toContain('reviewer')
+    expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('resolved-1')
+    expect(wrapper.find('[data-testid="agent-version-compare-target"]').text()).toContain('resolved-2')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-1')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('Select two different versions')
+    wrapper.unmount()
+  })
+
+  it('recovers from a detail preview failure and handles a harness without a version', async () => {
+    let previewCalls = 0
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        previewCalls += 1
+        if (previewCalls === 1) return Promise.resolve({ data: undefined, error: { detail: 'preview failed' } })
+        return Promise.resolve({ data: { resolved_digest: 'detail-preview-digest', resolved_json: {}, provenance: {} } })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}') {
+        return Promise.resolve({ data: { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', harness: 'opencodev1', bundle_digest: 'digest' } })
+      }
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Review bot',
+          description: 'D',
+          kind: 'harness',
+          current_version_id: 'version-1',
+          current_version_no: 1,
+          current_version_status: 'published',
+          current_version_harness: 'opencodev1',
+        },
+      })
+    })
+    const wrapper = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').text()).toContain('preview failed')
+    await wrapper.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-resolved-preview-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="agent-resolved-preview-resolved-digest"]').text()).toBe('detail-preview-digest')
+    wrapper.unmount()
+
+    apiGET.mockImplementation((url: string) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      return Promise.resolve({
+        data: {
+          id: 'agent-1',
+          name: 'Bare harness',
+          description: 'D',
+          kind: 'harness',
+          current_version_id: null,
+          current_version_no: null,
+        },
+      })
+    })
+    const bare = mountWithPinia(AgentDetailView)
+    await flushPromises()
+    await bare.find('[data-testid="agent-resolved-preview-refresh"]').trigger('click')
+    await flushPromises()
+    expect(bare.find('[data-testid="agent-resolved-preview-error"]').exists()).toBe(false)
+    bare.unmount()
+  })
+
+  it('surfaces compare preview errors for base and target requests', async () => {
+    let mode = 'base'
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { version_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd2', parent_version_no: 1 },
+              { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd1', parent_version_no: null },
+            ],
+            total: 2,
+            has_more: false,
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        const versionId = init?.params?.path?.version_id
+        const failedVersion = mode === 'base' ? 'version-1' : 'version-2'
+        if (versionId === failedVersion) {
+          return Promise.resolve({
+            data: undefined,
+            error: { detail: mode === 'base' ? 'base preview failed' : 'target preview failed' },
+          })
+        }
+        return Promise.resolve({ data: { resolved_digest: `digest-${versionId}`, resolved_json: {}, provenance: {} } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    await wrapper.find('[data-testid="agent-versions-compare-base"]').setValue('version-1')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').setValue('version-2')
+    await wrapper.find('[data-testid="agent-versions-compare-target"]').trigger('change')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('base preview failed')
+    mode = 'target'
+    await wrapper.find('[data-testid="agent-version-compare-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-error"]').text()).toContain('target preview failed')
+    wrapper.unmount()
+  })
+
+  it('handles a compare version that no longer exists in the loaded list', async () => {
+    apiGET.mockImplementation((url: string, init?: { params?: { path?: { version_id?: string } } }) => {
+      if (url === '/api/v1/auth/permissions') return Promise.resolve({ data: { permissions: ['agent.list'] } })
+      if (url === '/api/v1/agents/{agent_id}/versions') {
+        return Promise.resolve({
+          data: {
+            items: [
+              { id: 'version-2', version_no: 2, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd2', parent_version_no: 1 },
+              { id: 'version-1', version_no: 1, status: 'published', kind: 'harness', source: 'authored', harness: 'opencodev1', bundle_digest: 'd1', parent_version_no: null },
+            ],
+            total: 2,
+            has_more: false,
+          },
+        })
+      }
+      if (url === '/api/v1/agents/{agent_id}/versions/{version_id}/preview') {
+        return Promise.resolve({ data: { resolved_digest: init?.params?.path?.version_id, resolved_json: {}, provenance: {} } })
+      }
+      return Promise.resolve({ data: undefined })
+    })
+    const wrapper = mountWithPinia(AgentVersionsView)
+    await flushPromises()
+    const vm = wrapper.vm as unknown as {
+      compareBaseId: string
+      compareTargetId: string
+      runCompare: () => Promise<void>
+    }
+    vm.compareBaseId = 'ghost-version'
+    vm.compareTargetId = 'version-2'
+    await vm.runCompare()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="agent-version-compare-base"]').text()).toContain('Base:')
+    wrapper.unmount()
+  })
 })
 
 async function vmLoadMore(wrapper: ReturnType<typeof mountWithPinia>) {
