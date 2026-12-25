@@ -44,7 +44,7 @@ The package smoke test in `backend/tests/unit/test_reference_stack_package_smoke
 The manifest records these gaps explicitly rather than inventing values or claiming unsupported capability:
 
 - The Python with uv and pytest stack tuple is the Beta proof tuple. Its exact versions come from repository pins (`.python-version` 3.12.4, `uv==0.11.13` in `backend/Dockerfile`, and pytest 9.1.1 and ruff 0.17.8 in `backend/uv.lock`) and its support window is the `requires-python = ">=3.12,<3.15"` range. Its repository probe outcome and declined outcome are recorded from the repository probe (`backend/src/farna/core/repository_probe/`), but the passing base end-to-end proof cell is not recorded yet; the proof cell is declared `not_run`. Until it passes the tuple stays under declared stack tuples not yet supported, never as supported.
-- The TypeScript with pnpm and vitest stack is deferred to v1 and is not supported.
+- The TypeScript with pnpm and vitest stack tuple ships as a supported v1 tuple. Its exact versions come from repository pins (`frontend/package.json` `packageManager` pnpm 12.30.1, and `frontend/pnpm-lock.yaml` `@typescript/typescript6` 6.0.2, vitest 5.1.2 and eslint 10.17.0), its support window is Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26), and its repository probe outcome and declined outcome are recorded from the repository probe. Its base end-to-end proof cell `typescript-pnpm-vitest-base` is recorded as passed with the end-to-end supported-stack contract test evidence (pinned versions, repository probe pass and decline cases, generated-table drift) and the generated supported-stack tables list the tuple with that proof cell. The test does not execute the discovered pnpm, vitest or eslint commands, and the TypeScript workspace rules projection fixture and the governed wizard run on the tuple remain separate v1 acceptance items, so no execution, rules-projection or wizard claim is made here.
 - Component image digests are not pinned by the current repository configuration. They are shown as not pinned and recorded when the packaging pins them.
 - The bundled Farna Router gateway is declared as a pending component with a null digest. Its digest is recorded here when the router packaging work pins the wrapped MIT gateway.
 - The current queue component is Redis 8 (AGPLv3, RSALv2 or SSPLv1). The reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta; the component inventory notes this gap instead of hiding it.
@@ -70,24 +70,28 @@ The `beta-reference-stack` reference stack (version `1.0.0`) binds every closed 
 
 ### Supported stack tuples
 
-No supported stack tuples are claimed yet. A tuple is listed here only when the manifest records exact versions for every tuple tool, a support window, the repository probe outcome, the declined outcome and a passing proof cell.
+| Stack | ID | Milestone | Support window | Repository probe | Declined outcome | Proof cell |
+| --- | --- | --- | --- | --- | --- | --- |
+| TypeScript with pnpm and vitest | typescript-pnpm-vitest | v1 | Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.30.1 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0) | Pass: the pnpm toolchain, vitest test command and eslint lint command are discovered from repository files with provenance | Decline with a named reason shown in the wizard; setup stops and no run is created | typescript-pnpm-vitest-base |
 
 ### Supported-stack tuple versions
 
-No supported-stack tuple versions are recorded yet. A tuple is listed here only with exact versions for language, toolchain, package manager, test and lint, a support window and a passing proof cell; a tuple missing any of those fails generation.
+| Stack | ID | Language | Toolchain | Package manager | Test | Lint | Support window | Proof cell |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| TypeScript with pnpm and vitest | typescript-pnpm-vitest | 6.0.2 | 12.30.1 | 12.30.1 | 5.1.2 | 10.17.0 | Node 26 with TypeScript 6.0 through 6.x, pnpm 12, vitest 5 and eslint 10 (CI pins Node 26; frontend/package.json pins pnpm 12.30.1 and the frontend/pnpm-lock.yaml pins @typescript/typescript6 6.0.2, vitest 5.1.2 and eslint 10.17.0) | typescript-pnpm-vitest-base |
 
 ### Declared stack tuples not yet supported
 
 | Stack | ID | Milestone | Status | Language | Toolchain | Package manager | Test | Lint | Support window | Repository probe | Declined outcome | Proof cell | Reason not supported |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Python with uv and pytest | python-uv-pytest | Beta | not_yet_supported | 3.12.4 | 0.11.13 | 0.11.13 | 9.1.1 | 0.17.8 | Python 3.12 through 3.14 (backend/pyproject.toml requires-python >=3.12,<3.15) | Pass: the uv toolchain, pytest test command and ruff lint command are discovered from repository files with provenance | Decline with a named reason shown in the wizard; setup stops and no run is created | beta-reference-stack-base | Exact versions and the Python 3.12-3.14 support window are recorded from the repository pins; the repository probe outcome and declined outcome are recorded from the repository probe; a passing base end-to-end proof cell is not recorded yet, so the tuple is not listed as supported. |
-| TypeScript with pnpm and vitest | typescript-pnpm-vitest | v1 | planned | pending | pending | pending | pending | pending | pending | pending | pending | pending | Deferred to v1; exact tuple versions, support window and proof cell are recorded when the TypeScript stack ships. |
 
 ### Proof cells
 
 | Proof cell | Kind | Stack | Status | Evidence | Note |
 | --- | --- | --- | --- | --- | --- |
 | beta-reference-stack-base | base_end_to_end | python-uv-pytest | not_run | not recorded | The base end-to-end proof cell has no recorded passing execution yet; its execution proof ships with STACK-04 and is recorded here only once it passes. |
+| typescript-pnpm-vitest-base | base_end_to_end | typescript-pnpm-vitest | passed | End-to-end supported-stack contract test backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_end_to_end passed: exact tuple versions match the repository pins, the repository probe passes and declines with named reasons and recorded provenance, and the generated supported-stack tables list the tuple with this proof cell; the governed ticket-to-PR run and the TypeScript workspace rules projection are not claimed by this cell. | - |
 
 ### Component inventory
 

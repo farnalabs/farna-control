@@ -1563,12 +1563,19 @@ either passes with the toolchain, test and lint commands discovered from
 observed repository facts or declines with a named reason (`unknown_stack`,
 `stack_not_supported`, `repository_unrecognised`, `toolchain_not_uv`,
 `test_tooling_not_pytest`, `lint_tooling_not_found`, `pyproject_invalid`,
-`repository_not_found`, `repository_path_not_allowed`). Each discovered command
-carries a derived provenance record naming the probe method and observed
-evidence records; a command is never labelled observed or estimated, and a
-missing tool is a decline rather than an empty command. No generic fallback
-probe exists, so a repository outside the named tuple is declined rather than
-claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
+`repository_not_found`, `repository_path_not_allowed`). The supported v1
+`typescript-pnpm-vitest` tuple inspects its fixed root-level files
+(`package.json`, `pnpm-lock.yaml`, the eslint config files and the vitest
+config files): it passes with `pnpm install --frozen-lockfile` (or
+`pnpm install` when no lockfile is present), `pnpm exec vitest run` and
+`pnpm exec eslint .` when pnpm, vitest and eslint are declared, and declines
+with a named reason when `package.json` is missing or invalid, pnpm is not
+declared, vitest is not declared or the eslint lint tooling is missing. Each
+discovered command carries a derived provenance record naming the probe method
+and observed evidence records; a command is never labelled observed or
+estimated, and a missing tool is a decline rather than an empty command. No
+generic fallback probe exists, so a repository outside the named tuple is
+declined rather than claimed as supported. `POST /api/v1/onboarding/repository-probe` (operator-level
 `pipeline.create`) exposes the probe to the first-run wizard, which shows the
 named decline reason and stops without creating a run; an optional
 `FARNA_CONTROL_REPOSITORY_PROBE_ROOT` confines probed paths to a configured

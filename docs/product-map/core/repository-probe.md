@@ -13,6 +13,7 @@ unit-tests:
   - backend/tests/unit/core/repository_probe/test_repository_probe.py
   - backend/tests/unit/api/test_onboarding_repository_probe.py
   - backend/tests/architecture/test_repository_probe_copy.py
+  - backend/tests/architecture/test_typescript_supported_stack.py
   - frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts
 bdd: []
 depends-on:
@@ -27,12 +28,13 @@ The repository probe answers one question for a named supported stack tuple:
 does this repository match the tuple, and if so which toolchain, lint and test
 commands can be discovered from its own configuration files? It never guesses
 and never claims support for a repository outside the named tuples. The probe is
-implemented for the Beta proof tuple `python-uv-pytest`; the version manifest
-lists that tuple as not yet supported until its passing end-to-end proof cell is
+implemented for the Beta proof tuple `python-uv-pytest` (which the version
+manifest lists as not yet supported until its passing end-to-end proof cell is
 recorded, with its exact versions and support window recorded from the
-repository pins. The `typescript-pnpm-vitest`
-tuple is declared for v1 and declines with `stack_not_supported` until its probe
-ships. Infra-only core surface with a first-run wizard step on `/`.
+repository pins) and for the supported v1 tuple `typescript-pnpm-vitest`, which
+inspects `package.json`, `pnpm-lock.yaml`, the eslint config files and the
+vitest config files and discovers the pnpm toolchain, vitest test and eslint
+lint commands. Infra-only core surface with a first-run wizard step on `/`.
 
 ## Behaviors
 
@@ -54,12 +56,16 @@ ships. Infra-only core surface with a first-run wizard step on `/`.
       <!-- behaviour: repository-probe-08 | tests: frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::stops the wizard and shows the decline reason when the repository probe declines, frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::shows discovered commands with provenance when the repository probe passes, frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::shows the repository probe error and does not claim a pass when the probe request fails, frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::shows the generic repository probe error when the probe returns no data, frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::shows the repository probe error when the probe request throws, frontend/src/__tests__/components/FirstRunWizardActionScreen.spec.ts::clears a previous decline when the repository path changes -->
 - [x] An architecture copy check rejects arbitrary repository support wording in buyer-facing copy and templates, with a negative control proving the detector fails on the forbidden wording
       <!-- behaviour: repository-probe-09 | tests: backend/tests/architecture/test_repository_probe_copy.py::test_buyer_facing_copy_makes_no_arbitrary_repository_support_claim, backend/tests/architecture/test_repository_probe_copy.py::test_detector_flags_arbitrary_repository_support_phrases -->
+- [x] The probe passes for the named `typescript-pnpm-vitest` tuple when the repository declares pnpm (a `packageManager` pnpm entry or `pnpm-lock.yaml`), vitest and eslint, discovering the pnpm toolchain, vitest test and eslint lint commands with each command recorded as derived provenance and observed evidence, and probes the real frontend repository end to end
+      <!-- behaviour: repository-probe-10 | tests: backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_passes_and_records_discovered_commands_with_provenance, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_discovers_commands_from_config_files_without_lockfile, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_discovers_dependency_evidence_from_package_dependency_sections, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_probe_repository_path_probes_a_real_typescript_directory, backend/tests/unit/api/test_onboarding_repository_probe.py::test_repository_probe_returns_pass_for_a_typescript_repository, backend/tests/architecture/test_typescript_supported_stack.py::test_typescript_supported_stack_end_to_end -->
+- [x] The probe declines the named `typescript-pnpm-vitest` tuple with a named reason and no discovered commands when `package.json` is missing or invalid, pnpm is not declared, vitest is not declared or eslint is not declared, and records the unreadable and oversized `package.json` declines
+      <!-- behaviour: repository-probe-11 | tests: backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_declines_unrecognised_package_json, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_declines_with_named_reason_when_pnpm_toolchain_is_missing, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_declines_with_named_reason_when_vitest_is_missing, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_declines_when_only_a_plain_vite_config_is_present, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_declines_with_named_reason_when_eslint_is_missing, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_typescript_probe_ignores_non_object_dependency_shapes, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_probe_repository_path_declines_unreadable_typescript_package_json, backend/tests/unit/core/repository_probe/test_repository_probe.py::test_probe_repository_path_declines_oversized_typescript_package_json, backend/tests/unit/api/test_onboarding_repository_probe.py::test_repository_probe_returns_named_decline_for_a_typescript_repository_without_package_json -->
 
 ## Known Gaps
 
-- The TypeScript with pnpm and vitest probe passes and declines ship with the v1 TypeScript tuple (STACK-05).
 - The probe is implemented for the Beta proof tuple `python-uv-pytest`, while the version manifest still lists that tuple as not yet supported until its passing end-to-end proof cell is recorded.
 
 ## QA History
 
 - 2026-12-21: Added the named-stack repository probe, the wizard probe endpoint and the first-run wizard decline/pass surface, with unit, route, architecture copy and frontend tests. Updated the version manifest's recorded probe and declined outcomes for `python-uv-pytest` without claiming the tuple as supported.
+- 2026-12-25: Added the `typescript-pnpm-vitest` probe passes and named declines (STACK-05): `package.json` packageManager/lockfile pnpm detection, vitest and eslint dependency or config detection, pnpm/vitest/eslint command discovery with derived provenance and observed evidence, and unreadable or oversized `package.json` declines.

@@ -1,4 +1,4 @@
-"""Repository probe for named supported stack tuples (STACK-03).
+"""Repository probe for named supported stack tuples (STACK-03/STACK-05).
 
 The probe answers one question for a named stack tuple: does this repository
 match the tuple, and if so which toolchain, lint and test commands can be
@@ -10,8 +10,12 @@ support for a repository outside the named stack tuples:
 * A declared tuple with no probe implementation declines with the
   ``stack_not_supported`` reason; there is no generic fallback probe.
 * The Beta proof tuple ``python-uv-pytest`` inspects only its fixed root-level
-  configuration files. A repository missing any required marker declines with a
-  named reason instead of inventing a command.
+  configuration files (``pyproject.toml``, ``uv.lock``, ``pytest.ini``,
+  ``ruff.toml``, ``.ruff.toml``).
+* The ``typescript-pnpm-vitest`` tuple inspects only its fixed root-level
+  configuration files (``package.json``, ``pnpm-lock.yaml``, the eslint config
+  files and the vitest config files). A repository missing any required marker
+  declines with a named reason instead of inventing a command.
 
 Every discovered command is recorded with a derived provenance record naming the
 probe method, plus the observed repository facts that back the derivation. A
@@ -21,6 +25,7 @@ zero-filled: a missing tool is a decline, not an empty or estimated command.
 
 from __future__ import annotations
 
+import json
 import re
 import tomllib
 from collections.abc import Callable, Mapping
@@ -35,18 +40,45 @@ from farna.version_manifest import StackTuple, load_manifest
 
 PYTHON_UV_PYTEST_STACK_ID: Final[str] = "python-uv-pytest"
 PYTHON_UV_PYTEST_PROBE_METHOD: Final[str] = "repository_probe.python-uv-pytest.v1"
+TYPESCRIPT_PNPM_VITEST_STACK_ID: Final[str] = "typescript-pnpm-vitest"
+TYPESCRIPT_PNPM_VITEST_PROBE_METHOD: Final[str] = "repository_probe.typescript-pnpm-vitest.v1"
 MAX_CONFIG_FILE_BYTES: Final[int] = 1_048_576
 _PYPROJECT_TOML: Final[str] = "pyproject.toml"
 _UV_LOCK: Final[str] = "uv.lock"
 _PYTEST_INI: Final[str] = "pytest.ini"
 _RUFF_TOML: Final[str] = "ruff.toml"
 _RUFF_DOT_TOML: Final[str] = ".ruff.toml"
+_PACKAGE_JSON: Final[str] = "package.json"
+_PNPM_LOCK: Final[str] = "pnpm-lock.yaml"
+_VITEST_CONFIG_FILES: Final[tuple[str, ...]] = (
+    "vitest.config.ts",
+    "vitest.config.mts",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "vitest.config.cjs",
+)
+_ESLINT_CONFIG_FILES: Final[tuple[str, ...]] = (
+    "eslint.config.js",
+    "eslint.config.mjs",
+    "eslint.config.cjs",
+    "eslint.config.ts",
+    ".eslintrc",
+    ".eslintrc.js",
+    ".eslintrc.cjs",
+    ".eslintrc.json",
+    ".eslintrc.yml",
+    ".eslintrc.yaml",
+)
 PROBE_RELEVANT_FILES: Final[tuple[str, ...]] = (
     _PYPROJECT_TOML,
     _UV_LOCK,
     _PYTEST_INI,
     _RUFF_TOML,
     _RUFF_DOT_TOML,
+    _PACKAGE_JSON,
+    _PNPM_LOCK,
+    *_VITEST_CONFIG_FILES,
+    *_ESLINT_CONFIG_FILES,
 )
 
 _REQUIREMENT_SPLIT = re.compile(r"[<>=!~;\[\s@]")
@@ -178,7 +210,13 @@ def _decline(
     )
 
 
-def _discovered(role: CommandRole, command: str, evidence: tuple[ProvenanceRecord, ...]) -> DiscoveredCommand:
+def _discovered(
+    role: CommandRole,
+    command: str,
+    evidence: tuple[ProvenanceRecord, ...],
+    *,
+    method: str = PYTHON_UV_PYTEST_PROBE_METHOD,
+) -> DiscoveredCommand:
     return DiscoveredCommand(
         role=role,
         command=command,
@@ -186,7 +224,7 @@ def _discovered(role: CommandRole, command: str, evidence: tuple[ProvenanceRecor
             field=f"{role.value}_command",
             provenance_class=ProvenanceClass.DERIVED,
             value=command,
-            method=PYTHON_UV_PYTEST_PROBE_METHOD,
+            method=method,
         ),
         evidence=evidence,
     )
@@ -342,8 +380,129 @@ def _probe_python_uv_pytest(stack: StackTuple, files: Mapping[str, str]) -> Repo
     return _passed(stack, commands)
 
 
+def _declares_package_dependency(package: dict[str, Any], name: str) -> bool:
+    for section in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        entries = package.get(section)
+        if isinstance(entries, dict) and name in entries:
+            return True
+    return False
+
+
+def _present_config(files: Mapping[str, str], names: tuple[str, ...]) -> str | None:
+    for name in names:
+        if name in files:
+            return name
+    return None
+
+
+def _pnpm_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    package_manager = package.get("packageManager")
+    stripped_manager = package_manager.strip() if isinstance(package_manager, str) else ""
+    if stripped_manager.lower().startswith("pnpm@") and len(stripped_manager) > len("pnpm@"):
+        evidence.append(_observed("toolchain.pnpm.package_manager", f"package.json declares packageManager {stripped_manager}"))
+    if _PNPM_LOCK in files:
+        evidence.append(_observed("toolchain.pnpm.lockfile", "pnpm-lock.yaml present"))
+    return evidence
+
+
+def _vitest_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if _declares_package_dependency(package, "vitest"):
+        evidence.append(_observed("test.vitest.dependency", "package.json declares the vitest dependency"))
+    vitest_config = _present_config(files, _VITEST_CONFIG_FILES)
+    if vitest_config is not None:
+        evidence.append(_observed("test.vitest.config", f"{vitest_config} present"))
+    return evidence
+
+
+def _eslint_evidence(files: Mapping[str, str], package: dict[str, Any]) -> list[ProvenanceRecord]:
+    evidence: list[ProvenanceRecord] = []
+    if _declares_package_dependency(package, "eslint"):
+        evidence.append(_observed("lint.eslint.dependency", "package.json declares the eslint dependency"))
+    eslint_config = _present_config(files, _ESLINT_CONFIG_FILES)
+    if eslint_config is not None:
+        evidence.append(_observed("lint.eslint.config", f"{eslint_config} present"))
+    return evidence
+
+
+def _probe_typescript_pnpm_vitest(stack: StackTuple, files: Mapping[str, str]) -> RepositoryProbeResult:
+    package_text = files.get(_PACKAGE_JSON)
+    if package_text is None:
+        evidence = (_observed("repository.package_json", "package.json not present"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
+            "The repository has no package.json, so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+    try:
+        parsed_package = json.loads(package_text)
+    except json.JSONDecodeError:
+        evidence = (_observed("repository.package_json", "package.json is not valid JSON"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
+            "The repository's package.json is not valid JSON, so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+    if not isinstance(parsed_package, dict):
+        evidence = (_observed("repository.package_json", "package.json is not a JSON object"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
+            "The repository's package.json is not a JSON object, so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+
+    pnpm_evidence = _pnpm_evidence(files, parsed_package)
+    if not pnpm_evidence:
+        evidence = (_observed("toolchain.pnpm", "no packageManager pnpm entry and no pnpm-lock.yaml"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
+            "The repository does not declare pnpm (no packageManager pnpm entry in package.json and no pnpm-lock.yaml), so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+    pnpm_command = "pnpm install --frozen-lockfile" if _PNPM_LOCK in files else "pnpm install"
+
+    vitest_evidence = _vitest_evidence(files, parsed_package)
+    if not vitest_evidence:
+        evidence = (_observed("test.vitest", "no vitest dependency or config in the repository"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.REPOSITORY_UNRECOGNISED,
+            "The repository does not declare vitest in package.json or a vitest config file, so it does not match the TypeScript with pnpm and vitest stack.",
+            evidence=evidence,
+        )
+
+    eslint_evidence = _eslint_evidence(files, parsed_package)
+    if not eslint_evidence:
+        evidence = (_observed("lint.eslint", "no eslint dependency or config in the repository"),)
+        return _decline(
+            stack.id,
+            stack.name,
+            DeclineReason.LINT_TOOLING_NOT_FOUND,
+            "The repository does not declare eslint in package.json or an eslint config file, so the lint command could not be discovered.",
+            evidence=evidence,
+        )
+
+    commands = (
+        _discovered(CommandRole.TOOLCHAIN, pnpm_command, tuple(pnpm_evidence), method=TYPESCRIPT_PNPM_VITEST_PROBE_METHOD),
+        _discovered(CommandRole.TEST, "pnpm exec vitest run", tuple(vitest_evidence), method=TYPESCRIPT_PNPM_VITEST_PROBE_METHOD),
+        _discovered(CommandRole.LINT, "pnpm exec eslint .", tuple(eslint_evidence), method=TYPESCRIPT_PNPM_VITEST_PROBE_METHOD),
+    )
+    return _passed(stack, commands)
+
+
 _PROBE_IMPLEMENTATIONS: Final[dict[str, ProbeImplementation]] = {
     PYTHON_UV_PYTEST_STACK_ID: _probe_python_uv_pytest,
+    TYPESCRIPT_PNPM_VITEST_STACK_ID: _probe_typescript_pnpm_vitest,
 }
 
 
@@ -375,11 +534,12 @@ def _resolve_stack(stack_id: str) -> tuple[StackTuple, ProbeImplementation] | Re
         )
     implementation = _PROBE_IMPLEMENTATIONS.get(stack.id)
     if implementation is None:
+        probed = ", ".join(sorted(_PROBE_IMPLEMENTATIONS))
         return _decline(
             stack.id,
             stack.name,
             DeclineReason.STACK_NOT_SUPPORTED,
-            f"The {stack.name} stack tuple has no repository probe yet; only the Python with uv and pytest stack tuple can be probed.",
+            f"The {stack.name} stack tuple has no repository probe yet; probed stack tuples are: {probed}.",
         )
     return stack, implementation
 
@@ -397,17 +557,31 @@ def _contained_file(root: Path, name: str) -> Path | None:
     return resolved
 
 
-def _read_probe_files(root: Path) -> tuple[dict[str, str], str | None]:
+def _read_probe_files(stack_id: str, root: Path) -> tuple[dict[str, str], tuple[DeclineReason, str] | None]:
     files: dict[str, str] = {}
-    pyproject_path = _contained_file(root, _PYPROJECT_TOML)
-    if pyproject_path is not None:
+    if stack_id == TYPESCRIPT_PNPM_VITEST_STACK_ID:
+        manifest_name = _PACKAGE_JSON
+        invalid_reason = DeclineReason.REPOSITORY_UNRECOGNISED
+    else:
+        manifest_name = _PYPROJECT_TOML
+        invalid_reason = DeclineReason.PYPROJECT_INVALID
+    manifest_path = _contained_file(root, manifest_name)
+    if manifest_path is not None:
         try:
-            if pyproject_path.stat().st_size > MAX_CONFIG_FILE_BYTES:
-                return files, "The repository's pyproject.toml exceeds the repository probe size limit, so the stack could not be verified."
-            files[_PYPROJECT_TOML] = pyproject_path.read_text(encoding="utf-8")
+            if manifest_path.stat().st_size > MAX_CONFIG_FILE_BYTES:
+                return files, (
+                    invalid_reason,
+                    f"The repository's {manifest_name} exceeds the repository probe size limit, so the stack could not be verified.",
+                )
+            files[manifest_name] = manifest_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError):
-            return files, "The repository's pyproject.toml could not be read as UTF-8 text, so the stack could not be verified."
-    for name in (_UV_LOCK, _PYTEST_INI, _RUFF_TOML, _RUFF_DOT_TOML):
+            return files, (
+                invalid_reason,
+                f"The repository's {manifest_name} could not be read as UTF-8 text, so the stack could not be verified.",
+            )
+    for name in PROBE_RELEVANT_FILES:
+        if name == manifest_name:
+            continue
         if _contained_file(root, name) is not None:
             files[name] = ""
     return files, None
@@ -421,9 +595,11 @@ def probe_repository_path(
 ) -> RepositoryProbeResult:
     """Probe a repository directory for the named stack tuple.
 
-    Only the fixed root-level probe files are read. When ``base_root`` is set
-    the resolved repository path must stay inside it, and a symlinked probe file
-    that resolves outside the repository is ignored.
+    Only the fixed root-level probe files for the named stack tuple are read
+    (``pyproject.toml`` for the Python tuple, ``package.json`` for the
+    TypeScript tuple, with the remaining markers recorded by presence). When
+    ``base_root`` is set the resolved repository path must stay inside it, and
+    a symlinked probe file that resolves outside the repository is ignored.
     """
     resolved = _resolve_stack(stack_id)
     if isinstance(resolved, RepositoryProbeResult):
@@ -470,9 +646,10 @@ def probe_repository_path(
             DeclineReason.REPOSITORY_NOT_FOUND,
             "The repository path does not exist or is not a directory.",
         )
-    files, problem = _read_probe_files(candidate)
+    files, problem = _read_probe_files(stack.id, candidate)
     if problem is not None:
-        return _decline(stack.id, stack.name, DeclineReason.PYPROJECT_INVALID, problem)
+        reason_code, message = problem
+        return _decline(stack.id, stack.name, reason_code, message)
     return implementation(stack, files)
 
 
@@ -481,6 +658,8 @@ __all__ = [
     "PROBE_RELEVANT_FILES",
     "PYTHON_UV_PYTEST_PROBE_METHOD",
     "PYTHON_UV_PYTEST_STACK_ID",
+    "TYPESCRIPT_PNPM_VITEST_PROBE_METHOD",
+    "TYPESCRIPT_PNPM_VITEST_STACK_ID",
     "CommandRole",
     "DeclineReason",
     "DiscoveredCommand",
