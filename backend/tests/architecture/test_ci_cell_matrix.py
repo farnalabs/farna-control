@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import importlib.util
 import sys
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 
@@ -40,6 +41,16 @@ from farna.ci_cell_matrix.cell_execution import (
     execute_matrix_cells,
     load_pipeline_definition,
     validate_pipeline_definition_data,
+)
+from farna.ci_cell_matrix.live_parity import (
+    LIVE_PARITY_EVIDENCE_BEGIN,
+    LIVE_PARITY_EVIDENCE_END,
+    captured_wire_result_problems,
+    execute_live_parity,
+    live_evidence_block_problems,
+    live_parity_evidence_problems,
+    live_parity_problems,
+    low_risk_captured_wire_results,
 )
 from farna.core.capability_manifest import Port
 
@@ -236,3 +247,75 @@ def test_hand_edited_execution_digest_fails_the_drift_check(tmp_path: Path) -> N
     problems = GENERATOR.generated_block_problems(edited_path.read_text(encoding="utf-8"), matrix)
 
     assert problems, "a hand-edited execution digest must fail the drift check"
+
+
+def test_live_parity_and_captured_wire_evidence_matches_the_recorded_docs() -> None:
+    definition, manifest, matrix = GENERATOR.load_generated_matrix()
+    live_results = execute_live_parity(definition)
+    wire_results = low_risk_captured_wire_results()
+    docs_text = _DOCS.read_text(encoding="utf-8")
+
+    evidence_problems = live_parity_evidence_problems(live_results, wire_results, definition)
+    block_problems = live_evidence_block_problems(docs_text, live_results, wire_results)
+    meta_problems = GENERATOR.meta_check_problems(
+        matrix,
+        definition,
+        manifest,
+        live_parity_results=live_results,
+        captured_wire_results=wire_results,
+    )
+
+    assert not evidence_problems, "\n".join(evidence_problems)
+    assert not block_problems, "\n".join(block_problems)
+    assert not meta_problems, "\n".join(meta_problems)
+    assert {result.seam for result in live_results} == {"runtime", "gateway"}
+    assert all(result.parity_matched for result in live_results)
+    assert all(result.conformance_kit_passed for result in live_results)
+    assert all(result.live_executed for result in live_results)
+    assert {result.port for result in wire_results} == {"rules_projection", "tracker", "source_host"}
+    assert all(not result.live_parity_claimed for result in wire_results)
+
+
+def test_matrix_live_parity_evidence_check_rejects_a_low_risk_claim() -> None:
+    definition, manifest, matrix = GENERATOR.load_generated_matrix()
+    live_results = list(execute_live_parity(definition))
+    wire_results = list(low_risk_captured_wire_results())
+    runtime_result = next(result for result in live_results if result.seam == "runtime")
+    low_risk_claim = replace(runtime_result, port="tracker")
+    live_problems = live_parity_problems([low_risk_claim, *live_results[1:]], definition)
+    meta_problems = GENERATOR.meta_check_problems(
+        matrix,
+        definition,
+        manifest,
+        live_parity_results=[low_risk_claim, *live_results[1:]],
+    )
+    wire_claim = replace(next(result for result in wire_results if result.port == "tracker"), live_parity_claimed=True)
+    wire_problems = captured_wire_result_problems([wire_claim, *wire_results[1:]])
+    wire_meta_problems = GENERATOR.meta_check_problems(
+        matrix,
+        definition,
+        manifest,
+        captured_wire_results=[wire_claim, *wire_results[1:]],
+    )
+
+    assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in live_problems)
+    assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in meta_problems)
+    assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in wire_problems)
+    assert any("live parity is not allowed for low-risk port 'tracker'" in problem for problem in wire_meta_problems)
+
+
+def test_hand_edited_live_evidence_block_fails_the_drift_check() -> None:
+    definition, _manifest, _matrix = GENERATOR.load_generated_matrix()
+    live_results = execute_live_parity(definition)
+    wire_results = low_risk_captured_wire_results()
+    docs_text = _DOCS.read_text(encoding="utf-8")
+    begin = docs_text.index(LIVE_PARITY_EVIDENCE_BEGIN)
+    end = docs_text.index(LIVE_PARITY_EVIDENCE_END) + len(LIVE_PARITY_EVIDENCE_END)
+    edited_block = docs_text[begin:end].replace(" | matched | ", " | drifted | ", 1)
+    assert edited_block != docs_text[begin:end], "generated live evidence block no longer contains a matched parity row"
+    edited_docs = docs_text[:begin] + edited_block + docs_text[end:]
+    assert " | drifted | " in edited_docs
+
+    problems = live_evidence_block_problems(edited_docs, live_results, wire_results)
+
+    assert any("live parity and captured-wire evidence block is out of date" in problem for problem in problems)

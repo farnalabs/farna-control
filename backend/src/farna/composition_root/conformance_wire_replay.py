@@ -1,0 +1,543 @@
+"""Captured-wire fixture replay for the low-risk Beta bindings.
+
+Replays the committed synthetic reference wire fixtures through the real
+composition-root adapters and their connectors using an in-process
+``httpx.MockTransport``. The fixtures are hand-authored synthetic reference
+shapes (not recorded live captures, ``live_parity_claimed: false``); replaying
+them proves the real connector and adapter still match the recorded
+request/response shape. No live provider call is made and no live parity is
+claimed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from importlib import resources
+from types import ModuleType
+from typing import Any, Final, Self
+
+import httpx
+
+import farna.connectors.github as github_module
+import farna.connectors.gitlab as gitlab_module
+import farna.connectors.jira as jira_module
+import farna.connectors.linear as linear_module
+from farna.adapters.rules_projection import (
+    CompiledRuleArtefact,
+    DriftReport,
+    RuleSource,
+    compiled_artefact_from_dict,
+    compiled_artefact_to_dict,
+    drift_report_to_dict,
+    pinned_digest_to_dict,
+    projected_rules_to_dict,
+)
+from farna.composition_root.rules_projection import build_rules_projection_adapter
+from farna.composition_root.source_host import build_gitlab_source_host_adapter, build_source_host_adapter
+from farna.composition_root.tracker import build_jira_tracker_adapter, build_tracker_adapter
+from farna.connectors.github import GitHubConnector
+from farna.connectors.gitlab import GitLabConnector
+from farna.connectors.jira import JiraConnector
+from farna.connectors.linear import LinearConnector
+from farna.core.conformance_kit import WireReplayResult
+from farna.reference_bindings import (
+    BETA_RULES_PROJECTION_BINDING,
+    BETA_SOURCE_HOST_BINDING,
+    BETA_TRACKER_BINDING,
+    GITLAB_SOURCE_HOST_BINDING,
+    JIRA_TRACKER_BINDING,
+    RULES_PROJECTION_SUPPORTED_STACK_TUPLE,
+)
+
+SYNTHETIC_FIXTURE_PROVENANCE_KIND: Final[str] = "synthetic_reference_wire_fixture"
+RULES_FIXTURE_PACKAGE: Final[str] = "farna.adapters.rules_projection"
+TRACKER_FIXTURE_PACKAGE: Final[str] = "farna.adapters.tracker"
+SOURCE_HOST_FIXTURE_PACKAGE: Final[str] = "farna.adapters.source_host"
+REFERENCE_WIRE_FILE: Final[str] = "reference_wire_fixtures.json"
+JIRA_FIXTURE_FILE: Final[str] = "jira_reference_wire_fixtures.json"
+GITLAB_FIXTURE_FILE: Final[str] = "gitlab_reference_wire_fixtures.json"
+_TRACKER_FIXTURE_TOKEN: Final[str] = "lin_reference_wire_fixture"
+_JIRA_FIXTURE_TOKEN: Final[str] = "jira_reference_wire_fixture"
+_SOURCE_HOST_FIXTURE_TOKEN: Final[str] = "ghp_reference_wire_fixture"
+_GITLAB_FIXTURE_TOKEN: Final[str] = "glpat_reference_wire_fixture"
+
+
+class WireReplayError(RuntimeError):
+    """A synthetic reference wire fixture could not be replayed or drifted."""
+
+
+@dataclass(frozen=True, slots=True)
+class FixtureReplayObservation:
+    """One fixture's observed request and response replay shapes."""
+
+    name: str
+    request: Mapping[str, Any]
+    response: Mapping[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class BindingFixtureReplay:
+    """Replay result for one low-risk binding's synthetic reference fixture set."""
+
+    port: str
+    binding: str
+    fixture_file: str
+    provenance_kind: str
+    live_parity_claimed: bool
+    fixture_count: int
+    replayed: int
+    matched: int
+    deterministic: bool
+    observations: tuple[FixtureReplayObservation, ...]
+
+
+def _canonical_json(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def load_fixture_set(package: str, filename: str) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
+    """Load a committed synthetic reference fixture set and validate its provenance."""
+    path = resources.files(package).joinpath(filename)
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise WireReplayError(f"cannot read fixture set {package}/{filename}: {exc}") from exc
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        raise WireReplayError(f"{package}/{filename} is not valid JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise WireReplayError(f"{package}/{filename} must contain a fixture set object")
+    provenance = payload.get("provenance")
+    if not isinstance(provenance, Mapping):
+        raise WireReplayError(f"{package}/{filename} must record fixture provenance")
+    if provenance.get("kind") != SYNTHETIC_FIXTURE_PROVENANCE_KIND:
+        raise WireReplayError(f"{package}/{filename} must declare synthetic reference wire fixture provenance")
+    if provenance.get("recorded_from_live_provider") is not False:
+        raise WireReplayError(f"{package}/{filename} must not claim these fixtures were recorded from a live provider")
+    if provenance.get("live_parity_claimed") is not False:
+        raise WireReplayError(f"{package}/{filename} must not claim live parity from synthetic fixtures")
+    fixtures = payload.get("fixtures")
+    if not isinstance(fixtures, list):
+        raise WireReplayError(f"{package}/{filename} must contain a list of fixtures")
+    return dict(provenance), tuple(dict(fixture) for fixture in fixtures)
+
+
+def _canonical_request(request: httpx.Request) -> dict[str, Any]:
+    body: Any = None
+    if request.content:
+        try:
+            body = json.loads(request.content)
+        except ValueError:
+            body = request.content.decode("utf-8", errors="replace")
+    payload: dict[str, Any] = {
+        "method": request.method,
+        "path": request.url.path,
+        "body": body,
+    }
+    params = dict(request.url.params)
+    if params:
+        payload["params"] = params
+    return payload
+
+
+def _fixture_handler(record: Mapping[str, Any], captured: list[dict[str, Any]]) -> Callable[[httpx.Request], httpx.Response]:
+    request_block = record.get("request")
+    exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
+    responses = record.get("wire_responses")
+    if not isinstance(exchanges, list) or not exchanges:
+        raise WireReplayError(f"fixture {record.get('name')!r} must declare non-empty request.exchanges")
+    if not isinstance(responses, list) or len(responses) != len(exchanges):
+        raise WireReplayError(f"fixture {record.get('name')!r} must declare one wire response per request exchange")
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        index = len(captured)
+        if index >= len(exchanges):
+            raise WireReplayError(f"fixture {record.get('name')!r} issued more requests than the {len(exchanges)} recorded exchanges")
+        actual = _canonical_request(request)
+        expected = exchanges[index]
+        if actual != expected:
+            raise WireReplayError(f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}")
+        captured.append(actual)
+        response = responses[index]
+        return httpx.Response(int(response["status"]), json=response["body"], request=request)
+
+    return _handler
+
+
+class _FixtureAsyncClient:
+    """Minimal async HTTP client backed by one recorded fixture handler.
+
+    Connectors only need the async context-manager protocol, ``request``,
+    ``post`` and ``get`` with a response carrying ``status_code``,
+    ``headers``, ``text`` and ``json()``. Replaying through this client keeps
+    the synthetic reference fixture replay free of any raw network client.
+    """
+
+    def __init__(
+        self,
+        handler: Callable[[httpx.Request], httpx.Response],
+        *,
+        base_url: str | None,
+        headers: Mapping[str, str] | None,
+    ) -> None:
+        self._handler = handler
+        self.base_url = base_url
+        self.headers = dict(headers) if headers is not None else None
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+    def _resolve_url(self, url: str) -> str:
+        if self.base_url is None or url.startswith(("http://", "https://")):
+            return url
+        return self.base_url.rstrip("/") + "/" + url.lstrip("/")
+
+    async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        target = self._resolve_url(url)
+        request_kwargs: dict[str, Any] = {}
+        for key in ("params", "json", "content"):
+            if key in kwargs:
+                request_kwargs[key] = kwargs[key]
+        request_headers = kwargs.get("headers")
+        merged_headers: dict[str, Any] = {**(self.headers or {}), **(request_headers or {})}
+        if merged_headers:
+            request_kwargs["headers"] = merged_headers
+        return self._handler(httpx.Request(method, target, **request_kwargs))
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self.request("POST", url, **kwargs)
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self.request("GET", url, **kwargs)
+
+
+def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., _FixtureAsyncClient]:
+    def _factory(*_args: Any, **kwargs: Any) -> _FixtureAsyncClient:
+        base_url = str(kwargs["base_url"]) if "base_url" in kwargs else None
+        raw_headers = kwargs.get("headers")
+        headers = dict(raw_headers) if isinstance(raw_headers, Mapping) else None
+        return _FixtureAsyncClient(handler, base_url=base_url, headers=headers)
+
+    return _factory
+
+
+@contextmanager
+def _patched_pinned_client(module: ModuleType, handler: Callable[[httpx.Request], httpx.Response]) -> Iterator[None]:
+    namespace = module.__dict__
+    original = namespace["pinned_async_client_sync"]
+    namespace["pinned_async_client_sync"] = _mock_client_factory(handler)
+    try:
+        yield
+    finally:
+        namespace["pinned_async_client_sync"] = original
+
+
+def _run_async(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def _exchange_count(record: Mapping[str, Any]) -> int:
+    request_block = record.get("request")
+    exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
+    if not isinstance(exchanges, list):
+        raise WireReplayError(f"fixture {record.get('name')!r} must declare request.exchanges")
+    return len(exchanges)
+
+
+def _mapping_response(record: Mapping[str, Any], result: Any) -> Mapping[str, Any]:
+    if not isinstance(result, Mapping):
+        raise WireReplayError(f"fixture {record.get('name')!r} replay returned {type(result).__name__}, expected a mapping")
+    return dict(result)
+
+
+async def _dispatch_tracker_operation(adapter: Any, record: Mapping[str, Any]) -> Any:
+    arguments = record.get("arguments")
+    if not isinstance(arguments, Mapping):
+        raise WireReplayError(f"tracker fixture {record.get('name')!r} must declare arguments")
+    operation = record.get("operation")
+    if operation == "read_ticket":
+        return await adapter.read_ticket(arguments["issue_ref"])
+    if operation == "write_ticket_status":
+        return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
+    if operation == "write_ticket_comment":
+        return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
+    if operation == "link_ticket":
+        return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
+    if operation == "find_ticket_link":
+        return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
+    raise WireReplayError(f"unsupported tracker fixture operation {operation!r}")
+
+
+def _tracker_adapter(binding: str) -> Any:
+    if binding == BETA_TRACKER_BINDING:
+        return build_tracker_adapter(LinearConnector(token=_TRACKER_FIXTURE_TOKEN))
+    if binding == JIRA_TRACKER_BINDING:
+        return build_jira_tracker_adapter(JiraConnector(instance="fixture.atlassian.net", creds={"token": _JIRA_FIXTURE_TOKEN}))
+    raise WireReplayError(f"unknown tracker fixture binding {binding!r}")
+
+
+def replay_tracker_record(record: Mapping[str, Any], *, binding: str = BETA_TRACKER_BINDING) -> WireReplayResult:
+    """Replay one synthetic tracker fixture through the real connector and adapter."""
+    captured: list[dict[str, Any]] = []
+    handler = _fixture_handler(record, captured)
+    module = linear_module if binding == BETA_TRACKER_BINDING else jira_module
+    with _patched_pinned_client(module, handler):
+        result = _mapping_response(record, _run_async(_dispatch_tracker_operation(_tracker_adapter(binding), record)))
+    expected_count = _exchange_count(record)
+    if len(captured) != expected_count:
+        raise WireReplayError(f"tracker fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
+    return WireReplayResult(request={"exchanges": captured}, response=result)
+
+
+async def _dispatch_source_host_operation(adapter: Any, record: Mapping[str, Any]) -> Any:
+    arguments = record.get("arguments")
+    if not isinstance(arguments, Mapping):
+        raise WireReplayError(f"source-host fixture {record.get('name')!r} must declare arguments")
+    operation = record.get("operation")
+    if operation == "read_repository":
+        return await adapter.read_repository(arguments["repo"])
+    if operation == "read_repository_file":
+        return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
+    if operation == "read_pull_request":
+        return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
+    if operation == "read_branch":
+        return await adapter.read_branch(arguments["repo"], arguments["branch"])
+    if operation == "find_pull_request":
+        return await adapter.find_pull_request(arguments["repo"], head=arguments["head"], base=arguments.get("base", "main"))
+    if operation == "create_pull_request":
+        return await adapter.create_pull_request(
+            arguments["repo"],
+            arguments["title"],
+            head=arguments["head"],
+            base=arguments["base"],
+            body=arguments.get("body"),
+        )
+    if operation == "create_branch":
+        return await adapter.create_branch(arguments["repo"], arguments["branch"], from_ref=arguments.get("from_ref", "main"))
+    if operation == "create_commit":
+        return await adapter.create_commit(
+            arguments["repo"],
+            arguments["actions"],
+            ref=arguments.get("ref", "main"),
+            message=arguments.get("message", "Update via Farna Control"),
+        )
+    if operation == "write_repository_file":
+        return await adapter.write_repository_file(
+            arguments["repo"],
+            arguments["path"],
+            arguments["content"],
+            message=arguments.get("message", "Update via Farna Control"),
+            sha=arguments.get("sha"),
+        )
+    raise WireReplayError(f"unsupported source-host fixture operation {operation!r}")
+
+
+def _source_host_adapter(binding: str) -> Any:
+    if binding == BETA_SOURCE_HOST_BINDING:
+        return build_source_host_adapter(GitHubConnector(token=_SOURCE_HOST_FIXTURE_TOKEN))
+    if binding == GITLAB_SOURCE_HOST_BINDING:
+        return build_gitlab_source_host_adapter(GitLabConnector(token=_GITLAB_FIXTURE_TOKEN))
+    raise WireReplayError(f"unknown source-host fixture binding {binding!r}")
+
+
+def replay_source_host_record(record: Mapping[str, Any], *, binding: str = BETA_SOURCE_HOST_BINDING) -> WireReplayResult:
+    """Replay one synthetic source-host fixture through the real connector and adapter."""
+    captured: list[dict[str, Any]] = []
+    handler = _fixture_handler(record, captured)
+    module = github_module if binding == BETA_SOURCE_HOST_BINDING else gitlab_module
+    with _patched_pinned_client(module, handler):
+        result = _mapping_response(record, _run_async(_dispatch_source_host_operation(_source_host_adapter(binding), record)))
+    expected_count = _exchange_count(record)
+    if len(captured) != expected_count:
+        raise WireReplayError(f"source-host fixture {record.get('name')!r} issued {len(captured)} requests, expected {expected_count}")
+    return WireReplayResult(request={"exchanges": captured}, response=result)
+
+
+def _rule_source(record: Mapping[str, Any]) -> dict[str, str]:
+    arguments = record.get("arguments")
+    source = arguments.get("source") if isinstance(arguments, Mapping) else None
+    if not isinstance(source, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare an arguments.source mapping")
+    return {str(path): str(content) for path, content in source.items()}
+
+
+def _rule_artefact(record: Mapping[str, Any]) -> CompiledRuleArtefact:
+    arguments = record.get("arguments")
+    artefact = arguments.get("artefact") if isinstance(arguments, Mapping) else None
+    if not isinstance(artefact, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare an arguments.artefact mapping")
+    return compiled_artefact_from_dict(artefact)
+
+
+def _replay_rules_compile(record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
+    adapter = build_rules_projection_adapter(stack_tuple=stack_tuple)
+    source = _rule_source(record)
+    result = adapter.compile_rules(RuleSource.from_mapping(source), stack_tuple=stack_tuple)
+    request = {"operation": "compile_rules", "stack_tuple": stack_tuple, "source_paths": sorted(source)}
+    return WireReplayResult(request=request, response=compiled_artefact_to_dict(result))
+
+
+def _replay_rules_pin(record: Mapping[str, Any]) -> WireReplayResult:
+    adapter = build_rules_projection_adapter()
+    artefact = _rule_artefact(record)
+    result = adapter.pin_compiled_digest(artefact)
+    request = {"operation": "pin_digest", "stack_tuple": result.stack_tuple, "artefact_digest": result.artefact_digest}
+    return WireReplayResult(request=request, response=pinned_digest_to_dict(result))
+
+
+def _replay_rules_drift(record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
+    adapter = build_rules_projection_adapter(stack_tuple=stack_tuple)
+    arguments = record.get("arguments")
+    if not isinstance(arguments, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
+    raw_source = arguments.get("source")
+    source = {str(path): str(content) for path, content in raw_source.items()} if isinstance(raw_source, Mapping) else None
+    raw_compiled = arguments.get("compiled")
+    compiled = compiled_artefact_from_dict(raw_compiled) if isinstance(raw_compiled, Mapping) else None
+    pinned_digest = arguments.get("pinned_digest")
+    resolved_pinned = pinned_digest if isinstance(pinned_digest, str) else None
+    result: DriftReport = adapter.detect_drift(source, compiled, pinned_digest=resolved_pinned)
+    request = {
+        "operation": "detect_drift",
+        "stack_tuple": stack_tuple,
+        "source_paths": sorted(source) if source is not None else [],
+        "compiled_digest": compiled.digest if compiled is not None else None,
+        "pinned_digest": resolved_pinned,
+    }
+    return WireReplayResult(request=request, response=drift_report_to_dict(result))
+
+
+def _replay_rules_project(record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
+    adapter = build_rules_projection_adapter(stack_tuple=stack_tuple)
+    artefact = _rule_artefact(record)
+    result = adapter.project_rules(artefact, stack_tuple=stack_tuple)
+    request = {"operation": "project_rules", "stack_tuple": result.stack_tuple, "artefact_digest": artefact.digest}
+    return WireReplayResult(request=request, response=projected_rules_to_dict(result))
+
+
+def replay_rules_record(record: Mapping[str, Any]) -> WireReplayResult:
+    """Replay one synthetic rules-projection fixture through the real adapter."""
+    arguments = record.get("arguments")
+    if not isinstance(arguments, Mapping):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
+    stack_tuple = arguments.get("stack_tuple", RULES_PROJECTION_SUPPORTED_STACK_TUPLE)
+    if not isinstance(stack_tuple, str):
+        raise WireReplayError(f"rules-projection fixture {record.get('name')!r} stack_tuple must be a string")
+    operation = record.get("operation")
+    if operation == "compile_rules":
+        return _replay_rules_compile(record, stack_tuple)
+    if operation == "pin_digest":
+        return _replay_rules_pin(record)
+    if operation == "detect_drift":
+        return _replay_rules_drift(record, stack_tuple)
+    if operation == "project_rules":
+        return _replay_rules_project(record, stack_tuple)
+    raise WireReplayError(f"unsupported rules-projection fixture operation {operation!r}")
+
+
+def _replay_fixture_set(
+    *,
+    port: str,
+    binding: str,
+    package: str,
+    filename: str,
+    replay: Callable[[Mapping[str, Any]], WireReplayResult],
+) -> BindingFixtureReplay:
+    provenance, records = load_fixture_set(package, filename)
+    observations: list[FixtureReplayObservation] = []
+    matched = 0
+    deterministic = True
+    for record in records:
+        name = str(record.get("name", ""))
+        first = replay(record)
+        second = replay(record)
+        expected_request = record.get("request")
+        expected_response = record.get("response")
+        if _canonical_json(first.request) != _canonical_json(expected_request):
+            raise WireReplayError(f"fixture {name!r} replayed request drifted from the recorded synthetic fixture")
+        if _canonical_json(first.response) != _canonical_json(expected_response):
+            raise WireReplayError(f"fixture {name!r} replayed response drifted from the recorded synthetic fixture")
+        if _canonical_json(first.request) != _canonical_json(second.request) or _canonical_json(first.response) != _canonical_json(second.response):
+            deterministic = False
+        matched += 1
+        observations.append(FixtureReplayObservation(name=name, request=dict(first.request), response=dict(first.response)))
+    return BindingFixtureReplay(
+        port=port,
+        binding=binding,
+        fixture_file=f"{package}/{filename}",
+        provenance_kind=str(provenance.get("kind", "")),
+        live_parity_claimed=bool(provenance.get("live_parity_claimed", False)),
+        fixture_count=len(records),
+        replayed=len(observations),
+        matched=matched,
+        deterministic=deterministic,
+        observations=tuple(observations),
+    )
+
+
+def replay_low_risk_bindings() -> tuple[BindingFixtureReplay, ...]:
+    """Replay every low-risk named binding's synthetic reference wire fixtures."""
+    return (
+        _replay_fixture_set(
+            port="rules_projection",
+            binding=BETA_RULES_PROJECTION_BINDING,
+            package=RULES_FIXTURE_PACKAGE,
+            filename=REFERENCE_WIRE_FILE,
+            replay=replay_rules_record,
+        ),
+        _replay_fixture_set(
+            port="tracker",
+            binding=BETA_TRACKER_BINDING,
+            package=TRACKER_FIXTURE_PACKAGE,
+            filename=REFERENCE_WIRE_FILE,
+            replay=replay_tracker_record,
+        ),
+        _replay_fixture_set(
+            port="tracker",
+            binding=JIRA_TRACKER_BINDING,
+            package=TRACKER_FIXTURE_PACKAGE,
+            filename=JIRA_FIXTURE_FILE,
+            replay=lambda record: replay_tracker_record(record, binding=JIRA_TRACKER_BINDING),
+        ),
+        _replay_fixture_set(
+            port="source_host",
+            binding=BETA_SOURCE_HOST_BINDING,
+            package=SOURCE_HOST_FIXTURE_PACKAGE,
+            filename=REFERENCE_WIRE_FILE,
+            replay=replay_source_host_record,
+        ),
+        _replay_fixture_set(
+            port="source_host",
+            binding=GITLAB_SOURCE_HOST_BINDING,
+            package=SOURCE_HOST_FIXTURE_PACKAGE,
+            filename=GITLAB_FIXTURE_FILE,
+            replay=lambda record: replay_source_host_record(record, binding=GITLAB_SOURCE_HOST_BINDING),
+        ),
+    )
+
+
+__all__ = [
+    "GITLAB_FIXTURE_FILE",
+    "JIRA_FIXTURE_FILE",
+    "REFERENCE_WIRE_FILE",
+    "RULES_FIXTURE_PACKAGE",
+    "SOURCE_HOST_FIXTURE_PACKAGE",
+    "SYNTHETIC_FIXTURE_PROVENANCE_KIND",
+    "TRACKER_FIXTURE_PACKAGE",
+    "BindingFixtureReplay",
+    "FixtureReplayObservation",
+    "WireReplayError",
+    "load_fixture_set",
+    "replay_low_risk_bindings",
+    "replay_rules_record",
+    "replay_source_host_record",
+    "replay_tracker_record",
+]

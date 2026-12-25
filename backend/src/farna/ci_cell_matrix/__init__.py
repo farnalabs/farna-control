@@ -27,13 +27,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from farna.core.capability_manifest import Port
 from farna.version_manifest import VersionManifest
+
+if TYPE_CHECKING:
+    from farna.ci_cell_matrix.live_parity import CapturedWireResult, LiveParityResult
 
 SCHEMA_VERSION: Final[int] = 1
 DEFINITION_FILE: Final[str] = "matrix.yaml"
@@ -540,17 +543,25 @@ def _negative_control_problems(matrix: CellMatrix) -> list[str]:
     return problems
 
 
-def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manifest: VersionManifest) -> list[str]:
+def meta_check_problems(
+    matrix: CellMatrix,
+    definition: MatrixDefinition,
+    manifest: VersionManifest,
+    *,
+    live_parity_results: Sequence[LiveParityResult] | None = None,
+    captured_wire_results: Sequence[CapturedWireResult] | None = None,
+) -> list[str]:
     """Return every shape problem in *matrix*; an empty list means the meta-check passes.
 
     The meta-check asserts one base end-to-end cell named in the version
     manifest, at least one single-seam swap cell per closed port, a pairwise
     covering array for the interacting ports, live parity cells for the runtime
     and gateway seams only, every required negative-control kind, and no full
-    cross-product job set.
+    cross-product job set. When recorded live parity or captured-wire evidence
+    is supplied it also rejects a live parity claim for a low-risk port.
     """
     ports = tuple(port.value for port in Port)
-    return [
+    problems = [
         *_cell_identity_problems(matrix),
         *_base_cell_problems(matrix, manifest),
         *_swap_cell_problems(matrix, ports),
@@ -559,6 +570,15 @@ def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manife
         *_live_parity_problems(matrix),
         *_negative_control_problems(matrix),
     ]
+    if live_parity_results is not None:
+        from farna.ci_cell_matrix.live_parity import live_parity_problems
+
+        problems.extend(live_parity_problems(live_parity_results, definition))
+    if captured_wire_results is not None:
+        from farna.ci_cell_matrix.live_parity import captured_wire_result_problems
+
+        problems.extend(captured_wire_result_problems(captured_wire_results))
+    return problems
 
 
 __all__ = [
