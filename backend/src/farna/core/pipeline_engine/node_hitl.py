@@ -46,7 +46,7 @@ from farna.core.node_output_split import (
 )
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
-from farna.core.pipeline_engine.hitl_context import serialize_value, slice_with_marker
+from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_result
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
 from farna.core.pipeline_engine.node_runner_common import _log
@@ -952,7 +952,6 @@ async def _ground_human_gate_evidence(
 #: interrupt payloads) or the briefing. A sliced member carries the shared
 #: truncation marker (WITHIN the cap).
 _CONDITION_RESULT_FIELD_MAX_CHARS = 2000
-_REDACTED_SENTINEL = "<redacted>"
 
 
 def _serialize_condition_value(value: Any) -> str:
