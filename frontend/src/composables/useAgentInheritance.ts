@@ -175,6 +175,48 @@ export function originLabelKey(origin: string | null | undefined): string {
   return 'origin_added_here'
 }
 
+/**
+ * Effective INHERITED permission values (the parent's restriction), never a
+ * value the current version itself declared. For an `override` provenance
+ * entry the effective resolved value is the child's narrowed value and the
+ * parent's value is recorded on the matching `override` entry as
+ * `previousValue`; a `version` entry was added by the child and has none.
+ */
+export function inheritedPermissionValues(
+  preview: AgentPreviewView | null | undefined,
+): Record<string, string> {
+  const provenance = provenanceOf(preview)
+  const resolvedPermissions = resolvedModelOf(preview).permissions ?? {}
+  const entries = provenance.permission
+  if (!entries) {
+    const fallback: Record<string, string> = {}
+    for (const [category, value] of Object.entries(resolvedPermissions)) {
+      if (typeof value === 'string') fallback[category] = value
+    }
+    return fallback
+  }
+  const previousByCategory = new Map<string, unknown>()
+  for (const entry of provenance.override ?? []) {
+    if (entry.field === 'permission' && entry.targetKey) {
+      previousByCategory.set(entry.targetKey, entry.previousValue)
+    }
+  }
+  const inherited: Record<string, string> = {}
+  for (const entry of entries) {
+    const category = entry.targetKey
+    if (!category) continue
+    const origin = entry.origin ?? 'parent'
+    if (origin === 'parent') {
+      const value = typeof entry.value === 'string' ? entry.value : resolvedPermissions[category]
+      if (typeof value === 'string') inherited[category] = value
+    } else if (origin === 'override') {
+      const previous = previousByCategory.get(category)
+      if (typeof previous === 'string') inherited[category] = previous
+    }
+  }
+  return inherited
+}
+
 function itemOrigin(origin: string | null | undefined): 'inherited' | 'changed' {
   return isAddedOrChangedOrigin(origin) ? 'changed' : 'inherited'
 }

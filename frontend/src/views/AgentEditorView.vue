@@ -626,6 +626,7 @@ import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import {
   findNewerPublishedParent,
+  inheritedPermissionValues,
   provenanceOf,
   resolvedModelOf,
   type AgentPreviewView,
@@ -1323,7 +1324,7 @@ function cleanSecretOps(): AgentSecretRefOperation[] {
 }
 
 function inheritedPermissionValue(category: string): AgentPermissionValue | undefined {
-  const raw = resolvedModelOf(displayPreview.value).permissions?.[category]
+  const raw = inheritedPermissionValues(displayPreview.value)[category]
   return isPermissionValue(raw) ? raw : undefined
 }
 

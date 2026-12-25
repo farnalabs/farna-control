@@ -57,7 +57,7 @@ import {
   type AgentPermissionCategory,
   type AgentPermissionValue,
 } from '../../composables/useAgentResources'
-import { originLabelKey, provenanceOf, resolvedModelOf, type AgentPreviewView } from '../../composables/useAgentInheritance'
+import { inheritedPermissionValues, originLabelKey, provenanceOf, type AgentPreviewView } from '../../composables/useAgentInheritance'
 
 const props = withDefaults(defineProps<{
   modelValue?: Record<string, AgentPermissionValue | null>
@@ -73,10 +73,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
-const inheritedPermissions = computed<Record<string, string>>(() => {
-  const permissions = resolvedModelOf(props.preview).permissions
-  return permissions ? { ...permissions } : {}
-})
+const inheritedPermissions = computed<Record<string, string>>(() => inheritedPermissionValues(props.preview))
 
 const originMap = computed(() => {
   const map = new Map<string, string>()

@@ -798,6 +798,28 @@ describe('AgentEditorView resource editors and inheritance', () => {
     widening.unmount()
   })
 
+  it('validates an overridden permission against the parent value, not the override itself', async () => {
+    const overridePreview = {
+      ...previewPayload,
+      resolved_json: { ...previewPayload.resolved_json, permissions: { shell: 'deny' } },
+      provenance: {
+        ...previewPayload.provenance,
+        permission: [{ targetKey: 'shell', value: 'deny', origin: 'override' }],
+        override: [{ field: 'permission', targetKey: 'shell', value: 'deny', previousValue: 'allow' }],
+      },
+    }
+    seedDraftEdit(
+      ['agent.update'],
+      [draftVersion({ permissions_json: { shell: 'deny' } })],
+      overridePreview,
+    )
+    const wrapper = await mountEdit()
+    expect(wrapper.find('[data-testid="agent-editor-resource-error"]').exists()).toBe(false)
+    const options = wrapper.findAll('[data-testid="agent-permission-shell"] option').map((option) => option.attributes('value'))
+    expect(options).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
+    wrapper.unmount()
+  })
+
   it('validates capability tokens before saving or publishing', async () => {
     seedDraftEdit(['agent.update', 'agent.publish'])
     const wrapper = await mountEdit()

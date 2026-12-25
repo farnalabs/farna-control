@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   asAgentPreviewView,
   findNewerPublishedParent,
+  inheritedPermissionValues,
   originLabelKey,
   provenanceOf,
   resolvedFieldOrigins,
@@ -172,6 +173,33 @@ describe('agent inheritance helpers', () => {
     })
     expect(resolvedFieldOrigins({ resolved_json: { provenance: { permission: [{}], capability: [{}], snippet: [{}] } } })).toEqual({})
     expect(resolvedFieldOrigins(null)).toEqual({})
+  })
+
+  it('derives inherited permission values from parent provenance and override previous values', () => {
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: { read: 'allow', shell: 'deny', edit: 'ask' } },
+        provenance: {
+          permission: [
+            { targetKey: 'read', value: 'allow', origin: 'parent' },
+            { targetKey: 'shell', value: 'deny', origin: 'override' },
+            { targetKey: 'edit', value: 'ask', origin: 'version' },
+            { value: 'allow', origin: 'parent' },
+          ],
+          override: [
+            { field: 'permission', targetKey: 'shell', value: 'deny', previousValue: 'allow' },
+            { field: 'permission', targetKey: 'write', value: 'deny', previousValue: null },
+          ],
+        },
+      }),
+    ).toEqual({ read: 'allow', shell: 'allow' })
+    expect(
+      inheritedPermissionValues({
+        resolved_json: { permissions: { read: 'ask', shell: 'deny' } },
+      }),
+    ).toEqual({ read: 'ask', shell: 'deny' })
+    expect(inheritedPermissionValues({ resolved_json: { permissions: { read: 'ask' } }, provenance: {} })).toEqual({ read: 'ask' })
+    expect(inheritedPermissionValues(null)).toEqual({})
   })
 
   it('splits resolved entries into inherited changed and removed lists', () => {

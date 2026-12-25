@@ -385,6 +385,30 @@ describe('AgentPermissionsEditor', () => {
     wrapper.unmount()
   })
 
+  it('uses the parent value, not the override value, as the inherited restriction', async () => {
+    const overridePreview: AgentPreviewView = {
+      resolved_json: { permissions: { shell: 'deny' } },
+      provenance: {
+        permission: [{ targetKey: 'shell', value: 'deny', origin: 'override' }],
+        override: [
+          { field: 'permission', targetKey: 'shell', value: 'deny', previousValue: 'allow' },
+          { field: 'permission', targetKey: 'edit', value: 'ask', previousValue: null },
+        ],
+      },
+    }
+    const wrapper = mount(AgentPermissionsEditor, {
+      props: { modelValue: { shell: 'deny', edit: 'ask' }, preview: overridePreview },
+    })
+    const shellOptions = wrapper.findAll('[data-testid="agent-permission-shell"] option').map((option) => option.attributes('value'))
+    expect(shellOptions).toEqual(['', 'allow', 'ask', 'deny', '__remove__'])
+    expect(wrapper.find('[data-testid="agent-permission-shell"]').text()).toContain('Inherit (allow)')
+    expect(wrapper.find('[data-testid="agent-permission-edit"]').text()).not.toContain('Inherit (')
+    await wrapper.find('[data-testid="agent-permission-shell"]').setValue('ask')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)?.[0]).toEqual({ shell: 'ask', edit: 'ask' })
+    expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('surfaces a widening error and a wildcard combination error', () => {
     const wrapper = mount(AgentPermissionsEditor, {
       props: { modelValue: { shell: 'allow' }, preview },
