@@ -318,7 +318,7 @@ def validate_sha256(value: Any, *, code: str, field: str) -> str:
 
 _JWT_RE = re.compile(r"(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.")
 _LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_+/=-])[A-Za-z0-9_+/=-]{32,}(?![A-Za-z0-9_+/=-])")
-_BEARER_RE = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}")
+_BEARER_RE = re.compile(r"(?i)\bBearer\s+[a-z0-9._~+/=-]{16,}")
 _SUPPLEMENTAL_SECRET_PREFIXES: tuple[str, ...] = ("sk-", "sk_", "glpat-", "npm_")
 _SUPPLEMENTAL_PREFIX_RE = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(re.escape(prefix) for prefix in _SUPPLEMENTAL_SECRET_PREFIXES) + r")[A-Za-z0-9._~+/=-]+")
 _CANONICAL_SECRET_PATTERNS = tuple(pattern for pattern, _replacement in SECRET_VALUE_PATTERNS if not pattern.pattern.startswith("(?i)(Bearer"))
@@ -465,6 +465,44 @@ def _validate_guidance_directory(directory: Any) -> str:
     return validated
 
 
+def _validate_guidance_display_name(name: str | None, slug: str) -> str:
+    display_name = name if name is not None else slug
+    if not isinstance(display_name, str) or not display_name or len(display_name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in display_name):
+        raise _error("agent_guidance_config_invalid", "guidance display name must be 1..80 printable characters")
+    return display_name
+
+
+def _validate_guidance_scope(load: str, scope_raw: Any) -> list[str]:
+    if load == "always":
+        if scope_raw is not None:
+            raise _error("agent_guidance_config_invalid", "always-on guidance must not declare a scope")
+        return []
+    if not isinstance(scope_raw, list) or not scope_raw or len(scope_raw) > 64:
+        raise _error("agent_guidance_config_invalid", "scoped guidance must declare 1..64 scope entries")
+    scope = [_validate_scope_entry(entry) for entry in scope_raw]
+    if len(set(scope)) != len(scope):
+        raise _error("agent_guidance_config_invalid", "guidance scope entries must be unique")
+    return sorted(scope, key=_utf16_key)
+
+
+def _validate_guidance_emit_directory(emit: str, load: str, directory_raw: Any) -> str | None:
+    if emit == "router":
+        if directory_raw is not None:
+            raise _error("agent_guidance_config_invalid", "router guidance must not declare a directory")
+        return None
+    if load != "scoped":
+        raise _error("agent_guidance_config_invalid", "native guidance must be load scoped")
+    return _validate_guidance_directory(directory_raw)
+
+
+def _validate_guidance_safety(safety_raw: Any, load: str, emit: str) -> bool:
+    if not isinstance(safety_raw, bool):
+        raise _error("agent_guidance_config_invalid", "guidance safety must be a boolean")
+    if safety_raw and (load != "always" or emit != "router"):
+        raise _error("agent_guidance_config_invalid", "safety guidance must be always-on and router-emitted")
+    return safety_raw
+
+
 def _validate_guidance_config(config: Mapping[str, Any] | None, *, slug: str, name: str | None) -> tuple[dict[str, Any], str]:
     allowed = {"load", "emit", "scope", "directory", "safety"}
     raw: Mapping[str, Any] = config or {}
@@ -472,70 +510,58 @@ def _validate_guidance_config(config: Mapping[str, Any] | None, *, slug: str, na
         raise _error("agent_guidance_config_invalid", "guidance config must be a mapping")
     if not set(raw).issubset(allowed):
         raise _error("agent_guidance_config_invalid", "guidance config contains an unknown key")
-    display_name = name if name is not None else slug
-    if not isinstance(display_name, str) or not display_name or len(display_name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in display_name):
-        raise _error("agent_guidance_config_invalid", "guidance display name must be 1..80 printable characters")
+    display_name = _validate_guidance_display_name(name, slug)
     load = raw.get("load", "always")
     emit = raw.get("emit", "router")
     if load not in ("always", "scoped"):
         raise _error("agent_guidance_config_invalid", "guidance load must be always or scoped")
     if emit not in ("router", "native"):
         raise _error("agent_guidance_config_invalid", "guidance emit must be router or native")
-    scope_raw = raw.get("scope")
-    if load == "always":
-        if scope_raw is not None:
-            raise _error("agent_guidance_config_invalid", "always-on guidance must not declare a scope")
-        scope: list[str] = []
-    else:
-        if not isinstance(scope_raw, list) or not scope_raw or len(scope_raw) > 64:
-            raise _error("agent_guidance_config_invalid", "scoped guidance must declare 1..64 scope entries")
-        scope = [_validate_scope_entry(entry) for entry in scope_raw]
-        if len(set(scope)) != len(scope):
-            raise _error("agent_guidance_config_invalid", "guidance scope entries must be unique")
-        scope = sorted(scope, key=_utf16_key)
-    directory_raw = raw.get("directory")
-    if emit == "router":
-        if directory_raw is not None:
-            raise _error("agent_guidance_config_invalid", "router guidance must not declare a directory")
-        directory: str | None = None
-    else:
-        if load != "scoped":
-            raise _error("agent_guidance_config_invalid", "native guidance must be load scoped")
-        directory = _validate_guidance_directory(directory_raw)
-    safety_raw = raw.get("safety", False)
-    if not isinstance(safety_raw, bool):
-        raise _error("agent_guidance_config_invalid", "guidance safety must be a boolean")
-    if safety_raw and (load != "always" or emit != "router"):
-        raise _error("agent_guidance_config_invalid", "safety guidance must be always-on and router-emitted")
+    scope = _validate_guidance_scope(load, raw.get("scope"))
+    directory = _validate_guidance_emit_directory(emit, load, raw.get("directory"))
+    safety_raw = _validate_guidance_safety(raw.get("safety", False), load, emit)
     canonical: dict[str, Any] = {"load": load, "emit": emit, "scope": scope, "safety": safety_raw}
     if directory is not None:
         canonical["directory"] = directory
     return canonical, display_name
 
 
-def _normalise_snippet(input_snippet: SnippetVersionInput) -> _NormalisedSnippet:
+def _validate_snippet_input_metadata(input_snippet: SnippetVersionInput) -> None:
     if input_snippet.kind not in SNIPPET_KINDS:
         raise _error("agent_snippet_invalid", "snippet kind must be role or guidance")
     if not isinstance(input_snippet.id, str) or not input_snippet.id or not isinstance(input_snippet.snippet_id, str) or not input_snippet.snippet_id:
         raise _error("agent_snippet_invalid", "snippet input must name its id and snippet id")
     if not isinstance(input_snippet.version_no, int) or input_snippet.version_no <= 0:
         raise _error("agent_snippet_invalid", "snippet version number must be positive")
+
+
+def _validate_snippet_declared_hash(body: str, declared: str | None, subject: str) -> str:
+    computed_hash = _sha256_text(body)
+    if declared is None:
+        return computed_hash
+    expected_hash = validate_sha256(declared, code="agent_snippet_invalid", field="snippet body_sha256")
+    if expected_hash != computed_hash:
+        raise _error("agent_snippet_hash_mismatch", f"{subject} body does not match its declared body_sha256")
+    return computed_hash
+
+
+def _validate_role_snippet_name(config_json: Mapping[str, Any] | None, name: str | None, subject: str) -> dict[str, Any]:
+    if config_json:
+        raise _error("agent_snippet_invalid", f"{subject} role snippet must not carry guidance config")
+    if name is not None and (not isinstance(name, str) or not name or len(name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in name)):
+        raise _error("agent_snippet_invalid", f"{subject} display name must be 1..80 printable characters")
+    return {}
+
+
+def _normalise_snippet(input_snippet: SnippetVersionInput) -> _NormalisedSnippet:
+    _validate_snippet_input_metadata(input_snippet)
     slug = validate_identifier(input_snippet.slug, "snippet slug")
     subject = f"snippet/{slug}"
     body = normalise_snippet_body(input_snippet.body, input_snippet.kind, subject=subject)
-    expected_hash = None
-    if input_snippet.body_sha256 is not None:
-        expected_hash = validate_sha256(input_snippet.body_sha256, code="agent_snippet_invalid", field="snippet body_sha256")
-    computed_hash = _sha256_text(body)
-    if expected_hash is not None and expected_hash != computed_hash:
-        raise _error("agent_snippet_hash_mismatch", f"{subject} body does not match its declared body_sha256")
+    computed_hash = _validate_snippet_declared_hash(body, input_snippet.body_sha256, subject)
     name = input_snippet.name
     if input_snippet.kind == "role":
-        if input_snippet.config_json:
-            raise _error("agent_snippet_invalid", f"{subject} role snippet must not carry guidance config")
-        if name is not None and (not isinstance(name, str) or not name or len(name) > 80 or any(ord(char) < 0x20 or ord(char) == 0x7F for char in name)):
-            raise _error("agent_snippet_invalid", f"{subject} display name must be 1..80 printable characters")
-        config: dict[str, Any] = {}
+        config = _validate_role_snippet_name(input_snippet.config_json, name, subject)
     else:
         config, name = _validate_guidance_config(input_snippet.config_json, slug=slug, name=name)
     return _NormalisedSnippet(
@@ -655,7 +681,7 @@ def _validate_allowed_tools(allowed_tools: tuple[str, ...]) -> tuple[str, ...]:
     return tuple(sorted(allowed_tools, key=_utf16_key))
 
 
-def _validate_mcp_server(server: McpServerInput, tools_hash: str | None, allowed_tools: tuple[str, ...]) -> tuple[McpServerInput, str, tuple[str, ...], dict[str, str], dict[str, str]]:
+def _validate_mcp_server_header(server: McpServerInput, tools_hash: str | None) -> str:
     if not isinstance(server.mcp_server_id, str) or not server.mcp_server_id:
         raise _error("agent_mcp_invalid", "MCP server id is required")
     validate_identifier(server.bundle_id, "MCP bundle id")
@@ -665,36 +691,162 @@ def _validate_mcp_server(server: McpServerInput, tools_hash: str | None, allowed
         raise _error("agent_mcp_unapproved", f"MCP server {server.bundle_id} is not approved")
     if not isinstance(server.observed_tools_hash, str) or not SHA256_RE.fullmatch(server.observed_tools_hash):
         raise _error("agent_mcp_tools_hash_invalid", f"MCP server {server.bundle_id} has no valid observed tools hash")
-    if tools_hash is not None:
-        validate_sha256(tools_hash, code="agent_mcp_tools_hash_invalid", field="MCP tools_hash")
-        if tools_hash != server.observed_tools_hash:
-            raise _error("agent_mcp_tools_changed", f"MCP server {server.bundle_id} tools_hash does not match the observed server hash")
-    pinned_hash = tools_hash if tools_hash is not None else server.observed_tools_hash
+    if tools_hash is None:
+        return server.observed_tools_hash
+    validate_sha256(tools_hash, code="agent_mcp_tools_hash_invalid", field="MCP tools_hash")
+    if tools_hash != server.observed_tools_hash:
+        raise _error("agent_mcp_tools_changed", f"MCP server {server.bundle_id} tools_hash does not match the observed server hash")
+    return tools_hash
+
+
+def _validate_mcp_stdio_command(server: McpServerInput) -> None:
+    if not isinstance(server.command, str) or not server.command or len(server.command) > MCP_COMMAND_MAX_LENGTH or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in server.command) or server.endpoint is not None:
+        raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} needs a bounded command without whitespace or control and no endpoint")
+    assert_no_literal_secret(server.command, subject=f"MCP server {server.bundle_id} command")
+
+
+def _validate_mcp_stdio_args(server: McpServerInput) -> None:
+    if len(server.args) > MCP_ARGS_MAX_COUNT:
+        raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has too many arguments")
+    for argument in server.args:
+        if not isinstance(argument, str) or not argument or len(argument) > MCP_ARG_MAX_LENGTH or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument):
+            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has an invalid argument")
+        assert_no_literal_secret(argument, subject=f"MCP server {server.bundle_id} argument")
+
+
+def _validate_mcp_stdio_refs(server: McpServerInput) -> tuple[dict[str, str], dict[str, str]]:
+    _validate_mcp_stdio_command(server)
+    _validate_mcp_stdio_args(server)
+    if server.header_refs:
+        raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} cannot declare header references")
+    return _validate_env_ref_map(server.env_refs, "env refs"), {}
+
+
+def _validate_mcp_http_server(server: McpServerInput) -> tuple[McpServerInput, dict[str, str], dict[str, str]]:
+    if server.command is not None or server.args:
+        raise _error("agent_mcp_invalid", f"MCP http server {server.bundle_id} cannot declare a command or arguments")
+    endpoint = _validate_mcp_url(server.endpoint)
+    if server.env_refs:
+        raise _error("agent_mcp_invalid", f"MCP http server {server.bundle_id} cannot declare env references")
+    header_refs = _validate_env_ref_map(server.header_refs, "header refs")
+    updated = McpServerInput(mcp_server_id=server.mcp_server_id, bundle_id=server.bundle_id, transport=server.transport, approval_status=server.approval_status, observed_tools_hash=server.observed_tools_hash, command=None, endpoint=endpoint, args=(), env_refs=None, header_refs=header_refs)
+    return updated, {}, header_refs
+
+
+def _validate_mcp_server(server: McpServerInput, tools_hash: str | None, allowed_tools: tuple[str, ...]) -> tuple[McpServerInput, str, tuple[str, ...], dict[str, str], dict[str, str]]:
+    pinned_hash = _validate_mcp_server_header(server, tools_hash)
     validated_tools = _validate_allowed_tools(allowed_tools)
     if server.transport == "stdio":
-        if not isinstance(server.command, str) or not server.command or len(server.command) > MCP_COMMAND_MAX_LENGTH or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in server.command) or server.endpoint is not None:
-            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} needs a bounded command without whitespace or control and no endpoint")
-        assert_no_literal_secret(server.command, subject=f"MCP server {server.bundle_id} command")
-        if len(server.args) > MCP_ARGS_MAX_COUNT:
-            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has too many arguments")
-        for argument in server.args:
-            if not isinstance(argument, str) or not argument or len(argument) > MCP_ARG_MAX_LENGTH or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument):
-                raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} has an invalid argument")
-            assert_no_literal_secret(argument, subject=f"MCP server {server.bundle_id} argument")
-        if server.header_refs:
-            raise _error("agent_mcp_invalid", f"MCP stdio server {server.bundle_id} cannot declare header references")
-        env_refs = _validate_env_ref_map(server.env_refs, "env refs")
-        header_refs: dict[str, str] = {}
-    else:
-        if server.command is not None or server.args:
-            raise _error("agent_mcp_invalid", f"MCP http server {server.bundle_id} cannot declare a command or arguments")
-        endpoint = _validate_mcp_url(server.endpoint)
-        if server.env_refs:
-            raise _error("agent_mcp_invalid", f"MCP http server {server.bundle_id} cannot declare env references")
-        env_refs = {}
-        header_refs = _validate_env_ref_map(server.header_refs, "header refs")
-        server = McpServerInput(mcp_server_id=server.mcp_server_id, bundle_id=server.bundle_id, transport=server.transport, approval_status=server.approval_status, observed_tools_hash=server.observed_tools_hash, command=None, endpoint=endpoint, args=(), env_refs=None, header_refs=header_refs)
+        env_refs, header_refs = _validate_mcp_stdio_refs(server)
+        return server, pinned_hash, validated_tools, env_refs, header_refs
+    server, env_refs, header_refs = _validate_mcp_http_server(server)
     return server, pinned_hash, validated_tools, env_refs, header_refs
+
+
+def _resolve_snippet_location(state: _State, target_key: str) -> tuple[str | None, int, ResolvedSnippet | None]:
+    located = _find_snippet_list(state, target_key)
+    if located is None:
+        return None, 0, None
+    kind, index = located
+    entry = state.role_snippets[index] if kind == "role" else state.guidance_snippets[index]
+    return kind, index, entry
+
+
+def _cached_normalised_snippet(
+    snippet_version_id: str | None,
+    snippets: Mapping[str, SnippetVersionInput],
+    norm_cache: dict[str, _NormalisedSnippet],
+) -> _NormalisedSnippet:
+    if snippet_version_id is None or snippet_version_id not in snippets:
+        raise _error("agent_snippet_missing", f"snippet version {snippet_version_id!r} is missing")
+    normalised = norm_cache.get(snippet_version_id)
+    if normalised is None:
+        normalised = _normalise_snippet(snippets[snippet_version_id])
+        norm_cache[snippet_version_id] = normalised
+    return normalised
+
+
+def _remove_snippet(state: _State, version: AgentVersionInput, op: SnippetOperation, located_kind: str, located_index: int, inherited_entry: ResolvedSnippet, *, is_child: bool) -> None:
+    if located_kind == "role":
+        state.role_snippets.pop(located_index)
+    else:
+        state.guidance_snippets.pop(located_index)
+    if is_child:
+        state.removed.append(
+            {
+                "field": "snippet",
+                "targetKey": op.target_key,
+                "versionId": version.id,
+                "previousVersionId": inherited_entry.version_id,
+                "snippetKind": located_kind,
+                "snippetVersionId": inherited_entry.snippet_version_id,
+            }
+        )
+
+
+def _override_snippet(state: _State, version: AgentVersionInput, op: SnippetOperation, located_kind: str, located_index: int, inherited_entry: ResolvedSnippet, snippets: Mapping[str, SnippetVersionInput], norm_cache: dict[str, _NormalisedSnippet], *, is_child: bool) -> None:
+    normalised_override = _cached_normalised_snippet(op.snippet_version_id, snippets, norm_cache)
+    if normalised_override.kind != inherited_entry.kind:
+        raise _error("agent_snippet_kind_mismatch", f"snippet override for {op.target_key} cannot change snippet kind")
+    replacement = _build_resolved_snippet(normalised_override, op.target_key, version.id, "override")
+    if located_kind == "role":
+        state.role_snippets[located_index] = replacement
+    else:
+        state.guidance_snippets[located_index] = replacement
+    if is_child:
+        state.overrides.append(
+            {
+                "field": "snippet",
+                "targetKey": op.target_key,
+                "versionId": version.id,
+                "previousVersionId": inherited_entry.version_id,
+                "snippetKind": located_kind,
+                "snippetVersionId": normalised_override.snippet_version_id,
+            }
+        )
+
+
+def _apply_snippet_replacement(
+    state: _State,
+    version: AgentVersionInput,
+    op: SnippetOperation,
+    inherited: set[str],
+    located_kind: str | None,
+    located_index: int,
+    inherited_entry: ResolvedSnippet | None,
+    snippets: Mapping[str, SnippetVersionInput],
+    norm_cache: dict[str, _NormalisedSnippet],
+    seen_target_ops: set[str],
+    *,
+    is_child: bool,
+) -> None:
+    if op.target_key in seen_target_ops:
+        raise _error("agent_snippet_duplicate_operation", f"snippet target {op.target_key} has more than one override or remove operation")
+    seen_target_ops.add(op.target_key)
+    if located_kind is None or inherited_entry is None or op.target_key not in inherited:
+        raise _error(
+            "agent_snippet_override_target_missing" if op.mode == "override" else "agent_snippet_remove_target_missing",
+            f"snippet target {op.target_key} is not inherited",
+        )
+    if op.mode == "remove":
+        _remove_snippet(state, version, op, located_kind, located_index, inherited_entry, is_child=is_child)
+        return
+    _override_snippet(state, version, op, located_kind, located_index, inherited_entry, snippets, norm_cache, is_child=is_child)
+
+
+def _apply_snippet_addition(state: _State, version: AgentVersionInput, op: SnippetOperation, already_present: bool, snippets: Mapping[str, SnippetVersionInput], norm_cache: dict[str, _NormalisedSnippet]) -> None:
+    normalised = _cached_normalised_snippet(op.snippet_version_id, snippets, norm_cache)
+    if already_present:
+        raise _error("agent_snippet_duplicate_target", f"snippet target {op.target_key} already exists")
+    if normalised.kind == "guidance":
+        duplicate_identity = next((entry for entry in state.guidance_snippets if entry.snippet_id == normalised.snippet_id), None)
+        if duplicate_identity is not None:
+            if duplicate_identity.snippet_version_id == normalised.snippet_version_id:
+                return
+            raise _error("agent_snippet_duplicate_identity", f"guidance snippet identity {normalised.snippet_id} is already present with another version")
+        state.guidance_snippets.append(_build_resolved_snippet(normalised, op.target_key, version.id, "version"))
+        return
+    state.role_snippets.append(_build_resolved_snippet(normalised, op.target_key, version.id, "version"))
 
 
 def _apply_snippets(state: _State, version: AgentVersionInput, snippets: Mapping[str, SnippetVersionInput], norm_cache: dict[str, _NormalisedSnippet], *, is_child: bool) -> None:
@@ -709,81 +861,11 @@ def _apply_snippets(state: _State, version: AgentVersionInput, snippets: Mapping
         if op.ordinal in ordinals:
             raise _error("agent_snippet_ordinal_duplicate", "snippet ordinals must be unique within one version")
         ordinals.add(op.ordinal)
-        located = _find_snippet_list(state, op.target_key)
-        inherited_entry: ResolvedSnippet | None = None
-        located_kind: str | None = None
-        located_index = 0
-        if located is not None:
-            located_kind, located_index = located
-            inherited_entry = state.role_snippets[located_index] if located_kind == "role" else state.guidance_snippets[located_index]
+        located_kind, located_index, inherited_entry = _resolve_snippet_location(state, op.target_key)
         if op.mode in ("override", "remove"):
-            if op.target_key in seen_target_ops:
-                raise _error("agent_snippet_duplicate_operation", f"snippet target {op.target_key} has more than one override or remove operation")
-            seen_target_ops.add(op.target_key)
-            if located is None or inherited_entry is None or located_kind is None or op.target_key not in inherited:
-                raise _error(
-                    "agent_snippet_override_target_missing" if op.mode == "override" else "agent_snippet_remove_target_missing",
-                    f"snippet target {op.target_key} is not inherited",
-                )
-            if op.mode == "remove":
-                if located_kind == "role":
-                    state.role_snippets.pop(located_index)
-                else:
-                    state.guidance_snippets.pop(located_index)
-                if is_child:
-                    state.removed.append(
-                        {
-                            "field": "snippet",
-                            "targetKey": op.target_key,
-                            "versionId": version.id,
-                            "previousVersionId": inherited_entry.version_id,
-                            "snippetKind": located_kind,
-                            "snippetVersionId": inherited_entry.snippet_version_id,
-                        }
-                    )
-                continue
-            if op.snippet_version_id is None or op.snippet_version_id not in snippets:
-                raise _error("agent_snippet_missing", f"snippet version {op.snippet_version_id!r} is missing")
-            normalised_override = norm_cache.get(op.snippet_version_id)
-            if normalised_override is None:
-                normalised_override = _normalise_snippet(snippets[op.snippet_version_id])
-                norm_cache[op.snippet_version_id] = normalised_override
-            if normalised_override.kind != inherited_entry.kind:
-                raise _error("agent_snippet_kind_mismatch", f"snippet override for {op.target_key} cannot change snippet kind")
-            replacement = _build_resolved_snippet(normalised_override, op.target_key, version.id, "override")
-            if located_kind == "role":
-                state.role_snippets[located_index] = replacement
-            else:
-                state.guidance_snippets[located_index] = replacement
-            if is_child:
-                state.overrides.append(
-                    {
-                        "field": "snippet",
-                        "targetKey": op.target_key,
-                        "versionId": version.id,
-                        "previousVersionId": inherited_entry.version_id,
-                        "snippetKind": located_kind,
-                        "snippetVersionId": normalised_override.snippet_version_id,
-                    }
-                )
+            _apply_snippet_replacement(state, version, op, inherited, located_kind, located_index, inherited_entry, snippets, norm_cache, seen_target_ops, is_child=is_child)
             continue
-        if op.snippet_version_id is None or op.snippet_version_id not in snippets:
-            raise _error("agent_snippet_missing", f"snippet version {op.snippet_version_id!r} is missing")
-        normalised = norm_cache.get(op.snippet_version_id)
-        if normalised is None:
-            normalised = _normalise_snippet(snippets[op.snippet_version_id])
-            norm_cache[op.snippet_version_id] = normalised
-        if located is not None:
-            raise _error("agent_snippet_duplicate_target", f"snippet target {op.target_key} already exists")
-        if normalised.kind == "guidance":
-            duplicate_identity = next((entry for entry in state.guidance_snippets if entry.snippet_id == normalised.snippet_id), None)
-            if duplicate_identity is not None:
-                if duplicate_identity.snippet_version_id == normalised.snippet_version_id:
-                    continue
-                raise _error("agent_snippet_duplicate_identity", f"guidance snippet identity {normalised.snippet_id} is already present with another version")
-            state.guidance_snippets.append(_build_resolved_snippet(normalised, op.target_key, version.id, "version"))
-            continue
-        state.role_snippets.append(_build_resolved_snippet(normalised, op.target_key, version.id, "version"))
+        _apply_snippet_addition(state, version, op, located_kind is not None, snippets, norm_cache)
 
 
 def _normalise_file_content(op: FileOperation) -> tuple[str, str]:
@@ -801,6 +883,36 @@ def _normalise_file_content(op: FileOperation) -> tuple[str, str]:
     return content, _sha256_text(content)
 
 
+def _remove_file(state: _State, version: AgentVersionInput, path: str, key: str, existing: ResolvedFile | None, inherited: set[str], *, is_child: bool) -> None:
+    if existing is None or key not in inherited:
+        raise _error("agent_file_remove_target_missing", f"file path {path} is not inherited")
+    del state.files[key]
+    if is_child:
+        state.removed.append({"field": "file", "targetKey": existing.path, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _store_override_file(state: _State, version: AgentVersionInput, path: str, key: str, content: str, digest: str, existing: ResolvedFile, *, is_child: bool) -> None:
+    state.files[key] = ResolvedFile(path=path, content=content, sha256=digest, version_id=version.id, origin="override")
+    if is_child:
+        state.overrides.append({"field": "file", "targetKey": existing.path, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _apply_file_operation(state: _State, version: AgentVersionInput, op: FileOperation, path: str, key: str, existing: ResolvedFile | None, inherited: set[str], *, is_child: bool) -> None:
+    if op.mode == "remove":
+        _remove_file(state, version, path, key, existing, inherited, is_child=is_child)
+        return
+    content, digest = _normalise_file_content(op)
+    if op.mode == "override":
+        if existing is None or key not in inherited:
+            raise _error("agent_file_override_target_missing", f"file path {path} is not inherited")
+        _store_override_file(state, version, path, key, content, digest, existing, is_child=is_child)
+        return
+    if existing is not None:
+        _store_override_file(state, version, path, key, content, digest, existing, is_child=is_child)
+        return
+    state.files[key] = ResolvedFile(path=path, content=content, sha256=digest, version_id=version.id, origin="version")
+
+
 def _apply_files(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
     inherited = set(state.files)
     added: set[str] = set()
@@ -812,30 +924,77 @@ def _apply_files(state: _State, version: AgentVersionInput, *, is_child: bool) -
         if key in added:
             raise _error("agent_file_duplicate_path", f"file path {path} is declared more than once")
         added.add(key)
-        existing = state.files.get(key)
-        if op.mode == "remove":
-            if existing is None or key not in inherited:
-                raise _error("agent_file_remove_target_missing", f"file path {path} is not inherited")
-            del state.files[key]
-            if is_child:
-                state.removed.append({"field": "file", "targetKey": existing.path, "versionId": version.id, "previousVersionId": existing.version_id})
-            continue
-        content, digest = _normalise_file_content(op)
-        if op.mode == "override":
-            if existing is None or key not in inherited:
-                raise _error("agent_file_override_target_missing", f"file path {path} is not inherited")
-            state.files[key] = ResolvedFile(path=path, content=content, sha256=digest, version_id=version.id, origin="override")
-            if is_child:
-                state.overrides.append({"field": "file", "targetKey": existing.path, "versionId": version.id, "previousVersionId": existing.version_id})
-            continue
-        if existing is not None:
-            state.files[key] = ResolvedFile(path=path, content=content, sha256=digest, version_id=version.id, origin="override")
-            if is_child:
-                state.overrides.append({"field": "file", "targetKey": existing.path, "versionId": version.id, "previousVersionId": existing.version_id})
-            continue
-        state.files[key] = ResolvedFile(path=path, content=content, sha256=digest, version_id=version.id, origin="version")
+        _apply_file_operation(state, version, op, path, key, state.files.get(key), inherited, is_child=is_child)
     if len(state.files) > MAX_RESOURCE_FILES:
         raise _error("agent_file_count_exceeded", "resolved file count exceeds the cap")
+
+
+def _resolved_mcp_server(op: McpOperation, server: McpServerInput, pinned_hash: str, allowed_tools: tuple[str, ...], env_refs: dict[str, str], header_refs: dict[str, str], version_id: str, origin: str) -> ResolvedMcpServer:
+    return ResolvedMcpServer(
+        mcp_server_id=op.mcp_server_id,
+        bundle_id=server.bundle_id,
+        transport=server.transport,
+        tools_hash=pinned_hash,
+        allowed_tools=allowed_tools,
+        command=server.command,
+        endpoint=server.endpoint,
+        args=server.args,
+        env_refs=env_refs,
+        header_refs=header_refs,
+        version_id=version_id,
+        origin=origin,
+    )
+
+
+def _remove_mcp_server(state: _State, version: AgentVersionInput, op: McpOperation, existing: ResolvedMcpServer | None, inherited: set[str], *, is_child: bool) -> None:
+    if existing is None or op.mcp_server_id not in inherited:
+        raise _error("agent_mcp_remove_target_missing", f"MCP server {op.mcp_server_id} is not inherited")
+    del state.mcp_servers[op.mcp_server_id]
+    if is_child:
+        state.removed.append({"field": "mcpServer", "targetKey": op.mcp_server_id, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _include_mcp_server(state: _State, version: AgentVersionInput, op: McpOperation, server: McpServerInput, pinned_hash: str, allowed_tools: tuple[str, ...], env_refs: dict[str, str], header_refs: dict[str, str], existing: ResolvedMcpServer | None) -> None:
+    if existing is not None:
+        raise _error("agent_mcp_duplicate", f"MCP server {op.mcp_server_id} is already present")
+    state.mcp_servers[op.mcp_server_id] = _resolved_mcp_server(op, server, pinned_hash, allowed_tools, env_refs, header_refs, version.id, "version")
+
+
+def _override_mcp_server(
+    state: _State,
+    version: AgentVersionInput,
+    op: McpOperation,
+    server: McpServerInput,
+    pinned_hash: str,
+    allowed_tools: tuple[str, ...],
+    env_refs: dict[str, str],
+    header_refs: dict[str, str],
+    existing: ResolvedMcpServer | None,
+    inherited: set[str],
+    *,
+    is_child: bool,
+) -> None:
+    if existing is None or op.mcp_server_id not in inherited:
+        raise _error("agent_mcp_override_target_missing", f"MCP server {op.mcp_server_id} is not inherited")
+    if existing.tools_hash != pinned_hash:
+        raise _error("agent_mcp_tools_changed", f"MCP server {server.bundle_id} pinned tools hash differs from the inherited pin")
+    state.mcp_servers[op.mcp_server_id] = _resolved_mcp_server(op, server, pinned_hash, allowed_tools, env_refs, header_refs, version.id, "override")
+    if is_child:
+        state.overrides.append({"field": "mcpServer", "targetKey": op.mcp_server_id, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _apply_mcp_present(state: _State, version: AgentVersionInput, op: McpOperation, existing: ResolvedMcpServer | None, inherited: set[str], *, is_child: bool) -> None:
+    if op.server is None:
+        raise _error("agent_mcp_invalid", "MCP server metadata is required")
+    server, pinned_hash, allowed_tools, env_refs, header_refs = _validate_mcp_server(op.server, op.tools_hash, op.allowed_tools)
+    if server.mcp_server_id != op.mcp_server_id:
+        raise _error("agent_mcp_invalid", "MCP operation server id does not match its metadata")
+    if any(other_id != op.mcp_server_id and entry.bundle_id == server.bundle_id for other_id, entry in state.mcp_servers.items()):
+        raise _error("agent_mcp_bundle_id_duplicate", f"MCP bundle id {server.bundle_id} is not unique")
+    if op.mode == "include":
+        _include_mcp_server(state, version, op, server, pinned_hash, allowed_tools, env_refs, header_refs, existing)
+        return
+    _override_mcp_server(state, version, op, server, pinned_hash, allowed_tools, env_refs, header_refs, existing, inherited, is_child=is_child)
 
 
 def _apply_mcp(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
@@ -851,57 +1010,40 @@ def _apply_mcp(state: _State, version: AgentVersionInput, *, is_child: bool) -> 
         seen_operations.add(op.mcp_server_id)
         existing = state.mcp_servers.get(op.mcp_server_id)
         if op.mode == "remove":
-            if existing is None or op.mcp_server_id not in inherited:
-                raise _error("agent_mcp_remove_target_missing", f"MCP server {op.mcp_server_id} is not inherited")
-            del state.mcp_servers[op.mcp_server_id]
-            if is_child:
-                state.removed.append({"field": "mcpServer", "targetKey": op.mcp_server_id, "versionId": version.id, "previousVersionId": existing.version_id})
+            _remove_mcp_server(state, version, op, existing, inherited, is_child=is_child)
             continue
-        if op.server is None:
-            raise _error("agent_mcp_invalid", "MCP server metadata is required")
-        server, pinned_hash, allowed_tools, env_refs, header_refs = _validate_mcp_server(op.server, op.tools_hash, op.allowed_tools)
-        if server.mcp_server_id != op.mcp_server_id:
-            raise _error("agent_mcp_invalid", "MCP operation server id does not match its metadata")
-        if any(other_id != op.mcp_server_id and entry.bundle_id == server.bundle_id for other_id, entry in state.mcp_servers.items()):
-            raise _error("agent_mcp_bundle_id_duplicate", f"MCP bundle id {server.bundle_id} is not unique")
-        if op.mode == "include":
-            if existing is not None:
-                raise _error("agent_mcp_duplicate", f"MCP server {op.mcp_server_id} is already present")
-            state.mcp_servers[op.mcp_server_id] = ResolvedMcpServer(
-                mcp_server_id=op.mcp_server_id,
-                bundle_id=server.bundle_id,
-                transport=server.transport,
-                tools_hash=pinned_hash,
-                allowed_tools=allowed_tools,
-                command=server.command,
-                endpoint=server.endpoint,
-                args=server.args,
-                env_refs=env_refs,
-                header_refs=header_refs,
-                version_id=version.id,
-                origin="version",
-            )
-            continue
-        if existing is None or op.mcp_server_id not in inherited:
-            raise _error("agent_mcp_override_target_missing", f"MCP server {op.mcp_server_id} is not inherited")
-        if existing.tools_hash != pinned_hash:
-            raise _error("agent_mcp_tools_changed", f"MCP server {server.bundle_id} pinned tools hash differs from the inherited pin")
-        state.mcp_servers[op.mcp_server_id] = ResolvedMcpServer(
-            mcp_server_id=op.mcp_server_id,
-            bundle_id=server.bundle_id,
-            transport=server.transport,
-            tools_hash=pinned_hash,
-            allowed_tools=allowed_tools,
-            command=server.command,
-            endpoint=server.endpoint,
-            args=server.args,
-            env_refs=env_refs,
-            header_refs=header_refs,
-            version_id=version.id,
-            origin="override",
-        )
+        _apply_mcp_present(state, version, op, existing, inherited, is_child=is_child)
+
+
+def _validate_secret_ref_env_var(op: SecretRefOperation) -> str:
+    try:
+        return validate_target_env_var(op.env_var)
+    except BindingValidationError as exc:
+        raise _error("agent_secret_ref_env_invalid", "secret reference env var is invalid or reserved") from exc
+
+
+def _remove_secret_ref(state: _State, version: AgentVersionInput, env_var: str, existing: ResolvedSecretRef | None, inherited: set[str], *, is_child: bool) -> None:
+    if existing is None or env_var not in inherited:
+        raise _error("agent_secret_ref_remove_target_missing", f"secret reference {env_var} is not inherited")
+    del state.secret_refs[env_var]
+    if is_child:
+        state.removed.append({"field": "secretRef", "targetKey": env_var, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _apply_secret_ref_present(state: _State, version: AgentVersionInput, op: SecretRefOperation, env_var: str, existing: ResolvedSecretRef | None, inherited: set[str], *, is_child: bool) -> None:
+    secret_key = normalise_secret_reference(op.secret_key, field=f"secret reference {env_var}")
+    if op.purpose is not None and (not isinstance(op.purpose, str) or len(op.purpose) > 255):
+        raise _error("agent_secret_ref_invalid", "secret reference purpose must be at most 255 characters")
+    if op.mode == "override":
+        if existing is None or env_var not in inherited:
+            raise _error("agent_secret_ref_override_target_missing", f"secret reference {env_var} is not inherited")
+        state.secret_refs[env_var] = ResolvedSecretRef(env_var=env_var, secret_key=secret_key, purpose=op.purpose, version_id=version.id, origin="override")
         if is_child:
-            state.overrides.append({"field": "mcpServer", "targetKey": op.mcp_server_id, "versionId": version.id, "previousVersionId": existing.version_id})
+            state.overrides.append({"field": "secretRef", "targetKey": env_var, "versionId": version.id, "previousVersionId": existing.version_id})
+        return
+    if existing is not None:
+        raise _error("agent_secret_ref_duplicate", f"secret reference {env_var} is already present")
+    state.secret_refs[env_var] = ResolvedSecretRef(env_var=env_var, secret_key=secret_key, purpose=op.purpose, version_id=version.id, origin="version")
 
 
 def _apply_secret_refs(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
@@ -910,34 +1052,41 @@ def _apply_secret_refs(state: _State, version: AgentVersionInput, *, is_child: b
     for op in version.secret_refs:
         if op.mode not in SECRET_REF_MODES:
             raise _error("agent_secret_ref_mode_invalid", "secret reference mode is invalid")
-        try:
-            env_var = validate_target_env_var(op.env_var)
-        except BindingValidationError as exc:
-            raise _error("agent_secret_ref_env_invalid", "secret reference env var is invalid or reserved") from exc
+        env_var = _validate_secret_ref_env_var(op)
         if env_var in seen_operations:
             raise _error("agent_secret_ref_duplicate_operation", f"secret reference {env_var} has more than one operation in one version")
         seen_operations.add(env_var)
         existing = state.secret_refs.get(env_var)
         if op.mode == "remove":
-            if existing is None or env_var not in inherited:
-                raise _error("agent_secret_ref_remove_target_missing", f"secret reference {env_var} is not inherited")
-            del state.secret_refs[env_var]
-            if is_child:
-                state.removed.append({"field": "secretRef", "targetKey": env_var, "versionId": version.id, "previousVersionId": existing.version_id})
+            _remove_secret_ref(state, version, env_var, existing, inherited, is_child=is_child)
             continue
-        secret_key = normalise_secret_reference(op.secret_key, field=f"secret reference {env_var}")
-        if op.purpose is not None and (not isinstance(op.purpose, str) or len(op.purpose) > 255):
-            raise _error("agent_secret_ref_invalid", "secret reference purpose must be at most 255 characters")
-        if op.mode == "override":
-            if existing is None or env_var not in inherited:
-                raise _error("agent_secret_ref_override_target_missing", f"secret reference {env_var} is not inherited")
-            state.secret_refs[env_var] = ResolvedSecretRef(env_var=env_var, secret_key=secret_key, purpose=op.purpose, version_id=version.id, origin="override")
-            if is_child:
-                state.overrides.append({"field": "secretRef", "targetKey": env_var, "versionId": version.id, "previousVersionId": existing.version_id})
-            continue
-        if existing is not None:
-            raise _error("agent_secret_ref_duplicate", f"secret reference {env_var} is already present")
-        state.secret_refs[env_var] = ResolvedSecretRef(env_var=env_var, secret_key=secret_key, purpose=op.purpose, version_id=version.id, origin="version")
+        _apply_secret_ref_present(state, version, op, env_var, existing, inherited, is_child=is_child)
+
+
+def _remove_permission(state: _State, version: AgentVersionInput, category: str, existing: _PermissionState | None, *, is_child: bool) -> None:
+    if existing is None:
+        raise _error("agent_permission_remove_target_missing", f"permission category {category} is not inherited")
+    if existing.value in ("deny", "ask"):
+        raise _error("agent_permission_widening", f"permission category {category} cannot widen an inherited restriction")
+    del state.permissions[category]
+    if is_child:
+        state.removed.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": existing.version_id})
+
+
+def _apply_permission(state: _State, version: AgentVersionInput, category: str, value: str | None, inherited_values: dict[str, str], *, is_child: bool) -> None:
+    existing = state.permissions.get(category)
+    if value is None:
+        _remove_permission(state, version, category, existing, is_child=is_child)
+        return
+    if existing is None:
+        state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="version")
+        if is_child:
+            state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": None, "value": value, "previousValue": None})
+        return
+    if PERMISSION_RANK[value] > PERMISSION_RANK[existing.value]:
+        state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="override")
+        if is_child:
+            state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": existing.version_id, "value": value, "previousValue": inherited_values[category]})
 
 
 def _apply_permissions(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
@@ -946,25 +1095,7 @@ def _apply_permissions(state: _State, version: AgentVersionInput, *, is_child: b
     declared = _expand_permissions(version.permissions)
     inherited_values = {category: entry.value for category, entry in state.permissions.items()}
     for category, value in declared.items():
-        existing = state.permissions.get(category)
-        if value is None:
-            if existing is None:
-                raise _error("agent_permission_remove_target_missing", f"permission category {category} is not inherited")
-            if existing.value in ("deny", "ask"):
-                raise _error("agent_permission_widening", f"permission category {category} cannot widen an inherited restriction")
-            del state.permissions[category]
-            if is_child:
-                state.removed.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": existing.version_id})
-            continue
-        if existing is None:
-            state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="version")
-            if is_child:
-                state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": None, "value": value, "previousValue": None})
-            continue
-        if PERMISSION_RANK[value] > PERMISSION_RANK[existing.value]:
-            state.permissions[category] = _PermissionState(value=value, version_id=version.id, origin="override")
-            if is_child:
-                state.overrides.append({"field": "permission", "targetKey": category, "versionId": version.id, "previousVersionId": existing.version_id, "value": value, "previousValue": inherited_values[category]})
+        _apply_permission(state, version, category, value, inherited_values, is_child=is_child)
 
 
 def _apply_capabilities(state: _State, version: AgentVersionInput, *, is_child: bool) -> None:
