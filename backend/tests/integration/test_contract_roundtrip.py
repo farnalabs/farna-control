@@ -1608,9 +1608,9 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
-        # FAR-3521 added the run-scoped agent bundle endpoint. Its handler returns
-        # raw bundle bytes with an inline free-form JSON response and a live call
-        # needs a seeded agent-bundle grant, so pin it deterministically.
+        # Deterministic-only: the handler returns raw bundle bytes with an inline
+        # free-form JSON response and a live call needs a seeded agent-bundle
+        # grant.
         "path": "/api/v1/agent-versions/{version_id}/bundle",
         "method": "get",
         "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",
