@@ -52,15 +52,18 @@ def _isolated_audit_session(monkeypatch: pytest.MonkeyPatch) -> Generator[None, 
     See ``tests.helpers.audit_session`` for the double and why integration
     tests are deliberately left to exercise the genuine append.
 
-    Installs the double through a scoped ``monkeypatch.context()`` and yields
-    from inside it, so the unpatch of ``_shared_session_factory`` runs as this
-    fixture's teardown - after the test body - rather than during ordinary
-    finalization while in-flight ``fail_closed=True`` destroy routes are still
-    finalizing.
+    Installs the double on the test's shared ``monkeypatch`` and uninstalls it
+    in a ``finally`` when this generator resumes, so the double cannot outlive
+    the test however the fixture exits. Sharing the monkeypatch stack keeps
+    any layered fixture patch on ``_shared_session_factory`` LIFO-correct; a
+    separate ``monkeypatch.context()`` unwound first and let a layered patch
+    restore the stale double (FAR-1844).
     """
-    with monkeypatch.context() as scoped:
-        install_audit_session_double(scoped)
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
         yield
+    finally:
+        uninstall()
 
 
 #: Marker (applied as a Gherkin tag) opting ONE scenario out of the BDD-scope

@@ -40,7 +40,9 @@ from pathlib import Path
 import pytest
 
 import farna.core.audit_coverage as _audit_coverage
+import tests.conftest as _root_conftest
 import tests.unit.conftest as _unit_conftest
+from tests.helpers.audit_session import install_audit_session_double
 
 _FAKE_MODNAME = "gate_audit_probe_mod"
 
@@ -201,3 +203,76 @@ def test_gate_predicate_is_conservative_on_mention(
     needed = _unit_conftest._audit_session_double_needed(request)
 
     assert needed is True
+
+
+def test_layered_module_patch_does_not_leak_the_audit_double(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A module fixture patching the same factory must not resurrect the double.
+
+    Reproduces the FAR-1844 leak: ``_isolated_audit_session`` installs the
+    double and a per-module ``_stub_audit_session`` fixture layers its own
+    patch through the SAME shared ``monkeypatch``. Pytest finalizes the fixture
+    before the shared monkeypatch, so the old nested ``monkeypatch.context()``
+    unwound first and the shared undo then restored the stale double it had
+    recorded - leaving the double installed for every later test. Now both
+    patches share one LIFO stack and the fixture's ``finally`` restores the
+    exact original factory.
+    """
+    request = _fake_request(tmp_path, monkeypatch, "value = 1\n")
+
+    def _layered_factory() -> object:
+        return object()
+
+    gen = _unit_conftest._isolated_audit_session.__wrapped__(request, monkeypatch)
+    next(gen)
+    try:
+        assert _audit_coverage._shared_session_factory is not _REAL_FACTORY
+        monkeypatch.setattr(_audit_coverage, "_shared_session_factory", _layered_factory)
+        assert _audit_coverage._shared_session_factory is _layered_factory
+    finally:
+        gen.close()
+    # The fixture's ``finally`` uninstalls unconditionally on generator close,
+    # before the shared monkeypatch fixture finalizes.
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+    # Simulate the shared ``monkeypatch`` fixture finalizing after the
+    # generator fixture (its real pytest teardown order).
+    monkeypatch.undo()
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+
+
+def test_audit_session_leak_guard_passes_for_the_real_factory() -> None:
+    assert _audit_coverage._shared_session_factory is _REAL_FACTORY
+    _root_conftest._assert_real_audit_session_factory()
+
+
+def test_audit_session_leak_guard_raises_for_a_leaked_double(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
+        with pytest.raises(AssertionError, match="audit-session double"):
+            _root_conftest._assert_real_audit_session_factory()
+    finally:
+        uninstall()
+    _root_conftest._assert_real_audit_session_factory()
+
+
+def test_audit_session_leak_guard_skips_when_audit_module_not_imported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert _root_conftest._AUDIT_COVERAGE_MODULE in sys.modules
+    monkeypatch.delitem(sys.modules, _root_conftest._AUDIT_COVERAGE_MODULE)
+    _root_conftest._assert_real_audit_session_factory()
+
+
+def test_audit_session_leak_guard_fixture_is_wired_to_the_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    uninstall = install_audit_session_double(monkeypatch)
+    try:
+        with pytest.raises(AssertionError, match="audit-session double"):
+            _root_conftest._guard_real_audit_session_factory.__wrapped__()
+    finally:
+        uninstall()
