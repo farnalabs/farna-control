@@ -49,9 +49,14 @@ def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subpr
     return subprocess.CompletedProcess(["tool"], returncode, stdout, stderr)
 
 
-def _install_which(monkeypatch: pytest.MonkeyPatch, mapping: dict[str, str | None]) -> None:
+def _install_which(
+    monkeypatch: pytest.MonkeyPatch,
+    mapping: dict[str, str | None],
+    seen_paths: list[str | None] | None = None,
+) -> None:
     def fake_which(name: str, path: str | None = None) -> str | None:
-        del path
+        if seen_paths is not None:
+            seen_paths.append(path)
         return mapping.get(name)
 
     monkeypatch.setattr(mod.shutil, "which", fake_which)
@@ -124,6 +129,32 @@ def test_resolve_tool_command_resolves_a_unix_binary(monkeypatch):
     argv = mod.resolve_tool_command(["pnpm", "install", "--frozen-lockfile"], env={"PATH": "/usr/local/bin"})
 
     assert argv == ["/usr/local/bin/pnpm", "install", "--frozen-lockfile"]
+
+
+def test_resolve_tool_command_resolves_against_the_provided_env_path(monkeypatch):
+    seen_paths: list[str | None] = []
+    _install_which(monkeypatch, {"pnpm": "/boot/pnpm"}, seen_paths)
+
+    argv = mod.resolve_tool_command(["pnpm", "install"], env={"PATH": "/boot"})
+
+    assert argv == ["/boot/pnpm", "install"]
+    assert seen_paths == ["/boot"]
+
+
+def test_resolve_tool_command_isolated_env_without_path_does_not_use_ambient_path(monkeypatch):
+    seen_paths: list[str | None] = []
+
+    def fake_which(name: str, path: str | None = None) -> str | None:
+        del name
+        seen_paths.append(path)
+        return "/ambient/pnpm" if path is None else None
+
+    monkeypatch.setattr(mod.shutil, "which", fake_which)
+
+    argv = mod.resolve_tool_command(["pnpm", "install"], env={})
+
+    assert argv == ["pnpm", "install"]
+    assert seen_paths == [""]
 
 
 def test_resolve_tool_command_routes_a_windows_cmd_shim_through_comspec(monkeypatch):
@@ -204,6 +235,26 @@ def test_resolve_tool_command_rejects_a_double_quote_argument(monkeypatch):
     with pytest.raises(mod.StackProofError, match="double quote"):
         mod.resolve_tool_command(
             ["pnpm", "--prefix", 'bad"argument'],
+            env={"PATH": r"C:\Program Files\nodejs", "COMSPEC": _COMSPEC},
+        )
+
+
+def test_resolve_tool_command_rejects_a_percent_argument(monkeypatch):
+    _install_which(monkeypatch, {"pnpm": _WINDOWS_PNPM})
+
+    with pytest.raises(mod.StackProofError, match="percent sign"):
+        mod.resolve_tool_command(
+            ["pnpm", "--prefix", r"C:\Users\%USERNAME%\Temp"],
+            env={"PATH": r"C:\Program Files\nodejs", "COMSPEC": _COMSPEC},
+        )
+
+
+def test_resolve_tool_command_rejects_a_quoted_argument_ending_in_backslash(monkeypatch):
+    _install_which(monkeypatch, {"pnpm": _WINDOWS_PNPM})
+
+    with pytest.raises(mod.StackProofError, match="backslash"):
+        mod.resolve_tool_command(
+            ["pnpm", "--prefix", "C:\\Users\\John Doe\\"],
             env={"PATH": r"C:\Program Files\nodejs", "COMSPEC": _COMSPEC},
         )
 

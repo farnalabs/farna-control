@@ -225,9 +225,14 @@ def _quote_cmd_token(token: str) -> str:
     """Quote one token for a raw ``cmd.exe /d /s /c`` command line."""
     if '"' in token:
         raise StackProofError(f"argument {token!r} contains a double quote that cannot be passed safely through cmd.exe")
-    if token and not any(character in token for character in " \t\n\v&|<>^()"):
-        return token
-    return f'"{token}"'
+    if "%" in token:
+        raise StackProofError(f"argument {token!r} contains a percent sign that cmd.exe would expand as a variable")
+    needs_quoting = not token or any(character in token for character in " \t\n\v&|<>^()")
+    if needs_quoting and token.endswith("\\"):
+        raise StackProofError(f"argument {token!r} ends with a backslash that would escape its closing quote")
+    if needs_quoting:
+        return f'"{token}"'
+    return token
 
 
 def resolve_tool_command(argv: Sequence[str], *, env: Mapping[str, str] | None = None) -> list[str]:
@@ -245,7 +250,7 @@ def resolve_tool_command(argv: Sequence[str], *, env: Mapping[str, str] | None =
     executable = parts[0]
     resolved = executable
     if not _is_windows_shim(executable):
-        search_path = env.get("PATH") if env is not None else None
+        search_path = env.get("PATH", "") if env is not None else None
         resolved = shutil.which(executable, path=search_path) or executable
     if _is_windows_shim(resolved):
         comspec = (env.get("COMSPEC") if env is not None else None) or os.environ.get("COMSPEC") or _CMD_EXE
