@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "6db243d191f216125ea51357520e43f5d18830b8",
   "batch_head_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
   "batch_id": "1798185688-62cd5de7",
@@ -15,9 +15,8 @@
       "pr_number": 4605
     }
   ],
-  "continuation_run_id": "c1bf35e5-a177-44ed-92e6-8cedd4fc2414",
   "created_at": "2026-12-25T08:01:28Z",
-  "dispatched_at": "2026-12-25T08:06:34Z",
+  "dispatched_at": "2026-12-25T08:40:01Z",
   "excluded": [
     {
       "head_sha": "2cc75b6c08f39e1841db6a85d40511b59bbbbc9a",
@@ -122,37 +121,6 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
-  "failed_at": "2026-12-25T08:31:00Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 159998364648,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 159998447965,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 159998364648,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 159998447965,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 51752485216
-  },
   "included": [
     {
       "head_ref": "dist/far-3516-agent-backfill",
@@ -202,8 +170,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    51752485216
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -217,25 +187,8 @@
     }
   ],
   "repair_commit": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 51752485216
-  },
-  "run_id": 51752485216,
-  "updated_at": "2026-12-25T08:39:57Z",
-  "validation_conclusion": "failure",
+  "run_id": 51756834551,
+  "updated_at": "2026-12-25T08:40:31Z",
   "validation_pr_number": 4765,
   "version": 1
 }
