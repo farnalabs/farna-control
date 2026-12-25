@@ -952,6 +952,8 @@ async def _ground_human_gate_evidence(
 #: interrupt payloads) or the briefing. A sliced member carries the shared
 #: truncation marker (WITHIN the cap).
 _CONDITION_RESULT_FIELD_MAX_CHARS = 2000
+#: Sentinel for credential values redacted in HITL interrupt payloads.
+_REDACTED_SENTINEL = "<redacted>"
 
 
 def _serialize_condition_value(value: Any) -> str:
@@ -965,7 +967,7 @@ def _serialize_condition_value(value: Any) -> str:
     serializer (:func:`farna.core.pipeline_engine.hitl_context.serialize_value`)
     instead of re-implementing it; the slice carries the marker WITHIN the cap.
     """
-    scrubbed_value, _changed = scrub_credentials(value, sentinel="<redacted>", scrub_keys=True)
+    scrubbed_value, _changed = scrub_credentials(value, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
     return slice_with_marker(sanitize_error_text(serialize_value(scrubbed_value)), _CONDITION_RESULT_FIELD_MAX_CHARS)
 
 
@@ -1287,11 +1289,11 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
             # The interrupt payload is checkpointed durably, so scrub the
             # structured subject (key-named and secret-shaped values) BEFORE
             # serialising and persisting it (OBS-02).
-            scrubbed_subject, _changed = scrub_credentials(subject_value, sentinel="<redacted>", scrub_keys=True)
+            scrubbed_subject, _changed = scrub_credentials(subject_value, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
             resolved_subject = serialize_value(scrubbed_subject)
             raw_parent, resolved_subject_leaf_key = _resolve_subject_parent_and_key(subject_path, state)
             if raw_parent is not None:
-                scrubbed_parent, _parent_changed = scrub_credentials(raw_parent, sentinel="<redacted>", scrub_keys=True)
+                scrubbed_parent, _parent_changed = scrub_credentials(raw_parent, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
                 resolved_subject_parent = scrubbed_parent
     except Exception:
         _log.debug(

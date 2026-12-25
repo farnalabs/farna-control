@@ -543,6 +543,115 @@ def _redact_string(value: str, sentinel: str) -> tuple[str, bool]:
     return sentinel, True
 
 
+def _sanitise_mapping_key(key: Any) -> tuple[Any, bool]:
+    if not isinstance(key, str):
+        return key, False
+    masked_key = mask_secret_values_in_text(key)
+    return (masked_key, True) if masked_key != key else (key, False)
+
+
+def _should_scrub_key(key: Any, *, scrub_keys: bool, force_scrub: bool) -> bool:
+    return force_scrub or (scrub_keys and isinstance(key, str) and _is_scrubbable_key(key))
+
+
+def _scrub_mapping_item(
+    item: Any,
+    *,
+    key_scrub: bool,
+    sentinel: str,
+    scrub_keys: bool,
+    force_scrub: bool,
+    mask_values: bool,
+) -> tuple[Any, bool]:
+    if key_scrub and isinstance(item, str):
+        return _redact_string(item, sentinel)
+    if key_scrub and isinstance(item, (Mapping, list, tuple)):
+        return scrub_credentials(
+            item,
+            sentinel=sentinel,
+            scrub_keys=scrub_keys,
+            force_scrub=True,
+            mask_values=mask_values,
+        )
+    return scrub_credentials(
+        item,
+        sentinel=sentinel,
+        scrub_keys=scrub_keys,
+        force_scrub=force_scrub,
+        mask_values=mask_values,
+    )
+
+
+def _scrub_mapping(
+    value: Mapping[Any, Any],
+    *,
+    sentinel: str,
+    scrub_keys: bool,
+    force_scrub: bool,
+    mask_values: bool,
+) -> tuple[dict[Any, Any], bool]:
+    changed = False
+    result: dict[Any, Any] = {}
+    for key, item in value.items():
+        result_key, key_changed = _sanitise_mapping_key(key)
+        key_scrub = _should_scrub_key(key, scrub_keys=scrub_keys, force_scrub=force_scrub)
+        scrubbed, item_changed = _scrub_mapping_item(
+            item,
+            key_scrub=key_scrub,
+            sentinel=sentinel,
+            scrub_keys=scrub_keys,
+            force_scrub=force_scrub,
+            mask_values=mask_values,
+        )
+        if item_changed:
+            changed = True
+            result[result_key] = scrubbed
+        else:
+            changed = changed or key_changed
+            result[result_key] = item
+    return result, changed
+
+
+def _scrub_sequence(
+    value: Sequence[Any],
+    *,
+    sentinel: str,
+    scrub_keys: bool,
+    force_scrub: bool,
+    mask_values: bool,
+) -> tuple[Any, bool]:
+    changed = False
+    items: list[Any] = []
+    for item in value:
+        if force_scrub and isinstance(item, str):
+            scrubbed, item_changed = _redact_string(item, sentinel)
+        else:
+            scrubbed, item_changed = scrub_credentials(
+                item,
+                sentinel=sentinel,
+                scrub_keys=scrub_keys,
+                force_scrub=force_scrub,
+                mask_values=mask_values,
+            )
+        if item_changed:
+            changed = True
+            items.append(scrubbed)
+        else:
+            items.append(item)
+    if not changed:
+        return value, False
+    return (tuple(items) if isinstance(value, tuple) else items), True
+
+
+def _scrub_string(value: str, *, sentinel: str, force_scrub: bool, mask_values: bool) -> tuple[str, bool]:
+    if force_scrub:
+        return _redact_string(value, sentinel)
+    if not mask_values:
+        return value, False
+    masked = mask_secret_values_in_text(value)
+    return (masked, True) if masked != value else (value, False)
+
+
 def scrub_credentials(
     value: Any,
     *,
@@ -560,51 +669,24 @@ def scrub_credentials(
     with no credentials is returned unchanged without copying.
     """
     if isinstance(value, Mapping):
-        changed = False
-        result: dict[Any, Any] = {}
-        for key, item in value.items():
-            result_key = key
-            if isinstance(key, str):
-                masked_key = mask_secret_values_in_text(key)
-                if masked_key != key:
-                    result_key = masked_key
-                    changed = True
-            key_scrub = force_scrub or (scrub_keys and isinstance(key, str) and _is_scrubbable_key(key))
-            if key_scrub and isinstance(item, str):
-                scrubbed, item_changed = _redact_string(item, sentinel)
-            elif key_scrub and isinstance(item, (Mapping, list, tuple)):
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=True, mask_values=mask_values)
-            else:
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub, mask_values=mask_values)
-            if item_changed:
-                changed = True
-                result[result_key] = scrubbed
-            else:
-                result[result_key] = item
+        result, changed = _scrub_mapping(
+            value,
+            sentinel=sentinel,
+            scrub_keys=scrub_keys,
+            force_scrub=force_scrub,
+            mask_values=mask_values,
+        )
         return (result, True) if changed else (value, False)
     if isinstance(value, (list, tuple)):
-        changed = False
-        items: list[Any] = []
-        for item in value:
-            if force_scrub and isinstance(item, str):
-                scrubbed, item_changed = _redact_string(item, sentinel)
-            else:
-                scrubbed, item_changed = scrub_credentials(item, sentinel=sentinel, scrub_keys=scrub_keys, force_scrub=force_scrub, mask_values=mask_values)
-            if item_changed:
-                changed = True
-                items.append(scrubbed)
-            else:
-                items.append(item)
-        if not changed:
-            return value, False
-        return (tuple(items) if isinstance(value, tuple) else items), True
+        return _scrub_sequence(
+            value,
+            sentinel=sentinel,
+            scrub_keys=scrub_keys,
+            force_scrub=force_scrub,
+            mask_values=mask_values,
+        )
     if isinstance(value, str):
-        if force_scrub:
-            return _redact_string(value, sentinel)
-        if not mask_values:
-            return value, False
-        masked = mask_secret_values_in_text(value)
-        return (masked, True) if masked != value else (value, False)
+        return _scrub_string(value, sentinel=sentinel, force_scrub=force_scrub, mask_values=mask_values)
     return value, False
 
 

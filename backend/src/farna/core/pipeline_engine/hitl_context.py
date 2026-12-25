@@ -97,6 +97,8 @@ _NAME_FIELD_MAX_CHARS = 255
 TRUNCATION_MARKER = "…(truncated)"
 #: ``reason`` fallback when a node gate's raising output carries no reasoning.
 REASON_ABSENT = "no reasoning provided"
+#: Sentinel for credential values redacted in captured HITL context.
+_REDACTED_SENTINEL = "<redacted>"
 
 #: Node ids referenced by a condition expression. Covers the conventional
 #: authoring shapes — a comparison like ``node_id=='<uuid>'`` (the UUID sits
@@ -314,7 +316,7 @@ def _artifact_entry(node_id: str, output: Any) -> dict[str, str]:
     never enter persistence unmasked). A sliced summary carries
     :data:`TRUNCATION_MARKER` WITHIN the per-entry cap.
     """
-    scrubbed_output, _changed = scrub_credentials(output, sentinel="<redacted>", scrub_keys=True)
+    scrubbed_output, _changed = scrub_credentials(output, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
     summary = slice_with_marker(sanitize_error_text(serialize_value(scrubbed_output)), _ARTIFACT_ENTRY_MAX_CHARS)
     return {
         "node_id": node_id,
@@ -701,7 +703,7 @@ def _scrub_serialized_subject(raw: str) -> str:
         return raw
     if not isinstance(parsed, (dict, list)):
         return raw
-    scrubbed, changed = scrub_credentials(parsed, sentinel="<redacted>", scrub_keys=True)
+    scrubbed, changed = scrub_credentials(parsed, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
     return serialize_value(scrubbed) if changed else raw
 
 
@@ -730,7 +732,7 @@ def _bound_subject_parent(actor: ActorFrame) -> tuple[dict[str, Any] | None, str
     if not isinstance(subject_parent, dict) or subject_leaf_key is None:
         return None, None
     try:
-        scrubbed_parent, _changed = scrub_credentials(subject_parent, sentinel="<redacted>", scrub_keys=True)
+        scrubbed_parent, _changed = scrub_credentials(subject_parent, sentinel=_REDACTED_SENTINEL, scrub_keys=True)
         raw_parent = serialize_value(scrubbed_parent)
         redacted_parent = sanitize_error_text(raw_parent)
         bounded_parent_str = slice_with_marker(redacted_parent, ARTIFACTS_BUDGET_CHARS)
