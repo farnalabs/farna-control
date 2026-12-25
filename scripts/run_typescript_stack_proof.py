@@ -499,7 +499,7 @@ def run_typescript_stack_proof(
         ),
         _check(
             "node_runtime_matches_support_window",
-            [_observed("environment.node_version", node_version), _observed("environment.node_major", node_major)],
+            [_observed("environment.node_major", node_major)],
             passed=node_major == expected_node_major,
         ),
         _check(

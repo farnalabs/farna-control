@@ -356,11 +356,6 @@
         "status": "passed",
         "observations": [
           {
-            "field": "environment.node_version",
-            "provenance_class": "observed",
-            "value": "v26.14.0"
-          },
-          {
             "field": "environment.node_major",
             "provenance_class": "observed",
             "value": 26
@@ -458,5 +453,5 @@
     }
   ],
   "passed": true,
-  "receipt_digest": "sha256:888954d32551de6a9e685b7cc19eec46a561e6367a4f539ca4da86088beb665a"
+  "receipt_digest": "sha256:f553bba33ffe91d86f3d96a1b1d7b1a6571bc20facf13863dc6491a19b65825a"
 }

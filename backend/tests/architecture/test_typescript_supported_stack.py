@@ -231,6 +231,8 @@ def test_typescript_supported_stack_end_to_end(tmp_path: Path) -> None:
     for check in conformance["checks"]:
         assert check["status"] == "passed"
         assert check["observations"]
+    node_check = next(check for check in conformance["checks"] if check["id"] == "node_runtime_matches_support_window")
+    assert [observation["field"] for observation in node_check["observations"]] == ["environment.node_major"]
     unclaimed = receipt["unclaimed"]
     assert [entry["field"] for entry in unclaimed] == ["governed_ticket_to_pr_run", "typescript_workspace_rules_projection"]
     for entry in unclaimed:
