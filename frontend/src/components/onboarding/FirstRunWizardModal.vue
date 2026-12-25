@@ -79,11 +79,19 @@
         :model-backend-name="modelBackendName"
         :runner-readiness="runnerReadiness"
         :runner-rechecking="store.loading"
+        :available-jobs="normalizedRunnableGoals"
+        :system-maps-available="systemMapsAvailable"
+        :dismissing="store.dismissing"
+        :dismiss-error="store.error"
         @retry="handleRetry"
         @retry-audit="handleRetryAudit"
         @retry-checks="handleRetryChecks"
         @navigate="handleNavigate"
         @recheck-runner="handleRecheckRunner"
+        @change-setup="handleChangeSetup"
+        @dismiss="handleDismiss"
+        @start-job="handleStartJob"
+        @fix-review="handleFixReview"
       />
     </div>
   </ModalDialog>
@@ -106,6 +114,9 @@ import {
   useFirstRunOnboardingStore,
   type FirstRunGoal,
 } from '../../stores/onboardingFirstRun'
+import { usePlanStore } from '../../stores/planStore'
+import { isDemoSession } from '../../lib/api/auth'
+import { isSystemMapsAvailable } from './onboardingOutcome'
 
 const props = withDefaults(defineProps<{
   /**
@@ -131,6 +142,7 @@ const emit = defineEmits<{
 const dialogId = useId()
 const { t } = useI18n()
 const store = useFirstRunOnboardingStore()
+const planStore = usePlanStore()
 
 const {
   phase,
@@ -190,6 +202,21 @@ const headingText = computed(() =>
 )
 
 const runnerReadiness = computed(() => store.readiness?.runner_readiness ?? null)
+
+const systemMapsReadFeatureEnabled = computed(
+  () => planStore.loaded && planStore.featureEnabled('system_maps_read'),
+)
+const systemMapsAvailable = computed(() => isSystemMapsAvailable({
+  planLoaded: planStore.loaded,
+  featureEnabled: planStore.featureEnabled('system_maps_read'),
+  devMode: planStore.devMode,
+  demoSession: isDemoSession(),
+  permissions: planStore.userPermissions,
+}))
+
+watch(systemMapsReadFeatureEnabled, (enabled) => {
+  if (enabled) void planStore.fetchPermissions()
+}, { immediate: true })
 
 const closeBlocked = computed(
   () => formSaving.value || store.dismissing || phase.value === 'creating',
@@ -259,6 +286,21 @@ function handleDismiss(): void {
 
 function handleNavigate(): void {
   store.close()
+}
+
+function handleChangeSetup(): void {
+  started.value = false
+}
+
+function handleStartJob(goal: FirstRunGoal): void {
+  started.value = false
+  goalChosen.value = true
+  store.setSelectedGoal(goal)
+  emit('goal-continue', goal)
+}
+
+function handleFixReview(): void {
+  handleStartJob('deliver_ticket')
 }
 
 function handleRecheckRunner(): void {

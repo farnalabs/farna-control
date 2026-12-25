@@ -15,7 +15,9 @@ vi.mock('../../lib/api/client', () => ({
 }))
 
 import FirstRunWizardModal from '../../components/onboarding/FirstRunWizardModal.vue'
+import FirstRunWizardResultScreen from '../../components/onboarding/FirstRunWizardResultScreen.vue'
 import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
+import { usePlanStore } from '../../stores/planStore'
 import { setDemoSession } from '../../lib/api/auth'
 
 const RouterLinkStub = {
@@ -430,7 +432,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
     expect(el('[data-testid="first-run-wizard-status"]').textContent).toContain('complete')
     expect(el('[data-testid="first-run-wizard-status-announcer"]').textContent).toContain('complete')
 
-    await click('first-run-wizard-next-connector')
+    await click('first-run-wizard-next-pipeline')
     await settle(4)
     expect(maybeEl('[role="dialog"]')).toBeNull()
     wrapper.unmount()
@@ -635,6 +637,103 @@ describe('FirstRunWizardModal - lifecycle', () => {
     const wrapper = mountShell()
     await settle(5)
     expect(maybeEl('[role="dialog"]')).toBeNull()
+    wrapper.unmount()
+  })
+})
+
+describe('FirstRunWizardModal - result next steps wiring', () => {
+  it('returns to the action screen when change setup is chosen on a failed result', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      runRecord: { ...completedRun, status: 'failed', error_detail: 'boom' },
+    })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
+    await click('first-run-wizard-change-setup')
+    await settle(4)
+
+    expect(maybeEl('[data-testid="first-run-wizard-result-screen"]')).toBeNull()
+    expect(el('[data-testid="first-run-wizard-action-screen"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('starts an available onboarding job from next steps and reports the chosen goal', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      props: { runnableGoals: ['find_bug'] },
+      global: { plugins: [createPinia()], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    await click('first-run-wizard-next-job-find-bug')
+    await settle(4)
+
+    expect(wrapper.emitted('goal-continue')).toEqual([['find_bug']])
+    expect(maybeEl('[data-testid="first-run-wizard-action-screen"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('starts the deliver-ticket job when the result asks to turn review findings into a fix', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('fix-review')
+    await settle(4)
+
+    expect(wrapper.emitted('goal-continue')).toEqual([['deliver_ticket']])
+    wrapper.unmount()
+  })
+
+  it('offers System Maps only when the feature and route are available and refreshes permissions once', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.loaded = true
+    planStore.devMode = true
+    planStore.userPermissions = ['system_maps.read']
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+    const fetchPermissions = vi.spyOn(planStore, 'fetchPermissions').mockResolvedValue(undefined)
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    expect(fetchPermissions).toHaveBeenCalledTimes(1)
+
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(el('[data-testid="first-run-wizard-next-system-maps"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('shows the dismissal error on the result surface when leave me to explore fails', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      dismiss: async () => ({ data: undefined, error: { detail: 'dismiss failed' } }),
+    })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    await click('first-run-wizard-next-explore')
+    await settle(4)
+
+    expect(el('[data-testid="first-run-wizard-dismiss-error"]').textContent).toContain('dismiss failed')
+    expect(maybeEl('[role="dialog"]')).not.toBeNull()
     wrapper.unmount()
   })
 })
