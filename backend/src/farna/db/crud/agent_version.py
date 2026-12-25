@@ -22,6 +22,7 @@ from typing import Any, NamedTuple
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.base import PageResult, apply_updates
 from farna.db.crud.pagination import CursorPaginator
 from farna.db.models.agent import Agent
@@ -440,6 +441,14 @@ async def get_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid.
     """Return an agent identity owned by the organisation."""
     result = await session.execute(select(Agent).where(Agent.id == agent_id, Agent.organisation_id == org_id))
     return result.scalar_one_or_none()
+
+
+async def require_agent(session: AsyncSession, agent_id: uuid.UUID, org_id: uuid.UUID) -> Agent:
+    """Return the organisation-owned agent or raise the shared not-found error."""
+    agent = await get_agent(session, agent_id, org_id=org_id)
+    if agent is None:
+        raise AgentNotFoundError("Agent not found")
+    return agent
 
 
 async def lock_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid.UUID) -> Agent | None:

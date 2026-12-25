@@ -33,9 +33,11 @@ from farna.db.crud.agent_version import (
     AgentVersionChildren,
     children_for_version,
     children_for_versions,
-    get_agent,
     get_agent_version,
     list_agent_versions,
+)
+from farna.db.crud.agent_version import (
+    require_agent as _require_agent,
 )
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -272,13 +274,6 @@ def _version_response(version: AgentVersion, children: AgentVersionChildren) -> 
         ],
         secret_refs=[AgentVersionSecretRefResponse(**row) for row in secret_rows],
     )
-
-
-async def _require_agent(session: AsyncSession, agent_id: uuid.UUID, *, org_id: uuid.UUID) -> Any:
-    agent = await get_agent(session, agent_id, org_id=org_id)
-    if agent is None:
-        raise AgentNotFoundError("Agent not found")
-    return agent
 
 
 @router.get("/{agent_id}/versions")

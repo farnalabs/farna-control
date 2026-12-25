@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 from farna.core.team_visibility import ENVIRONMENT_PROFILE_TEAM_MISMATCH, environment_profile_team_mismatch
 from farna.db.models.snapshot_agent_pin import NODE_AGENT_VERSION_INVALID
+from farna.util.pin_summary import parse_pin_summary, pin_entry_for_node
 from farna.util.uuid import canonical_uuid_text
 
 NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
@@ -79,20 +80,11 @@ def canonical_profile_runtime_digest(profile: Any) -> str:
 
 
 def parse_environment_profile_pins(raw: Any) -> dict[str, Any] | None:
-    if not isinstance(raw, dict):
-        return None
-    leaves = raw.get("leaves")
-    if not isinstance(leaves, dict):
-        return None
-    return raw
+    return parse_pin_summary(raw, entries_key="leaves")
 
 
 def leaf_pin_for_node(pins: Any, node_id: str) -> dict[str, Any] | None:
-    parsed = parse_environment_profile_pins(pins)
-    if parsed is None:
-        return None
-    entry = parsed["leaves"].get(str(node_id))
-    return entry if isinstance(entry, dict) else None
+    return pin_entry_for_node(pins, node_id, entries_key="leaves")
 
 
 def resolve_effective_profile_scope(

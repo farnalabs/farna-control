@@ -69,6 +69,8 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
 SECRET_USE_PERMISSION = "secret.use"
+SNIPPET_LIST_PERMISSION = "snippet.list"
+SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines

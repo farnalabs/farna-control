@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from typing import Any
 
 from farna.api.mcp_audit import mcp_audited
@@ -28,18 +27,19 @@ from farna.core.agent_version_service import (
     publish_agent_version_service,
     update_draft_version_service,
 )
-from farna.db.crud.agent_errors import AgentNotFoundError
 from farna.db.crud.agent_version import (
     AgentVersionChildren,
     children_for_version,
     children_for_versions,
-    get_agent,
 )
 from farna.db.crud.agent_version import (
     get_agent_version as db_get_agent_version,
 )
 from farna.db.crud.agent_version import (
     list_agent_versions as db_list_agent_versions,
+)
+from farna.db.crud.agent_version import (
+    require_agent as _require_agent,
 )
 from farna.db.models.agent_version import AGENT_VERSION_STATUSES, AgentVersion
 
@@ -102,13 +102,6 @@ def _agent_version_dict(version: AgentVersion, children: AgentVersionChildren) -
         ],
         "secret_refs": secret_rows,
     }
-
-
-async def _require_agent(session: Any, agent_id: uuid.UUID, org_id: uuid.UUID) -> Any:
-    agent = await get_agent(session, agent_id, org_id=org_id)
-    if agent is None:
-        raise AgentNotFoundError("Agent not found")
-    return agent
 
 
 @mcp.tool(description="List versions of an agent with optional status filter and cursor pagination.")

@@ -14,15 +14,13 @@ from farna.api.dependencies import get_db_session, require_permission_any_creden
 from farna.api.routes._agent_api_errors import handle_agent_errors
 from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import SNIPPET_LIST_PERMISSION, SNIPPET_MANAGE_PERMISSION
 from farna.core.agent_snippet_service import create_tag_service, delete_tag_service
 from farna.core.audit_coverage import audited
 from farna.db.crud.tag import list_tags
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 router = APIRouter(prefix="/api/v1/tags", tags=["tags"])
-
-_PERMISSION_LIST = "snippet.list"
-_PERMISSION_MANAGE = "snippet.manage"
 
 
 class TagCreate(BaseModel):
@@ -43,7 +41,7 @@ class TagResponse(BaseModel):
 @handle_db_errors("tags.list")
 async def list_tags_endpoint(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_LIST),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_LIST_PERMISSION),
 ) -> list[TagResponse]:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -62,7 +60,7 @@ async def list_tags_endpoint(
 async def create_tag_endpoint(
     req: TagCreate,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> TagResponse:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
@@ -87,7 +85,7 @@ async def create_tag_endpoint(
 async def delete_tag_endpoint(
     tag_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission_any_credential(_PERMISSION_MANAGE),
+    principal: TenantPrincipal = require_permission_any_credential(SNIPPET_MANAGE_PERMISSION),
 ) -> None:
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)

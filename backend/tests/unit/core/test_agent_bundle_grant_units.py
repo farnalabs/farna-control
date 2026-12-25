@@ -33,7 +33,7 @@ from farna.core.agent_bundle_grants import (
     revoke_agent_bundle_grants_for_attempt_with_factory,
     revoke_agent_bundle_grants_for_run,
 )
-from farna.core.credential_issuer import ModuloCredentialIssuer
+from farna.core.credential_issuer import default_credential_issuer
 
 _ORG = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _RUN = uuid.UUID("22222222-2222-2222-2222-222222222222")
@@ -580,7 +580,7 @@ class TestIssuerRouteAndWiringBranches:
     async def test_issuer_success_and_cancellation(self, monkeypatch: pytest.MonkeyPatch) -> None:
         issued = SimpleNamespace(secret="abg_" + "a" * 32)
         monkeypatch.setattr("farna.core.agent_bundle_grants.mint_agent_bundle_grant", AsyncMock(return_value=issued))
-        result = await ModuloCredentialIssuer().issue_agent_bundle_grant(
+        result = await default_credential_issuer().issue_agent_bundle_grant(
             session_factory=lambda: None,
             org_id=_ORG,
             run_id=_RUN,
@@ -592,7 +592,7 @@ class TestIssuerRouteAndWiringBranches:
         assert result is issued
         monkeypatch.setattr("farna.core.agent_bundle_grants.mint_agent_bundle_grant", AsyncMock(side_effect=asyncio.CancelledError))
         with pytest.raises(asyncio.CancelledError):
-            await ModuloCredentialIssuer().issue_agent_bundle_grant(
+            await default_credential_issuer().issue_agent_bundle_grant(
                 session_factory=lambda: None,
                 org_id=_ORG,
                 run_id=_RUN,
@@ -603,7 +603,7 @@ class TestIssuerRouteAndWiringBranches:
             )
         monkeypatch.setattr("farna.core.agent_bundle_grants.mint_agent_bundle_grant", AsyncMock(side_effect=AgentBundleGrantError("agent_bundle_pin_missing")))
         with pytest.raises(AgentBundleGrantError, match="agent_bundle_pin_missing"):
-            await ModuloCredentialIssuer().issue_agent_bundle_grant(
+            await default_credential_issuer().issue_agent_bundle_grant(
                 session_factory=lambda: None,
                 org_id=_ORG,
                 run_id=_RUN,

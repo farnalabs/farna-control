@@ -37,6 +37,18 @@ def coerce_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
+def uuid_or_none(value: Any) -> uuid.UUID | None:
+    """Return a UUID for *value* or ``None`` for unset/invalid input."""
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def canonical_uuid_text(value: Any) -> str | None:
     """Return the canonical UUID text for *value*; preserve unknown text.
 

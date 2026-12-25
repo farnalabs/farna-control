@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from farna.core.agent_resolution import load_agent_versions
 from farna.core.composite_engine.expander import (
     ENVIRONMENT_PROFILE_PINS_SCHEMA_VERSION,
     ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD,
@@ -709,13 +710,7 @@ async def _load_pinned_agent_versions(
     version_ids: set[uuid.UUID],
     organisation_id: uuid.UUID | None,
 ) -> dict[uuid.UUID, AgentVersion]:
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if organisation_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == organisation_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+    return await load_agent_versions(session, organisation_id, version_ids)
 
 
 async def _materialize_agent_fields(

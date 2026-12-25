@@ -8,13 +8,13 @@ from pathlib import Path
 
 import httpx
 import pytest
-import respx
 
 from farna.cli.apply import agent_apply
 from farna.cli.apply.executor import ApplyExecutor, ApplyHttpError
 from farna.cli.apply.loader import ApplyLoadError, parse_apply_documents
 from farna.cli.apply.models import AgentEntity, AgentVersionEntity, ApplyConfig, ApplyGraphNode, SnippetEntity
 from farna.cli.apply.plan import KIND_AGENT, KIND_BACKEND, KIND_PIPELINE, KIND_SCHEMA, KIND_SNIPPET
+from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
 from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
 

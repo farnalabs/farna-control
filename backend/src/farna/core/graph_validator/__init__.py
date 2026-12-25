@@ -35,6 +35,7 @@ from farna.connectors.base import (
     node_routes_binding_to_connector,
 )
 from farna.connectors.rest import _DEFAULT_MAX_FANOUT_CARDINALITY, _DEFAULT_TIMEOUT
+from farna.core.agent_resolution import load_agent_versions
 from farna.core.graph_validator._types import (
     _GRAPH_EDGE_FIELDS,
     _GRAPH_NODE_FIELDS,
@@ -638,13 +639,7 @@ async def _load_agent_versions_for_validation(
     org_id: uuid.UUID | None,
     version_ids: set[uuid.UUID],
 ) -> dict[uuid.UUID, AgentVersion]:
-    if not version_ids:
-        return {}
-    stmt = select(AgentVersion).where(AgentVersion.id.in_(list(version_ids)))
-    if org_id is not None:
-        stmt = stmt.where(AgentVersion.organisation_id == org_id)
-    rows = (await session.execute(stmt)).scalars().all()
-    return {row.id: row for row in rows if getattr(row, "id", None) is not None}
+    return await load_agent_versions(session, org_id, version_ids)
 
 
 #: Node key the save overlay uses to carry the label of the Agent whose

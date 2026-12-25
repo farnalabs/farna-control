@@ -34,6 +34,7 @@ from farna.auth.permissions import (
 )
 from farna.core.audit_logger import append_audit_event
 from farna.db.models.secret_ref_grandfather import SecretRefGrandfather
+from farna.util.uuid import uuid_or_none as _normalise_profile_id
 
 _log = logging.getLogger(__name__)
 
@@ -274,17 +275,6 @@ def graph_node_delivery_digest(node: Mapping[str, Any], *, effective_profile: An
     payload["environment_profile_id"] = str(effective_profile_id or "")
     payload["environment_profile"] = profile_delivery_payload(effective_profile)
     return _canonical_digest(payload)
-
-
-def _normalise_profile_id(value: Any) -> uuid.UUID | None:
-    if value is None:
-        return None
-    if isinstance(value, uuid.UUID):
-        return value
-    try:
-        return uuid.UUID(str(value))
-    except (TypeError, ValueError):
-        return None
 
 
 async def _load_profiles(session: AsyncSession, org_id: uuid.UUID, ids: set[uuid.UUID]) -> dict[uuid.UUID, Any]:

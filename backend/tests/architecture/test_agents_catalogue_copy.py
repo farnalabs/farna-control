@@ -71,6 +71,9 @@ _PLURAL_AGENTS = re.compile(r"\bAgents\b")
 _ALLOWED_PLURAL_AGENTS_KEYS = frozenset(
     {
         "components.SidebarNav.item_agents",
+        "views.AgentsListView.placeholder_title",
+        "views.AgentsPageHeader.tab_agents",
+        "views.AgentsPageHeader.title",
     }
 )
 _CATALOGUE_KEY_PREFIX = "views.AgentCatalogueView."

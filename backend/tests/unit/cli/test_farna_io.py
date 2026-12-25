@@ -10,7 +10,6 @@ from typing import Any
 import click
 import httpx
 import pytest
-import respx
 from click.testing import CliRunner
 
 from farna.cli.apply import farna_io, register_apply
@@ -26,6 +25,7 @@ from farna.cli.apply.farna_io import (
     validate_safe_relative_path,
     write_farna_export,
 )
+from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
 from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
 

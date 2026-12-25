@@ -154,9 +154,9 @@ class RunnerManifest:
 
 class WrapperError(RuntimeError):
     def __init__(self, code: str, detail: str) -> None:
+        super().__init__(f"{code}: {detail}")
         self.code = code
         self.detail = detail
-        super().__init__(f"{code}: {detail}")
 
 
 def build_manifest_payload(
@@ -286,12 +286,10 @@ def _require_bootstrapper() -> tuple[str, str]:
 
 
 def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result or key == "__proto__":
-            raise ValueError("duplicate or forbidden JSON key")
-        result[key] = value
-    return result
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)) or "__proto__" in keys:
+        raise ValueError("duplicate or forbidden JSON key")
+    return dict(pairs)
 
 
 def _reject_constant(value: str) -> Any:
