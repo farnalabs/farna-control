@@ -501,7 +501,7 @@ describe('usePipelineEditorLayout generated layout and arrange', () => {
     expect(rawNodes.value[1].position).toEqual({ x: 250, y: 100 })
     expect(flowNodes.value[0].position).toEqual({ x: 100, y: 100 })
     expect(flowNodes.value[1].position).toEqual({ x: 250, y: 100 })
-    expect(selectedNodeData.value).toEqual(rawNodes.value[0])
+    expect(selectedNodeData.value).toBe(rawNodes.value[0])
     expect(layout.arrangeUndo.value).toBeNull()
     expect(layout.lastGeneratedLayout.value).toEqual({ a: { x: 0, y: 0 } })
     expect(layout.nodeProvenance.value).toEqual({ a: 'user' })
