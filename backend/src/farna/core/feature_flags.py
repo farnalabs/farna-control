@@ -186,7 +186,7 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
     ),
     FeatureFlag(
         name="farna_agents",
-        description="Versioned Agents (agent_versions reads and writes; legacy inline agents keep working while off)",
+        description="Versioned Agents transition flag (gates version-backed Agent create/update responses; legacy inline agents and inline/sandbox nodes keep working while off)",
         org_admin_settable=True,
     ),
     # FAR-2663: schema versioning is provenance, not organisation-scale

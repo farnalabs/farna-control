@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.agent_runner_binding import delete_all_bindings_for_agent
 from farna.db.crud.agent_version import (
     FROZEN_CONTENT_FIELDS,
     append_published_version,
@@ -240,6 +241,8 @@ async def update_agent(
     session: AsyncSession,
     agent_id: uuid.UUID,
     updates: dict[str, Any],
+    *,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
     from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
@@ -252,7 +255,7 @@ async def update_agent(
     apply_updates(agent, updates)
     content_changed = any(field in updates and getattr(agent, field) != previous[field] for field in FROZEN_CONTENT_FIELDS)
     if content_changed or agent.current_version_id is None:
-        await append_published_version(session, agent, source="authored")
+        await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     else:
         await session.flush()
     return agent
@@ -263,6 +266,7 @@ async def delete_agent(session: AsyncSession, agent_id: uuid.UUID) -> bool:
     if agent is None:
         return False
     agent.deleted_at = datetime.now(UTC)
+    await delete_all_bindings_for_agent(session, agent_id=agent_id)
     await session.flush()
     return True
 
@@ -276,6 +280,7 @@ async def add_prompt_version(
     version_label: str | None = None,
     optimized_from: str | None = None,
     check_result_ids: list[uuid.UUID] | None = None,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
     """Append a new entry to the agent's prompt_version_history and update prompt_template.
 
@@ -308,7 +313,7 @@ async def add_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = new_template
-    await append_published_version(session, agent, source="authored")
+    await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     return agent
 
 
@@ -347,6 +352,8 @@ async def rollback_prompt_version(
     session: AsyncSession,
     agent_id: uuid.UUID,
     target_version: str,
+    *,
+    actor_account_id: uuid.UUID | None = None,
 ) -> Agent | None:
     """Rollback the agent's prompt to a specific historical version.
 
@@ -406,7 +413,7 @@ async def rollback_prompt_version(
 
     agent.prompt_version_history = history
     agent.prompt_template = target_template
-    await append_published_version(session, agent, source="authored")
+    await append_published_version(session, agent, source="authored", actor_account_id=actor_account_id)
     return agent
 
 

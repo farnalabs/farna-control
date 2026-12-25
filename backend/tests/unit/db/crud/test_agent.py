@@ -195,16 +195,34 @@ class TestUpdateDeleteAgent:
 
             result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"})
         assert result is agent
-        append.assert_awaited_once_with(mock_session, agent, source="authored")
+        append.assert_awaited_once_with(mock_session, agent, source="authored", actor_account_id=None)
+
+    async def test_update_agent_forwards_actor_to_version_append(self, mock_session: AsyncMock) -> None:
+        agent = _make_agent(name="planner", prompt_template="old")
+        actor_id = uuid.uuid4()
+        mock_session.execute = AsyncMock(return_value=_exec_result(scalar_value=agent))
+        with (
+            patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", AsyncMock()),
+            patch("farna.db.crud.agent.append_published_version", AsyncMock()) as append,
+        ):
+            from farna.db.crud.agent import update_agent
+
+            result = await update_agent(mock_session, _AGENT_ID, {"prompt_template": "new"}, actor_account_id=actor_id)
+        assert result is agent
+        append.assert_awaited_once_with(mock_session, agent, source="authored", actor_account_id=actor_id)
 
     async def test_delete_agent_returns_true(self, mock_session: AsyncMock) -> None:
         agent = _make_agent()
-        with patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)):
+        with (
+            patch("farna.db.crud.agent.get_agent", AsyncMock(return_value=agent)),
+            patch("farna.db.crud.agent.delete_all_bindings_for_agent", AsyncMock()) as delete_bindings,
+        ):
             from farna.db.crud.agent import delete_agent
 
             result = await delete_agent(mock_session, _AGENT_ID)
         assert result is True
         assert agent.deleted_at is not None
+        delete_bindings.assert_awaited_once_with(mock_session, agent_id=_AGENT_ID)
         mock_session.delete.assert_not_called()
         mock_session.flush.assert_awaited_once()
 

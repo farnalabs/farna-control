@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.core.runner_bindings import resolve_agent_bindings
-from farna.db.crud.agent import create_agent
+from farna.db.crud.agent import create_agent, delete_agent
 from farna.db.crud.agent_runner_binding import (
     delete_binding,
     list_bindings_for_agent,
@@ -701,3 +701,16 @@ async def test_binding_export_import_round_trip(
         agent_id=imported_agent_id,
     )
     assert resolved == {"OPENCODE_API_KEY": "stanza-secret-value"}
+
+
+async def test_delete_agent_clears_bindings_and_unblocks_backend_delete(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+    agent, mb = await _seed_agent_and_backend(rls_session, test_org, test_user, "BindAgent-delete-clears")
+    await replace_agent_bindings(
+        rls_session,
+        org_id=test_org,
+        agent_id=agent.id,
+        bindings_specs=[_binding_spec(mb.id, test_user)],
+    )
+    assert await delete_agent(rls_session, agent.id) is True
+    assert await list_bindings_for_agent(rls_session, agent.id, org_id=test_org) == []
+    assert await delete_model_backend(rls_session, mb.id) is True

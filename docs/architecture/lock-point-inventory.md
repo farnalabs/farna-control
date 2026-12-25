@@ -292,11 +292,12 @@ FAR-1833, **D4's row lock removed by FAR-1823**, and the four post-cutover sites
 `_replace_pipeline_graph_txn`, D15 `_fail_node_deadline_run`, D16
 `_write_terminal_triage_marker`, D17 `_terminalize_aged_nodeless_zombies`, and D18
 `core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028).
-FAR-1825 re-ran §1's commands against the branch tip and reads the same **63**
-SQLAlchemy sites (59 `.with_for_update(` + 4 `with_for_update=`); FAR-3516 adds C24
-`append_published_version` and C25 `update_agent`, bringing the current totals to **65**
-SQLAlchemy sites (61 + 4) and **67** total row-lock sites, so the inventory
-and the measurement agree when D4's removed lock and D18's new lock are accounted for; see §9 and §10.
+FAR-1825 re-ran §1's commands against the branch tip and read **63** SQLAlchemy sites
+at that point (59 `.with_for_update(` + 4 `with_for_update=`). The current merged
+inventory adds the FAR-3577 C24/C25 sites and the FAR-3516 C26 `append_published_version`
+and C27 `update_agent` sites, bringing the measured totals to **69** SQLAlchemy sites
+(65 `.with_for_update(` + 4 kwarg code sites) and **71** total row-lock sites
+(plus 2 raw SQL); category C is **24** sites. See §3, §5 and §10.
 
 Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), plus
 single-use rows for credentials/entities.
@@ -623,18 +624,22 @@ at `cron_helpers.py:9305`, FAR-1601); **D16**
 `6009`, a best-effort marker write inside the reconcile sweep's bounded transaction);
 and **D17** `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (the FAR-1914
 locked re-read at `7021`, same reconcile transaction bound); and **D18**
-`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C remains exactly
-**20** sites.
+`core/checks/finding_resolver.py::apply_mute_policy` (FAR-2028). Category C was exactly
+**20** sites at that historical snapshot; after FAR-3577 (C24/C25) and FAR-3516 (C26/C27)
+the current category-C total is **24** sites.
 
 **Post-FAR-1823 (D4 excluded):** the `.with_for_update(` count is 58, SQLAlchemy
 total is 62, and total row-lock sites is 64. D4 (`export_org_data`) is now "none"
 in §3, so it is not counted as a row-lock site. D18 is the additional FAR-2028 lock
-listed in §3, bringing the current branch-tip totals to 59, 63, and 65 respectively.
+listed in §3. The current merged branch-tip totals are **65** `.with_for_update(` +
+4 kwarg = **69** SQLAlchemy call sites, plus 2 raw SQL = **71** row-lock sites
+(category C = **24**).
 
 **Disposition of every category-C site** (the `txn` column in §3 carries the per-row note):
 
 - **Bounded by this sweep, at the request transaction's first lock:**
-  C4 (create transaction helper), C7, C8, C9, C12, C13, C14, C15, C16, C17, C18, C19, C20, C22, C23.
+  C4 (create transaction helper), C7, C8, C9, C12, C13, C14, C15, C16, C17, C18, C19, C20, C22, C23,
+  C24, C25, C26, C27.
   Each now issues `set_mutation_row_lock_timeout(session)` before its first
   `SELECT … FOR UPDATE`. The helper is transaction-scoped (`SET LOCAL lock_timeout`,
   Postgres-only), so a contended row raises SQLSTATE 55P03 – never an unbounded wait.

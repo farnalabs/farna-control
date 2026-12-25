@@ -822,7 +822,7 @@ async def _write_agent_patch(
                     schema_id=updates["parameter_schema_id"],
                     org_id=principal.organisation_id,
                 )
-            updated = await update_agent(session, agent_id, updates)
+            updated = await update_agent(session, agent_id, updates, actor_account_id=principal.account_id)
             if updated is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_AGENT_NOT_FOUND)
             await session.refresh(updated)
@@ -1069,6 +1069,7 @@ async def apply_optimized_prompt(
                 version_label=version,
                 optimized_from=req.optimize_version,
                 check_result_ids=req.check_result_ids,
+                actor_account_id=principal.account_id,
             )
     except IntegrityError:
         _log.exception(_CODE_AGENTS_APPLY_OPTIMIZED_PROMPT)
@@ -1220,7 +1221,7 @@ async def rollback_prompt(
             existing_agent = await get_agent(session, agent_id)
             if existing_agent is None or existing_agent.organisation_id != principal.organisation_id:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_NOT_FOUND)
-            agent = await rollback_prompt_version(session, agent_id, version)
+            agent = await rollback_prompt_version(session, agent_id, version, actor_account_id=principal.account_id)
     except IntegrityError:
         _log.exception(_CODE_AGENTS_ROLLBACK_PROMPT)
         raise HTTPException(

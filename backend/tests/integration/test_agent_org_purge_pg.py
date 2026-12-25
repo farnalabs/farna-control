@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 import farna.db.crud.agent as agent_crud
 from farna.core.agent_command_sync import sync_agent_row_commands
 from farna.core.library_service.upgrade import _reconcile_agent_entity
-from farna.db.crud.agent import create_agent, delete_agent, get_agent, update_agent
+from farna.db.crud.agent import add_prompt_version, create_agent, delete_agent, get_agent, update_agent
 from farna.db.crud.agent_version import purge_agent_versions
 from farna.db.crud.model_backend import create_model_backend, delete_model_backend, list_pipeline_references_for_backend
 from farna.db.crud.org_deletion import confirm_org_deletion
@@ -532,4 +532,38 @@ async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_ref
             await delete_model_backend(session, backend_id)
         assert exc_info.value.status_code == 409
         assert "still in use" in str(exc_info.value.detail)
+        await delete_organisation(session, org_id)
+
+
+async def test_agent_version_actor_tracks_editing_account(db_engine: AsyncEngine) -> None:
+    org_id, creator_id = await _create_org_and_account(db_engine, "two-actor")
+    editor_id = uuid.uuid4()
+    async with db_engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, 'Editor', 'hash', 'local', true)"),
+            {"id": str(editor_id), "email": f"editor-{editor_id.hex[:8]}@example.com"},
+        )
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        agent = await create_agent(session, org_id=org_id, name="Two Actor Agent", account_id=creator_id, prompt_template="v1")
+        agent_id = agent.id
+        await update_agent(session, agent_id, {"prompt_template": "v2"}, actor_account_id=editor_id)
+        await add_prompt_version(session, agent_id, new_template="v3", actor_account_id=editor_id)
+    async with db_engine.connect() as conn:
+        rows = (
+            await conn.execute(
+                text("SELECT version_no, created_by, published_by FROM agent_versions WHERE agent_id = :aid ORDER BY version_no"),
+                {"aid": str(agent_id)},
+            )
+        ).all()
+    assert [(row.version_no, row.created_by, row.published_by) for row in rows] == [
+        (1, creator_id, creator_id),
+        (2, editor_id, editor_id),
+        (3, editor_id, editor_id),
+    ]
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
         await delete_organisation(session, org_id)

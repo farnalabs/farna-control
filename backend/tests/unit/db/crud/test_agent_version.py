@@ -393,3 +393,17 @@ async def test_append_published_version_flushes_pending_changes_with_autoflush_d
             assert stored_agent.prompt_template == "pending prompt"
     finally:
         await engine.dispose()
+
+
+async def test_append_published_version_records_authenticated_actor(session: AsyncSession) -> None:
+    agent = await _seed_agent(session, prompt_template="v1")
+    creator_id = agent.account_id
+    actor_id = uuid.uuid4()
+    v1 = await create_initial_published_version(session, agent, source="authored")
+    assert v1.created_by == creator_id
+    assert v1.published_by == creator_id
+    agent.prompt_template = "v2"
+    v2 = await append_published_version(session, agent, source="authored", actor_account_id=actor_id)
+    assert v2.created_by == actor_id
+    assert v2.published_by == actor_id
+    assert v2.prompt_template == "v2"

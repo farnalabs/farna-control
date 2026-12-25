@@ -259,8 +259,10 @@ def _construct_published_version(
     version_id: uuid.UUID,
     version_no: int,
     source: str,
+    actor_account_id: uuid.UUID | None = None,
 ) -> AgentVersion:
     artifacts = build_inline_version_artifacts_for_agent(agent, version_id=version_id, version_no=version_no, source=source)
+    actor = actor_account_id or agent.account_id
     input_schema_id, input_schema_version = _normalised_schema_pair(agent.input_schema_id, agent.input_schema_version)
     output_schema_id, output_schema_version = _normalised_schema_pair(agent.output_schema_id, agent.output_schema_version)
     return AgentVersion(
@@ -290,8 +292,8 @@ def _construct_published_version(
         bundle_text=artifacts.bundle_text,
         bundle_digest=artifacts.bundle_digest,
         source=source,
-        created_by=agent.account_id,
-        published_by=agent.account_id,
+        created_by=actor,
+        published_by=actor,
         published_at=datetime.now(UTC),
     )
 
@@ -313,8 +315,14 @@ async def append_published_version(
     agent: Agent,
     *,
     source: str = "authored",
+    actor_account_id: uuid.UUID | None = None,
 ) -> AgentVersion:
-    """Append the next published version for ``agent`` and move ``current_version_id``."""
+    """Append the next published version for ``agent`` and move ``current_version_id``.
+
+    ``created_by``/``published_by`` record ``actor_account_id`` when an
+    authenticated actor is supplied, falling back to the agent's account for
+    system/background writes.
+    """
     from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
     with session.no_autoflush:
@@ -326,7 +334,13 @@ async def append_published_version(
         raise ValueError(f"Agent {agent.id} not found for organisation {agent.organisation_id}")
     version_no = await _next_version_no(session, agent_id=current_agent.id, org_id=current_agent.organisation_id)
     version_id = uuid.uuid4()
-    version = _construct_published_version(current_agent, version_id=version_id, version_no=version_no, source=source)
+    version = _construct_published_version(
+        current_agent,
+        version_id=version_id,
+        version_no=version_no,
+        source=source,
+        actor_account_id=actor_account_id,
+    )
     session.add(version)
     await session.flush()
     current_agent.current_version_id = version_id
