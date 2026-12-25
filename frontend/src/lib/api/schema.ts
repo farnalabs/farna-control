@@ -12649,6 +12649,10 @@ export interface components {
             connector_type_refs: {
                 [key: string]: unknown;
             }[];
+            /** Target Stack Tuple */
+            target_stack_tuple: string;
+            /** Required Capabilities */
+            required_capabilities: string[];
         };
         /** AgentCatalogueListResponse */
         AgentCatalogueListResponse: {

@@ -395,7 +395,8 @@ async def trigger_pipeline(
         from farna.composition_root.execution_environment import execution_environment_refusal_message
 
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
+        detail = exc.detail or execution_environment_refusal_message(exc.decision)
+        return {"error": "binding_refused", "detail": detail}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
