@@ -15,6 +15,7 @@ the pinned toolchain (so the live proof test skips instead of failing with
 
 from __future__ import annotations
 
+import os
 import subprocess
 from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
@@ -348,6 +349,67 @@ def test_probe_tool_version_runs_a_cmd_shim_as_a_raw_command_line(monkeypatch):
     mod._probe_tool_version([_WINDOWS_PNPM, "--version"])
 
     assert calls == [_WINDOWS_PNPM_PROBE]
+
+
+def test_probe_tool_version_reports_a_token_that_cannot_be_quoted(monkeypatch):
+    calls: list[str | list[str]] = []
+    _fake_run(monkeypatch, calls, _completed())
+
+    completed, failure = mod._probe_tool_version([_WINDOWS_PNPM, r"C:\bad%path"])
+
+    assert completed is None
+    assert "could not be prepared for execution" in str(failure)
+    assert "percent sign" in str(failure)
+    assert not calls
+
+
+# ---------------------------------------------------------------------------
+# Pinned pnpm resolution and npm bootstrap fallback
+# ---------------------------------------------------------------------------
+def test_resolve_pnpm_bootstraps_via_npm_when_pnpm_is_unusable(tmp_path, monkeypatch):
+    workdir = tmp_path / "fixture"
+    workdir.mkdir()
+    _install_which(monkeypatch, {"pnpm": "/usr/bin/pnpm", "npm": "/usr/bin/npm"})
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def fake(cmd: str | list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        command = [cmd] if isinstance(cmd, str) else list(cmd)
+        calls.append((command, dict(kwargs)))
+        if "install" in command:
+            return _completed()
+        if command[0] == "/usr/bin/pnpm":
+            if "pnpm-tools" not in str(kwargs["env"].get("PATH", "")):
+                raise FileNotFoundError("WinError 193")
+            return _completed(stdout="12.30.1\n")
+        raise RuntimeError(f"unexpected command {command!r}")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake)
+
+    env, resolution = mod._resolve_pnpm(workdir, "12.30.1", 60)
+
+    bin_dir = tmp_path / "pnpm-tools" / "node_modules" / ".bin"
+    assert env["PATH"].startswith(f"{bin_dir}{os.pathsep}")
+    assert resolution.value == "pnpm 12.30.1 installed into the isolated proof workspace with npm"
+    assert calls[0][0] == ["/usr/bin/pnpm", "--version"]
+    assert calls[1][0][:2] == ["/usr/bin/npm", "install"]
+    assert calls[1][0][-1] == "pnpm@12.30.1"
+    assert calls[2][0] == ["/usr/bin/pnpm", "--version"]
+
+
+def test_resolve_pnpm_fails_closed_when_pnpm_is_unusable_and_npm_is_missing(tmp_path, monkeypatch):
+    workdir = tmp_path / "fixture"
+    workdir.mkdir()
+    _install_which(monkeypatch, {"pnpm": "/usr/bin/pnpm", "npm": None})
+
+    def fake(cmd: str | list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        del cmd
+        del kwargs
+        raise FileNotFoundError("WinError 193")
+
+    monkeypatch.setattr(mod.subprocess, "run", fake)
+
+    with pytest.raises(mod.StackProofError, match="npm is unavailable to install it"):
+        mod._resolve_pnpm(workdir, "12.30.1", 60)
 
 
 # ---------------------------------------------------------------------------

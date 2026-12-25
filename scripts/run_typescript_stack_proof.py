@@ -316,12 +316,20 @@ def _resolve_pnpm(workdir: Path, pinned_version: str, timeout_seconds: int) -> t
     smaller_timeout = min(timeout_seconds, SMALL_TIMEOUT_SECONDS)
     on_path = shutil.which("pnpm")
     if on_path is not None:
-        probe = _run_command(["pnpm", "--version"], cwd=workdir, env=base_env, timeout_seconds=smaller_timeout)
-        if probe.returncode == 0 and _normalised_output(probe.stdout).splitlines()[-1:] == [pinned_version]:
+        try:
+            probe: subprocess.CompletedProcess[str] | None = _run_command(
+                ["pnpm", "--version"],
+                cwd=workdir,
+                env=base_env,
+                timeout_seconds=smaller_timeout,
+            )
+        except StackProofError:
+            probe = None
+        if probe is not None and probe.returncode == 0 and _normalised_output(probe.stdout).splitlines()[-1:] == [pinned_version]:
             return base_env, _observed("toolchain.pnpm.resolution", f"pnpm {pinned_version} resolved from PATH in the fixture directory")
     npm = shutil.which("npm")
     if npm is None:
-        raise StackProofError(f"pnpm {pinned_version} is not on PATH and npm is unavailable to install it")
+        raise StackProofError(f"pnpm {pinned_version} is not usable from PATH and npm is unavailable to install it")
     tools_root = workdir.parent / "pnpm-tools"
     tools_root.mkdir(parents=True, exist_ok=True)
     completed = _run_command(
@@ -731,7 +739,10 @@ def verify_receipt(receipt: Mapping[str, Any], manifest: VersionManifest, fixtur
 
 def _probe_tool_version(argv: Sequence[str], *, timeout_seconds: int = 10) -> tuple[subprocess.CompletedProcess[str] | None, str | None]:
     """Execute a resolved tool version probe; return ``(completed, None)`` or ``(None, failure)``."""
-    command = _process_command(resolve_tool_command(argv))
+    try:
+        command = _process_command(resolve_tool_command(argv))
+    except StackProofError as exc:
+        return None, f"could not be prepared for execution: {exc}"
     try:
         completed = subprocess.run(
             command,
