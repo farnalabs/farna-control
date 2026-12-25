@@ -167,12 +167,13 @@
         :stale="isHeartbeatStale(heartbeatAge)"
       />
 
+      <RunBindingSnapshotCard v-if="run.binding_snapshot" :snapshot="run.binding_snapshot" class="mb-6 mt-4" data-testid="run-detail-binding-snapshot" />
+
       <!-- FAR-3410: per-field provenance classes for the run record. -->
       <BaseCard v-if="fieldProvenance.length > 0" padding="lg" class="mb-6" data-testid="run-detail-field-provenance">
         <CardHeader heading-level="h2" :title="$t('components.RunFieldProvenance.title')" />
         <RunFieldProvenance :records="fieldProvenance" />
       </BaseCard>
-
       <!-- Live cost + tokens so far (non-terminal runs only) -->
       <div v-if="liveCostPresent" data-testid="run-detail-live-cost" class="mt-2 mb-4 text-xs text-muted-foreground">
         <span class="font-medium text-foreground">{{ $t('views.RunDetailView.cost_so_far') }}:</span>
@@ -478,7 +479,8 @@
           </div>
         </div>
       </BaseCard>
-
+      <RunNotProven :items="run.not_proven" />
+      <RunCapabilityDeltas :deltas="run.capability_deltas ?? []" />
       <!-- Guardrail-blocked override (terminal check_failed / check_blocked) -->
       <Notice
         v-if="isGuardrailBlocked"
@@ -1074,9 +1076,12 @@ import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
+import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
 import RunFieldProvenance from '../components/runs/RunFieldProvenance.vue'
+import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
+import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
@@ -1114,7 +1119,6 @@ type RunResponse = components['schemas']['RunResponse'] & {
   deadline_triage?: DeadlineTriageEntry[] | null
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
-
 interface ChildRunRef {
   run_id: string
   run_number?: number | null
@@ -1246,9 +1250,7 @@ const guardrailBuckets = computed(() => {
 })
 
 const seamCoverage = computed(() => run.value?.seam_coverage ?? [])
-
 const fieldProvenance = computed(() => run.value?.field_provenance ?? [])
-
 function stateClass(state: string): string {
   const classes: Record<string, string> = {
     enforced: 'bg-success/10 text-success-text',
@@ -2555,7 +2557,6 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
   },
   { immediate: true },
 )
-
 onUnmounted(() => {
   stopPolling()
   runEventStream.stop()

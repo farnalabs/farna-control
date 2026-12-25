@@ -250,6 +250,7 @@ def test_identity_model_and_composition_validation_errors() -> None:
         replace(valid_identity, persona_id="a" * 65),
         replace(valid_identity, display_name=""),
         replace(valid_identity, display_name="x" * 81),
+        replace(valid_identity, display_name="Python\nReviewer"),
         replace(valid_identity, purpose=""),
         replace(valid_identity, purpose="x" * 121),
     ]
@@ -480,9 +481,9 @@ def test_validate_runner_bundle_content_rules() -> None:
         ('{ "secretRefs": ["K"] }', "agent_bundle_secret_reference"),
         ("vault_key: K", "agent_bundle_secret_reference"),
         ("-----BEGIN PRIVATE KEY-----\nabc", "agent_bundle_literal_secret"),
-        ('value "ghp_abcdefghijklmnopqrstuvwxyz"', "agent_bundle_literal_secret"),
-        ('{"token":"ghp_abcdefghijklmnopqrstuvwxyz"}', "agent_bundle_literal_secret"),
-        ("--token=ghp_abcdefghijklmnopqrstuvwxyz", "agent_bundle_literal_secret"),
+        ('value "ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"', "agent_bundle_literal_secret"),
+        ('{"token":"ghp_abcdefghijklmnopqrstuvwxyz0123456789AB"}', "agent_bundle_literal_secret"),
+        ("--token=ghp_abcdefghijklmnopqrstuvwxyz0123456789AB", "agent_bundle_literal_secret"),
     ]
     for content, code in bad_contents:
         bundle = {**valid, "files": [{"path": "config.jsonc", "content": content}]}

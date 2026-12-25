@@ -76,6 +76,7 @@ from farna.core.egress_broker import (
     collect_provider_secret_values,
     decode_context_files_for_inspection,
 )
+from farna.core.policy_bundle import BAKED_CONTROL_PLANE_POLICY_BUNDLE, control_plane_policy_bundle_pin
 from farna.core.runtime_provider import (
     ExecProcess,
     ProviderNotConfiguredError,
@@ -85,7 +86,7 @@ from farna.core.runtime_provider import (
 )
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.core.workspace_labels import EGRESS_POSTURE, NODE_ID, ORG_ID, RUN_ID, stamp
-from farna.ports import UnboundSlotError
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, SLOT_EXECUTION_ENVIRONMENT, BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -138,6 +139,33 @@ class AirGapSubstrateRefusedError(SandboxDispatchUnboundError):
     def __init__(self, provider_type: str) -> None:
         self.provider_type = provider_type
         super().__init__(f"Air-gap mode is enabled, but the execution substrate provider type '{provider_type}' is not air-gap capable: it dispatches outside the network perimeter. Bind an in-perimeter provider (runner_docker or kubernetes) to the pipeline, or turn air-gap mode off.")
+
+
+class SandboxCapabilityRefusedError(SandboxDispatchUnboundError):
+    """A required execution-environment capability is absent before dispatch.
+
+    Subclasses :class:`SandboxDispatchUnboundError` so every existing
+    dispatch-unbound handler catches it, and names the port, missing
+    capability and adapter. Raised before any provider is used or workspace is
+    created; ``code`` matches the capability-binding refusal code.
+    """
+
+    code = REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+    def __init__(
+        self,
+        *,
+        adapter_identity: str,
+        missing_capabilities: tuple[str, ...],
+        port: str = SLOT_EXECUTION_ENVIRONMENT,
+    ) -> None:
+        self.port = port
+        self.adapter_identity = adapter_identity
+        self.missing_capabilities = tuple(sorted(missing_capabilities))
+        missing = ", ".join(self.missing_capabilities)
+        super().__init__(
+            f"Execution environment binding refused at dispatch: adapter '{adapter_identity}' on port '{port}' does not provide required capabilities: {missing}; no job was started.",
+        )
 
 
 class SandboxDispatchTimeoutValidationError(ValueError):
@@ -391,6 +419,30 @@ def _assert_kubernetes_image_ref(profile: Any) -> None:
     )
 
 
+def _dispatch_capability_refusal(decision: BindingDecision, *, adapter_identity: str) -> SandboxDispatchUnboundError:
+    """Map an ineligible execution-environment binding to a named dispatch refusal."""
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY and decision.missing_required:
+        return SandboxCapabilityRefusedError(
+            adapter_identity=adapter_identity,
+            missing_capabilities=decision.missing_required,
+        )
+    missing_note = f"; missing required capabilities: {', '.join(decision.missing_required)}" if decision.missing_required else ""
+    return SandboxDispatchUnboundError(
+        f"Execution environment binding refused at dispatch ({decision.refusal_code or 'ineligible'}) for adapter '{adapter_identity}' on port '{decision.port}'{missing_note}; no job was started.",
+    )
+
+
+def _require_dispatch_provider_capabilities(provider: Any) -> None:
+    """Fail closed when the bound provider lacks a required execution capability."""
+    from farna.composition_root.binding_validation import require_execution_environment_binding
+    from farna.ports import BindingRefusedError
+
+    try:
+        require_execution_environment_binding(provider)
+    except BindingRefusedError as exc:
+        raise _dispatch_capability_refusal(exc.decision, adapter_identity=exc.adapter_identity) from exc
+
+
 async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     """Build a fresh hub (concurrency-wired) and select *profile* through the composition root.
 
@@ -398,21 +450,15 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     execution-environment slot fails closed as :class:`UnboundSlotError`
     naming the slot and requirement, which this dispatch seam surfaces as the
     typed :class:`SandboxDispatchUnboundError` (never a silent fallback).
-    The fresh hub is disposed before raising so a refused dispatch leaks no
+    A bound provider that lacks a required capability fails closed with the
+    named :class:`SandboxCapabilityRefusedError` before any job starts. The
+    fresh hub is disposed before raising so a refused dispatch leaks no
     provider client.
     """
     from farna.composition_root.selection import select_execution_environment_provider
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import get_settings
 
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
-    concurrency = override_int_or(
-        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
-        int(getattr(settings, "max_local_concurrency", 2) or 2),
-    )
     try:
-        hub = build_hub(max_local_concurrency=concurrency)
+        hub = build_hub()
     except ProviderNotConfiguredError as exc:
         raise SandboxDispatchUnboundError(str(exc)) from exc
     try:
@@ -421,9 +467,13 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
             hub=hub,
             unbound_error_types=(ProviderNotConfiguredError,),
         )
+        _require_dispatch_provider_capabilities(provider)
     except (UnboundSlotError, ProviderNotConfiguredError) as exc:
         await hub.aclose()
         raise SandboxDispatchUnboundError(str(exc)) from exc
+    except Exception:
+        await hub.aclose()
+        raise
     return hub, provider
 
 
@@ -493,7 +543,7 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
     )
 
 
-async def resolve_sandbox_dispatch_route(
+async def resolve_sandbox_dispatch_route(  # NOSONAR S3776 - ordered per-node binding resolution contract
     session_factory: Callable[..., Any] | None,
     org_id_raw: Any,
     environment_profile_id_raw: Any,
@@ -788,6 +838,13 @@ def _workspace_spec_for_dispatch(
 async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, content: str) -> None:
     """Write a file into the workspace via a base64 exec (container archive
     endpoints stay outside the socket-proxy allowlist on purpose)."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        PolicyBundleImmutabilityError,
+        is_protected_policy_bundle_path,
+    )
+
+    if is_protected_policy_bundle_path(path):
+        raise PolicyBundleImmutabilityError(operation="write", reason=f"protected_policy_bundle_path:{path}")
     payload = base64.b64encode(content.encode("utf-8")).decode("ascii")
     parent = path.rsplit("/", 1)[0] or "/"
     cmd = [
@@ -798,6 +855,52 @@ async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, cont
     result = await provider.exec_command(provider_ref, cmd, cmd_timeout=30)
     if result.exit_code != 0:
         raise RuntimeError(f"Bundled Runner workspace file write failed for {path} (exit {result.exit_code}): {(result.stderr or '')[:200]}")
+
+
+async def _assert_runner_runtime_preflight(provider: Any, provider_ref: str) -> None:
+    """Fail closed when a BYO runner image lacks the wrapper runtime."""
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import RUNNER_RUNTIME_PREFLIGHT_SCRIPT
+
+    script = RUNNER_RUNTIME_PREFLIGHT_SCRIPT
+    try:
+        result = await provider.exec_command(provider_ref, ["sh", "-c", script], cmd_timeout=30)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError("bootstrap.runtime_missing", f"runner runtime preflight failed: {type(exc).__name__}") from exc
+    if getattr(result, "exit_code", None) != 0:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
+        )
+
+
+async def _raise_on_runner_wrapper_error(
+    provider: Any,
+    provider_ref: str,
+    *,
+    exit_code: int,
+    stderr_tail: str,
+) -> None:
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
+
+    raw = await _read_file_via_exec(provider, provider_ref, ERROR_FILE)
+    payload: dict[str, Any] | None = None
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("error_code"), str) and parsed["error_code"]:
+            payload = parsed
+    if payload is not None:
+        code = str(payload["error_code"])
+        detail = str(payload.get("detail") or stderr_tail or code)[:500]
+        raise AgentBundleGrantError(code, detail)
+    if exit_code == 78:
+        raise AgentBundleGrantError("bootstrap.wrapper_failed", stderr_tail or "runner wrapper exited without a typed error envelope")
 
 
 async def _read_file_via_exec(provider: Any, provider_ref: str, path: str) -> str:
@@ -1292,6 +1395,35 @@ class _ProvisionRequest:
     node_egress_policy: str | None = None
     node_egress_allowlist: list[dict[str, str | int]] | None = None
     secret_values: tuple[str, ...] = ()
+    policy_bundle_pin: Any = None
+
+
+async def _write_context_files(
+    provider: Any,
+    provider_ref: str,
+    request: _ProvisionRequest,
+    *,
+    session_factory: Callable[..., Any] | None,
+) -> None:
+    """Write the request's context files, refusing protected policy bundle paths."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        is_protected_policy_bundle_path,
+        reject_policy_bundle_modification,
+    )
+
+    for raw_path, raw_content in request.context_files.items():
+        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
+        if is_protected_policy_bundle_path(write_path):
+            await reject_policy_bundle_modification(
+                session_factory=session_factory,
+                org_id=request.org_uuid,
+                run_id=request.run_id,
+                pin=request.policy_bundle_pin,
+                operation="replace",
+                target_path=write_path,
+            )
+        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
+        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
 
 
 async def _provision_workspace(
@@ -1350,10 +1482,19 @@ async def _provision_workspace(
         provider=request.route.provider_type,
     )
 
-    for raw_path, raw_content in request.context_files.items():
-        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
-        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
-        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
+    from farna.core.bundled_runner.policy_bundle_guard import install_read_only_policy_bundle
+
+    await install_read_only_policy_bundle(
+        provider,
+        provider_ref,
+        pin=request.policy_bundle_pin,
+        bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+        session_factory=session_factory,
+        org_id=request.org_uuid,
+        run_id=request.run_id,
+    )
+
+    await _write_context_files(provider, provider_ref, request, session_factory=session_factory)
     if request.sandbox_mode == "script":
         await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
     else:
@@ -1395,6 +1536,7 @@ class _SandboxEnvSetupRequest:
     input_json: str
     provider: str
     runner_bindings: dict[str, str] | None = None
+    bootstrap_sink: list[Any] | None = None
 
 
 async def _resolve_sandbox_envs_with_script_setup(
@@ -1413,7 +1555,7 @@ async def _resolve_sandbox_envs_with_script_setup(
     host-side on the egress broker; ``_build_sandbox_envs`` places only the
     per-run broker token and audience in the container environment.
     """
-    from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV
+    from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
     from farna.core.pipeline_engine.node_runner import (
         ScriptBudgetKilledError,
         _build_sandbox_envs,
@@ -1456,12 +1598,21 @@ async def _resolve_sandbox_envs_with_script_setup(
             key,
             session_factory=session_factory,
             org_id=org_id,
+            run_id=run_id,
+            node_id=node_def.get("node_id", ""),
         ),
     )
     node_scope = node_def.get("capability_scope") or {}
     allowed_tools = node_scope.get("allowed_tools")
     if allowed_tools:
         env_vars_extra["FARNA_CONTROL_ALLOWED_TOOLS"] = ",".join(str(t) for t in allowed_tools)
+    # KEYS-04: a revoked run credential (or a revoked owner state / grant
+    # state) denies a new broker token BEFORE any token is issued.
+    await assert_run_broker_token_mintable(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+    )
     sandbox_envs = _build_sandbox_envs(
         run_id=run_id,
         pipeline_id=pipeline_id,
@@ -1515,6 +1666,22 @@ async def _resolve_sandbox_envs_with_script_setup(
     if issued is not None:
         sandbox_envs["FARNA_CONTROL_API_KEY"] = issued.secret
         sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = issued.provenance
+    from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV, prepare_agent_bundle_bootstrap
+
+    bootstrap = await prepare_agent_bundle_bootstrap(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_def.get("node_id") or node_def.get("id", ""),
+        attempt_id=attempt_key,
+        agent_version_id=node_def.get("_resolved_agent_version_id"),
+        sandbox_timeout=sandbox_timeout,
+        provider_type=provider,
+    )
+    if request.bootstrap_sink is not None:
+        request.bootstrap_sink.append(bootstrap)
+    if bootstrap is not None:
+        sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
     assert_no_provider_credentials_in_container(environment=sandbox_envs)
 
     return sandbox_envs, script_lease_claimed
@@ -1984,7 +2151,7 @@ async def _settle_single_pr_guard(
     return cancelled
 
 
-async def run_bundled_runner_node(
+async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch contract delegates stages across pinned and legacy arms
     state: dict[str, Any],
     config: Any,
     route: RunnerDispatchRoute,
@@ -2082,6 +2249,15 @@ async def run_bundled_runner_node(
         if gate_result is not None:
             return gate_result
 
+        from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
+
+        await enforce_runner_dispatch_policy(
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+        )
+        policy_bundle_pin = control_plane_policy_bundle_pin()
+
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})
         from farna.core.capability_scope import filter_run_context_scope
@@ -2151,6 +2327,7 @@ async def run_bundled_runner_node(
                 node_egress_policy=node_def.get("egress_policy"),
                 node_egress_allowlist=node_def.get("egress_allowlist"),
                 secret_values=_provider_secret_values,
+                policy_bundle_pin=policy_bundle_pin,
             ),
         )
         attempt_key = provision.attempt_key
@@ -2177,6 +2354,7 @@ async def run_bundled_runner_node(
                 provider_type=route.provider_type,
             )
 
+        bootstrap_sink: list[Any] = []
         sandbox_envs, script_lease_claimed = await _resolve_sandbox_envs_with_script_setup(
             _SandboxEnvSetupRequest(
                 node_def=node_def,
@@ -2193,6 +2371,7 @@ async def run_bundled_runner_node(
                 input_json=input_json,
                 provider=route.provider_type,
                 runner_bindings=resolved_runner_bindings,
+                bootstrap_sink=bootstrap_sink,
             )
         )
 
@@ -2215,7 +2394,31 @@ async def run_bundled_runner_node(
                 or rendered_agent_command
             )
 
-        wrapped_command = f"( {effective_command} ) 2>&1"
+        bootstrap = next((item for item in bootstrap_sink if item is not None), None)
+        wrapper_used = bootstrap is not None
+        if bootstrap is not None:
+            await _assert_runner_runtime_preflight(provider, provider_ref)
+            from farna.core.bundled_runner.runner_wrapper import (
+                RUNNER_COMMAND_PATH,
+                RUNNER_MANIFEST_PATH,
+                build_manifest_payload,
+                runner_wrapper_command,
+            )
+
+            manifest = build_manifest_payload(
+                agent_version_id=str(bootstrap.grant.agent_version_id),
+                expected_bundle_digest=bootstrap.grant.bundle_digest,
+                harness=bootstrap.grant.agent_harness or str(node_def.get("harness") or "opencodev1"),
+                persona=bootstrap.grant.agent_persona or str(node_def.get("persona") or "default"),
+                model=bootstrap.grant.model_id or str(node_def.get("_resolved_model") or node_def.get("model") or "default"),
+                prompt_path=_PROMPT_PATH,
+                source="farna-control",
+            )
+            await _write_file_via_exec(provider, provider_ref, RUNNER_MANIFEST_PATH, json.dumps(manifest, sort_keys=True))
+            await _write_file_via_exec(provider, provider_ref, RUNNER_COMMAND_PATH, effective_command)
+            wrapped_command = runner_wrapper_command(RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH)
+        else:
+            wrapped_command = f"( {effective_command} ) 2>&1"
         stall_timeout = _resolve_stall_timeout(stall_timeout_override)
         stall = _configure_stall_detector(
             enable_heartbeat=config.enable_heartbeat,
@@ -2225,6 +2428,27 @@ async def run_bundled_runner_node(
             sandbox_mode=sandbox_mode,
         )
         stream_broker = _run_broker_for(run_id)
+        if bootstrap is not None:
+            from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
+
+            await run_agent_bundle_bootstrap_fetch(
+                provider,
+                provider_ref,
+                bootstrap,
+                timeout_seconds=min(120.0, float(sandbox_timeout)),
+            )
+
+        from farna.core.bundled_runner.policy_bundle_guard import verify_read_only_policy_bundle
+
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="pre_exec",
+        )
 
         start_time = time.monotonic()
         exec_process = await provider.exec_command_stream(
@@ -2251,6 +2475,15 @@ async def run_bundled_runner_node(
         )
         agent_stdout_raw = "".join(data for (stream_name, data) in collected if stream_name == "stdout")
         agent_stderr_raw = "".join(data for (stream_name, data) in collected if stream_name == "stderr")
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="post_exec",
+        )
         elapsed = time.monotonic() - start_time
         # FAR-792 + FAR-811: resolve the node's effective stdout/stderr retention
         # cap early so both the envelope artifacts AND the raw-output retention
@@ -2271,6 +2504,13 @@ async def run_bundled_runner_node(
             sandbox_timeout=sandbox_timeout,
             node_id=node_id,
         )
+        if wrapper_used:
+            await _raise_on_runner_wrapper_error(
+                provider,
+                provider_ref,
+                exit_code=exit_code,
+                stderr_tail=agent_stderr_raw[-200:],
+            )
 
         output_json = await _read_and_validate_output(
             _OutputReadRequest(
@@ -2614,4 +2854,17 @@ async def _teardown_and_clear(
                 run_id=run_id,
             ),
             log_event="runner_dispatch.dispatch_marker_clear_failed",
+        )
+    if _attempt_key:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await _teardown_one_resource(
+            revoke_agent_bundle_grants_for_attempt_with_factory(
+                session_factory,
+                org_id=org_id,
+                run_id=run_id,
+                attempt_id=_attempt_key,
+                reason="node_completed",
+            ),
+            log_event="runner_dispatch.agent_bundle_grant_revoke_failed",
         )

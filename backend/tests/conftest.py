@@ -358,6 +358,32 @@ def _guard_real_verify_identity() -> None:
     _assert_real_verify_identity()
 
 
+_AUDIT_COVERAGE_MODULE = "farna.core.audit_coverage"
+_AUDIT_SESSION_DOUBLE_MARKER_ATTR = "_farna_audit_session_double"
+_REAL_AUDIT_SESSION_FACTORY: object | None = None
+
+
+def _assert_real_audit_session_factory() -> None:
+    global _REAL_AUDIT_SESSION_FACTORY
+    module = sys.modules.get(_AUDIT_COVERAGE_MODULE)
+    if module is None:
+        return
+    current = module._shared_session_factory
+    if getattr(current, _AUDIT_SESSION_DOUBLE_MARKER_ATTR, False) is True:
+        raise AssertionError("farna.core.audit_coverage._shared_session_factory is still the audit-session double: an installing fixture leaked it instead of restoring the real factory. Restore it unconditionally in a finally so the double cannot outlive its test or module.")
+    captured = _REAL_AUDIT_SESSION_FACTORY
+    if captured is None:
+        _REAL_AUDIT_SESSION_FACTORY = current
+        return
+    if current is not captured:
+        raise AssertionError(f"farna.core.audit_coverage._shared_session_factory was replaced and not restored before test setup: expected {captured!r} but found {current!r}. Fix the leaking fixture's teardown.")
+
+
+@pytest.fixture(autouse=True)
+def _guard_real_audit_session_factory() -> None:
+    _assert_real_audit_session_factory()
+
+
 @pytest.fixture(autouse=True)
 def _allow_test_hostnames(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """Neutralise real DNS in the SSRF guard for the whole backend suite.

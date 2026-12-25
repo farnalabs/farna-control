@@ -1413,7 +1413,7 @@ def test_stream_terminal_reason_stall_alone():
     state = _StreamState(stall_reason="stalled for 60s")
     result = _stream_terminal_reason(state, MagicMock(), uuid.uuid4())
     assert result[0] == "stalled"
-    assert result[1] == "executor_stalled"
+    assert result[1] == "agent.stall"
 
 
 def test_stream_terminal_reason_session_lost_reason_text_classifies():
@@ -1575,10 +1575,13 @@ def test_can_fenced_requeue_grants_exactly_one_retry_for_no_output():
 
 def test_can_fenced_requeue_cap_does_not_read_the_provider_code():
     """The cap is keyed on the failure's OWN class code, never on the
-    provider-classified ``error_code`` slot — a no-output death carries no
-    provider classification, so keying it there would have been a no-op."""
-    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code=None) is True
-    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code=None) is True
+    provider-classified ``error_code`` slot: a capped code in the provider slot
+    with no class code never triggers the cap, and the class slot binds at the
+    boundary with the provider slot empty."""
+    assert _can_fenced_requeue(1, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, error_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(1, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is True
+    assert _can_fenced_requeue(2, 5, False, False, True, True, failure_class_code="sandbox.no_output_json") is False
 
 
 def test_can_fenced_requeue_uncapped_class_still_reaches_its_budget():
@@ -2634,7 +2637,7 @@ async def test_stream_graph_runaway_error():
 
     status, code, _detail, _ = await executor._stream_graph(compiled, None, {"configurable": {"thread_id": "t"}}, {"n1"}, broker, uuid.uuid4())
     assert status == "failed"
-    assert code == "runaway"
+    assert code == "node.runaway"
 
 
 async def test_stream_graph_timeout_error():
@@ -2655,7 +2658,7 @@ async def test_stream_graph_timeout_error():
 
     status, code, _detail, _ = await executor._stream_graph(compiled, None, {"configurable": {"thread_id": "t"}}, {"n1"}, broker, uuid.uuid4())
     assert status == "failed"
-    assert code == "node_timeout"
+    assert code == "node.timeout"
 
 
 async def test_stream_graph_superseded_node_error():
@@ -2676,7 +2679,7 @@ async def test_stream_graph_superseded_node_error():
 
     status, code, _detail, _ = await executor._stream_graph(compiled, None, {"configurable": {"thread_id": "t"}}, {"n1"}, broker, uuid.uuid4())
     assert status == "failed"
-    assert code == "executor_superseded"
+    assert code == "run.superseded"
 
 
 async def test_stream_graph_output_rejected_error():
@@ -2699,7 +2702,7 @@ async def test_stream_graph_output_rejected_error():
 
     status, code, _detail, _ = await executor._stream_graph(compiled, None, {"configurable": {"thread_id": "t"}}, {"n1"}, broker, uuid.uuid4())
     assert status == "failed"
-    assert code == "output_rejected"
+    assert code == "contract.schema"
 
 
 async def test_stream_graph_router_no_match_error():

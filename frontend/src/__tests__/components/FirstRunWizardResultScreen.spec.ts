@@ -90,10 +90,10 @@ const attestedAudit = [
 
 const checkItems = [
   {
-    id: 'eval-result-1',
+    id: 'check-result-1',
     run_id: 'run-1',
     node_id: null,
-    eval_id: 'eval-def-1',
+    check_id: 'check-def-1',
     outcome: 'pass',
     passed: true,
     score: 0.9,
@@ -211,6 +211,73 @@ describe('FirstRunWizardResultScreen - terminal result', () => {
       await wrapper.find(`[data-testid="${testid}"]`).trigger('click')
     }
     expect(wrapper.emitted('navigate')).toHaveLength(5)
+  })
+
+  it('renders the frozen binding snapshot values on the receipt', () => {
+    const bindingSnapshot = {
+      schema_version: '1',
+      snapshot_identity: {
+        run_id: 'run-1',
+        minted_at: '2026-12-21T10:00:00+00:00',
+        snapshot_digest: 'sha256:' + 'c'.repeat(64),
+      },
+      snapshot_identity_provenance: {
+        run_id: { provenance_class: 'observed' },
+        minted_at: { provenance_class: 'observed' },
+        snapshot_digest: { provenance_class: 'derived', method: 'binding_snapshot.canonical_digest' },
+      },
+      slots: [
+        {
+          slot: 'model_endpoint',
+          contract_version: '1.0',
+          adapter_identifier: 'model_endpoint/custom',
+          adapter_version: '1',
+          adapter_digest: 'sha256:' + 'a'.repeat(64),
+          manifest_digest: 'sha256:' + 'b'.repeat(64),
+          resolved_capabilities: ['completion.invoke'],
+          capability_deltas: [],
+          model_requested_classes: ['builder'],
+          model_requested_identities: ['snapshot-model'],
+          model_served_identities: [],
+          model_identity_origins: ['node_model_class'],
+          model_identity_provenance: {
+            model_requested_classes: { provenance_class: 'derived', method: 'run_snapshot.graph_json.nodes.model_class' },
+          },
+          binding_config: { model_backends: [{ model_backend_id: 'backend-1', model_id: 'snapshot-model' }] },
+        },
+      ],
+    }
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: { ...completedRun, binding_snapshot: bindingSnapshot },
+      pipelineId: 'pipe-1',
+    })
+
+    const receiptSnapshot = wrapper.find('[data-testid="first-run-wizard-receipt-binding-snapshot"]')
+    expect(receiptSnapshot.exists()).toBe(true)
+    expect(receiptSnapshot.text()).toContain('Frozen binding snapshot')
+    expect(receiptSnapshot.text()).toContain('model_endpoint/custom v1')
+    expect(receiptSnapshot.text()).toContain('snapshot-model')
+    const identity = receiptSnapshot.find('[data-testid="run-binding-snapshot-identity"]')
+    expect(identity.exists()).toBe(true)
+    expect(identity.text()).toContain('sha256:' + 'c'.repeat(64))
+    expect(identity.text()).toContain('2026-12-21T10:00:00+00:00')
+    const provenance = receiptSnapshot.find('[data-testid="run-binding-snapshot-provenance"]')
+    expect(provenance.exists()).toBe(true)
+    expect(provenance.text()).toContain('snapshot_identity.snapshot_digest')
+    expect(provenance.text()).toContain('model_endpoint.model_requested_classes')
+  })
+
+  it('omits the binding snapshot section when the run record carries none', () => {
+    const wrapper = mountScreen({
+      phase: 'done',
+      runId: 'run-1',
+      runRecord: completedRun,
+      pipelineId: 'pipe-1',
+    })
+
+    expect(wrapper.find('[data-testid="first-run-wizard-receipt-binding-snapshot"]').exists()).toBe(false)
   })
 
   it('omits the cost span when only tokens were reported', () => {
@@ -452,7 +519,7 @@ describe('FirstRunWizardResultScreen - failure path', () => {
 })
 
 describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
-  it('renders the audit and eval error states with working retries', async () => {
+  it('renders the audit and check error states with working retries', async () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -468,7 +535,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.emitted('retry-checks')).toHaveLength(1)
   })
 
-  it('renders empty audit and eval lists as explicit none states', () => {
+  it('renders empty audit and check lists as explicit none states', () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -480,7 +547,7 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-check"]').text()).toContain('No check attached')
   })
 
-  it('renders a failed eval and its outcome, score and detail', () => {
+  it('renders a failed check and its outcome, score and detail', () => {
     const wrapper = mountScreen({
       phase: 'done',
       runId: 'run-1',
@@ -488,11 +555,11 @@ describe('FirstRunWizardResultScreen - receipt errors and retries', () => {
       runAudit: [],
       runChecks: [{ ...checkItems[0], passed: false, outcome: 'fail', score: 0.1, detail: 'bad answer' }],
     })
-    const evalText = wrapper.find('[data-testid="first-run-wizard-check"]').text()
-    expect(evalText).toContain('Failed')
-    expect(evalText).toContain('fail')
-    expect(evalText).toContain('Score 0.1')
-    expect(evalText).toContain('bad answer')
+    const checkText = wrapper.find('[data-testid="first-run-wizard-check"]').text()
+    expect(checkText).toContain('Failed')
+    expect(checkText).toContain('fail')
+    expect(checkText).toContain('Score 0.1')
+    expect(checkText).toContain('bad answer')
   })
 
   it('formats a non-ISO audit timestamp by falling back to the recorded value', () => {

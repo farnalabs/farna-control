@@ -81,6 +81,7 @@ from psycopg.types.json import Jsonb
 from farna.cli.apply import register_apply
 from farna.db.url_utils import _POSTGRES_ASYNC_PREFIX, OWNER_ROLE, derive_database_url_with_role
 from farna.fernet_key import canonicalise_fernet_key
+from farna.launcher import restore as restore_protocol
 from farna.settings import get_settings
 
 if TYPE_CHECKING:
@@ -91,6 +92,7 @@ _log = logging.getLogger(__name__)
 # Repeated error message and backup-artifact filenames (S1192). Constants are
 # pure aliases — the exported file names are part of the on-disk backup layout.
 _ERR_PSYCOPG_UNAVAILABLE = "psycopg library is not available"
+_ERR_FERNET_KEY_CHANGED = "FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials."
 _ALEMBIC_INI = "alembic.ini"
 _DB_SQL_FILE = "database.sql"
 _BLOBS_JSON_FILE = "checkpoint_blobs.json"
@@ -738,7 +740,7 @@ def assert_plain_dump_complete(dump_path: Path) -> None:
 _REPLAY_SCHEMA_RESET_SQL = "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public AUTHORIZATION pg_database_owner; GRANT USAGE ON SCHEMA public TO PUBLIC;"
 
 
-def _run_psql(raw_url: str, input_path: Path, timeout: int = 600) -> None:
+def _run_psql(raw_url: str, input_path: Path, timeout: int = 600, *, commit_marker_id: str | None = None) -> None:
     _check_tool("psql")
     from farna.db.url_utils import pg_child_env
 
@@ -766,8 +768,15 @@ def _run_psql(raw_url: str, input_path: Path, timeout: int = 600) -> None:
         _REPLAY_SCHEMA_RESET_SQL,
         "-f",
         str(input_path),
-        url_without_password,
     ]
+    if commit_marker_id is not None:
+        # The resumable-restore commit sentinel: psql runs this -c AFTER the
+        # dump, inside the SAME -1 transaction, so the sentinel row commits
+        # atomically with the replay and rolls back with it. Its presence is
+        # how the next start distinguishes a committed replay from a
+        # rolled-back one when the marker update never happened.
+        cmd.extend(["-c", restore_protocol.restore_commit_sentinel_sql(commit_marker_id)])
+    cmd.append(url_without_password)
     try:
         result = subprocess.run(  # nosec B603 -- cmd is a hardcoded argv list with trusted input, never shell=True  # noqa: S603
             cmd, capture_output=True, check=False, timeout=timeout, env=pg_child_env(password)
@@ -1042,12 +1051,82 @@ def _restore_checkpoint_writes_sync(raw_url: str, writes: list[dict[str, Any]]) 
     return len(writes)
 
 
+def _parse_credentials_row_id(row: dict[str, Any]) -> uuid.UUID | None:
+    """Parse a credentials row's UUID, warning on a malformed id."""
+    try:
+        return uuid.UUID(row["id"])
+    except (ValueError, TypeError):
+        _log.warning("Invalid UUID in credentials row: %s", row.get("id", "?"))
+        return None
+
+
+def _current_credentials_ciphertext(cur: Any, table: str, row_id: uuid.UUID) -> bytes:
+    """Load the row's CURRENT database ciphertext (empty when absent)."""
+    cur.execute(
+        f"SELECT credentials_ciphertext FROM {table} WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
+        (row_id,),
+    )
+    current = cur.fetchone()
+    if current is None or current[0] is None:
+        return b""
+    return bytes(current[0])
+
+
+def _re_encrypt_credentials_row(
+    cur: Any,
+    table: str,
+    row: dict[str, Any],
+    old_fernet: Fernet,
+    new_fernet: Fernet,
+) -> bool:
+    """Re-encrypt one restored credentials row in place; True when updated.
+
+    Idempotent: a row already decryptable under the new key is left untouched.
+    """
+    if not row.get("credentials_ciphertext"):
+        return False
+    row_id = _parse_credentials_row_id(row)
+    if row_id is None:
+        return False
+    current_ct = _current_credentials_ciphertext(cur, table, row_id)
+    if not current_ct:
+        return False
+    try:
+        new_fernet.decrypt(current_ct)
+    except InvalidToken:
+        pass
+    else:
+        return False  # already re-encrypted by an earlier run
+    try:
+        plaintext = old_fernet.decrypt(current_ct)
+    except InvalidToken as exc:
+        raise RuntimeError(f"Failed to decrypt {table} row {row_id}: --previous-fernet-key may be wrong") from exc
+    cur.execute(
+        f"UPDATE {table} SET credentials_ciphertext = %s WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
+        (new_fernet.encrypt(plaintext), row_id),
+    )
+    return True
+
+
 def _re_encrypt_credentials_sync(
     raw_url: str,
     creds: dict[str, list[dict[str, Any]]],
     old_fernet_key: str,
     new_fernet_key: str,
 ) -> dict[str, int]:
+    """Re-encrypt the restored credential rows from the old key to the new one.
+
+    IDEMPOTENT and re-runnable (restore protocol step): each row's CURRENT
+    database ciphertext is inspected first. A row that already decrypts under
+    the new key is left untouched (an earlier run finished it); a row that
+    decrypts under the old key is re-encrypted; a row that decrypts under
+    neither fails loud with the wrong-key reason. Re-running therefore leaves
+    the database byte-identical and returns a zero count.
+
+    The archive's ``credentials_references.json`` decides WHICH rows carry
+    credentials; the database is the source of truth for what state each row
+    is in.
+    """
     if psycopg is None:
         raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
     # Both keys are operator-supplied strings: the target key comes from
@@ -1065,27 +1144,7 @@ def _re_encrypt_credentials_sync(
                 if table not in _CREDENTIALS_TABLES:
                     _log.warning("Skipping unknown credentials table: %s", table)
                     continue
-                rekeyed = 0
-                for row in rows:
-                    hex_ct = row.get("credentials_ciphertext", "")
-                    if not hex_ct:
-                        continue
-                    old_ct = bytes.fromhex(hex_ct)
-                    try:
-                        plaintext = old_fernet.decrypt(old_ct)
-                    except InvalidToken as exc:
-                        raise RuntimeError(f"Failed to decrypt {table} row {row.get('id', '?')}: --previous-fernet-key may be wrong") from exc
-                    new_ct = new_fernet.encrypt(plaintext)
-                    try:
-                        row_id = uuid.UUID(row["id"])
-                    except (ValueError, TypeError):
-                        _log.warning("Invalid UUID in credentials row: %s", row.get("id", "?"))
-                        continue
-                    cur.execute(
-                        f"UPDATE {table} SET credentials_ciphertext = %s WHERE id = %s",  # nosec B608  # noqa: S608 -- table is whitelist-validated
-                        (new_ct, row_id),
-                    )
-                    rekeyed += 1
+                rekeyed = sum(1 for row in rows if _re_encrypt_credentials_row(cur, table, row, old_fernet, new_fernet))
                 counts[table] = rekeyed
         conn.commit()
     return counts
@@ -1273,8 +1332,10 @@ def _target_is_bundled_cluster(raw_url: str, launcher_admin_url: str | None) -> 
 
 def _port_accepting(host: str, port: int, *, timeout: float = 2.0) -> bool:
     """True when something accepts a TCP connection on ``host:port``."""
+    # The endpoint is derived from the validated launcher database URL and is
+    # restricted to the loopback hosts before this probe is called.
     try:
-        with socket.create_connection((host, port), timeout=timeout):
+        with socket.create_connection((host, port), timeout=timeout):  # NOSONAR S5144
             return True
     except OSError:
         return False
@@ -1293,9 +1354,9 @@ def _bundled_cluster_ready(host: str, port: int, bin_dir: Path) -> bool:
     probe = _binary(bin_dir, "pg_isready")
     if Path(probe).is_file():
         try:
-            result = subprocess.run([probe, "-h", host, "-p", str(port)], capture_output=True, check=False, timeout=30)  # noqa: S603 -- fixed argv from the launcher's own builder
+            result = subprocess.run([probe, "-h", host, "-p", str(port)], capture_output=True, check=False, timeout=30)  # noqa: S603 -- fixed argv from the launcher's own builder  # NOSONAR S6350
         except (OSError, subprocess.TimeoutExpired) as exc:
-            _log.warning("restore.pg_isready_failed host=%s port=%s error=%s", host, port, exc)
+            _log.warning("restore.pg_isready_failed host=%s port=%s error=%s", host, port, str(exc).replace("\n", "\\n"))  # NOSONAR S5145
             return False
         return result.returncode == 0
     return _port_accepting(host, port)
@@ -1519,7 +1580,7 @@ def _unidentifiable_window_record_message(window: RestoreWindowStatus, data_dir:
 
 
 @contextlib.contextmanager
-def _bundled_cluster_for_restore(data_dir: Path, raw_url: str) -> Iterator[None]:
+def _bundled_cluster_for_restore(data_dir: Path, raw_url: str, *, bin_dir: Path | None = None) -> Iterator[None]:
     """Keep the bundled PostgreSQL UP for the restore's dump-and-replay window.
 
     The launcher supervises the bundled cluster and its ordered teardown stops
@@ -1573,19 +1634,19 @@ def _bundled_cluster_for_restore(data_dir: Path, raw_url: str) -> Iterator[None]
     pgdata = data_dir / PGDATA_DIRNAME
     if not (pgdata / PG_VERSION_FILE).is_file():
         raise click.ClickException(f"Cannot bring the bundled PostgreSQL back up: {pgdata} holds no initialised cluster. Start it with `farna-control start --data-dir {data_dir}` first, or restore with --db-url pointing at a database that is already running.")
-    bin_dir = resolve_bin_dir()
-    binary = Path(_binary(bin_dir, "postgres"))
+    resolved_bin_dir = resolve_bin_dir(bin_dir) if bin_dir is not None else resolve_bin_dir()
+    binary = Path(_binary(resolved_bin_dir, "postgres"))
     if not binary.is_file():
         raise click.ClickException(f"The bundled PostgreSQL server is missing at {binary}. Reinstall the release, or pass --db-url pointing at a running database.")
     log_path = data_dir / _RESTORE_PG_LOG
     click.echo(f"Starting ONLY the bundled PostgreSQL ({POSTGRES_HOST}:{port}) for the restore; the API and workers stay stopped...")
-    argv = postgres_server_argv(pgdata, POSTGRES_HOST, port, bin_dir)
+    argv = postgres_server_argv(pgdata, POSTGRES_HOST, port, resolved_bin_dir)
     # The SAME environment allowlist the supervisor hands the postgres child, so
     # the operator's shell (proxy vars, secrets, PG*) cannot leak into it.
     child_env = _bundled_service_env(dict(os.environ))
     with log_path.open("ab") as server_log:
         try:
-            process = subprocess.Popen(  # nosec B603 -- argv comes from the launcher's own builder, never shell=True  # noqa: S603
+            process = subprocess.Popen(  # nosec B603 -- argv comes from the launcher's own builder, never shell=True  # noqa: S603  # NOSONAR S6350
                 argv,
                 stdout=server_log,
                 stderr=subprocess.STDOUT,
@@ -1608,7 +1669,7 @@ def _bundled_cluster_for_restore(data_dir: Path, raw_url: str) -> Iterator[None]
         # ignored. SIGKILL remains uncovered — the pid file above is its record.
         with _restore_window_signal_handlers(lambda: _stop_bundled_cluster(process, log_path)):
             try:
-                _await_bundled_cluster(process, POSTGRES_HOST, port, bin_dir, log_path)
+                _await_bundled_cluster(process, POSTGRES_HOST, port, resolved_bin_dir, log_path)
                 click.echo(f"  Bundled PostgreSQL is accepting connections on {POSTGRES_HOST}:{port}.")
                 yield
             finally:
@@ -1666,7 +1727,7 @@ def _print_start_guidance(opts: _RestoreOptions, *, stopped: bool, failed: bool 
     click.echo("No automatic restart was performed.", file=stream)
 
 
-def _read_state_mac(state_path: Path) -> str | None:
+def _read_state_mac(state_path: Path) -> str | None:  # NOSONAR S2083 - path is an archive-local validated artifact
     """Read the HMAC identity fingerprint recorded in a state.json envelope.
 
     The envelope's ``mac`` is an HMAC over the (credential-free) state
@@ -1675,7 +1736,7 @@ def _read_state_mac(state_path: Path) -> str | None:
     not change). Two machines' instances can never share it.
     """
     try:
-        envelope = json.loads(state_path.read_text(encoding="utf-8"))
+        envelope = json.loads(state_path.read_text(encoding="utf-8"))  # NOSONAR S2083 - archive-local validated state file
     except (OSError, ValueError) as exc:
         raise RuntimeError(f"state.json at {state_path} is unreadable: {exc}") from exc
     if not isinstance(envelope, dict):
@@ -1965,7 +2026,7 @@ def _is_interactive_stdin() -> bool:
         return False
 
 
-def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:
+def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:  # NOSONAR S6549 - names are fixed archive artefacts and TLS children are regular files
     """Install the archive's launcher artefacts into the target data dir.
 
     Present only in archives written with --data-dir (and with
@@ -1978,11 +2039,11 @@ def _restore_launcher_files(backup_dir: Path, data_dir: Path) -> list[str]:
     data_dir.mkdir(parents=True, exist_ok=True)
     for name in (_LAUNCHER_STATE_FILE, _LAUNCHER_SECRETS_FILE, _LAUNCHER_CONF_FILE):
         source = backup_dir / name
-        if source.exists():
+        if source.exists():  # NOSONAR S6549 - fixed archive artefact name
             shutil.copy2(source, data_dir / name)
             copied.append(name)
     tls_dir = backup_dir / _TLS_DIRNAME
-    if tls_dir.is_dir():
+    if tls_dir.is_dir():  # NOSONAR S6549 - fixed archive TLS directory
         target_tls = data_dir / _TLS_DIRNAME
         target_tls.mkdir(exist_ok=True)
         for tls_file in sorted(tls_dir.iterdir()):
@@ -2005,7 +2066,7 @@ def _check_manifest_version(manifest: dict[str, Any]) -> None:
         raise click.ClickException(f"Refusing to restore: invalid manifest_version {raw_version!r}.")
 
 
-def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:
+def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:  # NOSONAR S2083 - fixed archive manifest filename under the validated backup dir
     """Read + shape-validate the archive manifest BEFORE anything is echoed.
 
     A hostile/corrupt manifest must never reach the echo path (an echoed
@@ -2015,10 +2076,10 @@ def _read_and_validate_manifest(backup_dir: Path) -> dict[str, Any]:
     the right type. Folds in the version gate (manifest_version).
     """
     manifest_path = backup_dir / _BACKUP_INFO_FILE
-    if not manifest_path.exists():
+    if not manifest_path.exists():  # NOSONAR S6549 - fixed archive manifest filename
         raise click.ClickException(f"{_BACKUP_INFO_FILE} not found in {backup_dir}")
     try:
-        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest: Any = json.loads(manifest_path.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed archive manifest filename
     except (OSError, ValueError) as exc:
         raise click.ClickException(f"The backup manifest {manifest_path} is unreadable: {exc}") from exc
     if not isinstance(manifest, dict):
@@ -2262,7 +2323,7 @@ def _db_has_modulo_tables(raw_url: str) -> bool:
     return bool(row and row[0])
 
 
-def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]) -> None:
+def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]) -> None:  # NOSONAR S6549 - fixed archive state filename under the validated backup dir
     """Verify the ARCHIVED state.json matches the manifest's recorded MAC.
 
     Adoption copies the archive's launcher files over the target's. Before
@@ -2277,9 +2338,9 @@ def _check_archived_state_consistency(backup_dir: Path, manifest: dict[str, Any]
         return
     recorded_mac = identity.get("state_mac")
     archived_state = backup_dir / _LAUNCHER_STATE_FILE
-    if identity.get("state_json_included") and not archived_state.exists():
+    if identity.get("state_json_included") and not archived_state.exists():  # NOSONAR S6549 - fixed archive state filename
         raise click.ClickException("The archive's manifest claims a launcher state.json was backed up, but the file is NOT in the archive — refusing to adopt launcher artefacts from an incomplete archive.")
-    if not archived_state.exists() or recorded_mac is None:
+    if not archived_state.exists() or recorded_mac is None:  # NOSONAR S6549 - fixed archive state filename
         return
     try:
         archived_mac = _read_state_mac(archived_state)
@@ -2460,7 +2521,47 @@ def _resolve_fernet_key(data_dir: Path | None) -> str:
     return get_settings().fernet_key
 
 
-def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
+def _restore_commit_recorded(raw_url: str, marker_id: str) -> bool:
+    """Did the replay transaction commit under *marker_id*?
+
+    The replay runs psql with ``-1`` and a commit sentinel inside the same
+    transaction (see :func:`_run_psql`). A committed replay leaves the sentinel
+    row; a rolled-back or never-started replay leaves no table. This is the
+    exact answer to the one window a filesystem marker cannot close: the crash
+    between the replay commit and the marker update after it.
+    """
+    restore_protocol.validate_marker_id(marker_id)
+    if psycopg is None:
+        raise RuntimeError(_ERR_PSYCOPG_UNAVAILABLE)
+    table = restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE
+    with _connect(raw_url) as conn, conn.cursor() as cur:
+        cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{table}",))
+        present = cur.fetchone()
+        if not present or not present[0]:
+            return False
+        cur.execute(
+            f"SELECT 1 FROM {table} WHERE marker_id = %s",  # nosec B608  # noqa: S608 -- table is the fixed sentinel constant
+            (marker_id,),
+        )
+        return cur.fetchone() is not None
+
+
+def _drop_restore_commit_sentinel(raw_url: str) -> None:
+    """Drop the replay commit sentinel table; idempotent, safe when absent.
+
+    The sentinel exists only to prove the replay committed. The posture step
+    (the first post-commit database step every restore and resume runs) removes
+    it, so a completed restore never leaves the bookkeeping table behind.
+    """
+    if psycopg is None:
+        return
+    table = restore_protocol.RESTORE_COMMIT_SENTINEL_TABLE
+    with _connect(raw_url) as conn, conn.cursor() as cur:
+        # nosemgrep: raw-sql-fstring (table name is the fixed sentinel constant)
+        cur.execute(f"DROP TABLE IF EXISTS public.{table}")
+
+
+def _ensure_restore_posture(admin_url: str, app_url: str, *, restore_url: str | None = None) -> None:
     """Re-run the promoted first-boot bootstrap/bootstrap_role ceremony.
 
     Reuses the promoted path (``farna.db.bootstrap_role.bootstrap_roles`` —
@@ -2469,6 +2570,13 @@ def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
     farna_control_system/farna_control_breakglass BYPASSRLS, grants re-applied, and the
     accounts allow-list + role-posture assertions re-run (fatal inside that
     path).
+
+    IDEMPOTENT and re-runnable (restore protocol step): the promoted bootstrap
+    DDL is create-or-update / re-grant / re-assert. It also drops the replay
+    commit sentinel (the restore's internal bookkeeping table) — re-running
+    with no sentinel is a no-op. The sentinel lives in the RESTORED database,
+    so ``restore_url`` (the raw restore URL the replay wrote to) is used for
+    the drop when it differs from the admin URL; it defaults to ``admin_url``.
 
     NOT best-effort: a failure raises :class:`RestorePostureError` so
     ``farna-control restore`` exits non-zero and names the failing check. A restored
@@ -2479,9 +2587,11 @@ def _ensure_restore_posture(admin_url: str, app_url: str) -> None:
 
     from farna.db.bootstrap_role import bootstrap_roles
 
+    sentinel_url = restore_url or admin_url
     app_role = _url_role(app_url) or "<unknown>"
     click.echo(f"Re-applying role/grant posture for application role {app_role!r}...")
     try:
+        _drop_restore_commit_sentinel(sentinel_url)
         asyncio.run(bootstrap_roles(admin_url, app_url))
     except Exception as exc:
         _log.exception("restore_posture_verification_failed")
@@ -2634,7 +2744,7 @@ def _preview_credential_restore(
         click.echo("  FERNET_KEY unchanged — WOULD skip credential re-encryption")
         return
     if not previous_fernet_key:
-        raise click.ClickException("FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials.")
+        raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
     _preview_credential_reencryption(creds)
 
 
@@ -2722,6 +2832,7 @@ def _run_restore(opts: _RestoreOptions) -> None:
     # (``--app-db-url`` / ``DATABASE_URL``), so a typo or an unset value must
     # fail BEFORE the safety dump and the cluster wipe — never after them.
     app_url = _resolve_restore_app_url(None, opts.app_db_url, data_dir=opts.data_dir)
+    admin_url = os.environ.get("DATABASE_ADMIN_URL") or raw_url
     bundled_target = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(opts.data_dir))
     from farna.launcher.env_safety import scrub_os_environment
 
@@ -2765,12 +2876,14 @@ def _run_restore(opts: _RestoreOptions) -> None:
             if data_dir is not None and bundled_target:
                 window.enter_context(_bundled_cluster_for_restore(data_dir, raw_url))
             _safety_dump(opts, raw_url)
-            _restore_cluster(opts, manifest, raw_url, keys)
+            marker_id = _begin_restore_protocol(opts, manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, keys=keys)
+            _restore_cluster(opts, manifest, raw_url, keys, marker_id=marker_id)
 
-            admin_url = os.environ.get("DATABASE_ADMIN_URL") or raw_url
-            _ensure_restore_posture(admin_url, app_url)
+            _ensure_restore_posture(admin_url, app_url, restore_url=raw_url)
+            _mark_restore_step(data_dir, "posture_rerun")
 
         _restore_data_dir(opts, manifest)
+        _mark_restore_step(data_dir, "data_dir_adoption")
 
         click.echo("\nRestore complete.")
         completed = True
@@ -2844,6 +2957,13 @@ def _validate_targets(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: 
     if opts.dry_run:
         _preview_restore(opts.backup_dir, manifest, keys, opts.previous_fernet_key)
         return False
+
+    # A changed FERNET_KEY needs the previous key to re-encrypt restored
+    # credentials; refusing here (before anything is written) keeps the
+    # resumable protocol from ever recording a pending re-encryption it could
+    # not complete.
+    if _restore_reencryption_required(opts.backup_dir, manifest, keys.fernet_key) and not opts.previous_fernet_key:
+        raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
 
     _check_schema_downgrade(manifest)
 
@@ -2984,7 +3104,7 @@ def _safety_dump(opts: _RestoreOptions, raw_url: str) -> None:
     _take_safety_dump(raw_url, output_dir=opts.safety_dump_dir)
 
 
-def _restore_cluster(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: str, keys: _RestoreKeys) -> None:
+def _restore_cluster(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: str, keys: _RestoreKeys, *, marker_id: str | None = None) -> None:
     """Restore the database cluster from the archive.
 
     Applies the SQL dump via psql — resetting the ``public`` schema first and in
@@ -2996,48 +3116,70 @@ def _restore_cluster(opts: _RestoreOptions, manifest: dict[str, Any], raw_url: s
     the ``--previous-fernet-key`` re-encryption runs AFTER the checkpoint JSON
     exports and BEFORE the collation drift check), then checks
     collation-version drift when a database.sql was applied.
+
+    RESUMABLE PROTOCOL: the caller wrote the ``replaying`` restore marker
+    before this ran; the marker is updated to ``post_commit`` as soon as the
+    replay commit returns (or immediately when there is no dump to replay),
+    and after each post-commit step that finishes here.
     """
     backup_dir = opts.backup_dir
     db_sql = backup_dir / _DB_SQL_FILE
     if db_sql.exists():
         click.echo("Restoring database schema and data via psql...")
         click.echo("  Recreating the target's public schema first, so objects a later migration added cannot block the snapshot's drops")
-        _run_psql(raw_url, db_sql)
+        _run_psql(raw_url, db_sql, commit_marker_id=marker_id)
         click.echo("  Database restored from SQL dump")
     else:
         click.echo("  No database.sql found — skipping full DB restore")
 
+    _mark_restore_committed(opts.data_dir)
+
+    _restore_checkpoint_json_exports(backup_dir, raw_url)
+    _mark_restore_step(opts.data_dir, "checkpoint_reinsertion")
+
+    _re_encrypt_credentials_if_needed(opts, manifest, raw_url, keys)
+
+    if db_sql.exists():
+        _check_collation_versions_sync(raw_url)
+    # The collation refusal is part of the credential step: mark it complete
+    # only after the check passes, so a refusal (or a crash before the mark)
+    # leaves the step pending and the next start re-runs it instead of booting
+    # past the refusal.
+    _mark_restore_step(opts.data_dir, "credential_reencryption")
+
+
+def _restore_checkpoint_json_exports(backup_dir: Path, raw_url: str) -> None:  # NOSONAR S2083 - fixed checkpoint JSON export filenames under the validated backup dir
+    """Re-insert the three checkpoint JSON exports (IDEMPOTENT: truncate+insert).
+
+    Same result on every run because the rows come from the archive's export,
+    replayed after a TRUNCATE of each table.
+    """
     blobs_json = backup_dir / _BLOBS_JSON_FILE
-    if blobs_json.exists():
+    if blobs_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoint_blobs from JSON export...")
-        blobs: list[dict[str, Any]] = json.loads(blobs_json.read_text(encoding="utf-8"))
+        blobs: list[dict[str, Any]] = json.loads(blobs_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored = _restore_checkpoint_blobs_sync(raw_url, blobs)
         click.echo(f"  {restored} checkpoint blob records restored")
     else:
         click.echo("  No checkpoint_blobs.json found — skipping")
 
     checkpoints_json = backup_dir / _CHECKPOINTS_JSON_FILE
-    if checkpoints_json.exists():
+    if checkpoints_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoints from JSON export...")
-        checkpoints_data: list[dict[str, Any]] = json.loads(checkpoints_json.read_text(encoding="utf-8"))
+        checkpoints_data: list[dict[str, Any]] = json.loads(checkpoints_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored_cp = _restore_checkpoints_sync(raw_url, checkpoints_data)
         click.echo(f"  {restored_cp} checkpoint records restored")
     else:
         click.echo("  No checkpoints.json found — skipping")
 
     cwrites_json = backup_dir / _WRITES_JSON_FILE
-    if cwrites_json.exists():
+    if cwrites_json.exists():  # NOSONAR S6549 - fixed checkpoint JSON export filename
         click.echo("Restoring checkpoint_writes from JSON export...")
-        cwrites_data: list[dict[str, Any]] = json.loads(cwrites_json.read_text(encoding="utf-8"))
+        cwrites_data: list[dict[str, Any]] = json.loads(cwrites_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed checkpoint JSON export filename
         restored_cw = _restore_checkpoint_writes_sync(raw_url, cwrites_data)
         click.echo(f"  {restored_cw} checkpoint write records restored")
     else:
         click.echo("  No checkpoint_writes.json found — skipping")
-
-    _re_encrypt_credentials_if_needed(opts, manifest, raw_url, keys)
-
-    if db_sql.exists():
-        _check_collation_versions_sync(raw_url)
 
 
 def _re_encrypt_credentials_if_needed(
@@ -3059,7 +3201,7 @@ def _re_encrypt_credentials_if_needed(
 
     if creds_json.exists() and current_key_hash != backup_key_hash:
         if not opts.previous_fernet_key:
-            raise click.ClickException("FERNET_KEY has changed since backup. Provide --previous-fernet-key to re-encrypt credentials.")
+            raise click.ClickException(_ERR_FERNET_KEY_CHANGED)
         click.echo("Re-encrypting credentials with current FERNET_KEY...")
         creds_data: dict[str, list[dict[str, Any]]] = json.loads(creds_json.read_text(encoding="utf-8"))
         counts = _re_encrypt_credentials_sync(raw_url, creds_data, opts.previous_fernet_key, keys.fernet_key)
@@ -3067,6 +3209,20 @@ def _re_encrypt_credentials_if_needed(
             click.echo(f"  {cnt} {table} re-encrypted")
     elif current_key_hash == backup_key_hash:
         click.echo("FERNET_KEY unchanged — no credential re-encryption needed")
+
+
+def _adopt_launcher_files(backup_dir: Path, data_dir: Path, manifest: dict[str, Any]) -> list[str]:
+    """Adopt the archive's launcher artefacts into *data_dir* (IDEMPOTENT).
+
+    Re-running copies the same archive bytes over the same targets, so the
+    adopted files are unchanged. The archived state.json's MAC is verified
+    BEFORE any copy.
+    """
+    _check_archived_state_consistency(backup_dir, manifest)
+    adopted = _restore_launcher_files(backup_dir, data_dir)
+    if adopted:
+        click.echo(f"Adopted launcher artefacts into {data_dir}: {', '.join(adopted)}")
+    return adopted
 
 
 def _restore_data_dir(opts: _RestoreOptions, manifest: dict[str, Any]) -> None:
@@ -3080,10 +3236,201 @@ def _restore_data_dir(opts: _RestoreOptions, manifest: dict[str, Any]) -> None:
     """
     if opts.data_dir is None:
         return
-    _check_archived_state_consistency(opts.backup_dir, manifest)
-    adopted = _restore_launcher_files(opts.backup_dir, opts.data_dir)
-    if adopted:
-        click.echo(f"Adopted launcher artefacts into {opts.data_dir}: {', '.join(adopted)}")
+    _adopt_launcher_files(opts.backup_dir, opts.data_dir, manifest)
+
+
+# ── Resumable restore protocol (marker writes + next-start completion) ───────
+
+
+def _restore_reencryption_required(backup_dir: Path, manifest: dict[str, Any], fernet_key: str) -> bool:
+    """True when the archived credentials must be re-encrypted to *fernet_key*."""
+    return (backup_dir / _CREDS_JSON_FILE).exists() and _fernet_key_hash(fernet_key) != manifest.get("fernet_key_hash", "")
+
+
+def _begin_restore_protocol(
+    opts: _RestoreOptions,
+    manifest: dict[str, Any],
+    *,
+    raw_url: str,
+    admin_url: str,
+    app_url: str,
+    keys: _RestoreKeys,
+) -> str | None:
+    """Write the ``replaying`` marker before the replay commit; return its id.
+
+    Only a data-dir restore gets a marker: the native launcher's next
+    ``start`` is the only reader, and a restore without ``--data-dir`` has no
+    data dir for a marker to live in. Every post-commit step stays idempotent
+    either way.
+    """
+    if opts.data_dir is None:
+        return None
+    reencryption_required = _restore_reencryption_required(opts.backup_dir, manifest, keys.fernet_key)
+    marker_id = uuid.uuid4().hex
+    try:
+        restore_protocol.begin_restore(
+            opts.data_dir,
+            backup_dir=opts.backup_dir.resolve(),
+            marker_id=marker_id,
+            previous_fernet_key=opts.previous_fernet_key if reencryption_required else None,
+            db_url=raw_url,
+            admin_url=admin_url,
+            app_url=app_url,
+            reencryption_required=reencryption_required,
+            target_fernet_key_hash=_fernet_key_hash(keys.fernet_key),
+        )
+    except restore_protocol.RestoreProtocolError as exc:
+        raise click.ClickException(str(exc)) from exc
+    return marker_id
+
+
+def _mark_restore_committed(data_dir: Path | None) -> None:
+    """Update the marker AFTER the replay commit (no-op without a data dir)."""
+    if data_dir is None:
+        return
+    try:
+        restore_protocol.mark_replay_committed(data_dir)
+    except restore_protocol.RestoreProtocolError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _mark_restore_step(data_dir: Path | None, step: str) -> None:
+    """Record one completed post-commit step in the marker (no-op without a data dir)."""
+    if data_dir is None:
+        return
+    try:
+        restore_protocol.mark_post_commit_step_completed(data_dir, step)
+    except restore_protocol.RestoreProtocolError as exc:
+        raise click.ClickException(str(exc)) from exc
+
+
+def _resume_credential_reencryption(  # NOSONAR S2083 - fixed credentials archive filename under the validated backup dir
+    *,
+    data_dir: Path,
+    backup_dir: Path,
+    manifest: dict[str, Any],
+    raw_url: str,
+    marker: dict[str, Any],
+) -> None:
+    """Complete the credential re-encryption step from a marker (IDEMPOTENT).
+
+    The current key must still be the key the restore recorded (the restored
+    ciphertext is re-encrypted to it), and the previous key rides in the marker
+    until this step completes.
+    """
+    current_key = _resolve_fernet_key(data_dir)
+    if _fernet_key_hash(current_key) != marker.get("target_fernet_key_hash"):
+        raise click.ClickException(
+            f"Cannot complete the pending restore: the FERNET_KEY for {data_dir} changed after the restore started, so the restored "
+            "credentials cannot be re-encrypted to the recorded key. Re-run `farna-control restore <backup-dir> --data-dir <data-dir> "
+            "--previous-fernet-key <old-key>` to finish the restore."
+        )
+    creds_json = backup_dir / _CREDS_JSON_FILE
+    if not (creds_json.exists() and _fernet_key_hash(current_key) != manifest.get("fernet_key_hash", "")):  # NOSONAR S6549 - fixed credentials archive filename
+        click.echo("FERNET_KEY unchanged — no credential re-encryption needed")
+        return
+    previous_key = marker.get("previous_fernet_key")
+    if not previous_key:
+        raise click.ClickException("Cannot complete the pending restore: credential re-encryption is pending but the previous FERNET_KEY was not recorded. Re-run `farna-control restore <backup-dir> --data-dir <data-dir> --previous-fernet-key <old-key>` to finish the restore.")
+    click.echo("Re-encrypting credentials with current FERNET_KEY...")
+    creds_data: dict[str, list[dict[str, Any]]] = json.loads(creds_json.read_text(encoding="utf-8"))  # NOSONAR S2083 - fixed credentials archive filename
+    counts = _re_encrypt_credentials_sync(raw_url, creds_data, previous_key, current_key)
+    for table, cnt in counts.items():
+        click.echo(f"  {cnt} {table} re-encrypted")
+
+
+def _run_restore_protocol_step(
+    step: str,
+    *,
+    data_dir: Path,
+    backup_dir: Path,
+    manifest: dict[str, Any],
+    raw_url: str,
+    admin_url: str,
+    app_url: str,
+    marker: dict[str, Any],
+) -> None:
+    """Run ONE pending post-commit step (each step is idempotent and re-runnable)."""
+    if step == "checkpoint_reinsertion":
+        _restore_checkpoint_json_exports(backup_dir, raw_url)
+        return
+    if step == "credential_reencryption":
+        _resume_credential_reencryption(data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, marker=marker)
+        if (backup_dir / _DB_SQL_FILE).exists():  # NOSONAR S6549 - fixed archive database dump filename under the validated backup dir
+            _check_collation_versions_sync(raw_url)
+        return
+    if step == "posture_rerun":
+        _ensure_restore_posture(admin_url, app_url, restore_url=raw_url)
+        return
+    if step == "data_dir_adoption":
+        _adopt_launcher_files(backup_dir, data_dir, manifest)
+        return
+    raise click.ClickException(f"unknown restore protocol step {step!r}")
+
+
+def complete_pending_restore(data_dir: Path, *, bin_dir: Path | None = None) -> bool:  # NOSONAR S6549 - backup dir comes from the local 0600 restore marker
+    """Complete a data-dir restore the CLI committed but did not finish.
+
+    Called by the launcher's ``start`` BEFORE it loads or creates launcher
+    state: a pending restore's remaining post-commit steps run in protocol
+    order and the boot then proceeds on the completed restore. Returns True
+    when a pending restore was completed, False when there was nothing to do
+    (no marker, a completed marker, or a replay transaction that never
+    committed — the database is unchanged).
+
+    Fail-closed: a corrupt marker, a missing archive or a failed step raises
+    (ClickException / RestoreProtocolError / the step's own error) so the boot
+    refuses loudly instead of serving a half-restored database. The marker's
+    recorded progress survives the failure, so the next start retries only the
+    steps still pending.
+    """
+    try:
+        marker = restore_protocol.load_restore_marker(data_dir)
+    except restore_protocol.RestoreProtocolError as exc:
+        raise click.ClickException(str(exc)) from exc
+    if marker is None or marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED:
+        return False
+    backup_dir = Path(marker["backup_dir"])
+    if not backup_dir.is_dir():  # NOSONAR S6549 - backup dir comes from the local 0600 restore marker
+        raise click.ClickException(f"Cannot complete the pending restore recorded in {restore_protocol.marker_path(data_dir)}: its archive directory {backup_dir} is not present. Restore the archive directory and run `farna-control start` again, or re-run `farna-control restore`.")
+    manifest = _read_and_validate_manifest(backup_dir)
+    raw_url: str = marker["db_url"]
+    admin_url: str = marker["admin_url"]
+    app_url: str = marker["app_url"]
+    replaying = marker["phase"] == restore_protocol.RESTORE_PHASE_REPLAYING
+    needs_db_window = replaying or any(step != "data_dir_adoption" for step in restore_protocol.pending_steps(marker))
+    bundled = _target_is_bundled_cluster(raw_url, _launcher_admin_url_for_detection(data_dir))
+    with contextlib.ExitStack() as window:
+        # The crashed restore's window stopped the bundled PostgreSQL, so the
+        # sentinel check itself needs the cluster up before psycopg connects.
+        if needs_db_window and bundled:
+            window.enter_context(_bundled_cluster_for_restore(data_dir, raw_url, bin_dir=bin_dir))
+        if replaying:
+            # The marker cannot be written atomically with the replay commit: the
+            # commit sentinel the replay wrote INSIDE its transaction decides.
+            if not _restore_commit_recorded(raw_url, marker["marker_id"]):
+                restore_protocol.discard_restore_marker(data_dir)
+                _log.warning("restore.replay_not_committed_discarded path=%s marker_id=%s", restore_protocol.marker_path(data_dir), marker["marker_id"])  # NOSONAR S5145 - marker_id comes from the validated local marker
+                click.echo("An interrupted restore was found whose database replay never committed; the database is unchanged and the restore record is discarded.")
+                return False
+            try:
+                restore_protocol.mark_replay_committed(data_dir)
+            except restore_protocol.RestoreProtocolError as exc:
+                raise click.ClickException(str(exc)) from exc
+            marker["phase"] = restore_protocol.RESTORE_PHASE_POST_COMMIT
+            _log.info("restore.replay_committed_marker_recovered path=%s", restore_protocol.marker_path(data_dir))
+        remaining = restore_protocol.pending_steps(marker)
+        db_steps = [step for step in remaining if step != "data_dir_adoption"]
+        for step in db_steps:
+            _run_restore_protocol_step(step, data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
+            _mark_restore_step(data_dir, step)
+    # Adoption is the LAST post-commit step, and a validated marker's pending
+    # steps are always a suffix of POST_COMMIT_STEPS: an incomplete marker
+    # therefore always still has it pending (a completed one returned above).
+    _run_restore_protocol_step("data_dir_adoption", data_dir=data_dir, backup_dir=backup_dir, manifest=manifest, raw_url=raw_url, admin_url=admin_url, app_url=app_url, marker=marker)
+    _mark_restore_step(data_dir, "data_dir_adoption")
+    click.echo(f"Completed the pending restore from {backup_dir}.")
+    return True
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────────

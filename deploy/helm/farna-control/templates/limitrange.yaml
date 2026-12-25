@@ -1,4 +1,4 @@
-{{- if .Values.limitRange.enabled }}
+{{- if and .Values.limitRange.enabled (not .Values.saqRunnerOnly) }}
 apiVersion: v1
 kind: LimitRange
 metadata:

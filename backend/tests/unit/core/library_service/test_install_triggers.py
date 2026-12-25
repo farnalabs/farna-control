@@ -383,6 +383,34 @@ class TestConnectorTeamScopeGate:
         bindings = finder.await_args.kwargs["connector_bindings"]
         assert len(bindings) == 2
 
+    async def test_ticket_to_pr_nested_connectors_are_judged(self) -> None:
+        from farna.core.team_visibility import connector_team_mismatch_detail
+
+        session = MagicMock()
+        tracker_id = uuid.uuid4()
+        source_id = uuid.uuid4()
+        mismatch = SimpleNamespace(
+            connector_name="secret-source-host",
+            connector_id=source_id,
+            connector_owner_team_id=uuid.uuid4(),
+            pipeline_owner_team_id=None,
+        )
+        config = {
+            "ticket_to_pr": {
+                "repository": "acme/repo",
+                "tracker_connector_instance_id": str(tracker_id),
+                "source_host_connector_instance_id": str(source_id),
+            }
+        }
+        with (
+            patch("farna.core.team_visibility.find_connector_team_mismatches", new=AsyncMock(return_value=[mismatch])) as finder,
+            pytest.raises(CollectionInstallError, match="connector_team_mismatch"),
+        ):
+            await install_mod._validate_trigger_connector_scope(session, org_id=_ORG_ID, config_json=config, selector=None, owner="Tpl", name="T")
+        bindings = finder.await_args.kwargs["connector_bindings"]
+        assert {binding["connector_instance_id"] for binding in bindings} == {str(tracker_id), str(source_id)}
+        assert "team-private" in connector_team_mismatch_detail([mismatch])
+
     async def test_cross_team_connector_refused(self) -> None:
         from farna.core.team_visibility import connector_team_mismatch_detail
 

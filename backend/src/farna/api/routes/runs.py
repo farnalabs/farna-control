@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
-from typing import Any, Literal, NoReturn
+from typing import Any, Literal, NoReturn, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import Response
@@ -55,9 +55,13 @@ from farna.api.services.run_application import ManualRunCommand, create_manual_r
 from farna.api.team_scope import enforce_run_start_team_gate, resolve_trigger_run_team_scope
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.binding_snapshot import CapabilityDeltaRecord
+from farna.binding_snapshot.historical import load_run_binding_snapshot_in_session
 from farna.core.audit_coverage import audited
+from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest.provenance import ProvenanceRecord
 from farna.core.cost_controller.breakdown.params import compute_run_warnings, compute_run_warnings_count
+from farna.core.cost_controller.finalize import finalize_cancelled_run
 from farna.core.dispatch import dispatch_run
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
@@ -74,6 +78,7 @@ from farna.core.line_diff import iter_line_diffs
 from farna.core.node_output_split import node_return, node_stderr_artifact, node_stdout_artifact, node_telemetry
 from farna.core.pipeline_engine.classify import REASON_DELIVERED_EMAIL, _any_marker_delivery_done
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     map_legacy_code,
     match_known_fixes,
     present_error,
@@ -97,6 +102,7 @@ from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
 from farna.core.run_field_provenance import build_run_field_provenance
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
+from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
@@ -130,10 +136,12 @@ from farna.db.crud.run_node_outputs import (
 )
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.audit_event import AuditEvent
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_USER_REQUESTED, TERMINAL_STATUSES, Run
+from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.run_node_outputs import RunNodeOutput
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -168,6 +176,7 @@ _CODE_RUN_STATUS = "run.status"
 
 
 _log = logging.getLogger(__name__)
+_R = TypeVar("_R")
 
 # Guardrail-override rate limit (FAR-223 PR C gap). The override re-runs the
 # guardrail pass and re-dispatches the run, so an operator must not be able to
@@ -240,9 +249,9 @@ class RunNotFoundError(KeyError):
 
 
 @_RETRY_TRANSIENT
-async def _run_with_retry[R](
-    fn: Callable[[], Awaitable[R]],
-) -> R:
+async def _run_with_retry(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
+    fn: Callable[[], Awaitable[_R]],
+) -> _R:
     """Execute fn with retry on transient connection errors."""
     return await fn()
 
@@ -337,6 +346,30 @@ async def _do_get_run_with_gate(
         return run, await _run_gate_fired(session, run)
 
 
+async def _do_get_binding_snapshot(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> dict[str, Any] | None:
+    """Load a run's minted binding snapshot for a historical read (SNAP-02).
+
+    Reads ONLY the immutable ``run_binding_snapshots`` rows for the run, scoped
+    through the run's organisation — never a live adapter, binding or
+    configuration row, and never minting one on this read path. Returns ``None``
+    for a legacy run with no snapshot rows. Callers authorise the run first
+    (``get_run_status`` calls ``_do_get_run_with_gate`` and its ADR 070 §4 scope
+    clamp before this read).
+    """
+    async with factory() as session, session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        snapshots = await load_run_binding_snapshot_in_session(
+            session,
+            org_id=principal.organisation_id,
+            run_id=run_id,
+        )
+    return render_binding_snapshot_payload(snapshots)
+
+
 async def _do_get_child_run_rollup(
     factory: async_sessionmaker[AsyncSession],
     principal: TenantPrincipal,
@@ -412,6 +445,51 @@ async def _do_get_workspace_inputs(
     except Exception:
         _log.warning(
             "runs.workspace_inputs_unavailable",
+            extra={"run_id": str(run_id)},
+            exc_info=True,
+        )
+        return None
+
+
+def _capability_delta_display_rows(rows: list[RunBindingSnapshot]) -> list[dict[str, str]]:
+    """Render the run's recorded binding capability deltas as display rows."""
+    display_rows: list[dict[str, str]] = []
+    for row in sorted(rows, key=lambda item: str(item.slot)):
+        raw_deltas = row.capability_deltas if isinstance(row.capability_deltas, list) else []
+        display_rows.extend(CapabilityDeltaRecord.model_validate(raw_delta).display_row() for raw_delta in raw_deltas)
+    return display_rows
+
+
+async def _do_get_capability_deltas(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> list[dict[str, str]] | None:
+    """Load the run binding snapshot capability deltas for display on the run record.
+
+    Returns None when the run predates the binding snapshot or the best-effort
+    read fails; a snapshot with no deltas returns an empty list.
+    """
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            rows = list(
+                (
+                    await session.execute(
+                        select(RunBindingSnapshot).where(RunBindingSnapshot.run_id == run_id).order_by(RunBindingSnapshot.slot.asc()),
+                    )
+                )
+                .scalars()
+                .all(),
+            )
+        if not rows:
+            return None
+        return _capability_delta_display_rows(rows)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "runs.capability_deltas_unavailable",
             extra={"run_id": str(run_id)},
             exc_info=True,
         )
@@ -1188,6 +1266,58 @@ class TriggerRunRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class BindingSnapshotCapabilityDeltaResponse(BaseModel):
+    """One named capability delta recorded on a snapshot slot."""
+
+    port: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    capability: str
+    required: bool
+    reason: str
+    effect: str
+    reference: str
+
+
+class BindingSnapshotSlotResponse(BaseModel):
+    """One immutable slot row rendered for a historical read (SNAP-02)."""
+
+    slot: str
+    contract_version: str
+    adapter_identifier: str
+    adapter_version: str
+    adapter_digest: str
+    manifest_digest: str
+    resolved_capabilities: list[str]
+    capability_deltas: list[BindingSnapshotCapabilityDeltaResponse]
+    model_requested_classes: list[str]
+    model_requested_identities: list[str]
+    model_served_identities: list[str]
+    model_identity_origins: list[str]
+    # Per-field provenance exactly as recorded on the snapshot row
+    # (provenance_class plus only the qualifier the class requires).
+    model_identity_provenance: dict[str, dict[str, str]]
+    binding_config: dict[str, Any]
+
+
+class BindingSnapshotIdentityResponse(BaseModel):
+    """The snapshot-level identity of the frozen binding snapshot (SNAP-05)."""
+
+    run_id: str | None = None
+    minted_at: str | None = None
+    snapshot_digest: str
+
+
+class BindingSnapshotResponse(BaseModel):
+    """The mint-time binding snapshot a historical read resolves against."""
+
+    schema_version: str
+    snapshot_identity: BindingSnapshotIdentityResponse | None = None
+    snapshot_identity_provenance: dict[str, dict[str, str]] = Field(default_factory=dict)
+    slots: list[BindingSnapshotSlotResponse]
+
+
 class RunResponse(BaseModel):
     run_id: uuid.UUID
     status: str
@@ -1207,6 +1337,7 @@ class RunResponse(BaseModel):
     # ``0``, never the run number. Additive/nullable: existing consumers are
     # unaffected.
     snapshot_version: int | None = None
+    capability_deltas: list[dict[str, str]] | None = None
     error_detail: str | None = None
     error_code: str | None = None
     # FAR-1233 cancellation transparency: WHY this run was cancelled (one of
@@ -1270,6 +1401,12 @@ class RunResponse(BaseModel):
     # ``not_applicable`` because Alpha does not consume a runtime tool-event
     # stream. NULL only for runs created before the column shipped.
     seam_coverage: list[SeamCoverageStatement] | None = None
+    # FAR-2812: first-class NOT PROVEN list — what the run did not cover or
+    # verify, in stable deterministic order. Explicit ``[]`` when the composer
+    # finds nothing uncovered or unverified; a legacy run without recorded seam
+    # coverage reports that gap instead of claiming full coverage. None only
+    # when the field was never supplied (absence is never collapsed to []).
+    not_proven: list[str] | None = None
     # FAR-147: the agent's self-reported verdict ("failed") found in the run's
     # node outputs, or None. Read-only exposure for dashboards and consumers;
     # it reports what an agent claimed and makes no statement about the run's
@@ -1299,6 +1436,13 @@ class RunResponse(BaseModel):
     # observed, derived with method, reported with author or unavailable with
     # reason, one record per field. Additive/nullable.
     field_provenance: list[ProvenanceRecord] | None = None
+    # SNAP-02: the immutable mint-time binding snapshot rendered for this
+    # historical read (slot adapter identity/capabilities, model identity with
+    # provenance, frozen binding configuration). Read ONLY from the run's
+    # ``run_binding_snapshots`` rows — never a live adapter, binding or
+    # configuration row. NULL for a legacy run with no minted snapshot (and on
+    # creation responses, which are not historical reads).
+    binding_snapshot: BindingSnapshotResponse | None = None
     trigger_actor: str | None = None
     trigger_id: uuid.UUID | None = None
     heartbeat_at: datetime | None = None
@@ -1427,6 +1571,7 @@ class _RunDisplayContext:
     work_item_refs: list[dict[str, Any]] | None = None
     child_runs: list[dict[str, Any]] | None = None
     capacity: dict[str, Any] | None = None
+    capability_deltas: list[dict[str, str]] | None = None
 
 
 def _resolve_token_consumption(run: Any) -> dict[str, Any] | None:
@@ -1525,6 +1670,7 @@ def _build_run_response(
     workspace_inputs: list[dict[str, Any]] | None = None,
     deadline_triage: list[dict[str, Any]] | None = None,
     outputs_json: dict[str, Any] | None = None,
+    binding_snapshot: dict[str, Any] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1532,6 +1678,8 @@ def _build_run_response(
     needs an open-transaction session for the FAR-583 markers read).
     *outputs_json* is the reassembled outputs dict for the run (FAR-147), used
     to extract the legacy agent verdict.
+    *binding_snapshot* is the historical read projection rendered from the run's
+    immutable snapshot rows (SNAP-02); it is never derived from live config.
     """
     ctx = ctx or _RunDisplayContext()
     token_consumption = _resolve_token_consumption(run)
@@ -1568,6 +1716,7 @@ def _build_run_response(
         langgraph_thread_id=run.langgraph_thread_id,
         snapshot_id=snapshot_id,
         snapshot_version=snapshot_version,
+        capability_deltas=ctx.capability_deltas,
         error_detail=error_detail,
         error_code=error_code,
         # FAR-1233: both columns are genuinely ``str | None`` on the row, so the
@@ -1593,15 +1742,15 @@ def _build_run_response(
         blocked_partial_summary=blocked_partial_summary,
         guardrail_summary=_guardrail_summary_from_run(run),
         seam_coverage=_seam_coverage_from_run(run),
+        not_proven=build_run_not_proven(run),
         trigger_actor=ctx.trigger_actor,
         trigger_type=getattr(run, "trigger_type", None),
         # FAR-1141 / ADR-042: run execution provenance, composed from the ONE
         # shared serializer (FAR-1565) so this surface can never hand-roll its
         # own copy or drift from the others.
         **run_provenance_fields(run),
-        # FAR-3410 / PROV-04: the per-field provenance table, built from the
-        # stored run row so the API and signed evidence carry the same records.
         field_provenance=build_run_field_provenance(run),
+        binding_snapshot=binding_snapshot,
         trigger_id=ctx.trigger_id if ctx.trigger_id is not None else getattr(run, "trigger_id", None),
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
@@ -2055,10 +2204,12 @@ async def get_run_status(
         # qa M15: run + gate_fired derive in ONE transaction (the removed
         # second-txn helper re-opened a session and re-SELECTed the run).
         run, gate_fired = await _run_with_retry(lambda: _do_get_run_with_gate(factory, principal, run_id))
+        binding_snapshot = await _run_with_retry(lambda: _do_get_binding_snapshot(factory, principal, run_id))
         child_cost, child_count = await _run_with_retry(lambda: _do_get_child_run_rollup(factory, principal, run_id))
         otlp_endpoint = await _do_get_otel_endpoint(factory, principal.organisation_id)
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
         workspace_inputs = await _run_with_retry(lambda: _do_get_workspace_inputs(factory, principal, run_id))
+        capability_deltas = await _run_with_retry(lambda: _do_get_capability_deltas(factory, principal, run_id))
         deadline_triage = await _run_with_retry(
             lambda: _do_get_deadline_triage(
                 factory,
@@ -2118,11 +2269,13 @@ async def get_run_status(
             work_item_refs=run.work_item_refs,
             child_runs=child_runs,
             capacity=capacity,
+            capability_deltas=capability_deltas,
         ),
         gate_fired=gate_fired,
         workspace_inputs=workspace_inputs,
         deadline_triage=deadline_triage,
         outputs_json=outputs_json,
+        binding_snapshot=binding_snapshot,
     )
 
 
@@ -2180,9 +2333,17 @@ async def _cancel_run(session: AsyncSession, principal: TenantPrincipal, run_id:
         reason=CANCEL_REASON_USER_REQUESTED,
         actor=str(principal.account_id),
     )
-    if not was_paused:
-        from farna.core.cost_controller.finalize import finalize_cancelled_run
+    # Kept inline: tests patch the module attribute
+    # farna.core.run_teardown.revoke_run_credentials_in_session, which an inline
+    # import resolves per call (a top-level from-import would freeze the binding).
+    from farna.core.run_teardown import revoke_run_credentials_in_session  # nosemgrep: inline-import-route-files
 
+    await revoke_run_credentials_in_session(
+        session,
+        run_id=run_id,
+        org_id=principal.organisation_id,
+    )
+    if not was_paused:
         await finalize_cancelled_run(session, run_id=run_id, org_id=principal.organisation_id)
 
 
@@ -2330,9 +2491,7 @@ async def _load_snapshot_for_run(session: AsyncSession, run: Run | None) -> Pipe
     """Load the pipeline snapshot a run references (None when run/snapshot is absent)."""
     if run is None or not run.snapshot_id:
         return None
-    from farna.db.models.pipeline_snapshot import PipelineSnapshot as SnapModel
-
-    snap_result = await session.execute(select(SnapModel).where(SnapModel.id == run.snapshot_id))
+    snap_result = await session.execute(select(PipelineSnapshot).where(PipelineSnapshot.id == run.snapshot_id))
     return snap_result.scalar_one_or_none()
 
 
@@ -2725,7 +2884,6 @@ async def get_run_workspace_events(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
-            from farna.db.models.audit_event import AuditEvent
 
             # Defence-in-depth org scoping (FAR-897 / #92): load the run through
             # the org-scoped CRUD helper first so a foreign-org run id 404s
@@ -2826,8 +2984,6 @@ async def _do_get_run_logs(
     its ``witnessed_via`` channel stamp). Runs inside the caller's transaction
     (RLS already set); a foreign-org run id raises 404 before any source read.
     """
-    from farna.db.models.audit_event import AuditEvent
-
     run = await _load_run_in_scope(session, principal, run_id)
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
@@ -3154,7 +3310,7 @@ async def list_run_attempts(
             ended_at=attempt.ended_at,
             terminal_reason=attempt.terminal_reason,
             model_used=attempt.model_used,
-            error_code=attempt.error_code,
+            error_code=canonicalize_error_code_for_write(attempt.error_code) if attempt.error_code else None,
         )
         for attempt in ordered[:_MAX_ATTEMPTS_PER_RUN]
     ]

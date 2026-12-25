@@ -145,6 +145,30 @@ _NEVER_RETRYABLE_PIN_MISMATCH_CODES: frozenset[str] = frozenset(
     }
 )
 
+# FAR-3522: bundle/bootstrap failures are fail-closed before harness execution;
+# retrying a digest mismatch, auth refusal or invalid bundle cannot succeed.
+_NEVER_RETRYABLE_BOOTSTRAP_CODES: frozenset[str] = frozenset(
+    {
+        "agent_bundle.auth_failed",
+        "agent_bundle.digest_mismatch",
+        "agent_bundle.invalid",
+        "agent_bundle.too_large",
+        "bootstrap.digest_mismatch",
+        "bootstrap.manifest_invalid",
+        "bootstrap.token_missing",
+        "bootstrap.control_url_missing",
+        "bootstrap.control_url_invalid",
+        "bootstrap.runtime_missing",
+        "bootstrap.version_incompatible",
+        "bootstrap.compile_failed",
+        "bootstrap.check_failed",
+        "bootstrap.path_collision",
+        "bootstrap.source_invalid",
+        "bootstrap.command_missing",
+        "bootstrap.wrapper_failed",
+    }
+)
+
 # ---------------------------------------------------------------------------
 # FAR-1800 / FAR-2006 / FAR-3247: provider REFUSAL faults are non-retryable by
 # nature — the provider account is out of funds (HTTP 402), the key is refused
@@ -283,6 +307,8 @@ def _failure_event_matches(
     # FAR-3512: an environment-profile pin mismatch is deterministic config
     # drift, never retryable by a failure policy.
     if mapped in _NEVER_RETRYABLE_PIN_MISMATCH_CODES or code in _NEVER_RETRYABLE_PIN_MISMATCH_CODES:
+        return False
+    if mapped in _NEVER_RETRYABLE_BOOTSTRAP_CODES or code in _NEVER_RETRYABLE_BOOTSTRAP_CODES:
         return False
     # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
     # refusal is permanent. A ``failure`` policy must never re-dispatch it —
@@ -585,6 +611,13 @@ class _RetryPolicyRequest:
     read_retry_attempt_state_fn: Any
     graph_has_script_mode_fn: Any
     node_timeouts: Any
+    #: FAR-2565: the failure's OWN canonical class code when the terminal code
+    #: was provider-upgraded (e.g. ``model.rate_limited``), so the class cap is
+    #: still resolved from the originating class rather than the upgraded code.
+    failure_class_code: str | None = None
+    #: FAR-2929: the explicit transient no-output verdict, paired with
+    #: ``failure_class_code`` so the policy cap matches the in-execute gate.
+    transient_retry: bool = False
     #: FAR-3052: the dispatcher's own verdict on whether it will re-process this
     #: attempt (``None`` = unknown, which preserves the pre-FAR-3052 behaviour).
     transport_retry_available: bool | None = None
@@ -645,10 +678,15 @@ async def maybe_retry_after_policy(
     # past it, however much policy budget remains. Without this the SAME
     # deterministic failure could be retried twice over — once by the in-execute
     # transient gate and again by this run-level policy path (a second budget).
-    # The cap is keyed on the run's terminal code, which for a no-output death
-    # IS the class code (``sandbox.no_output_json``); every other class carries
-    # no cap, so this cannot change their behaviour.
-    attempt_cap = _failure_class_attempt_cap(request.error_code)
+    # The cap is keyed on the failure's own class code when supplied (the
+    # terminal code may be provider-upgraded, FAR-2565); otherwise the terminal
+    # code itself, which for a no-output death IS the class code
+    # (``sandbox.no_output_json``). Every other class carries no cap, so this
+    # cannot change their behaviour.
+    attempt_cap = _failure_class_attempt_cap(
+        request.failure_class_code or request.error_code,
+        transient_retry=request.transient_retry,
+    )
     # FAR-2076: ``execution_attempt_count`` counts EXECUTIONS of the graph
     # (one per admitted ``execute_run``), so ``<= retry_budget`` means the
     # budget counts actual RETRIES: budget=1 permits execution 1
@@ -1145,6 +1183,8 @@ def _attempt_capped_failure_detail(
     exc: Exception,
     execution_attempt_count: int,
     attempt_cap: int,
+    *,
+    provider_code: str | None = None,
 ) -> str:
     """Terminal detail for a failure its class attempt cap refused (FAR-2562).
 
@@ -1160,9 +1200,14 @@ def _attempt_capped_failure_detail(
     agent completed a step, and (for a transient no-output) that the third
     attempt WAS granted before the allowance ran out. A failure carrying no
     signal keeps the original deterministic wording.
+
+    FAR-2565: when ``provider_code`` is set the retained output carried a
+    provider signature, so the detail names both the class cap and the provider
+    classification and does not assert the fault is deterministic.
     """
+    reason = f"the retained output carries a provider signature classified as {provider_code} and a further attempt is not known to re-hit a deterministic fault" if provider_code is not None else _attempt_cap_reason(capped_code, exc, attempt_cap)
     return _sanitize_detail(
-        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {_attempt_cap_reason(capped_code, exc, attempt_cap)}: " + str(exc)),
+        (f"Sandbox node failed; not retried after {execution_attempt_count} attempt(s): the failure class {capped_code} is capped at {attempt_cap} attempt(s) because {reason}: " + str(exc)),
         limit=5000,
     )
 

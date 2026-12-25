@@ -154,8 +154,15 @@ is missing or not bcrypt (does not start with `$2`) is re-hashed from this entry
 | Backend | When to use | Key management |
 |---------|-------------|----------------|
 | Fernet (default) | Single-server, no external infra | `FERNET_KEY` env var |
-| HashiCorp Vault | Existing vault infra, audit logging | `VAULT_TOKEN` or AppRole |
+| OpenBao (MPL-2.0) | Vault-API compatible, per-organisation path scoping | `OPENBAO_TOKEN` or AppRole |
+| HashiCorp Vault | Existing Vault infra, audit logging | `VAULT_TOKEN` or AppRole |
 | AWS Secrets Manager | AWS-native, automatic rotation | IAM role |
+
+Farna Control does not bundle or embed either Vault or OpenBao; operators run
+their own server. OpenBao is preferred for new Vault-compatible deployments
+because its MPL-2.0 license avoids Vault's BUSL-1.1 embedding/bundling
+restrictions. See `docs/security/secret-management.md` for the full rationale
+and operator configuration.
 
 See `docs/security/secret-management.md` for detailed configuration of each.
 
@@ -328,16 +335,39 @@ ZREMRANGEBYSCORE). Auth-specific rate limiting is configured via environment
 variables:
 
 ```env
-# Auth rate limiting
+# Auth rate limiting (per-IP, Redis-backed)
 FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED=true
 FARNA_CONTROL_AUTH_MAX_ATTEMPTS=10     # Failed attempts before lockout
 FARNA_CONTROL_AUTH_WINDOW_SECONDS=60   # Sliding window in seconds
+
+# Per-account login lockout (durable in PostgreSQL)
+FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_ENABLED=true
+FARNA_CONTROL_AUTH_ACCOUNT_MAX_ATTEMPTS=5          # Failures before cool-down
+FARNA_CONTROL_AUTH_ACCOUNT_WINDOW_SECONDS=900      # Failure window
+FARNA_CONTROL_AUTH_ACCOUNT_LOCKOUT_SECONDS=900     # Base cool-down (doubles per strike)
+FARNA_CONTROL_AUTH_ACCOUNT_MAX_LOCKOUT_SECONDS=3600 # Cool-down ceiling
 
 # Global bypass token (for trusted internal callers). The server reads the
 # token from the FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN setting; trusted callers send it
 # as the FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN HTTP header.
 FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN=<random-token>
 ```
+
+Password login is protected on two independent dimensions. The per-IP dimension
+is the Redis sliding window with exponential backoff above. The per-account
+dimension is stored in PostgreSQL (`login_lockouts`) so it survives a restart
+and still works without Redis: each attempt is counted atomically under a row
+lock before password verification, and after the configured failures for one
+normalised email address, further attempts answer `429` with `Retry-After`
+until the cool-down expires (the base cool-down doubles per repeat lockout up
+to the ceiling; a successful login resets the counter and strike). The lockout
+key is a hash of the email, so the response is the same for an existing and a
+non-existing address (no account-enumeration leak). Live break-glass accounts
+are exempt so emergency recovery remains reachable; their addresses are random
+and not discoverable, and they are still subject to the per-IP backoff. Each
+lockout trigger is recorded as a `login_account_locked` audit event under the
+account's organisation (the earliest active membership) or the system org when
+no account resolves with an active membership.
 
 Route-level limits are defined in code. **Key derivation** is auth-aware:
 unauthenticated requests are keyed by IP, authenticated requests by user ID.
@@ -358,10 +388,16 @@ done
 
 Without Redis, route-level rate limiting becomes a no-op that allows every
 request (except the demo auto-login rule, which keeps a process-local
-token-bucket floor). Auth rate limiting is disabled without Redis.
-Application-level limits that use a per-process `TokenBucketRegistry` (MCP
-`trigger_pipeline` and HITL decisions, guardrail override) still apply but do not
-coordinate across replicas. See `docs/deployment.md` §Scaling for details.
+token-bucket floor), and the per-IP auth backoff is disabled. The durable
+per-account login lockout is stored in PostgreSQL and continues to apply
+without Redis. Redis per-IP state is ephemeral: the root compose Redis has no
+data volume, and the production compose Redis persists to a volume but runs
+`volatile-lru` under a maxmemory bound (TTL keys can be evicted) and relies on
+RDB snapshots, so it is not a durability guarantee for lockout state — the
+per-account lockout is. Application-level limits that use a per-process
+`TokenBucketRegistry` (MCP `trigger_pipeline` and HITL decisions, guardrail
+override) still apply but do not coordinate across replicas. See
+`docs/deployment.md` §Scaling for details.
 
 ### 4.2 CSRF Protection
 
@@ -419,7 +455,7 @@ curl -si https://farna-control.example.com/healthz | grep -iE "^(content-securit
 ### 4.5 API Key Management
 
 Connector credentials and third-party API keys are stored encrypted at rest
-using the configured secrets backend (Fernet, Vault, or AWS Secrets Manager).
+using the configured secrets backend (Fernet, OpenBao, Vault, or AWS Secrets Manager).
 
 - Decrypted values appear only in run-scoped context objects – never in logs,
   checkpoint blobs, OTel spans, or API responses (masked as `●●●●●`).
@@ -482,7 +518,7 @@ trivy image --severity CRITICAL,HIGH ghcr.io/farnalabs/farna-control:<version>
 
 Every published image runs as a non-root user by default. The user differs by
 image, because the all-in-one image runs nginx and supervisord alongside the
-API and both SAQ workers:
+API and its SAQ workers:
 
 ```dockerfile
 # backend/Dockerfile (ghcr.io/farnalabs/farna-control/backend)
@@ -739,7 +775,7 @@ before marking a production deployment as complete.
 - [ ] No secrets committed to git (gitleaks CI pass)
 - [ ] Secrets are injected via environment, not hardcoded in any file
 - [ ] `FARNA_CONTROL_ADMIN_SECRET` (for migration CLI) is rotated separately from `SECRET_KEY`
-- [ ] Fernet/Vault/AWS Secrets Manager backend is correctly configured and tested
+- [ ] Fernet/OpenBao/Vault/AWS Secrets Manager backend is correctly configured and tested
 
 ### Database
 

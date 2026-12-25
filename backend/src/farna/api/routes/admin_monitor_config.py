@@ -14,10 +14,10 @@ from farna.core.audit_coverage import audited
 from farna.db.crud.system_config import get_config, update_config
 
 # WARNING: system.config.manage is currently ONLY assignable to is_system_admin
-# users. There is NO in-product path to grant is_system_admin. Self-hosted
-# single-org deployments that lock themselves out will need manual DB
-# intervention to recover. A follow-up design decision is needed for an
-# emergency-recovery path before this permission can be safely broadened.
+# users. A system admin can grant or revoke is_system_admin via
+# PUT /api/v1/admin/users/{user_id}/system-admin (guarded against removing the
+# last active system admin); an install with no system admin recovers with
+# `farna-control users grant-system-admin`.
 
 _log = logging.getLogger(__name__)
 

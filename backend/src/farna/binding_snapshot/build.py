@@ -1,9 +1,10 @@
 """Mint-time builder for immutable run binding snapshots (SNAP-01).
 
 Concrete execution-environment and model-endpoint bindings record capabilities
-derived from the real bound provider/adapter implementation; slots with no
-bound concrete adapter record an honest unbound state with no claimed
-capabilities and a named delta for every contract capability.
+derived from the real bound provider/adapter implementation (a profile-less run
+pins the default execution-environment provider adapter); slots with no bound
+concrete adapter record an honest unbound state with no claimed capabilities
+and a named delta for every contract capability.
 """
 
 from __future__ import annotations
@@ -15,9 +16,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from farna.binding_decision import decide_binding
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
+    BindingSnapshotValidationError,
     CapabilityDeltaRecord,
     SlotBindingSnapshot,
     SnapshotProvenance,
@@ -25,36 +28,53 @@ from farna.binding_snapshot.schema import (
     validate_complete_slot_set,
 )
 from farna.execution_environment_capabilities import (
+    DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
     EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
     execution_environment_capabilities_for_provider_class,
     provider_identity_for_class,
     runtime_provider_class_for_type,
 )
+from farna.model_class_resolution import (
+    MODEL_CLASS_SERVED_ORIGIN_VALUES,
+    MODEL_REQUESTED_CLASS_METADATA_KEY,
+    MODEL_SERVED_IDENTITY_METADATA_KEY,
+    MODEL_SERVED_ORIGIN_METADATA_KEY,
+)
 from farna.model_endpoint_capabilities import (
     MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
     model_endpoint_capabilities_for_providers,
 )
+from farna.policy_bundle_pin import PolicyBundlePin, control_plane_policy_bundle_pin
 from farna.port_contracts import Port, port_contract, reference_manifest_payload
+from farna.ports import BindingRefusedError, CapabilityProbeResult
+from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
+from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
+from farna.reference_bindings import REFERENCE_LICENCE, ReferenceBindingError
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
-MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.graph_json.nodes.model_class"
+MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.node_model_requested_class_resolution"
 MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.graph_json_model_backend_pins_and_rows"
-MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_or_pin_source"
+MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD = "run_snapshot.node_model_origin_pin_or_served_resolution"
+MODEL_SERVED_IDENTITIES_PROVENANCE_METHOD = "run_snapshot.node_model_served_identity_resolution"
 MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED = "graph_resolved_model"
 MODEL_IDENTITY_ORIGIN_PIN = "model_backend_pin"
 MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND = "extra_model_backend_id"
-MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON = "served model identity is observed only from a model call; none has occurred at mint"
+MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON = "no model class was resolved to a served identity at mint"
 MODEL_REQUESTED_CLASSES_UNAVAILABLE_REASON = "no graph node declares a model_class for this run"
-MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or resolved for this run"
+MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON = "no model identity is pinned or requested for this run"
 MODEL_IDENTITY_ORIGINS_UNAVAILABLE_REASON = "no model identity origin is recorded for this run"
 NON_MODEL_SLOT_PROVENANCE_REASON = "slot is not the model endpoint binding"
 
 _CAPABILITY_DELTA_REASON_NOT_DECLARED = "not_declared"
 _CAPABILITY_DELTA_REASON_UNBOUND = "unbound"
 
+_BOUND_SLOT_REQUIRED_CAPABILITIES: dict[Port, frozenset[str]] = {
+    Port.TRACKER: TRACKER_REQUIRED_CAPABILITIES,
+    Port.SOURCE_HOST: SOURCE_HOST_REQUIRED_CAPABILITIES,
+}
+
 EXECUTION_ENVIRONMENT_ADAPTER_VERSION = "1"
 MODEL_ENDPOINT_ADAPTER_VERSION = "1"
-_REFERENCE_LICENCE = "BUSL-1.1"
 
 _ENVIRONMENT_PROFILE_ATTRIBUTES: tuple[str, ...] = (
     "id",
@@ -223,7 +243,7 @@ def unbound_manifest_payload(port: Port) -> dict[str, Any]:
         "credential_requirements": [],
         "observability_events": sorted(contract.governance_events),
         "adapter_private_events": [],
-        "licence_metadata": {"licence": _REFERENCE_LICENCE, "bundled_components": []},
+        "licence_metadata": {"licence": REFERENCE_LICENCE, "bundled_components": []},
         "proof_references": [],
     }
 
@@ -329,6 +349,68 @@ def _capability_deltas(
     return tuple(deltas)
 
 
+def _is_closed_capability_manifest(binding: Any) -> bool:
+    binding_type = type(binding)
+    return binding_type.__name__ == "CapabilityManifest" and binding_type.__module__ == "farna.core.capability_manifest.manifest"
+
+
+def _validated_manifest_and_probe(port: Port, binding: Any) -> tuple[Any, CapabilityProbeResult]:
+    """Validate a bound tracker/source-host adapter-shaped binding and its probe result."""
+    manifest_method = getattr(binding, "manifest", None)
+    probe_method = getattr(binding, "probe", None)
+    if _is_closed_capability_manifest(binding) and not callable(manifest_method):
+        manifest = binding
+        probe = None
+    elif callable(manifest_method) and callable(probe_method):
+        manifest = manifest_method()
+        probe = probe_method()
+    else:
+        raise ReferenceBindingError(f"Binding for port {port.value!r} must be a validated closed capability manifest adapter exposing manifest() and probe().")
+    if not _is_closed_capability_manifest(manifest):
+        raise ReferenceBindingError(f"Binding manifest for port {port.value!r} must be a validated closed capability manifest.")
+    payload = manifest.model_dump(mode="json")
+    if str(payload.get("port", "")) != port.value:
+        raise ReferenceBindingError(f"Binding manifest for port {port.value!r} does not match the closed port contract.")
+    if not isinstance(probe, CapabilityProbeResult):
+        raise ReferenceBindingError(f"Binding for port {port.value!r} must expose a capability probe result.")
+    return manifest, probe
+
+
+def _bound_slot_manifest_and_deltas(
+    port: Port,
+    binding: Any,
+) -> tuple[SlotManifest, tuple[str, ...], tuple[CapabilityDeltaRecord, ...]]:
+    """Resolve a bound tracker/source-host adapter through the core controller's single decision path."""
+    manifest, probe = _validated_manifest_and_probe(port, binding)
+    required = _BOUND_SLOT_REQUIRED_CAPABILITIES[port]
+    optional = port_contract(port).capabilities - required
+    decision = decide_binding(
+        manifest,
+        probe,
+        required_capabilities=required,
+        optional_capabilities=optional,
+    )
+    if not decision.eligible:
+        raise BindingRefusedError(decision, adapter_identity=str(manifest.adapter.identifier))
+    manifest_facts = slot_manifest_from_payload(manifest.model_dump(mode="json"))
+    reference = f"binding_snapshot.{port.value}:{manifest.adapter.identifier}"
+    deltas = tuple(
+        CapabilityDeltaRecord(
+            port=port.value,
+            contract_version=manifest.contract_version,
+            adapter_identifier=manifest.adapter.identifier,
+            adapter_version=manifest.adapter.version,
+            capability=delta.capability,
+            required=delta.required,
+            reason=delta.reason,
+            effect=delta.effect,
+            reference=reference,
+        )
+        for delta in decision.capability_deltas
+    )
+    return manifest_facts, tuple(sorted(decision.available_capabilities)), deltas
+
+
 def _unbound_slot_manifest_and_deltas(port: Port) -> tuple[SlotManifest, tuple[CapabilityDeltaRecord, ...]]:
     manifest = slot_manifest_from_payload(unbound_manifest_payload(port))
     contract = port_contract(port)
@@ -355,7 +437,9 @@ def _snapshot_for_manifest(
     model_fields: dict[str, Any],
     binding_config: Mapping[str, Any],
     capability_deltas: tuple[CapabilityDeltaRecord, ...] = (),
+    resolved_capabilities: tuple[str, ...] | None = None,
 ) -> SlotBindingSnapshot:
+    resolved = manifest.supported_capabilities if resolved_capabilities is None else resolved_capabilities
     return SlotBindingSnapshot(
         slot=manifest.port,
         contract_version=manifest.contract_version,
@@ -363,7 +447,7 @@ def _snapshot_for_manifest(
         adapter_version=manifest.adapter_version,
         adapter_digest=manifest.adapter_digest,
         manifest_digest=manifest.manifest_digest,
-        resolved_capabilities=manifest.supported_capabilities,
+        resolved_capabilities=resolved,
         capability_deltas=capability_deltas,
         model_requested_classes=model_fields["requested_classes"],
         model_requested_identities=model_fields["requested_identities"],
@@ -371,6 +455,29 @@ def _snapshot_for_manifest(
         model_identity_origins=model_fields["origins"],
         model_identity_provenance=model_fields["provenance"],
         binding_config=dict(binding_config),
+    )
+
+
+def _policy_bundle_slot_snapshot(slot: str, pin: PolicyBundlePin) -> SlotBindingSnapshot:
+    """Pin the control-plane policy bundle into the decision or enforcement slot."""
+    port = Port(slot)
+    contract = port_contract(port)
+    manifest = _manifest_with_adapter(
+        port,
+        identifier=pin.bundle_id,
+        version=pin.version,
+        digest=pin.adapter_digest,
+        supported_capabilities=tuple(sorted(contract.capabilities)),
+        required_capabilities=frozenset(contract.capabilities),
+    )
+    return _snapshot_for_manifest(
+        manifest,
+        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+        binding_config={
+            "policy_bundle": pin.to_dict(),
+            "read_only": pin.read_only,
+            "artefact": pin.artefact,
+        },
     )
 
 
@@ -399,8 +506,9 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
 ) -> tuple[dict[str, Any], list[dict[str, Any]], set[str]]:
     requested_classes: set[str] = set()
     origins: set[str] = set()
+    served_identities: set[str] = set()
+    legacy_resolved_models: set[str] = set()
     backend_ids: set[str] = set()
-    resolved_models: set[str] = set()
     extra_backend_ids: set[str] = set()
     identity_backends: set[str] = set()
     identity_origin_labels: set[str] = set()
@@ -411,15 +519,41 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
                 if not isinstance(node, Mapping):
                     continue
                 raw_class = node.get("model_class")
+                raw_baked_class = node.get(MODEL_REQUESTED_CLASS_METADATA_KEY)
                 if isinstance(raw_class, str) and raw_class.strip():
-                    requested_classes.add(raw_class.strip())
+                    class_name: str | None = raw_class.strip()
+                elif isinstance(raw_baked_class, str) and raw_baked_class.strip():
+                    class_name = raw_baked_class.strip()
+                else:
+                    class_name = None
+                if class_name is not None:
+                    requested_classes.add(class_name)
                 raw_origin = node.get("_model_origin")
                 if isinstance(raw_origin, str) and raw_origin.strip():
                     origins.add(raw_origin.strip())
-                raw_resolved = node.get("_resolved_model")
-                if isinstance(raw_resolved, str) and raw_resolved.strip():
-                    resolved_models.add(raw_resolved.strip())
-                    identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
+                raw_served_identity = node.get(MODEL_SERVED_IDENTITY_METADATA_KEY)
+                if isinstance(raw_served_identity, str) and raw_served_identity.strip():
+                    served_identity = raw_served_identity.strip()
+                    raw_served_origin = node.get(MODEL_SERVED_ORIGIN_METADATA_KEY)
+                    served_origin = raw_served_origin.strip() if isinstance(raw_served_origin, str) else ""
+                    if served_origin not in MODEL_CLASS_SERVED_ORIGIN_VALUES:
+                        raw_node_id = node.get("id")
+                        node_label = raw_node_id.strip() if isinstance(raw_node_id, str) and raw_node_id.strip() else "<unknown>"
+                        raise BindingSnapshotValidationError(f"Node '{node_label}' recorded served model identity '{served_identity}' without a valid served origin (expected one of: {', '.join(MODEL_CLASS_SERVED_ORIGIN_VALUES)}).")
+                    served_identities.add(served_identity)
+                    origins.add(served_origin)
+                else:
+                    # Pre-SNAP-03 legacy nodes were minted with only
+                    # `_resolved_model` (plus `_model_origin`). Preserve that
+                    # resolved identity as the requested identity and keep its
+                    # legacy graph-resolution origin rather than silently
+                    # dropping it; served identity stays unavailable because
+                    # no served-origin metadata was recorded for it.
+                    raw_resolved = node.get("_resolved_model")
+                    if isinstance(raw_resolved, str) and raw_resolved.strip():
+                        legacy_resolved_models.add(raw_resolved.strip())
+                        if not (isinstance(raw_origin, str) and raw_origin.strip()):
+                            identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
                 raw_backend = node.get("model_backend_id")
                 if isinstance(raw_backend, str) and raw_backend.strip():
                     backend_ids.add(raw_backend.strip())
@@ -459,7 +593,6 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             pin_model_id = pin.get("model_id")
             if backend_id in requested_backend_ids and isinstance(pin_model_id, str) and pin_model_id.strip():
                 model_ids.add(pin_model_id.strip())
-                identity_backends.add(backend_id)
             continue
         fallback_ids = [str(value) for value in (lookup.get("fallback_backend_ids") or []) if str(value).strip()]
         entry: dict[str, Any] = {
@@ -480,21 +613,18 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
             if fallback_id not in frozen_by_id and fallback_id not in pending_backend_ids:
                 pending_backend_ids.append(fallback_id)
     frozen_backends = [frozen_by_id[backend_id] for backend_id in sorted(frozen_by_id)]
-    model_ids.update(resolved_models)
+    model_ids.update(legacy_resolved_models)
     requested_classes_tuple = tuple(sorted(requested_classes))
     requested_identities_tuple = tuple(sorted(model_ids))
-    if origins:
-        origins_tuple = tuple(sorted(origins))
-    elif pins_by_backend:
-        origins_tuple = (MODEL_IDENTITY_ORIGIN_PIN,)
-    elif requested_identities_tuple:
-        if identity_backends - extra_backend_ids:
-            identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
-        if identity_backends & extra_backend_ids:
-            identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND)
-        origins_tuple = tuple(sorted(identity_origin_labels))
-    else:
-        origins_tuple = ()
+    served_identities_tuple = tuple(sorted(served_identities))
+    if identity_backends - extra_backend_ids:
+        identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_GRAPH_RESOLVED)
+    if identity_backends & extra_backend_ids:
+        identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_EXTRA_MODEL_BACKEND)
+    if pins_by_backend:
+        identity_origin_labels.add(MODEL_IDENTITY_ORIGIN_PIN)
+    origins.update(identity_origin_labels)
+    origins_tuple = tuple(sorted(origins))
     provenance: dict[str, SnapshotProvenance] = {
         "model_requested_classes": (
             SnapshotProvenance(
@@ -518,9 +648,16 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
                 reason=MODEL_REQUESTED_IDENTITIES_UNAVAILABLE_REASON,
             )
         ),
-        "model_served_identities": SnapshotProvenance(
-            provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
-            reason=MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON,
+        "model_served_identities": (
+            SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.DERIVED.value,
+                method=MODEL_SERVED_IDENTITIES_PROVENANCE_METHOD,
+            )
+            if served_identities_tuple
+            else SnapshotProvenance(
+                provenance_class=SnapshotProvenanceClass.UNAVAILABLE.value,
+                reason=MODEL_SERVED_IDENTITY_UNAVAILABLE_REASON,
+            )
         ),
         "model_identity_origins": (
             SnapshotProvenance(
@@ -537,7 +674,7 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     fields = {
         "requested_classes": requested_classes_tuple,
         "requested_identities": requested_identities_tuple,
-        "served_identities": (),
+        "served_identities": served_identities_tuple,
         "origins": origins_tuple,
         "provenance": provenance,
     }
@@ -554,9 +691,21 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     conformance_agents: tuple[Mapping[str, Any], ...] = (),
     conformance_connectors: tuple[Mapping[str, Any], ...] = (),
     runner_binding_backends: tuple[Mapping[str, Any], ...] = (),
+    tracker_binding: Any = None,
+    source_host_binding: Any = None,
+    policy_bundle_pin: PolicyBundlePin | None = None,
+    compiled_rules_digest: str | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
-    """Build every closed slot snapshot for a run's mint before any node executes."""
+    """Build every closed slot snapshot for a run's mint before any node executes.
+
+    The policy decision and policy enforcement slots pin the read-only baked
+    control-plane policy bundle identity, version and digest. The tracker and
+    source-host slots record the named Beta adapters only when a bound adapter is
+    supplied; with no bound adapter they record the same honest unbound state as
+    every other unbound slot, never claiming the reference capability surface.
+    """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
+    resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
     model_fields, frozen_backends, _backend_ids = _model_fields(
         graph_json=graph_json,
         model_backend_pins_json=model_backend_pins_json,
@@ -574,8 +723,12 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             "conformance_connectors": frozen_connectors,
             "runner_binding_backends": frozen_binding_backends,
         }
-        if slot == Port.EXECUTION_ENVIRONMENT.value and frozen_profile is not None:
-            provider_type = frozen_profile.provider_type.strip().lower() or "unknown"
+        if slot in {Port.POLICY_DECISION.value, Port.POLICY_ENFORCEMENT.value}:
+            snapshots.append(_policy_bundle_slot_snapshot(slot, resolved_policy_pin))
+            continue
+        if slot == Port.EXECUTION_ENVIRONMENT.value:
+            provider_type = frozen_profile.provider_type.strip().lower() if frozen_profile is not None else DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER
+            provider_type = provider_type or "unknown"
             provider_cls = runtime_provider_class_for_type(provider_type)
             if provider_cls is not None:
                 identifier = provider_identity_for_class(provider_cls, fallback=provider_type)
@@ -587,13 +740,14 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                     supported_capabilities=resolved_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
                 )
+                reference_profile = frozen_profile.id if frozen_profile is not None and frozen_profile.id else provider_type
                 deltas = _capability_deltas(
                     Port.EXECUTION_ENVIRONMENT,
                     adapter_identifier=identifier,
                     adapter_version=EXECUTION_ENVIRONMENT_ADAPTER_VERSION,
                     resolved_capabilities=manifest.supported_capabilities,
                     required_capabilities=EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
-                    reference=f"binding_snapshot.execution_environment:{frozen_profile.id or provider_type}",
+                    reference=f"binding_snapshot.execution_environment:{reference_profile}",
                 )
                 snapshots.append(
                     _snapshot_for_manifest(
@@ -632,6 +786,31 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                 )
             )
             continue
+        if slot in {Port.TRACKER.value, Port.SOURCE_HOST.value}:
+            port = Port(slot)
+            bound_adapter = tracker_binding if port is Port.TRACKER else source_host_binding
+            if bound_adapter is None:
+                manifest, deltas = _unbound_slot_manifest_and_deltas(port)
+                snapshots.append(
+                    _snapshot_for_manifest(
+                        manifest,
+                        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+                        binding_config={},
+                        capability_deltas=deltas,
+                    )
+                )
+            else:
+                manifest, resolved, deltas = _bound_slot_manifest_and_deltas(port, bound_adapter)
+                snapshots.append(
+                    _snapshot_for_manifest(
+                        manifest,
+                        resolved_capabilities=resolved,
+                        model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
+                        binding_config={"binding": manifest.adapter_identifier},
+                        capability_deltas=deltas,
+                    )
+                )
+            continue
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
@@ -639,6 +818,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
+        elif slot == Port.RULES_PROJECTION.value:
+            binding_config = {"compiled_artefact_digest": compiled_rules_digest}
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,
@@ -747,6 +928,7 @@ __all__ = [
     "MODEL_IDENTITY_ORIGINS_PROVENANCE_METHOD",
     "MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD",
     "MODEL_REQUESTED_IDENTITIES_PROVENANCE_METHOD",
+    "MODEL_SERVED_IDENTITIES_PROVENANCE_METHOD",
     "FrozenEnvironmentProfile",
     "Port",
     "SlotManifest",

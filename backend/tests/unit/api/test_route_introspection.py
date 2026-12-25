@@ -91,6 +91,7 @@ EXEMPT: dict[tuple[str, str], str] = {
     ("PUT", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("PATCH", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
     ("DELETE", "/scim/v2/Groups/{group_id}"): "SCIM shared-secret channel",
+    ("POST", "/scim/v2/.search"): "SCIM shared-secret channel",
     # Error telemetry: HMAC-signed ingestion + public ingestion + session key.
     ("POST", "/api/v1/errors/ingest/public"): "public error ingestion (telemetry)",
     # Onboarding: user onboarding dismissal (ADR creation-only rule).
@@ -272,7 +273,8 @@ READ_EXEMPT: dict[tuple[str, str], str] = {
     # org-less BY DESIGN (FAR-1720 for the licence view — it reports the
     # deployment-level licence ladder with no org context).
     ("GET", "/api/v1/libraries/ping"): "public liveness ping (no tenant data)",
-    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated + org-less by design, FAR-1720)",
+    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated and org-less by design, FAR-1720)",
+    ("GET", "/api/v1/agent-versions/{version_id}/bundle"): "runner bundle fetch (dedicated per-attempt agent bundle-fetch grant is the credential; generic keys refused)",
 }
 
 

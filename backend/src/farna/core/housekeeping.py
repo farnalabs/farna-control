@@ -8,15 +8,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import ColumnElement, case, func, select
+from sqlalchemy import ColumnElement, and_, case, func, not_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.graph_validator.mask_sentinel import find_mask_sentinel_values
-from farna.db.bundled_runner_template import BUNDLED_RUNNER_PROVIDER_TYPE
+from farna.db.bundled_runner_template import (
+    BUNDLED_RUNNER_PROVIDER_TYPE,
+    KUBERNETES_RUNNER_PROFILE_NAME,
+    KUBERNETES_RUNNER_PROVIDER_TYPE,
+)
 from farna.db.crud.run_node_outputs import resolve_dialect
 from farna.db.crud.run_retention import CHECKPOINT_RETENTION_DAYS, _checkpoint_detail
 from farna.db.models.account import Account
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import _SECRET_REF_PREFIX, AgentVersion, AgentVersionSecretRef
 from farna.db.models.api_key import OrgApiKey
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
@@ -38,6 +43,7 @@ from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.webhook import WebhookDedupHash
+from farna.db.soft_delete import include_soft_deleted
 
 _log = logging.getLogger(__name__)
 
@@ -263,9 +269,11 @@ async def _scan_orphan_secrets(session: AsyncSession, org_id: uuid.UUID) -> list
         return []
 
     connectors = (await session.execute(select(ConnectorInstance).where(ConnectorInstance.organisation_id == org_id))).scalars().all()
-    agents = (await session.execute(select(Agent).where(Agent.organisation_id == org_id))).scalars().all()
+    agents = (await session.execute(include_soft_deleted(select(Agent).where(Agent.organisation_id == org_id)))).scalars().all()
+    version_secret_keys = (await session.execute(select(AgentVersionSecretRef.secret_key).where(AgentVersionSecretRef.organisation_id == org_id))).scalars().all()
 
     referenced_keys = _connector_secret_keys(connectors) | _agent_secret_keys(agents)
+    referenced_keys.update(stored.removeprefix(_SECRET_REF_PREFIX) for stored in version_secret_keys)
 
     return [
         Candidate(
@@ -382,8 +390,9 @@ async def _scan_stale_pipelines(session: AsyncSession, org_id: uuid.UUID) -> lis
 
 
 async def _scan_unused_model_backends(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
-    used_ids = (await session.execute(select(Agent.model_backend_id).distinct().where(Agent.organisation_id == org_id))).scalars().all()
-    used_set = set(used_ids)
+    used_ids = (await session.execute(include_soft_deleted(select(Agent.model_backend_id).distinct().where(Agent.organisation_id == org_id)))).scalars().all()
+    version_ids = (await session.execute(select(AgentVersion.model_backend_id).distinct().where(AgentVersion.organisation_id == org_id, AgentVersion.model_backend_id.is_not(None)))).scalars().all()
+    used_set = set(used_ids) | set(version_ids)
     backends = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id))).scalars().all()
     return [
         Candidate(
@@ -742,19 +751,27 @@ def _is_uuid_string(value: str) -> bool:
 async def _scan_unused_environment_profiles(session: AsyncSession, org_id: uuid.UUID) -> list[Candidate]:
     """Environment profiles not referenced by any pipeline snapshot.
 
-    Exempts the seeded/template Bundled Runner profile (``provider_type ==
-    BUNDLED_RUNNER_PROVIDER_TYPE``) which is created automatically per-org by
-    ``db.seed.seed_bundled_runner_profile`` and is not user-owned cleanup
-    material — see ``bundled_runner_template.BUNDLED_RUNNER_PROVIDER_TYPE``.
+    Exempts only the seeded runner profiles created automatically per-org by
+    ``db.seed.seed_bundled_runner_profile``: every ``runner_docker`` row
+    (system-seeded only) and a ``kubernetes`` row carrying the seeded
+    ``Kubernetes Runner`` name. An operator-created Kubernetes profile (any
+    other name) is user-owned cleanup material like any other profile.
     """
     from farna.db.crud.environment_profile import collect_environment_profile_references
 
     references = await collect_environment_profile_references(session, org_id)
     used_ids = [uuid.UUID(value) for value in references if _is_uuid_string(value)]
+    seeded_runner_profile = or_(
+        EnvironmentProfile.provider_type == BUNDLED_RUNNER_PROVIDER_TYPE,
+        and_(
+            EnvironmentProfile.provider_type == KUBERNETES_RUNNER_PROVIDER_TYPE,
+            EnvironmentProfile.name == KUBERNETES_RUNNER_PROFILE_NAME,
+        ),
+    )
     candidates_query = select(EnvironmentProfile).where(
         EnvironmentProfile.organisation_id == org_id,
         EnvironmentProfile.deleted_at.is_(None),
-        EnvironmentProfile.provider_type != BUNDLED_RUNNER_PROVIDER_TYPE,
+        not_(seeded_runner_profile),
     )
     if used_ids:
         candidates_query = candidates_query.where(EnvironmentProfile.id.notin_(used_ids))
@@ -877,13 +894,25 @@ async def _scan_unused_parameter_schemas(session: AsyncSession, org_id: uuid.UUI
         .distinct()
         .subquery()
     )
+    version_ids = (
+        select(AgentVersion.parameter_schema_id)
+        .where(
+            AgentVersion.organisation_id == org_id,
+            AgentVersion.parameter_schema_id.is_not(None),
+        )
+        .distinct()
+        .subquery()
+    )
     schemas = (
         (
             await session.execute(
-                select(ParameterSchema).where(
-                    ParameterSchema.organisation_id == org_id,
-                    ParameterSchema.deleted_at.is_(None),
-                    ParameterSchema.id.notin_(select(used_ids.c.parameter_schema_id)),
+                include_soft_deleted(
+                    select(ParameterSchema).where(
+                        ParameterSchema.organisation_id == org_id,
+                        ParameterSchema.deleted_at.is_(None),
+                        ParameterSchema.id.notin_(select(used_ids.c.parameter_schema_id)),
+                        ParameterSchema.id.notin_(select(version_ids.c.parameter_schema_id)),
+                    )
                 )
             )
         )
@@ -907,18 +936,25 @@ async def _scan_unused_schemas(session: AsyncSession, org_id: uuid.UUID) -> list
     agent_input_ids = select(Agent.input_schema_id).where(Agent.organisation_id == org_id, Agent.input_schema_id.is_not(None)).distinct().subquery()
     agent_output_ids = select(Agent.output_schema_id).where(Agent.organisation_id == org_id, Agent.output_schema_id.is_not(None)).distinct().subquery()
 
+    version_input_ids = select(AgentVersion.input_schema_id).where(AgentVersion.organisation_id == org_id, AgentVersion.input_schema_id.is_not(None)).distinct().subquery()
+    version_output_ids = select(AgentVersion.output_schema_id).where(AgentVersion.organisation_id == org_id, AgentVersion.output_schema_id.is_not(None)).distinct().subquery()
+
     # IDs used by snapshot schema pins
     pin_schema_ids = select(SnapshotSchemaPin.schema_id).where(SnapshotSchemaPin.organisation_id == org_id, SnapshotSchemaPin.schema_id.is_not(None)).distinct().subquery()
 
     schemas = (
         (
             await session.execute(
-                select(Schema).where(
-                    Schema.organisation_id == org_id,
-                    Schema.system.is_(False),
-                    Schema.id.notin_(select(agent_input_ids.c.input_schema_id)),
-                    Schema.id.notin_(select(agent_output_ids.c.output_schema_id)),
-                    Schema.id.notin_(select(pin_schema_ids.c.schema_id)),
+                include_soft_deleted(
+                    select(Schema).where(
+                        Schema.organisation_id == org_id,
+                        Schema.system.is_(False),
+                        Schema.id.notin_(select(agent_input_ids.c.input_schema_id)),
+                        Schema.id.notin_(select(agent_output_ids.c.output_schema_id)),
+                        Schema.id.notin_(select(version_input_ids.c.input_schema_id)),
+                        Schema.id.notin_(select(version_output_ids.c.output_schema_id)),
+                        Schema.id.notin_(select(pin_schema_ids.c.schema_id)),
+                    )
                 )
             )
         )

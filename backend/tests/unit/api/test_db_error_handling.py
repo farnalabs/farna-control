@@ -979,6 +979,23 @@ class TestManualNodeOutputSchemaErrorMapping:
         assert "node-123" in excinfo.value.detail
 
 
+class TestEnvironmentProfileInUseErrorMapping:
+    """A referenced environment-profile delete refusal maps to a generic 409."""
+
+    def test_maps_to_409_without_leaking_reference_labels(self) -> None:
+        from farna.api.db_error_handling import _translate_wrapped_exception
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        profile_id = uuid.uuid4()
+        exc = EnvironmentProfileInUseError(profile_id, ["pipeline:hidden-pipeline"])
+        with pytest.raises(HTTPException) as excinfo:
+            _translate_wrapped_exception(exc, "test_prefix")
+        assert excinfo.value.status_code == status.HTTP_409_CONFLICT
+        assert "environment_profile_in_use" in excinfo.value.detail
+        assert str(profile_id) in excinfo.value.detail
+        assert "hidden-pipeline" not in excinfo.value.detail
+
+
 class TestInstallationBindingRefusals:
     async def test_unbound_slot_maps_to_409_with_named_refusal(self) -> None:
         error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
@@ -1012,3 +1029,23 @@ class TestInstallationBindingRefusals:
             await _run(fail())
         assert exc_info.value.status_code == status.HTTP_409_CONFLICT
         assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."
+
+    async def test_catalogue_bundle_refusal_keeps_its_named_detail(self) -> None:
+        from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError
+
+        error = CatalogueBundleStackMismatchError(
+            bundle_identifier="runtime-repository",
+            required_stack_tuple="python-uv-pytest",
+            run_stack_tuple="typescript-pnpm-vitest",
+        )
+
+        @handle_db_errors("test.catalogue_bundle_refused")
+        async def fail() -> None:
+            raise error
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_409_CONFLICT
+        assert exc_info.value.detail == str(error)
+        assert "runtime-repository" in exc_info.value.detail
+        assert "typescript-pnpm-vitest" in exc_info.value.detail

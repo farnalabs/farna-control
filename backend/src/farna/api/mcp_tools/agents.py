@@ -80,7 +80,7 @@ async def _parameter_schema_binding_error(
 @mcp.tool(description="Create a new agent. Returns the created agent details.")
 @mcp_audited("agent_created", "agent", fail_closed=False)
 @_RETRY_DB
-async def create_agent(
+async def create_agent(  # NOSONAR S3776 - one MCP create handler; each branch validates and authorizes one documented agent field contract
     name: str,
     prompt_template: str,
     description: str | None = None,
@@ -93,6 +93,8 @@ async def create_agent(
     is_executable: bool = True,
     template_id: str | None = None,
     agent_commands: list[str] | None = None,
+    kind: str | None = None,
+    slug: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -139,6 +141,15 @@ async def create_agent(
         parsed_template_id, template_err = _parse_optional_uuid(template_id, "template_id")
         if template_err is not None:
             return template_err
+        if kind is not None and kind not in ("inline_llm", "harness"):
+            return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
+        if slug is not None:
+            from farna.core.agent_composition import AgentCompositionError, validate_identifier
+
+            try:
+                validate_identifier(slug, "slug")
+            except AgentCompositionError as exc:
+                return {"error": "validation_failed", "field": "slug", "detail": str(exc)}
 
         from farna.db.crud.agent import create_agent as db_create_agent
 
@@ -172,7 +183,10 @@ async def create_agent(
                 agent_commands=agent_commands,
                 required_environment_capabilities=required_environment_capabilities,
                 parameter_schema_id=parsed_parameter_schema_id,
+                kind=kind or "inline_llm",
             )
+            if slug is not None:
+                agent.slug = slug
 
         return {
             "id": str(agent.id),
@@ -207,17 +221,20 @@ def _agent_item(a: Any) -> dict[str, Any]:
 
 @mcp.tool(
     name="list_agents",
-    description=("List agents in the organisation with cursor-based pagination. Returns agent summaries (no prompt templates — use get_agent for the full definition)."),
+    description=("List Agent definitions in the organisation with cursor-based pagination. Returns Agent definition summaries (no prompt templates — use get_agent for the full definition)."),
 )
 @_RETRY_DB
 async def list_agents(
     cursor: str | None = None,
     limit: int = 20,
+    kind: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_agents")
+        if kind is not None and kind not in ("inline_llm", "harness"):
+            return {"error": "validation_failed", "field": "kind", "detail": "kind must be inline_llm or harness"}
 
         from farna.db.crud.agent import list_agents as db_list_agents
 
@@ -225,7 +242,12 @@ async def list_agents(
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
-            result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim)
+            if kind is None:
+                result = await db_list_agents(s, org_id=org_id, cursor=cursor, page_size=lim)
+            else:
+                from farna.db.crud.agent_query import list_agents_by_kind
+
+                result = await list_agents_by_kind(s, org_id=org_id, kind=kind, page=1, page_size=lim, cursor=cursor)
 
         return {
             "data": [_agent_item(a) for a in result.items],
@@ -235,6 +257,8 @@ async def list_agents(
         }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except ValueError as exc:
+        return {"error": "validation_failed", "detail": str(exc)}
     except ProgrammingError:
         _log.exception("list_agents failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
@@ -444,10 +468,10 @@ async def list_feature_flags() -> dict[str, Any]:
         from farna.core.feature_flags import (
             FeatureFlagRegistry,
             feature_overrides_from_settings,
+            has_valid_configured_license_key,
             resolve_effective_license,
             resolve_flag_for_plan,
         )
-        from farna.core.license import get_license, verify_license_key
         from farna.db.crud.organisation import get_organisation
 
         settings = get_settings()
@@ -457,21 +481,8 @@ async def list_feature_flags() -> dict[str, Any]:
             org = await get_organisation(s, org_id)
             plan_ctx = await resolve_plan_context(settings, s, org)
             org_settings = getattr(org, "settings_json", None)
-            org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
-            # is_valid is the OUTCOME of the one canonical session-free ladder
-            # (core.feature_flags.resolve_effective_license: verified org key,
-            # then the in-memory licence, then the verified env key) — the same
-            # walk this tool's tier resolves through, so a future rung change
-            # cannot make the two disagree. FAR-1849 replaces the inline
-            # three-rung OR that duplicated it; a disjunction over the same
-            # verified rungs gives an identical answer in every case.
             license_valid = resolve_effective_license(settings, org) is not None
-            # has_license_key is NOT the ladder and must not be unified with
-            # it: it mirrors the REST route's registry input — each configured
-            # key source counts only after canonical verification. It answers
-            # "is a valid key configured", where is_valid answers "did the
-            # effective ladder resolve one".
-            has_key = verify_license_key(getattr(settings, "license_key", "") or "") is not None or get_license() is not None or verify_license_key(str(org_key)) is not None
+            has_key = has_valid_configured_license_key(settings, org)
             registry = await FeatureFlagRegistry.from_db(s, plan_ctx.tier(), has_license_key=has_key)
 
             # Best-effort overlay of the org's per-flag overrides (same
@@ -530,3 +541,7 @@ async def list_feature_flags() -> dict[str, Any]:
     except Exception as exc:
         _log.exception("list_feature_flags failed")
         return _tool_exception_error("Failed to list feature flags", exc, "mcp.list_feature_flags")
+
+
+from farna.api.mcp_tools import farna_agent_versions as _mcp_tools_farna_agent_versions  # noqa: E402,F401
+from farna.api.mcp_tools import farna_snippets as _mcp_tools_farna_snippets  # noqa: E402,F401

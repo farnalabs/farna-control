@@ -1,5 +1,7 @@
 """Unit tests for api/dependencies.py — engine creation, session management, plan context."""
 
+import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -265,3 +267,17 @@ class TestPgConnectionString:
         # The driver prefix must still be stripped either way.
         assert "postgresql+asyncpg://" not in result
         assert result.startswith("postgresql://")
+
+
+def test_importing_scim_rate_limiter_app_has_no_circular_import() -> None:
+    """Regression: importing the app must not form a circular import across
+    agent_resolution, environment_profile_pinning, team_visibility and graph_validator."""
+    script = "from farna.api.main import app\nfrom farna.core.agent_resolution import load_agent_versions\nassert app is not None\nassert callable(load_agent_versions)\n"
+    completed = subprocess.run(  # noqa: S603 - fixed argv; the current interpreter, no shell
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"

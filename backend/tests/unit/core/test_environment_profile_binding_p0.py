@@ -569,10 +569,62 @@ async def test_composite_template_binding_validation_paths() -> None:
         assert exc.value.status_code == 422
         assert match in exc.value.detail
 
+    team_private = _profile(PROFILE_A, visibility="team", owner_team_id=uuid.uuid4())
+    with pytest.raises(HTTPException) as exc:
+        await _validate_sub_graph_environment_profiles(
+            _FakeSession(profiles=[team_private]),
+            org_id=ORG,
+            graph=valid_graph,
+        )
+    assert exc.value.status_code == 422
+    assert "environment_profile_team_mismatch" in exc.value.detail
+
     _flag_off()
     with pytest.raises(HTTPException) as exc:
         await _validate_sub_graph_environment_profiles(session, org_id=ORG, graph=valid_graph)
     assert exc.value.status_code == 422
+
+
+async def test_composite_template_validation_recurses_nested_composites_and_rejects_team_private(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inner_id = uuid.uuid4()
+    outer_id = uuid.uuid4()
+    team_a = uuid.uuid4()
+    inner_template = SimpleNamespace(
+        id=inner_id,
+        organisation_id=ORG,
+        sub_pipeline_graph_json={
+            "nodes": [{"id": "leaf", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}],
+            "edges": [],
+        },
+    )
+    outer_template = SimpleNamespace(
+        id=outer_id,
+        organisation_id=ORG,
+        sub_pipeline_graph_json={
+            "nodes": [{"id": "nested", "node_type": "composite", "composite_ref": str(inner_id)}],
+            "edges": [],
+        },
+    )
+    _flag_on()
+    monkeypatch.setattr("farna.core.feature_flags.resolve_node_environment_profile_binding", AsyncMock(return_value=True))
+    graph = {"nodes": [{"id": "top", "node_type": "composite", "composite_ref": str(outer_id)}]}
+    org_profile_session = _CompositeValidationSession(
+        profiles=[_profile(PROFILE_A)],
+        templates={outer_id: outer_template, inner_id: inner_template},
+    )
+    await _validate_sub_graph_environment_profiles(org_profile_session, org_id=ORG, graph=graph)
+    assert any("FROM composite_templates" in str(statement) for statement in org_profile_session.statements)
+
+    team_profile_session = _CompositeValidationSession(
+        profiles=[_profile(PROFILE_A, visibility="team", owner_team_id=team_a)],
+        templates={outer_id: outer_template, inner_id: inner_template},
+    )
+    with pytest.raises(HTTPException) as exc:
+        await _validate_sub_graph_environment_profiles(team_profile_session, org_id=ORG, graph=graph)
+    assert exc.value.status_code == 422
+    assert "environment_profile_team_mismatch" in exc.value.detail
 
 
 def test_cli_apply_node_environment_profile_preflight_and_validation() -> None:
@@ -1108,7 +1160,7 @@ async def test_environment_profile_crud_unreferenced_and_missing_paths(monkeypat
     assert delete_session.deleted == [profile]
 
 
-async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_scope_change_guard_blocks_template_refs_and_matches_owner_refs(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import asynccontextmanager
 
     from farna.api.routes import environment_profiles as route_mod
@@ -1123,17 +1175,6 @@ async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monke
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
 
-    class _MalformedSession(_RefSession):
-        async def execute(self, statement: Any) -> _RefRows:
-            sql = str(statement)
-            if "FROM environment_profiles" in sql:
-                return _RefRows([], scalar=profile)
-            if "FROM pipelines" in sql and "pipelines.graph_nodes_json" not in sql and "pipelines.environment_profile_id" not in sql:
-                return _RefRows([SimpleNamespace()])
-            if "FROM pipeline_snapshots" in sql:
-                return _RefRows([SimpleNamespace()])
-            return _RefRows([])
-
     async def _collect(*_args: Any, **_kwargs: Any) -> dict[str, list[str]]:
         return {
             str(PROFILE_A): [
@@ -1146,7 +1187,11 @@ async def test_scope_change_guard_handles_malformed_rows_and_matching_refs(monke
     monkeypatch.setattr(route_mod, "collect_environment_profile_references", _collect)
     with pytest.raises(HTTPException) as exc:
         await route_mod._assert_scope_change_keeps_bindings_eligible(
-            _MalformedSession(),  # type: ignore[arg-type]
+            _RefSession(
+                profile=profile,
+                owner_rows=[(pipeline_id, owner)],
+                snapshot_owner_rows=[(snapshot_id, pipeline_id)],
+            ),  # type: ignore[arg-type]
             profile_id=PROFILE_A,
             org_id=ORG,
             updates={"visibility": "team", "owner_team_id": owner},
@@ -1508,8 +1553,6 @@ async def test_pin_mismatch_executor_persists_canonical_error_code() -> None:
 async def test_composite_template_validation_uses_team_blind_org_scope(monkeypatch: pytest.MonkeyPatch) -> None:
     from contextlib import asynccontextmanager
 
-    from farna.api.routes import composite_templates as composite_routes
-
     used: list[tuple[Any, Any]] = []
 
     @asynccontextmanager
@@ -1518,8 +1561,8 @@ async def test_composite_template_validation_uses_team_blind_org_scope(monkeypat
         yield
 
     _flag_on()
-    session = _FakeSession(profiles=[_profile(PROFILE_A, visibility="team", owner_team_id=uuid.uuid4())])
-    monkeypatch.setattr(composite_routes, "team_blind_org_scope", _fake_scope)
+    session = _FakeSession(profiles=[_profile(PROFILE_A)])
+    monkeypatch.setattr("farna.db.crud.team_scope.team_blind_org_scope", _fake_scope)
     graph = {"nodes": [{"id": "n1", "node_type": "sandbox_agent", "environment_profile_id": str(PROFILE_A)}]}
     await _validate_sub_graph_environment_profiles(session, org_id=ORG, graph=graph)
     assert used == [(session, ORG)]
@@ -2680,7 +2723,7 @@ async def test_effective_environment_profiles_pin_and_binding_matrix(monkeypatch
     assert not any(issue.node_id == "manual" for issue in bind_result.issues)
     bound_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id == "bound"]
     assert len(bound_cap_issues) == 1
-    default_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id == "unbound"]
+    default_cap_issues = [issue for issue in bind_result.issues if issue.code == "ENV_MISSING_CAPABILITIES" and issue.node_id is None]
     assert len(default_cap_issues) == 1
     unbound_timeout = [issue for issue in bind_result.issues if issue.code == "SANDBOX_TIMEOUT_EXCEEDS_PROFILE_CAP" and issue.node_id == "unbound"]
     assert len(unbound_timeout) == 1
@@ -3004,7 +3047,7 @@ async def test_effective_environment_profiles_frozen_team_and_agent_matrix(monke
     )
     cap_issues = [issue for issue in invalid_then_valid.issues if issue.code == "ENV_MISSING_CAPABILITIES"]
     assert len(cap_issues) == 1
-    assert cap_issues[0].node_id == "good-agent"
+    assert cap_issues[0].node_id is None
 
     duplicate_result = ValidationResult()
     await validator._check_environment_capabilities(
@@ -3021,7 +3064,7 @@ async def test_effective_environment_profiles_frozen_team_and_agent_matrix(monke
     )
     duplicate_caps = [issue for issue in duplicate_result.issues if issue.code == "ENV_MISSING_CAPABILITIES"]
     assert len(duplicate_caps) == 1
-    assert duplicate_caps[0].node_id == "good-agent"
+    assert duplicate_caps[0].node_id is None
 
 
 async def test_legacy_single_environment_profile_branches_and_scope(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3130,7 +3173,6 @@ async def test_graph_validator_effective_profiles_pin_leaves_non_dict_is_empty()
     result = ValidationResult()
     await GraphValidator()._check_effective_environment_profiles(
         environment_profile_id=None,
-        graph_json={"nodes": []},
         nodes=[],
         pins={"leaves": ["not-a-dict"]},
         session=_GvSession(),  # type: ignore[arg-type]

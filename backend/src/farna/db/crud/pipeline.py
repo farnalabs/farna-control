@@ -10,6 +10,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Literal, TypedDict, Unpack
@@ -43,7 +44,7 @@ from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
 from farna.db.models.check import Check
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
@@ -301,6 +302,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
     request_id: str | None
+    config_json: dict[str, Any]
 
 
 async def create_pipeline(
@@ -333,6 +335,7 @@ async def create_pipeline(
     business_owner_id = options.get("business_owner_id")
     reliability_owner_id = options.get("reliability_owner_id")
     request_id = options.get("request_id")
+    config_json = options.get("config_json") or {}
     if folder_id is not None:
         from farna.db.models.pipeline_folder import PipelineFolder
 
@@ -382,6 +385,7 @@ async def create_pipeline(
         folder_id=folder_id,
         circuit_breaker_threshold=threshold,
         idempotency_key=idempotency_key,
+        config_json=config_json,
     )
     session.add(pipeline)
     await session.flush()
@@ -1026,6 +1030,7 @@ class _CloneSourceSnapshot:
     # FAR-1182: a copy keeps the source's spend safety limit (never its
     # tripped state - the clone starts with a fresh, untripped breaker).
     circuit_breaker_threshold: Decimal | None = None
+    config_json: dict[str, Any] = dataclass_field(default_factory=dict)
 
 
 async def clone_pipeline(
@@ -1169,6 +1174,7 @@ async def _clone_pipeline_config(
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
         queue_timeout_seconds=snapshot.queue_timeout_seconds,
         run_context_defaults=copy.deepcopy(snapshot.run_context_defaults),
+        config_json=copy.deepcopy(snapshot.config_json),
         # FAR-889: copying a stored snapshot replays its graph verbatim.  A
         # snapshot predating the guard may contain schema-less manual nodes, so
         # this duplicate path tolerates them (FAR-874) rather than running
@@ -1642,6 +1648,7 @@ async def _read_clone_source_snapshot(
                 agent_pins = [_snapshot_agent_pin_to_dict(p) for p in (await read_session.execute(select(SnapshotAgentPin).where(SnapshotAgentPin.snapshot_id == snap.id))).scalars()]
                 snapshots.append(_snapshot_to_dict(snap, pins, agent_pins))
 
+            source_config = read_pipeline_config(source)
             return _CloneSourceSnapshot(
                 name=source.name,
                 description=source.description,
@@ -1650,6 +1657,7 @@ async def _read_clone_source_snapshot(
                 max_concurrent_runs=source.max_concurrent_runs,
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
+                config_json=copy.deepcopy(source_config) if source_config is not None else {},
                 # getattr: stand-in rows built by tests (and any pre-0263
                 # materialisation) may lack the column — treat as no override.
                 hitl_review_window_seconds=getattr(source, "hitl_review_window_seconds", None),

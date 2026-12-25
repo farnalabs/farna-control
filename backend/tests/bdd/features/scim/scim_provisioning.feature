@@ -44,6 +44,9 @@ Feature: SCIM 2.0 Provisioning
     Then the response status is 200
     And the Modulo user active flag is false
     And the Modulo user record still exists
+    When I GET /scim/v2/Users/user-001
+    Then the response status is 200
+    And the SCIM user has active false
 
   Scenario: Create a SCIM group with members
     Given a SCIM user exists with id "user-001"

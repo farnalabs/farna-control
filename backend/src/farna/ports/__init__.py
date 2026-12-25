@@ -81,18 +81,43 @@ class BindingDecision:
 class BindingRefusedError(RuntimeError):
     """Named fail-closed refusal raised for an ineligible binding."""
 
+    detail: str | None = None
+
     def __init__(self, decision: BindingDecision, *, adapter_identity: str) -> None:
         self.decision = decision
         self.adapter_identity = adapter_identity
         self.code = decision.refusal_code or REFUSAL_MISSING_REQUIRED_CAPABILITY
+        self.detail = None
         missing = ", ".join(decision.missing_required) if decision.missing_required else "none"
         super().__init__(
             f"Binding refused ({self.code}) for adapter '{adapter_identity}' on port '{decision.port}'; missing required capabilities: {missing}",
         )
 
+    def __str__(self) -> str:
+        if self.detail:
+            return self.detail
+        return super().__str__()
+
 
 def binding_refusal_message(decision: BindingDecision) -> str:
     """Build the operator-facing refusal sentence for an ineligible binding."""
+    if decision.port == SLOT_EXECUTION_ENVIRONMENT:
+        return _execution_environment_refusal_message(decision)
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
+        missing = ", ".join(decision.missing_required)
+        return f"This {decision.port} binding does not provide required capabilities: {missing}."
+    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
+        return f"This {decision.port} binding did not match the {decision.port} port."
+    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
+        return f"This {decision.port} binding uses an incompatible contract version."
+    if decision.refusal_code == REFUSAL_PROBE_FAILED:
+        return f"The {decision.port} capability probe failed."
+    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
+        return f"The {decision.port} capability probe reported undeclared capabilities."
+    return f"This {decision.port} binding cannot satisfy the required capabilities."
+
+
+def _execution_environment_refusal_message(decision: BindingDecision) -> str:
     if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
         missing = ", ".join(decision.missing_required)
         return f"This execution environment does not provide required capabilities: {missing}."

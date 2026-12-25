@@ -26,6 +26,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 from farna.db.models.base import FK_ACCOUNTS_ID, JSONB_COL, ONDELETE_SET_NULL, OrgScoped, SoftDeleteMixin
 
 SNIPPET_KINDS: tuple[str, ...] = ("role", "guidance")
+_NAME_NOT_EMPTY_SQL = "name <> ''"
+_DELETED_AT_IS_NULL = "deleted_at IS NULL"
 
 
 class SnippetFolder(SoftDeleteMixin, OrgScoped):
@@ -40,15 +42,15 @@ class SnippetFolder(SoftDeleteMixin, OrgScoped):
             ondelete="RESTRICT",
             name="fk_snippet_folders_parent",
         ),
-        CheckConstraint("name <> ''", name="ck_snippet_folders_name_not_empty"),
+        CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippet_folders_name_not_empty"),
         Index(
             "uq_snippet_folders_live_name",
             text("organisation_id"),
             text("coalesce(parent_id, '00000000-0000-0000-0000-000000000000')"),
             text("lower(name)"),
             unique=True,
-            postgresql_where=text("deleted_at IS NULL"),
-            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text(_DELETED_AT_IS_NULL),
+            sqlite_where=text(_DELETED_AT_IS_NULL),
         ),
         Index("ix_snippet_folders_parent_id", "parent_id"),
     )
@@ -65,14 +67,14 @@ class Snippet(SoftDeleteMixin, OrgScoped):
         UniqueConstraint("id", "organisation_id", name="uq_snippets_id_organisation_id"),
         CheckConstraint(f"kind IN ({', '.join(repr(value) for value in SNIPPET_KINDS)})", name="ck_snippets_kind"),
         CheckConstraint("slug <> ''", name="ck_snippets_slug_not_empty"),
-        CheckConstraint("name <> ''", name="ck_snippets_name_not_empty"),
+        CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_snippets_name_not_empty"),
         Index(
             "uq_snippets_org_slug_live",
             "organisation_id",
             "slug",
             unique=True,
-            postgresql_where=text("deleted_at IS NULL"),
-            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text(_DELETED_AT_IS_NULL),
+            sqlite_where=text(_DELETED_AT_IS_NULL),
         ),
         Index("ix_snippets_folder_id", "folder_id"),
         Index("ix_snippets_org_folder_updated", "organisation_id", "folder_id", "updated_at"),
@@ -104,6 +106,7 @@ class SnippetVersion(OrgScoped):
         ),
         CheckConstraint("version_no > 0", name="ck_snippet_versions_version_no"),
         CheckConstraint("length(body_sha256) = 64", name="ck_snippet_versions_body_sha256_len"),
+        Index("ix_snippet_versions_created_by", "created_by"),
     )
 
     snippet_id: Mapped[uuid.UUID] = mapped_column(Uuid(), nullable=False)
@@ -126,7 +129,7 @@ class Tag(OrgScoped):
     __table_args__ = (
         UniqueConstraint("organisation_id", "name", name="uq_tags_org_name"),
         UniqueConstraint("id", "organisation_id", name="uq_tags_id_organisation_id"),
-        CheckConstraint("name <> ''", name="ck_tags_name_not_empty"),
+        CheckConstraint(_NAME_NOT_EMPTY_SQL, name="ck_tags_name_not_empty"),
     )
 
     name: Mapped[str] = mapped_column(String(255), nullable=False)

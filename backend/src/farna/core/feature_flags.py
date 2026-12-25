@@ -184,6 +184,11 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
         name="node_environment_profile_binding",
         description="Per-node environment-profile binding and composite runner scope (rollout flag; default off - turning it off stops new node/composite bindings, but roll back only after draining runs with non-default pinned runners)",
     ),
+    FeatureFlag(
+        name="farna_agents",
+        description="Versioned Agents transition flag (gates version-backed Agent create/update responses; legacy inline agents and inline/sandbox nodes keep working while off)",
+        org_admin_settable=True,
+    ),
     # FAR-2663: schema versioning is provenance, not organisation-scale
     # capability — the audit boundary principle puts it in Community. It was
     # gated on the write path as well as the reads, so a Community author could
@@ -405,6 +410,7 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         # loses its opt-in gate.
         "library_collection",
         "node_environment_profile_binding",
+        "farna_agents",
         "sso_unrestricted_provisioning",
         "api_key_grants",
         "autonomy_gating",
@@ -654,6 +660,7 @@ CORE_FEATURE_FLAGS: frozenset[str] = frozenset(
         "analytics_page",
         "user_scoped_mcp_keys",
         "webhook_notification_log",
+        "farna_agents",
     }
 )
 
@@ -675,7 +682,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "observability": "Observability",
     "email_config": "Email configuration",
     "environment_profiles": "Environment profiles",
-    "node_environment_profile_binding": "Node environment profile binding",
+    "node_environment_profile_binding": "Node environment-profile binding",
     "schema_version_history": "Schema version history",
     "sso": "Single sign-on (SSO)",
     "team_rbac": "Team RBAC",
@@ -701,6 +708,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "library_collection": "Library collections",
     "autonomy_gating": "Autonomy gating",
     "mcp_human_linked_hitl_authority": "MCP human-linked HITL authority",
+    "farna_agents": "Farna Agents",
 }
 
 
@@ -1005,6 +1013,45 @@ def license_claims_org(data: LicenseData, org: Any) -> bool:
     if not claimed:
         return True
     return claimed == str(getattr(org, "id", ""))
+
+
+def has_valid_configured_license_key(settings: Any, org: Any | None) -> bool:
+    """Whether any CONFIGURED licence source holds a valid, applicable, active key.
+
+    The readout aggregate behind ``has_license_key``: it answers "is a valid
+    key configured" rather than "did the effective ladder resolve a licence"
+    (the ``is_valid`` field, which is ``resolve_effective_license(...) is not
+    None``). Each configured source is checked with the SAME guards the ladder
+    applies — a key is verified (never trusted on presence), a parked key whose
+    signed ``starts_at`` is still in the future does not count, and an
+    org-level key must claim this org (``license_claims_org``, FAR-2060) — so a
+    foreign-org or not-yet-active key cannot appear valid in one readout while
+    the plan gate rejects it.
+
+    The in-memory licence (``get_license()``) is the active slot only: a parked
+    successor is not returned by ``get_license`` until its start arrives, so it
+    is never counted early.
+    """
+    from farna.core.license import get_license
+
+    if get_license() is not None:
+        return True
+    if (
+        _verified_license_key(
+            getattr(settings, "license_key", "") or "",
+            "Failed to parse env-var license key",
+        )
+        is not None
+    ):
+        return True
+    if org is None:
+        return False
+    org_settings = getattr(org, "settings_json", None)
+    org_key = org_settings.get("license_key") if isinstance(org_settings, dict) else None
+    if not org_key:
+        return False
+    data = _verified_license_key(str(org_key), "Failed to parse org-level license key")
+    return data is not None and license_claims_org(data, org)
 
 
 def resolve_effective_license(settings: Any, org: Any | None) -> LicenseData | None:
@@ -2119,11 +2166,14 @@ NODE_ENVIRONMENT_PROFILE_BINDING_FLAG = "node_environment_profile_binding"
 
 
 async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
-    """Resolve the node_environment_profile_binding rollout flag for an organisation.
+    """Resolve the per-node environment-profile binding rollout flag for an organisation.
 
-    Always goes through the registry resolver (catalog kill switch plus
-    system, organisation and hard-disable layering). A caller-held session is
-    used to read the organisation override so no second connection opens.
+    FAR-3512 review MAJOR 8: always go through the canonical registry resolver
+    (durable catalog kill switch + system/org/hard-disable layering). When the
+    caller already holds a request session, read the org override from THAT
+    session and pass it to the registry's layering helper so no second DB
+    connection is opened — but never short-circuit the catalog kill switch or
+    the other layers on a test ``_overrides`` entry.
     """
     try:
         registry = get_registry()
@@ -2143,6 +2193,32 @@ async def resolve_node_environment_profile_binding(*, org_id: uuid.UUID | None, 
         raise
     except Exception:
         logger.exception("node_environment_profile_binding flag read failed; failing closed")
+        return False
+
+
+FARNA_AGENTS_FLAG = "farna_agents"
+
+
+async def resolve_farna_agents(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
+    """Resolve the Farna Agents versioned read/write rollout flag for an organisation."""
+    try:
+        registry = get_registry()
+        flag_name = FARNA_AGENTS_FLAG
+        if session is not None and org_id is not None:
+            from sqlalchemy import select
+
+            from farna.db.models.organisation import Organisation
+
+            row = await session.execute(select(Organisation.settings_json).where(Organisation.id == org_id))
+            settings_json = row.scalar_one_or_none()
+            org_override = feature_overrides_from_settings(settings_json).get(flag_name)
+            resolution = await registry.resolve_flag_resolution_with_org_override(flag_name, org_override)
+            return bool(resolution.active)
+        return bool(await registry.resolve_flag(flag_name, org_id=org_id))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("farna_agents flag read failed; failing closed")
         return False
 
 

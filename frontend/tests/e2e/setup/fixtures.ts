@@ -488,6 +488,15 @@ export async function setupLocalMockApi(page: Page) {
         body: JSON.stringify({ permissions: MOCK_PERMISSIONS }),
       })
     }
+    if (method === 'GET' && new URL(url).pathname === '/api/v1/me/assistant/capabilities') {
+      // AssistantCapabilitiesResponse: the /assistant page fails closed to its
+      // unavailable state unless the read reports a chat-capable tier.
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ tier: 'chat_only', enabled: true, capabilities: ['chat'], ui_read: false, edits: false }),
+      })
+    }
     if (method === 'GET' && new URL(url).pathname === '/api/v1/me/assistant/skills') {
       // Bare array (`list[SkillResponse]`). UserAssistantSkillsView does
       // `skills = computed(() => skillsResp ?? [])` and `v-for`s it, so an OBJECT

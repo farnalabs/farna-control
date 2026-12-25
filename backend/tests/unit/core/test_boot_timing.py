@@ -81,6 +81,29 @@ def test_mark_config_ready_emits_process_start_to_config(caplog: pytest.LogCaptu
     assert records[0].since_process_start_ms == records[0].duration_ms
 
 
+def test_mark_config_ready_reads_monotonic_once(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    timestamps = iter([101.25, 101.75])
+    clock_reads = 0
+
+    def fake_monotonic() -> float:
+        nonlocal clock_reads
+        clock_reads += 1
+        return next(timestamps)
+
+    monkeypatch.setattr(boot_timing, "_PROCESS_START_MONOTONIC", 100.0)
+    monkeypatch.setattr(boot_timing, "time", SimpleNamespace(monotonic=fake_monotonic))
+    with caplog.at_level(logging.INFO, logger=_LOGGER):
+        boot_timing.mark_config_ready()
+    records = _records(caplog, "startup.timing")
+    assert clock_reads == 1
+    assert len(records) == 1
+    assert records[0].duration_ms == 1250.0
+    assert records[0].since_process_start_ms == 1250.0
+
+
 def test_emit_total_includes_config_ms_when_marked(caplog: pytest.LogCaptureFixture) -> None:
     boot_timing.mark_config_ready()
     with caplog.at_level(logging.INFO, logger=_LOGGER):
@@ -207,7 +230,7 @@ async def test_readiness_route_emits_first_readiness_total(
     ok_result = health_routes.ReadinessResponse(status="ok", version="0.0.0-test", uptime_seconds=0.1, checks={})
     monkeypatch.setattr(health_routes, "evaluate_readiness", AsyncMock(return_value=ok_result))
     with caplog.at_level(logging.INFO, logger=_LOGGER):
-        result = await health_routes.readiness(Response())
+        result = await health_routes.readiness(Response(), None)
     assert result is ok_result
     triggers = [record.trigger for record in _records(caplog, "startup.timing.total")]
     assert triggers == ["first_readiness"]
@@ -224,7 +247,7 @@ async def test_readiness_route_does_not_emit_total_when_unavailable(
     monkeypatch.setattr(health_routes, "evaluate_readiness", AsyncMock(return_value=unavailable))
     response = Response()
     with caplog.at_level(logging.INFO, logger=_LOGGER):
-        result = await health_routes.readiness(response)
+        result = await health_routes.readiness(response, None)
     assert result is unavailable
     assert response.status_code == 503
     assert not _records(caplog, "startup.timing.total")
