@@ -483,6 +483,15 @@ def test_coverage_of_malformed_pipeline_entry_is_true(tmp_path: Path) -> None:
     assert model_var_registry_coverage("Bad Pipe", "n1", registry_path=registry_path) is True
 
 
+def test_agent_version_model_class_adapter_is_exposed_by_registry_module() -> None:
+    """The registry module owns `_model_for_class`; the agent-version service
+    re-exports the same callable rather than shadowing it (import-surface guard)."""
+    from farna.core.agent_version_service import _model_for_class as service_adapter
+    from farna.core.model_class_registry import _model_for_class as registry_adapter
+
+    assert service_adapter is registry_adapter
+
+
 def test_agent_version_model_class_adapter_resolves_served_fallback_and_unknown() -> None:
     """The agent-version service resolves a class through the registry seam:
     served classes, declared fallbacks, and fail-closed unknown classes."""
