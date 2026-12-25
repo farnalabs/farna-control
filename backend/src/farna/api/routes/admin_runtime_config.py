@@ -23,10 +23,10 @@ from farna.core.runtime_config.store import (
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 # WARNING: system.config.manage is currently ONLY assignable to is_system_admin
-# users. There is NO in-product path to grant is_system_admin. Self-hosted
-# single-org deployments that lock themselves out will need manual DB
-# intervention to recover. A follow-up design decision is needed for an
-# emergency-recovery path before this permission can be safely broadened.
+# users. A system admin can grant or revoke is_system_admin via
+# PUT /api/v1/admin/users/{user_id}/system-admin (guarded against removing the
+# last active system admin); an install with no system admin recovers with
+# `farna-control users grant-system-admin`.
 _CODE_RUNTIME_CONFIG_MANAGE = "system.config.manage"
 
 
@@ -79,12 +79,17 @@ def _validate_override_value(key: str, value: str) -> None:
         )
     if key == "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY":
         try:
-            int(value)
+            parsed = int(value)
         except ValueError:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Override value for '{key}' must be an integer, got {value!r}",
             ) from None
+        if parsed < 1:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Override value for '{key}' must be at least 1, got {value!r}",
+            )
 
 
 def _build_response(store: RuntimeConfigStore) -> dict[str, Any]:

@@ -105,6 +105,8 @@ class SandboxQueueTimeoutError(SandboxNodeFailedError):
     separate from the single-event ``sandbox.rate_limited`` code.
     """
 
+    error_code: str = "sandbox.queue_timeout"
+
 
 def _sandbox_provisioning_timeout() -> float:
     """FAR-766: the pre-sandbox-create provisioning watchdog bound (seconds).

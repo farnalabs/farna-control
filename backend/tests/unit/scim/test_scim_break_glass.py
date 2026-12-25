@@ -157,6 +157,7 @@ class TestBreakGlassMutationsAreRefused:
         # Ordinary collision: an existing human with a live membership in this org.
         live_membership = MagicMock()
         live_membership.deactivated_at = None
+        live_membership.scim_deleted_at = None
         with (
             patch("farna.api.routes.scim.scim_create_user", new=AsyncMock()) as create,
             patch("farna.api.routes.scim.get_account_by_email", new=AsyncMock(return_value=make_user())),

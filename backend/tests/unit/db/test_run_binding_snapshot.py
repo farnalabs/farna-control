@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.binding_snapshot.mint as binding_mint
+import farna.catalogue_bundle_requirements as catalogue_requirements
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
 from farna.binding_snapshot import (
     BindingSnapshotIncompleteError,
@@ -24,6 +25,12 @@ from farna.binding_snapshot import (
     validate_complete_slot_set,
 )
 from farna.binding_snapshot.schema import SlotBindingSnapshot
+from farna.catalogue_bundle_requirements import (
+    CatalogueBundleCapabilityMissingError,
+    CatalogueBundleStackMismatchError,
+    CatalogueBundleUnknownError,
+)
+from farna.core.agent_catalogue import catalogue_source_payload, get_agent_catalogue_bundle
 from farna.core.capability_manifest import load_capability_manifest
 from farna.core.runtime_provider.hub import RuntimeProviderHub
 from farna.db.crud.run import create_run
@@ -259,7 +266,7 @@ async def test_base_cell_run_records_populated_snapshot_for_every_slot(session: 
         assert row.adapter_identifier
         assert row.adapter_digest.startswith("sha256:")
         assert row.manifest_digest.startswith("sha256:")
-        if row.slot in {"model_endpoint", "execution_environment"}:
+        if row.slot in {"model_endpoint", "execution_environment", "policy_decision", "policy_enforcement"}:
             assert row.resolved_capabilities
         else:
             assert not row.resolved_capabilities
@@ -384,6 +391,36 @@ async def test_mint_binds_tracker_and_source_host_from_configured_connectors(ses
     assert tracker_delta["required"] is False
     assert source_host_row.adapter_identifier == "github"
     assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert not source_host_row.capability_deltas
+
+
+async def test_mint_binds_added_named_bindings_from_configured_connectors(session: AsyncSession) -> None:
+    await _seed(session)
+    jira_id = await _seed_connector(session, connector_type_id="jira")
+    gitlab_id = await _seed_connector(session, connector_type_id="gitlab")
+    await _bind_connector_nodes(session, connector_ids={"tracker": jira_id, "source_host": gitlab_id})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    tracker_row = next(row for row in rows if row.slot == "tracker")
+    source_host_row = next(row for row in rows if row.slot == "source_host")
+    assert tracker_row.adapter_identifier == "jira"
+    assert set(tracker_row.resolved_capabilities) == set(TRACKER_REQUIRED_CAPABILITIES)
+    assert tracker_row.binding_config["binding"] == "jira"
+    tracker_delta = next(delta for delta in tracker_row.capability_deltas if delta["capability"] == CAPABILITY_WORK_ITEM_LIST)
+    declared_mode = reference_degraded_modes(Port.TRACKER)[0]
+    assert tracker_delta["reason"] == declared_mode["reason"]
+    assert tracker_delta["effect"] == declared_mode["effect"]
+    assert source_host_row.adapter_identifier == "gitlab"
+    assert set(source_host_row.resolved_capabilities) == {*SOURCE_HOST_REQUIRED_CAPABILITIES, CAPABILITY_REPO_WRITE}
+    assert source_host_row.binding_config["binding"] == "gitlab"
     assert not source_host_row.capability_deltas
 
 
@@ -1051,3 +1088,124 @@ async def test_historical_batch_loader_fails_closed_on_an_incomplete_snapshot(se
 
     with pytest.raises(BindingSnapshotIncompleteError):
         await load_run_binding_snapshots_in_session(session, org_id=_ORG, run_ids=[run.id])
+
+
+async def _seed_catalogue_agent(session: AsyncSession, identifier: str) -> uuid.UUID:
+    bundle = get_agent_catalogue_bundle(identifier)
+    assert bundle is not None
+    agent_id = uuid.uuid4()
+    session.add(
+        Agent(
+            id=agent_id,
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            name=bundle.name,
+            prompt_template=bundle.prompt_template,
+            catalogue_source=catalogue_source_payload(bundle),
+        )
+    )
+    snapshot = await session.get(PipelineSnapshot, _SNAPSHOT)
+    assert snapshot is not None
+    snapshot.graph_json = {
+        "nodes": [
+            {
+                "id": "catalogue-node",
+                "node_type": "agent",
+                "agent_id": str(agent_id),
+                "model_class": "builder",
+                "model_backend_id": str(_BACKEND),
+                "_model_origin": "node_model_class",
+                "_resolved_model": "planner-model",
+                "_model_requested_class": "builder",
+                "_model_served_identity": "planner-model",
+                "_model_served_origin": "gateway_served_class",
+            }
+        ],
+        "edges": [],
+    }
+    await session.flush()
+    return agent_id
+
+
+async def test_catalogue_satisfied_bundle_mints_normally(session: AsyncSession) -> None:
+    await _seed(session)
+    agent_id = await _seed_catalogue_agent(session, "runtime-repository")
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={},
+    )
+    await session.flush()
+    rows = await _snapshot_rows(session, run.id)
+    execution_row = next(row for row in rows if row.slot == "execution_environment")
+    agents = {entry["agent_id"]: entry for entry in execution_row.binding_config["conformance_agents"]}
+    source = agents[str(agent_id)]["catalogue_source"]
+    assert source["identifier"] == "runtime-repository"
+    assert source["version"] == "1.0.0"
+    assert source["provenance_class"] == "observed"
+
+
+async def test_catalogue_unsupported_run_stack_fails_mint_with_named_error(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _seed(session)
+    await _seed_catalogue_agent(session, "runtime-repository")
+    monkeypatch.setattr(catalogue_requirements, "current_run_stack_tuple", lambda: "typescript-pnpm-vitest")
+    with pytest.raises(CatalogueBundleStackMismatchError) as excinfo:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    error = excinfo.value
+    assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_STACK_TUPLE_MISMATCH_CODE
+    assert "runtime-repository" in str(error)
+    assert "python-uv-pytest" in str(error)
+    assert "typescript-pnpm-vitest" in str(error)
+
+
+async def test_catalogue_absent_required_capability_fails_mint_with_named_error(session: AsyncSession) -> None:
+    await _seed(session)
+    await _seed_catalogue_agent(session, "persona-pull-request-reviewer")
+    with pytest.raises(CatalogueBundleCapabilityMissingError) as excinfo:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    error = excinfo.value
+    assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_REQUIRED_CAPABILITY_MISSING_CODE
+    assert error.requirement_port == "source_host"
+    assert error.capability == "pull_request.read"
+    assert error.adapter_identifier == "unbound:source_host"
+
+
+async def test_catalogue_malformed_provenance_fails_mint_with_named_error(session: AsyncSession) -> None:
+    await _seed(session)
+    agent_id = await _seed_catalogue_agent(session, "runtime-repository")
+    agent = await session.get(Agent, agent_id)
+    assert agent is not None
+    agent.catalogue_source = ["not", "a", "mapping"]
+    await session.flush()
+    with pytest.raises(CatalogueBundleUnknownError) as excinfo:
+        await create_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            snapshot_id=_SNAPSHOT,
+            trigger_type="manual",
+            input_payload={},
+        )
+    error = excinfo.value
+    assert error.code == catalogue_requirements.CATALOGUE_BUNDLE_UNKNOWN_CODE
+    assert "<missing>" in str(error)

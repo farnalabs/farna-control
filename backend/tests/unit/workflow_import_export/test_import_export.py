@@ -976,6 +976,16 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
     ]
 
 
+async def test_export_pipeline_bundle_carries_config_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    fakes = _pipeline_fakes()
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
+    fakes["pipeline"].config_json = policy
+    monkeypatch.setattr(mod, "_get_latest_published_version", AsyncMock(return_value=fakes["sv"]))
+    data = await export_pipeline_bundle(_export_session(fakes), fakes["pipeline"].id)
+    bundle = extract_bundle_json_from_zip(data)
+    assert bundle["pipeline"]["config_json"] == policy
+
+
 async def test_export_pipeline_bundle_skips_invalid_agent_id(monkeypatch: pytest.MonkeyPatch) -> None:
     fakes = _pipeline_fakes()
     fakes["pipeline"].graph_nodes_json = [
@@ -2029,6 +2039,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     export_agent_id = uuid.uuid4()
     export_mb_id = uuid.uuid4()
     edge_id = uuid.uuid4()
+    policy = {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}
     bundle = _make_bundle(
         pipeline={
             "name": "Imported",
@@ -2037,6 +2048,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
             "retry_policy": {"on": ["failure"], "max_retries": 2},
             "node_timeout_seconds": 900,
             "run_context_defaults": {"foo": "bar"},
+            "config_json": policy,
             "queue_timeout_seconds": 3600,
         },
         agents=[
@@ -2083,6 +2095,7 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert created["pipeline"].await_args.kwargs["name"] == "Imported"
     assert created["pipeline"].await_args.kwargs["node_timeout_seconds"] == 900
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] == 3600
+    assert created["pipeline"].await_args.kwargs["config_json"] == policy
     assert created["pipeline"].await_args.kwargs["owner_team_id"] is None
     assert created["pipeline"].await_args.kwargs["visibility"] == "org"
     assert created["prim"].await_args.kwargs["slug"] == "imported"
@@ -2094,6 +2107,31 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
         }
     ]
     assert created["pipeline"].return_value.retry_policy == {"on": ["failure"], "max_retries": 2}
+
+
+async def test_materialize_rejects_invalid_config_json_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    created = _patch_crud(monkeypatch)
+    schema_id = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"config_json": {"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review", "push"]}}},
+        schemas=[
+            {
+                "id": schema_id,
+                "name": "Schema A",
+                "description": "sd",
+                "abstract_name": "abs",
+                "latest_version": "1.0",
+                "definition_json": {"type": "object"},
+            }
+        ],
+    )
+    with pytest.raises(ValueError, match="credential_scope_exceeded"):
+        await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    created["schema"].assert_not_awaited()
+    created["sv"].assert_not_awaited()
+    created["agent"].assert_not_awaited()
+    created["pipeline"].assert_not_awaited()
+    created["prim"].assert_not_awaited()
 
 
 async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pytest.MonkeyPatch) -> None:

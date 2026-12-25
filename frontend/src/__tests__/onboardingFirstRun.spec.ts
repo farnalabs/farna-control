@@ -13,7 +13,11 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: (...args: unknown[]) => getAccessTokenMock(...args),
 }))
 
-import { useFirstRunOnboardingStore } from '../stores/onboardingFirstRun'
+import {
+  recommendedFirstRunGoal,
+  resolveFirstRunGoalSelection,
+  useFirstRunOnboardingStore,
+} from '../stores/onboardingFirstRun'
 import { setDemoSession } from '../lib/api/auth'
 
 function tokenFor(role: string): string {
@@ -289,5 +293,33 @@ describe('useFirstRunOnboardingStore - dismissal', () => {
     await store.load(true)
     expect(store.open).toBe(false)
     expect(store.suppressesBanner).toBe(true)
+  })
+})
+
+describe('first-run goal flow state', () => {
+  it('recommends Find a bug only when a source and runner are runnable', () => {
+    expect(recommendedFirstRunGoal({ runnableGoals: ['find_bug', 'review_pr'], sourceRunnable: true, runnerRunnable: true })).toBe('find_bug')
+    expect(recommendedFirstRunGoal({ runnableGoals: ['find_bug', 'review_pr'], sourceRunnable: false, runnerRunnable: true })).toBeNull()
+    expect(recommendedFirstRunGoal({ runnableGoals: ['find_bug', 'review_pr'], sourceRunnable: true, runnerRunnable: false })).toBeNull()
+    expect(recommendedFirstRunGoal({ runnableGoals: ['review_pr'], sourceRunnable: true, runnerRunnable: true })).toBeNull()
+  })
+
+  it('pre-selects the first runnable card and keeps a still-runnable stored choice', () => {
+    expect(resolveFirstRunGoalSelection(['review_pr', 'deliver_ticket'])).toBe('review_pr')
+    expect(resolveFirstRunGoalSelection(['find_bug', 'review_pr'], 'review_pr')).toBe('review_pr')
+    expect(resolveFirstRunGoalSelection(['find_bug', 'review_pr'], 'deliver_ticket')).toBe('find_bug')
+    expect(resolveFirstRunGoalSelection([])).toBeNull()
+  })
+
+  it('stores the chosen goal in the flow state and clears it when the wizard closes', async () => {
+    getMock.mockResolvedValue({ data: readiness(), error: undefined })
+    const store = useFirstRunOnboardingStore()
+    await store.load()
+
+    store.setSelectedGoal('deliver_ticket')
+    expect(store.selectedGoal).toBe('deliver_ticket')
+
+    store.close()
+    expect(store.selectedGoal).toBeNull()
   })
 })

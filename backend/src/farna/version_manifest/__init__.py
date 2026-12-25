@@ -2,8 +2,8 @@
 
 The manifest (``manifest.yaml`` in this package) is the single source of truth
 for the named reference-stack bindings (one default adapter per closed port),
-the named Beta proof bindings for the tracker and source-host ports, the
-supported-stack tuples and proof cells, the component inventory and digests,
+the named Beta proof and additional named bindings for the tracker,
+source-host and rules-projection ports, the supported-stack tuples and proof cells, the component inventory and digests,
 the bundled Farna Router digest, the CI cell matrix base cell and the capability
 declarations. The committed
 tables in ``docs/version-manifest.md`` are generated from it by
@@ -46,7 +46,13 @@ REQUIRED_COMPONENT_IDS: Final[frozenset[str]] = frozenset(
     }
 )
 REQUIRED_DELTA_FIELDS: Final[tuple[str, ...]] = ("port", "adapter", "capability", "requirement", "reason", "effect")
-REQUIRED_BETA_PROOF_PORTS: Final[frozenset[str]] = frozenset({Port.TRACKER.value, Port.SOURCE_HOST.value})
+REQUIRED_BETA_PROOF_PORTS: Final[frozenset[str]] = frozenset(
+    {
+        Port.TRACKER.value,
+        Port.SOURCE_HOST.value,
+        Port.RULES_PROJECTION.value,
+    },
+)
 
 _EXACT_VERSION_RE: Final[re.Pattern[str]] = re.compile(r"^\d+(?:\.\d+)+(?:[-+][0-9A-Za-z][0-9A-Za-z.-]*)?$")
 _DIGEST_RE: Final[re.Pattern[str]] = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -170,13 +176,13 @@ class ProofCell(BaseModel):
 
 
 class BetaProofBinding(BaseModel):
-    """One named binding the Beta proof path uses for a closed port."""
+    """One named binding declared for a closed port."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     port: str
     adapter: str
-    role: Literal["beta_proof"] = "beta_proof"
+    role: Literal["beta_proof", "additional_named"] = "beta_proof"
     contract_version: str = "1.0"
 
 
@@ -366,18 +372,24 @@ def _validate_capability_delta(delta: CapabilityDelta, index: int) -> None:
 
 def _validate_bindings(bindings: tuple[BetaProofBinding, ...]) -> None:
     closed_ports = {port.value for port in Port}
-    seen_ports: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    beta_ports: set[str] = set()
     for index, binding in enumerate(bindings):
-        label = f"beta proof binding #{index + 1}"
+        label = f"binding #{index + 1}"
         _require_text(binding.port, f"{label} must record a port")
         _require_text(binding.adapter, f"{label} must record an adapter")
         _require_text(binding.contract_version, f"{label} must record a contract version")
         if binding.port not in closed_ports:
             raise VersionManifestError(f"{label} names unknown port {binding.port!r}")
-        if binding.port in seen_ports:
-            raise VersionManifestError(f"{label} duplicates a binding for port {binding.port!r}")
-        seen_ports.add(binding.port)
-    missing = sorted(REQUIRED_BETA_PROOF_PORTS - seen_ports)
+        pair = (binding.port, binding.adapter)
+        if pair in seen_pairs:
+            raise VersionManifestError(f"{label} duplicates a binding for port {binding.port!r} and adapter {binding.adapter!r}")
+        seen_pairs.add(pair)
+        if binding.role == "beta_proof":
+            if binding.port in beta_ports:
+                raise VersionManifestError(f"{label} duplicates a Beta proof binding for port {binding.port!r}")
+            beta_ports.add(binding.port)
+    missing = sorted(REQUIRED_BETA_PROOF_PORTS - beta_ports)
     if missing:
         raise VersionManifestError(f"version manifest must name the Beta proof binding(s) for port(s): {', '.join(missing)}")
 

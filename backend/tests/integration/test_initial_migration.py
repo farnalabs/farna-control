@@ -280,6 +280,7 @@ _MIGRATION_OWNED_FKS: dict[str, frozenset[str]] = {
     # create_all cannot topologically sort the cycle and SQLAlchemy drops the
     # cyclic FK with a warning. The migration owns the DB constraint; the ORM
     # keeps the single-direction relationships.
+    "agents": frozenset({"fk_agents_current_version"}),
     "system_maps": frozenset({"fk_system_maps_published_revision"}),
 }
 

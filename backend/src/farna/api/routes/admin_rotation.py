@@ -26,10 +26,12 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event
 from farna.core.fernet_rotation import rotate_all_encrypted_data
 from farna.core.saq_worker import _make_system_session_factory
+from farna.db.background import background_session
 from farna.fernet_key import validate_fernet_key
 from farna.settings import Settings, get_settings
 
 _MIN_KEY_LEN = 32
+_MAX_FAILURE_ERROR_CHARS = 500
 
 # Redis key for the distributed rotation lock.  SET NX + TTL provides a
 # cross-process atomic guard with self-healing on crash (the key expires
@@ -345,6 +347,38 @@ async def _release_rotation_lock(settings: Settings, owner: str) -> None:
 # ── Background task ────────────────────────────────────────────────────────
 
 
+def _rotation_failure_payload(exc: Exception, *secrets: str) -> dict[str, Any]:
+    message = str(exc)
+    for secret in secrets:
+        if secret:
+            message = message.replace(secret, "[redacted]")
+    return {"error_type": type(exc).__name__, "error": message[:_MAX_FAILURE_ERROR_CHARS]}
+
+
+async def _record_rotation_failure(org_id: uuid.UUID, actor_user_id: uuid.UUID, payload: dict[str, Any]) -> None:
+    try:
+        async with background_session(org_id, execution_context=False) as session:
+            await append_audit_event(
+                session,
+                org_id=org_id,
+                event_type="fernet_key_rotation_failed",
+                actor_user_id=actor_user_id,
+                resource_type="encryption",
+                resource_id=org_id,
+                payload_json=payload,
+            )
+    except Exception as exc:
+        error_type = type(exc).__name__
+        _log.error(
+            "rotation.failed_audit_append_failed",
+            extra={
+                "org_id": str(org_id),
+                "actor_user_id": str(actor_user_id),
+                "error_type": error_type,
+            },
+        )
+
+
 async def _run_rotation_background(
     new_key: str,
     old_key: str,
@@ -373,14 +407,20 @@ async def _run_rotation_background(
         # becomes a zero-row no-op (the exact bug this fix prevents). Refuse loudly
         # instead of reporting a hollow "completed" with 0 rows.
         if not settings.system_database_url:
+            unprovisioned_error = "farna_control_system role unprovisioned (FARNA_CONTROL_SYSTEM_DATABASE_URL unset); rotation refused to avoid a silent no-op."
             _log.error(
                 "rotation.system_role_unprovisioned",
-                extra={"reason": ("FARNA_CONTROL_SYSTEM_DATABASE_URL unset — refusing to rotate on the NOBYPASSRLS app role (would silently no-op on RLS-scoped tables)")},
+                extra={"reason": unprovisioned_error},
             )
             _last_rotation_result = {
                 "status": "failed",
-                "error": ("farna_control_system role unprovisioned (FARNA_CONTROL_SYSTEM_DATABASE_URL unset); rotation refused to avoid a silent no-op."),
+                "error": unprovisioned_error,
             }
+            await _record_rotation_failure(
+                org_id=org_id,
+                actor_user_id=actor_user_id,
+                payload={"error_type": "SystemRoleUnprovisioned", "error": unprovisioned_error},
+            )
             return
 
         async with _make_system_session_factory()() as session, session.begin():
@@ -417,11 +457,20 @@ async def _run_rotation_background(
     except HTTPException:
         raise
     except Exception as exc:
-        _log.exception("rotation.failed")
+        payload = _rotation_failure_payload(exc, new_key, old_key)
+        _log.error(
+            "rotation.failed",
+            extra={"error_type": payload["error_type"], "error": payload["error"]},
+        )
         _last_rotation_result = {
             "status": "failed",
-            "error": str(exc),
+            "error": payload["error"],
         }
+        await _record_rotation_failure(
+            org_id=org_id,
+            actor_user_id=actor_user_id,
+            payload=payload,
+        )
     finally:
         # Always release the Redis lock — covers success, failure, and crash
         # recovery.  The TTL already provides self-healing, but releasing

@@ -138,15 +138,18 @@ Supported core User attributes:
 - `name.givenName`, `name.familyName`, `name.formatted`, `name.middleName`.
 - `displayName`.
 - `emails` (`value`, `type`, `primary`).
-- `active` (membership-scoped).
+- `active` (effective active: global account flag AND live membership).
 - `externalId` (the Entra object identifier; persisted per organisation).
 
 Supported enterprise user extension attributes
 (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):
 
 - `department`, `division`, `organization`, `employeeNumber`.
-- `manager.value` (echoed); a resolved `manager.displayName` is returned when
-  the manager is a member of the organisation.
+- `manager.value` and `manager.$ref` (the URI of the manager User resource,
+  echoed whenever a manager value is stored); a resolved `manager.displayName`
+  is returned only when the manager is an organisation member with a display
+  name of its own (not merely the userName fallback).
+  `manager.$ref` is also accepted on write as a User resource URI.
 
 Not stored or not returned (do not map them and rely on them):
 `honorificPrefix`, `honorificSuffix`, `nickName`, `profileUrl`, `title`,
@@ -157,7 +160,7 @@ Mapping notes:
 
 - **`externalId` idempotency.** Map a stable Entra identifier to `externalId`.
   A repeated create carrying the same `externalId` returns `200` with the
-  existing live resource; a re-create after a delete revives the tombstoned
+  existing visible resource; a re-create after a delete revives the SCIM-deleted
   membership with `201` rather than a permanent conflict.
 - **Unique identifier.** `userName` and `externalId` are both filterable
   (`userName eq`, `externalId eq`, `id eq`). **Verify in the FAR-3239 run:**
@@ -169,12 +172,19 @@ Mapping notes:
 - **No local password.** SCIM never writes a local password
   (`changePassword.supported` is false). SCIM-created accounts have no local
   password.
-- **Secondary emails.** Additional stored emails are echoed on the User
-  resource, but `emails.value` filters only the primary account email. Do not
-  rely on filtering by a secondary address (a known gap).
-- **Attribute key case.** Attribute names are matched case-insensitively, but a
-  mixed-case write payload is not rewritten to canonical case (a known gap).
-- **`manager.$ref` is not echoed** (a known gap).
+- **Secondary emails.** `emails.value` matches every stored SCIM email value
+  (case-insensitively), so a provisioned secondary address is filterable. It
+  falls back to the account `userName` email only when no email list is stored,
+  and matches nothing when emails is explicitly unassigned.
+- **Attribute key case.** Attribute names are matched case-insensitively, and a
+  mixed-case write payload is accepted and persisted and rendered in canonical
+  attribute-name case (including nested `name` and `emails` entry keys and
+  extension attributes); attribute values keep their supplied case.
+- **`manager.$ref` is echoed.** The manager echoes `value` plus `$ref` (the URI
+  of the manager User resource `<public-base-url>/scim/v2/Users/<manager-id>`);
+  `displayName` is resolved only when the manager is an organisation member,
+  has a display name of its own (not merely the userName fallback), and has not
+  explicitly removed its displayName.
 
 ## 5. PATCH forms Entra sends
 

@@ -10,6 +10,14 @@ vi.mock('../lib/api/client', () => ({
   getAccessToken: vi.fn().mockReturnValue('mock-token'),
 }))
 
+const mockIsSystemAdmin = vi.hoisted(() => ({ value: true }))
+vi.mock('../composables/useCurrentUser', async () => {
+  const { computed } = await import('vue')
+  return {
+    useCurrentUser: () => ({ isSystemAdmin: computed(() => mockIsSystemAdmin.value) }),
+  }
+})
+
 import AdminUpdateCheckView from '../views/AdminUpdateCheckView.vue'
 import { api } from '../lib/api/client'
 
@@ -32,7 +40,8 @@ interface StatusOverrides {
 function statusPayload(overrides: StatusOverrides = {}): Record<string, unknown> {
   return {
     running_version: '0.4.6',
-    enabled: false,
+    egress_allowed: true,
+    auto_check_enabled: false,
     feed_url: '',
     interval_seconds: 86400,
     last_check_at: null,
@@ -40,8 +49,8 @@ function statusPayload(overrides: StatusOverrides = {}): Record<string, unknown>
     last_check_error: null,
     latest_version: null,
     update_available: null,
-    state: 'disabled',
-    message: 'Update check disabled, latest unknown',
+    state: 'unknown',
+    message: 'Update check has no verified latest version yet',
     channel: null,
     minimum_upgrade_from: null,
     release_date: null,
@@ -71,6 +80,7 @@ function makeFile(name: string, content: string): File {
 describe('AdminUpdateCheckView', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockIsSystemAdmin.value = true
   })
 
   it('renders the update-check toggle with the shared checkbox wrapper and control classes', async () => {
@@ -93,28 +103,37 @@ describe('AdminUpdateCheckView', () => {
     expect(control.classes()).toContain('border-input')
   })
 
-  it('renders the disabled state as "disabled, latest unknown" and never as up to date', async () => {
-    resolveGet(statusPayload())
+  it('renders the egress-blocked disabled state without implying up to date', async () => {
+    resolveGet(
+      statusPayload({
+        egress_allowed: false,
+        auto_check_enabled: true,
+        state: 'disabled',
+        message:
+          'Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown',
+      }),
+    )
 
     const wrapper = mountView()
     await flushPromises()
 
     expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
-    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
-      'Update check disabled, latest unknown',
+    expect(wrapper.get('[data-testid="update-check-message"]').text()).toContain(
+      'FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED',
     )
     expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
-    expect(wrapper.get('[data-testid="update-check-enabled"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-egress-allowed"]').text()).toBe('Blocked')
+    expect(wrapper.get('[data-testid="update-check-enabled"]').text()).toBe('Enabled')
     expect(wrapper.text().toLowerCase()).not.toContain('up to date')
   })
 
   it('renders the never-run (unknown) state without implying up to date', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'unknown',
         last_check_result: 'never',
-        message: 'Update check enabled but no verified latest version is known',
+        message: 'Update check has no verified latest version yet',
       }),
     )
 
@@ -123,7 +142,7 @@ describe('AdminUpdateCheckView', () => {
 
     expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
     expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
-      'Update check enabled but no verified latest version is known',
+      'Update check has no verified latest version yet',
     )
     expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
     expect(wrapper.get('[data-testid="update-check-last-check-result"]').text()).toBe('Never run')
@@ -134,7 +153,7 @@ describe('AdminUpdateCheckView', () => {
   it('renders the up-to-date state from a verified result', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'up_to_date',
         last_check_result: 'ok',
         last_check_at: '2026-12-13T10:00:00+00:00',
@@ -162,7 +181,7 @@ describe('AdminUpdateCheckView', () => {
   it('renders the update-available state with the newer version', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'update_available',
         last_check_result: 'ok',
         latest_version: '0.4.7',
@@ -184,7 +203,7 @@ describe('AdminUpdateCheckView', () => {
   it('lists advisories sorted by severity with affected and not-affected rows', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'update_available',
         last_check_result: 'ok',
         latest_version: '0.4.7',
@@ -244,7 +263,7 @@ describe('AdminUpdateCheckView', () => {
     resolveGet(statusPayload())
     postMock().mockResolvedValue({
       data: statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'update_available',
         last_check_result: 'ok',
         latest_version: '0.4.7',
@@ -257,7 +276,7 @@ describe('AdminUpdateCheckView', () => {
     const wrapper = mountView()
     await flushPromises()
 
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
 
     await wrapper.get('[data-testid="update-check-run"]').trigger('click')
     await flushPromises()
@@ -277,11 +296,11 @@ describe('AdminUpdateCheckView', () => {
     resolveGet(statusPayload())
     postMock().mockResolvedValue({
       data: statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'unknown',
         last_check_result: 'failed',
         last_check_error: 'feed request failed: connection refused',
-        message: 'Update check enabled but no verified latest version is known',
+        message: 'Update check has no verified latest version yet',
       }),
       error: undefined,
     })
@@ -350,7 +369,7 @@ describe('AdminUpdateCheckView', () => {
     resolveGet(statusPayload())
     postMock().mockResolvedValue({
       data: statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'up_to_date',
         last_check_result: 'ok',
         latest_version: '0.4.6',
@@ -433,7 +452,7 @@ describe('AdminUpdateCheckView', () => {
   it('announces settings saved in the polite live region after a successful save', async () => {
     resolveGet(statusPayload())
     putMock().mockResolvedValue({
-      data: statusPayload({ enabled: true, feed_url: 'https://mirror.example.com/feed.json' }),
+      data: statusPayload({ auto_check_enabled: true, feed_url: 'https://mirror.example.com/feed.json' }),
       error: undefined,
     })
 
@@ -444,7 +463,7 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
-      body: { enabled: false, feed_url: '', interval_seconds: 86400 },
+      body: { auto_check_enabled: false, feed_url: '', interval_seconds: 86400 },
     })
     expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('Settings saved.')
     expect(wrapper.get('[data-testid="update-check-feed-url"]').text()).toBe(
@@ -452,10 +471,10 @@ describe('AdminUpdateCheckView', () => {
     )
   })
 
-  it('returns to disabled / latest unknown after a previously successful check is switched off', async () => {
+  it('keeps the last verified result when automatic checks are switched off', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'up_to_date',
         last_check_result: 'ok',
         last_check_at: '2026-12-13T10:00:00+00:00',
@@ -466,12 +485,13 @@ describe('AdminUpdateCheckView', () => {
     )
     putMock().mockResolvedValue({
       data: statusPayload({
-        enabled: false,
-        state: 'disabled',
+        auto_check_enabled: false,
+        state: 'up_to_date',
         last_check_result: 'ok',
-        latest_version: null,
-        update_available: null,
-        message: 'Update check disabled, latest unknown',
+        last_check_at: '2026-12-13T10:00:00+00:00',
+        latest_version: '0.4.6',
+        update_available: false,
+        message: 'Running the latest known version (0.4.6).',
       }),
       error: undefined,
     })
@@ -480,28 +500,83 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Up to date')
-    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.6')
+    expect(wrapper.get('[data-testid="update-check-enabled"]').text()).toBe('Enabled')
 
     await wrapper.get('[data-testid="update-check-enabled-toggle"]').setValue(false)
     await wrapper.findAll('form')[0].trigger('submit')
     await flushPromises()
 
     expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
-      body: { enabled: false, feed_url: '', interval_seconds: 86400 },
+      body: { auto_check_enabled: false, feed_url: '', interval_seconds: 86400 },
     })
-    // The prior verified version must not linger once the check is off.
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
-    expect(wrapper.get('[data-testid="update-check-message"]').text()).toBe(
-      'Update check disabled, latest unknown',
+    // The toggle controls automatic checks only; the verified result remains.
+    expect(wrapper.get('[data-testid="update-check-enabled"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Up to date')
+    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('0.4.6')
+  })
+
+  it('disables the check button with copy naming the env var when egress is blocked', async () => {
+    resolveGet(
+      statusPayload({
+        egress_allowed: false,
+        auto_check_enabled: false,
+        state: 'disabled',
+        message:
+          'Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown',
+      }),
     )
-    expect(wrapper.get('[data-testid="update-check-latest-version"]').text()).toBe('Unknown')
-    expect(wrapper.text().toLowerCase()).not.toContain('up to date')
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const button = wrapper.get('[data-testid="update-check-run"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('[data-testid="update-check-egress-blocked"]').text()).toContain(
+      'FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED',
+    )
+
+    await button.trigger('click')
+    await flushPromises()
+
+    expect(postMock()).not.toHaveBeenCalled()
+  })
+
+  it('hides the manual check button from a non-system-admin', async () => {
+    mockIsSystemAdmin.value = false
+    resolveGet(statusPayload())
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="update-check-run"]').exists()).toBe(false)
+  })
+
+  it('labels the stored toggle as automatic checks and saves auto_check_enabled', async () => {
+    resolveGet(statusPayload({ auto_check_enabled: false }))
+    putMock().mockResolvedValue({
+      data: statusPayload({ auto_check_enabled: true }),
+      error: undefined,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const toggle = wrapper.get('[data-testid="update-check-enabled-toggle"]')
+    const toggleLabel = wrapper.get(`label[for="${toggle.attributes('id')}"]`)
+    expect(toggleLabel.text()).toContain('Enable automatic update checks')
+    await toggle.setValue(true)
+    await wrapper.findAll('form')[0].trigger('submit')
+    await flushPromises()
+
+    expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
+      body: { auto_check_enabled: true, feed_url: '', interval_seconds: 86400 },
+    })
   })
 
   it('does not create a link for an advisory whose URL is not http(s)', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'update_available',
         last_check_result: 'ok',
         latest_version: '0.4.7',
@@ -531,7 +606,7 @@ describe('AdminUpdateCheckView', () => {
     resolveGet(statusPayload())
     postMock().mockResolvedValue({
       data: statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'up_to_date',
         last_check_result: 'ok',
         latest_version: '0.4.6',
@@ -581,7 +656,7 @@ describe('AdminUpdateCheckView', () => {
 
     expect(putMock()).toHaveBeenCalledWith('/api/v1/admin/update-check/config', {
       body: {
-        enabled: false,
+        auto_check_enabled: false,
         feed_url: 'https://updates.example.com/release.json',
         interval_seconds: 7200,
       },
@@ -609,7 +684,7 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(getMock()).toHaveBeenCalledTimes(2)
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
     expect(wrapper.find('[data-testid="update-check-load-error-region"]').exists()).toBe(false)
   })
 
@@ -694,7 +769,7 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
   })
 
   it('ignores a second settings save while one is already in flight', async () => {
@@ -775,7 +850,7 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
   })
 
   it('ignores a second run-check while one is already in flight', async () => {
@@ -796,7 +871,7 @@ describe('AdminUpdateCheckView', () => {
     resolveGet(statusPayload())
     postMock().mockResolvedValue({
       data: statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'unknown',
         last_check_result: 'failed',
         last_check_error: null,
@@ -876,7 +951,7 @@ describe('AdminUpdateCheckView', () => {
     await flushPromises()
 
     expect(wrapper.get('[data-testid="update-check-status-live"]').text()).toBe('')
-    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Disabled')
+    expect(wrapper.get('[data-testid="update-check-state"]').text()).toBe('Unknown')
   })
 
   it('ignores a second import while one is already in flight', async () => {
@@ -930,7 +1005,7 @@ describe('AdminUpdateCheckView', () => {
   it('labels an unknown severity and falls back for an empty severity', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'update_available',
         last_check_result: 'ok',
         latest_version: '0.4.7',
@@ -969,11 +1044,11 @@ describe('AdminUpdateCheckView', () => {
   it('renders the never-run result and empty advisories when those fields are null', async () => {
     resolveGet(
       statusPayload({
-        enabled: true,
+        auto_check_enabled: true,
         state: 'unknown',
         last_check_result: null,
         last_check_error: null,
-        message: 'Update check enabled but no verified latest version is known',
+        message: 'Update check has no verified latest version yet',
         advisories: null,
       }),
     )

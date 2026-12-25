@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from pytest_bdd import given, parsers, scenarios, then, when
 
+from farna.api.routes.model_backends import _HealthCheckOutcome
 from farna.db.models.model_backend import ModelBackend
 from tests.bdd.conftest import harden_session_double
 
@@ -388,6 +389,7 @@ def _model_backend_row(
         default_params={},
         visibility="org",
         tier="native",
+        status="active",
         account_id=_CRUD_USER_ID,
         fallback_backend_ids=fallback_backend_ids,
     )
@@ -478,6 +480,8 @@ def _drive_model_backend_crud(
                 row.created_at = now
             if row.updated_at is None:
                 row.updated_at = now
+            if row.status is None:
+                row.status = "active"
 
     mock_session.add = MagicMock(side_effect=added.append)
     mock_session.flush = AsyncMock(side_effect=_flush_added_rows)
@@ -512,7 +516,7 @@ def _drive_model_backend_crud(
             patch("farna.api.routes.model_backends.set_rls_user_context"),
             patch(
                 "farna.api.routes.model_backends._run_health_check_on_save",
-                new=AsyncMock(return_value=("ok", None)),
+                new=AsyncMock(return_value=_HealthCheckOutcome("ok", None)),
             ),
             patch("farna.api.routes.model_backends.create_secrets_backend", return_value=AsyncMock()),
             patch("farna.api.routes.model_backends.append_audit_event_isolated", new=AsyncMock()),
@@ -971,6 +975,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
         default_params={},
         visibility="org",
         tier="native",
+        status="active",
         account_id=_HC_USER_ID,
     )
     mb.created_at = now
@@ -1026,7 +1031,7 @@ def _submit_model_backend_save(ctx: dict, *, method: str, body: dict) -> None:
         with (
             patch(
                 "farna.api.routes.model_backends._run_health_check_on_save",
-                new=AsyncMock(return_value=(health_status, health_detail)),
+                new=AsyncMock(return_value=_HealthCheckOutcome(health_status, health_detail)),
             ),
             patch("farna.api.routes.model_backends.set_rls_org"),
             patch("farna.api.routes.model_backends.set_rls_user_context"),

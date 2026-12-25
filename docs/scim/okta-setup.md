@@ -120,15 +120,18 @@ Supported core User attributes:
 - `name.givenName`, `name.familyName`, `name.formatted`, `name.middleName`.
 - `displayName`.
 - `emails` (`value`, `type`, `primary`).
-- `active` (membership-scoped).
+- `active` (effective active: global account flag AND live membership).
 - `externalId` (the IdP identifier; persisted per organisation).
 
 Supported enterprise user extension attributes
 (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`):
 
 - `department`, `division`, `organization`, `employeeNumber`.
-- `manager.value` (echoed); a resolved `manager.displayName` is returned when
-  the manager is a member of the organisation.
+- `manager.value` and `manager.$ref` (the URI of the manager User resource,
+  echoed whenever a manager value is stored); a resolved `manager.displayName`
+  is returned only when the manager is an organisation member with a display
+  name of its own (not merely the userName fallback).
+  `manager.$ref` is also accepted on write as a User resource URI.
 
 Not stored or not returned (do not map them and rely on them):
 `honorificPrefix`, `honorificSuffix`, `nickName`, `profileUrl`, `title`,
@@ -139,8 +142,8 @@ Mapping notes:
 
 - **`externalId` is the create idempotency key.** Map a stable Okta identifier
   (for example the Okta user id) to `externalId`. A repeated create with the
-  same `externalId` returns the existing live resource (`200`) instead of
-  duplicating it; a re-create after a delete revives the tombstoned membership
+  same `externalId` returns the existing visible resource (`200`) instead of
+  duplicating it; a re-create after a delete revives the SCIM-deleted membership
   (`201`) instead of a permanent conflict.
 - **Unique identifier field.** Use `userName` or `externalId` as Okta's unique
   identifier, since both are filterable (`userName eq ...`,
@@ -152,15 +155,19 @@ Mapping notes:
   wired; mapping an Okta role attribute does not change the Farna Control role.
 - **No local password.** SCIM-created accounts have no local password and
   authenticate through the normal sign-in path configured for the account.
-- **Secondary emails.** Additional stored emails are echoed on the User
-  resource, but the `emails.value` filter matches only the primary account
-  email. Do not rely on filtering by a secondary address (a known gap in
-  [conformance-matrix.md](conformance-matrix.md)).
-- **Attribute key case.** Attribute names are matched case-insensitively, but a
-  mixed-case write payload is not rewritten to canonical attribute-name case.
-  Prefer canonical casing in mappings (a known gap).
-- **`manager.$ref` is not echoed.** Only `manager.value` and a resolved
-  `displayName` are returned (a known gap).
+- **Secondary emails.** `emails.value` matches every stored SCIM email value
+  (case-insensitively), so a provisioned secondary address is filterable. It
+  falls back to the account `userName` email only when no email list is stored,
+  and matches nothing when emails is explicitly unassigned.
+- **Attribute key case.** Attribute names are matched case-insensitively, and a
+  mixed-case write payload is accepted and persisted and rendered in canonical
+  attribute-name case (including nested `name` and `emails` entry keys and
+  extension attributes); attribute values keep their supplied case.
+- **`manager.$ref` is echoed.** The manager echoes `value` plus `$ref` (the URI
+  of the manager User resource `<public-base-url>/scim/v2/Users/<manager-id>`);
+  `displayName` is resolved only when the manager is an organisation member,
+  has a display name of its own (not merely the userName fallback), and has not
+  explicitly removed its displayName.
 
 ## 5. Verification request shapes and expected responses
 
@@ -193,8 +200,9 @@ Deactivate (`PATCH /scim/v2/Users/{id}`):
 }
 ```
 
-Expected: `200`; a following `GET` shows `active` false, and the user is
-excluded from active reads.
+Expected: `200`; a following `GET` returns `200` with `active` false and the
+user stays in `GET /Users`; an `active eq true` filter excludes the user while
+`active eq false` matches it.
 
 Reactivate the same way with `"value": true`. Expected: `200`; a following
 `GET` shows `active` true. A revival never lifts an operator-level ban.

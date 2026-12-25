@@ -1,0 +1,363 @@
+# verifier-container - publish the standalone evidence verifier as a
+# digest-pinned container image on GHCR (FAR-3266).
+#
+# The image is versioned by the verifier's own TOOL_VERSION, exactly like the
+# verifier release: it ships from the `verifier-v<TOOL_VERSION>` release and is
+# tagged with both `verifier-v<version>` and `<version>`. The tags are
+# conveniences; the artefact of record is the DIGEST. Every proof below runs
+# against `ghcr.io/farnalabs/farna-verifier@sha256:<digest>` and never against a
+# mutable tag.
+#
+# Container provenance (FAR-3266 decision): the image is anchored by GitHub
+# build-provenance attestations, not by a cosign keyless signature. The pushed
+# digest is attested with `actions/attest-build-provenance`
+# (`subject-name`/`subject-digest`, pushed to the registry) and proved with
+# `gh attestation verify oci://<image>@<digest> --repo farnalabs/farna-control
+# --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml`.
+#
+# Image contents: the Dockerfile is a standalone digest-pinned
+# `python:3.12-slim` image with no `COPY`; it installs the immutable published
+# `farna-verifier==<TOOL_VERSION>` distribution from PyPI (the same version
+# verifier-release.yml publishes to PyPI from the verified release commit).
+# The verified release checkout below is used only to assert that checkout's
+# own `scripts/verify_evidence_pack.py` TOOL_VERSION matches the requested
+# version; it does not supply image content.
+#
+# Triggers: `workflow_dispatch` ONLY, with a required `version` input. The
+# publish job of `verifier-release.yml` dispatches this workflow AFTER its
+# `publish-pypi` job has verified the immutable `farna-verifier==<version>`
+# wheel is on PyPI, because the Dockerfile pip-installs that wheel. There is
+# deliberately no `release: [published]` trigger: `verifier-release.yml` creates
+# the release with `github.token`, and GitHub suppresses release events
+# originating from `GITHUB_TOKEN` (only `workflow_dispatch` and
+# `repository_dispatch` are exempt), so a release trigger would never fire -
+# and if a release event did fire it would run before the wheel exists.
+#
+# Trusted source (mirrors verifier-release.yml):
+#   * The first checkout is the default branch `refs/heads/main` - the trusted,
+#     reviewed tree - never the release tag.
+#   * refs/tags/verifier-v<version> is resolved to a commit SHA with git ONLY
+#     (`git ls-remote`, peeled `^{}` with a lightweight-tag fallback); a missing
+#     tag fails.
+#   * TOOL_VERSION is read from that tag commit's scripts/verify_evidence_pack.py
+#     blob with `git show <sha>:...` and parsed as text by the trusted helper in
+#     the main checkout. NOTHING from the tag commit is executed before the
+#     check, and the tag commit is never checked out as the workflow tree.
+#   * `git merge-base --is-ancestor <sha> refs/remotes/origin/main` proves the
+#     tag commit is reachable from origin/main.
+#   * Only then does the publish job check out <sha> by its explicit commit SHA
+#     (never the mutable tag), reads that verified commit's OWN
+#     `scripts/verify_evidence_pack.py` blob with `git -C source show
+#     HEAD:scripts/verify_evidence_pack.py` and asserts its TOOL_VERSION equals
+#     the requested version (parsed as text by the trusted workflow-tree helper,
+#     never executed - the workflow tree's own copy is main's and may have
+#     advanced past the release being re-published), and builds the image from
+#     the workflow-tree Dockerfile.
+#
+# No `permissions:` block at workflow level: each job declares exactly what it
+# needs (verify-version: contents read; publish: contents read, packages write,
+# id-token write, attestations write).
+name: "Verifier container image"
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Verifier version to publish: bare semver (e.g. 1.2.0) or verifier-v<semver> (e.g. verifier-v1.2.0). The tag verifier-v<version> must already exist on origin and its scripts/verify_evidence_pack.py TOOL_VERSION must equal the version."
+        required: true
+        type: string
+
+jobs:
+  verify-version:
+    name: Resolve and verify the verifier release tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.request.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - name: Validate the event, the ref and the requested version
+        id: request
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REQUESTED_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The workflow definition that runs must be main's reviewed copy, so
+          # only a workflow_dispatch FROM refs/heads/main is accepted. Any
+          # other event (a release event, a push) or ref fails closed before a
+          # git ref is touched.
+          if [ "${EVENT_NAME:?an event name is required}" != "workflow_dispatch" ]; then
+            echo "::error::the verifier container publish runs only on a workflow_dispatch from the default branch refs/heads/main; refusing event '${EVENT_NAME}'."
+            exit 1
+          fi
+          if [ "${REF:?a dispatch ref is required}" != "refs/heads/main" ]; then
+            echo "::error::the verifier container publish must be dispatched from the default branch refs/heads/main, not '${REF}'; select the main branch in the 'Use workflow from' picker."
+            exit 1
+          fi
+          raw="${REQUESTED_VERSION:-}"
+          # Accept a bare semver or a verifier-v<semver> tag name and normalise
+          # it; an empty or malformed value is refused before it can reach a git
+          # ref or an image tag.
+          requested="$(printf '%s' "${raw}" | tr -d '[:space:]')"
+          version="${requested#verifier-v}"
+          if [ -z "$version" ]; then
+            echo "::error::the 'version' input is required: supply a semver such as 1.2.0 or verifier-v1.2.0."
+            exit 1
+          fi
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$'; then
+            echo "::error::the requested verifier version '${requested}' must be a bare semver (for example 1.2.0) or verifier-v<semver> (for example verifier-v1.2.0)."
+            exit 1
+          fi
+          {
+            echo "version=${version}"
+            echo "tag=verifier-v${version}"
+          } >> "$GITHUB_OUTPUT"
+          echo "Requested verifier container version ${version} (tag verifier-v${version})"
+      - name: Check out the trusted default-branch tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The default branch's reviewed tree - never the release tag. Full
+          # history so the tag commit's blob can be read with `git show` without
+          # checking that commit out; nothing from it is executed.
+          ref: refs/heads/main
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Resolve the tag commit and read its TOOL_VERSION without running tag code
+        id: resolve
+        shell: bash
+        env:
+          TAG: ${{ steps.request.outputs.tag }}
+          VERSION: ${{ steps.request.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Pure git and text parsing only: nothing from the tag commit is
+          # executed. The tag's TOOL_VERSION is read from that commit's own
+          # scripts/verify_evidence_pack.py blob with `git show` and parsed as
+          # text by the trusted helper in the main checkout.
+          tag="${TAG:?the request step must supply the release tag}"
+          version="${VERSION:?the request step must supply the release version}"
+          # Resolve refs/tags/verifier-v<version> to a commit SHA using git only.
+          # An annotated tag is advertised with a peeled ^{} line; a lightweight
+          # tag is not, so its direct ref is the commit itself.
+          sha="$(git ls-remote origin "refs/tags/${tag}^{}" | awk '{print $1}')"
+          if [ -z "$sha" ]; then
+            sha="$(git ls-remote origin "refs/tags/${tag}" | awk '{print $1}')"
+          fi
+          if [ -z "$sha" ]; then
+            echo "::error::the tag refs/tags/${tag} does not exist on origin; create and push the tag before publishing the verifier container image."
+            exit 1
+          fi
+          if ! tag_script="$(git show "${sha}:scripts/verify_evidence_pack.py")"; then
+            echo "::error::the tag refs/tags/${tag} resolves to ${sha}, which carries no readable scripts/verify_evidence_pack.py; refusing to publish a verifier container image for it."
+            exit 1
+          fi
+          if ! tag_version="$(printf '%s\n' "${tag_script}" | python3 scripts/build_verifier_binary.py --print-version-from-stdin)"; then
+            echo "::error::could not read TOOL_VERSION from ${sha}:scripts/verify_evidence_pack.py; refusing to publish the tag refs/tags/${tag}."
+            exit 1
+          fi
+          if [ "$tag_version" != "$version" ]; then
+            echo "::error::the tag refs/tags/${tag} resolves to ${sha}, whose scripts/verify_evidence_pack.py reads TOOL_VERSION ${tag_version}; the requested version is ${version}; refusing to publish a verifier container image whose tag disagrees with the verifier it ships."
+            exit 1
+          fi
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "Resolved refs/tags/${tag} to ${sha} (TOOL_VERSION ${tag_version}); the tag commit has not been checked out or executed."
+      - name: Prove the tag commit is reachable from origin/main
+        id: ancestry
+        shell: bash
+        env:
+          TAG: ${{ steps.request.outputs.tag }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha="${SHA:?the resolve step must supply the resolved commit sha}"
+          # The token is supplied to this single fresh main fetch only, through
+          # environment-based git config (never `-c` on the argv, which would be
+          # visible in the process list).
+          token_header="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GITHUB_TOKEN}" | base64 -w0)"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.extraheader
+          export GIT_CONFIG_VALUE_0="${token_header}"
+          unset GITHUB_TOKEN token_header
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+          if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+            echo "::error::the release tag refs/tags/${TAG} resolves to ${sha}, which is not reachable from origin/main; refusing to publish a container image from a commit that is not on main."
+            exit 1
+          fi
+          echo "Proved ${sha} is reachable from origin/main"
+
+  publish:
+    name: Build, attest and prove the verifier container image
+    needs: verify-version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Serialised per NORMALISED verifier version across runs (needs outputs are
+    # available at job level). Non-cancellable: a published image must never be
+    # cancelled by a later run for the same version.
+    concurrency:
+      group: verifier-container-${{ needs.verify-version.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.verify-version.outputs.version }}
+      RELEASE_SHA: ${{ needs.verify-version.outputs.sha }}
+      IMAGE: ghcr.io/farnalabs/farna-verifier
+      TAG: verifier-v${{ needs.verify-version.outputs.version }}
+    steps:
+      - name: Check out the trusted default-branch tree for the build definition
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The Dockerfile comes from the trusted default-branch tree: it must
+          # not depend on the release tag carrying a copy of it.
+          ref: refs/heads/main
+          path: workflow-tree
+          persist-credentials: false
+      - name: Check out the verified release commit to assert its TOOL_VERSION
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The immutable commit SHA verify-version resolved and proved
+          # reachable from origin/main, never the mutable tag ref. Used only to
+          # assert this checkout's own TOOL_VERSION; the Dockerfile does not
+          # COPY from it.
+          ref: ${{ needs.verify-version.outputs.sha }}
+          path: source
+          persist-credentials: false
+      - name: Assert the release checkout is the verified commit and matches TOOL_VERSION
+        shell: bash
+        run: |
+          set -euo pipefail
+          head_sha="$(git -C source rev-parse HEAD)"
+          if [ "$head_sha" != "${RELEASE_SHA}" ]; then
+            echo "::error::checked out ${head_sha}, not the verified release commit ${RELEASE_SHA}; refusing to build the verifier container image."
+            exit 1
+          fi
+          # Read TOOL_VERSION from the verified release commit's OWN committed
+          # blob (`git show`), parsed as text by the trusted workflow-tree
+          # helper. The workflow tree's own scripts/verify_evidence_pack.py is
+          # main's copy and can have advanced past the release being
+          # re-published, so it must not be the source of this assertion.
+          if ! release_script="$(git -C source show HEAD:scripts/verify_evidence_pack.py)"; then
+            echo "::error::the verified release commit ${RELEASE_SHA} carries no readable scripts/verify_evidence_pack.py; refusing to build the verifier container image."
+            exit 1
+          fi
+          if ! release_version="$(printf '%s\n' "${release_script}" | python3 workflow-tree/scripts/build_verifier_binary.py --print-version-from-stdin)"; then
+            echo "::error::could not read TOOL_VERSION from ${RELEASE_SHA}:scripts/verify_evidence_pack.py; refusing to build the verifier container image."
+            exit 1
+          fi
+          if [ "$release_version" != "${VERSION}" ]; then
+            echo "::error::the verified release commit ${RELEASE_SHA} ships TOOL_VERSION ${release_version}, not the requested ${VERSION}; refusing to build a verifier container image whose tag disagrees with the verifier it ships."
+            exit 1
+          fi
+          echo "Building the verifier container image for ${release_version} from the published farna-verifier==${release_version} distribution (verified release commit ${RELEASE_SHA})"
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build and push the verifier image
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          # The Dockerfile is standalone (no COPY) and installs the pinned
+          # published farna-verifier distribution from PyPI; its context is the
+          # trusted workflow-tree definition directory.
+          context: workflow-tree/packaging/farna-verifier
+          file: workflow-tree/packaging/farna-verifier/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:${{ env.TAG }}
+            ${{ env.IMAGE }}:${{ env.VERSION }}
+          build-args: |
+            VERIFIER_VERSION=${{ env.VERSION }}
+            REVISION=${{ env.RELEASE_SHA }}
+      - name: Capture and validate the pushed image digest
+        id: digest
+        shell: bash
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-push-action produced an invalid image digest for ${IMAGE}: '${DIGEST}'; refusing to attest or prove a mutable tag."
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "image=${IMAGE}@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "Published ${IMAGE}@${DIGEST} (tags: ${TAG}, ${VERSION})"
+      - name: Attest the pushed image digest with build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/farnalabs/farna-verifier
+          subject-digest: ${{ steps.digest.outputs.digest }}
+          push-to-registry: true
+      - name: Prove the published digest with docker run --network none
+        shell: bash
+        env:
+          IMAGE_REF: ${{ steps.digest.outputs.image }}
+        run: |
+          set -euo pipefail
+          # Everything below runs against the pinned digest reference, never a
+          # mutable tag.
+          docker pull "${IMAGE_REF}"
+          docker run --rm --network none "${IMAGE_REF}" --help
+          self_check_out="$(mktemp)"
+          set +e
+          docker run --rm --network none "${IMAGE_REF}" --self-check > "$self_check_out" 2>&1
+          self_check_rc=$?
+          set -e
+          cat "$self_check_out"
+          # 6 is the documented facts-only self-check code (nothing compared);
+          # every other code - including a 0 - is a failure here.
+          if [ "$self_check_rc" -ne 6 ]; then
+            rm -f "$self_check_out"
+            echo "::error::docker run --self-check on ${IMAGE_REF} exited ${self_check_rc}; expected 6 (facts reported, nothing compared)."
+            exit 1
+          fi
+          rm -f "$self_check_out"
+          fixtures="${GITHUB_WORKSPACE}/workflow-tree/backend/tests/fixtures/evidence_packs"
+          set +e
+          docker run --rm --network none \
+            -v "${fixtures}:/packs:ro" \
+            "${IMAGE_REF}" /packs/valid/evidence-pack.json --public-key /packs/public_key.pem
+          valid_rc=$?
+          set -e
+          if [ "$valid_rc" -ne 0 ]; then
+            echo "::error::the published image did not verify the golden pack under --network none (exit ${valid_rc})"
+            exit 1
+          fi
+          set +e
+          docker run --rm --network none \
+            -v "${fixtures}:/packs:ro" \
+            "${IMAGE_REF}" /packs/tampered/evidence-pack.json --public-key /packs/public_key.pem
+          tampered_rc=$?
+          set -e
+          if [ "$tampered_rc" -ne 1 ]; then
+            echo "::error::the published image did not reject the tampered golden pack under --network none (exit ${tampered_rc}; expected 1)"
+            exit 1
+          fi
+          echo "Proved ${IMAGE_REF} under --network none: --help=0, --self-check=6, golden pack valid=0 and tampered=1"
+      - name: Verify the build-provenance attestation for the published digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_REF: ${{ steps.digest.outputs.image }}
+        run: |
+          set -euo pipefail
+          gh attestation verify "oci://${IMAGE_REF}" \
+            --repo farnalabs/farna-control \
+            --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml
+          echo "Verified the build-provenance attestation for oci://${IMAGE_REF}"

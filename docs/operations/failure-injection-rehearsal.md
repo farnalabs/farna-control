@@ -67,16 +67,19 @@ deployment Postgres and Redis are customer-operated external services.
    Sentinel/Cluster and no failover. This measures the application against a
    volatile Redis restart.
 7. **migration-db-failure.** Install the previous published release through the
-   chart, seed a pipeline and probe row, hold `ACCESS EXCLUSIVE` on `pipelines`,
-   and run `helm upgrade` to the current backend image so the chart's
-   pre-upgrade migration Job is genuinely in flight and blocked on the lock.
+   chart, seed a pipeline and probe row, hold `ACCESS SHARE` on `pipelines`
+   (compatible with the pre-upgrade `pg_dump` snapshot, blocking the migration's
+   `ALTER TABLE`), and run `helm upgrade` to the current backend image so the
+   chart's pre-upgrade migration Job snapshots, then its Alembic step is
+   genuinely in flight and blocked on the lock.
    Then repeatedly `kill -QUIT 1` the migration release's single Postgres pod
    until the Job fails. Restore Postgres, record the schema state and whether
    the old release serves, then run `helm upgrade` again (fix-forward). This
    uses the chart's real `alembic upgrade heads` Job; the Job is kept after
    failure (`hookDeletePolicy: before-hook-creation`) so its state can be read,
-   which is the only chart value overridden in this case. There is no
-   pre-upgrade snapshot on the Helm path (FAR-2675).
+   which is the only chart value overridden in this case. The chart's migration
+   Job now takes its pre-upgrade snapshot on the separate `migration.snapshot.*`
+   PVC before Alembic (FAR-2675); the recorded run below predates that change.
 
 ## Contract boundary
 
@@ -125,7 +128,8 @@ operate the infrastructure that removes it).
 
 - A single-instance Postgres restart is not a failover. HA Postgres RTO/RPO
   requires customer-operated Postgres HA with standby promotion and durable
-  storage. The chart ships no Postgres and no snapshot.
+  storage. The chart ships no Postgres; its snapshot PVC is cluster-local and
+  is not a failover or off-cluster backup.
 - A single-instance Redis restart without persistence loses volatile queue,
   rate-limit and coordination keys. Committed run state remains in Postgres and
   dispatcher reconcile re-dispatches pending rows. Queue durability requires
@@ -134,10 +138,13 @@ operate the infrastructure that removes it).
   documented backstop is the stale-heartbeat recovery path
   (`2 x SAQ_JOB_HEARTBEAT = 600s`) plus the reconcile window (60s) and the
   re-execution of the run.
-- The Helm chart takes no pre-upgrade database snapshot (FAR-2675). After data
-  corruption or a destructive migration, recovery requires the operator's
-  out-of-band `pg_dump` / `farna-control backup`; `helm rollback` reverts
-  Kubernetes objects only and never data.
+- The Helm migration Job takes a pre-upgrade snapshot on the separate
+  `migration.snapshot.*` PVC before Alembic (FAR-2675). After data corruption
+  or a destructive migration, the controller-managed recovery is to stop
+  writers, restore that snapshot with a one-off restore pod, then `helm
+  rollback`; `helm rollback` reverts Kubernetes objects only and never data. An
+  out-of-band `pg_dump` / `farna-control backup` is still needed for cluster
+  loss.
 
 **Defect boundary.** A defect is any observation that breaches the
 inside-the-contract statements: a committed run/review/event/audit row lost; a
@@ -232,7 +239,7 @@ is rendered from it.
 | worker-hard-kill | OUTSIDE-CONTRACT | 0.097s | 571.7s (run terminal-failed) | 0 | 0 | 0 committed / 0 completed; 1 in-flight run failed | 571.7s to terminal | 0 committed rows; 1 in-flight run not completed |
 | postgres-restart | OUTSIDE-CONTRACT | 0.046s | 10.6s (readiness restored) | 0 | 1 | 0 / 0 | 10.2s | 0 committed rows lost |
 | redis-restart | OUTSIDE-CONTRACT | 0.025s | 85.3s (readiness restored) | 0 | 16 (Service refused) | 0 / 0 | 85.3s | 0 committed rows lost; volatile Redis keys 48 -> 30 |
-| migration-db-failure | INSIDE-CONTRACT | 0.095s (pre-failure); none after outage in 60s window | 247.8s (fix-forward complete) | 0 | 12 | 0 / 0 | DB restored 49.1s; old release verified serving; fix-forward complete 247.8s | 0 committed rows lost; no chart snapshot |
+| migration-db-failure | INSIDE-CONTRACT | 0.095s (pre-failure); none after outage in 60s window | 247.8s (fix-forward complete) | 0 | 12 | 0 / 0 | DB restored 49.1s; old release verified serving; fix-forward complete 247.8s | 0 committed rows lost; no chart snapshot at run time |
 
 ### backend-pod-kill - INSIDE-CONTRACT
 
@@ -367,7 +374,7 @@ durability.
 
 ### migration-db-failure - INSIDE-CONTRACT
 
-With `ACCESS EXCLUSIVE` held on `pipelines`, started `helm upgrade` to the
+With `ACCESS EXCLUSIVE` held on `pipelines` (the recorded run predates the chart snapshot and the lock-mode change), started `helm upgrade` to the
 current backend image from the previous release's database revision
 `0378_hitl_claims_pending_expiry_redrive`, confirmed the chart's pre-upgrade
 migration Job was blocked on the lock, then repeatedly sent `kill -QUIT 1` to
@@ -382,8 +389,9 @@ release was verified serving the seeded pipeline after the database was
 restored. A second `helm upgrade` (fix-forward) succeeded; the migration Job
 applied the chain to **0384_scim_external_id** and the release rolled; steady
 healthy was **247.8s** after injection (fix-forward took 198.7s). Seeded
-pipeline and probe row survived. `helm template` confirms the chart sets no
-`FARNA_CONTROL_SNAPSHOT_DIR` (no pre-upgrade snapshot; FAR-2675). During the
+pipeline and probe row survived. At the time of that run `helm template`
+confirmed the chart set no `FARNA_CONTROL_SNAPSHOT_DIR` (pre-FAR-2675); the
+chart now takes the pre-upgrade snapshot before Alembic on upgrades. During the
 outage the old release's readiness returned 503 and the client saw transport
 failures (timeouts/connection refused, 12 of 15 samples); no HTTP 5xx. The
 60s client window ended before the first post-outage success, so no client-side
@@ -412,9 +420,9 @@ duplicated in any case.
 | node-drain | Kubernetes; 2+ nodes; backend replicas >=2 spread with the PDB (`minAvailable: 1`), `maxSurge: 1` / `maxUnavailable: 0`, preStop and termination grace; a CNI/Service implementation that removes terminating endpoints cleanly; capacity on the surviving node for rescheduled pods. |
 | worker-graceful-stop | Kubernetes; SAQ runs worker with `terminationGracePeriodSeconds` >= 180 (the chart default); durable Postgres holding run state; Redis queue; scheduling headroom for the replacement worker; the 90s worker shutdown ceiling. |
 | worker-hard-kill | Kubernetes; SAQ runs worker; durable Postgres; Redis; the stale-heartbeat recovery window (`2 x SAQ_JOB_HEARTBEAT`, 600s, plus a 60s reconcile tick). A hard kill is outside the graceful handback contract. |
-| postgres-restart | External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does NOT perform a failover. No chart snapshot. |
+| postgres-restart | External PostgreSQL 16 with durable storage. For HA failover the customer must operate HA Postgres (standby with promotion, e.g. managed HA or Patroni); this rehearsal restarts a single instance and does NOT perform a failover. The chart snapshot PVC is not a failover or off-cluster backup. |
 | redis-restart | External Redis 8. For queue durability and availability across a failure the customer must operate Redis HA/persistence (Sentinel/Cluster with AOF or equivalent). This rehearsal restarts a single volatile Redis (no persistence) and measures the app. |
-| migration-db-failure | External PostgreSQL 16 with durable storage (HA recommended); the chart pre-install/pre-upgrade migration Job as sole migrator; a single-transaction Alembic chain; an operator-managed out-of-band `pg_dump` / `farna-control backup` before `helm upgrade` while FAR-2675 (no chart snapshot) is open. |
+| migration-db-failure | External PostgreSQL 16 with durable storage (HA recommended); the chart pre-install/pre-upgrade migration Job as sole migrator and snapshot owner; the chart snapshot PVC (FAR-2675) plus an operator-managed out-of-band `pg_dump` / `farna-control backup` before `helm upgrade` for cluster-loss recovery. |
 
 ## What was not truthfully injected (and what was substituted)
 
@@ -452,12 +460,14 @@ What was **not** truthfully injected, and what the harness substituted:
   first version used a connector `query` node; that exposed a product defect
   (below) and the harness switched to the `write` operation, which returns a
   JSON-serialisable dict.
-- **Migration failure uses a deterministic held lock** (`ACCESS EXCLUSIVE` on
-  `pipelines`, where migration `0380` alters the table) so the real
-  `alembic upgrade heads` Job is provably in flight before Postgres is killed.
-  Data corruption and snapshot restore are not simulated: the chart has no
-  snapshot (`FARNA_CONTROL_SNAPSHOT_DIR` is absent), so the fix-forward path is
-  what is measured.
+- **Migration failure uses a deterministic held lock** (`ACCESS SHARE` on
+  `pipelines`, which blocks migration `0380`'s `ALTER TABLE` without blocking
+  the pre-upgrade `pg_dump` snapshot) so the real `alembic upgrade heads` step
+  is provably in flight before Postgres is killed.
+  Data corruption and snapshot restore are not simulated: the chart's migration
+  Job now mounts the snapshot PVC and takes the pre-upgrade snapshot (FAR-2675),
+  but the rehearsal still measures the fix-forward path rather than restoring
+  that snapshot.
 - **Node drain/network shape** is kind with kindnet (no NetworkPolicy
   enforcement); it does not exercise a cloud CNI's endpoint propagation
   timing.
@@ -536,11 +546,12 @@ What was **not** truthfully injected, and what the harness substituted:
    The FAR-3492 re-run recorded replacement Ready at +21.6s after heartbeat
    registration and 309/309 primary and readiness responses 200 (0 readiness
    503, 0 transport errors).
-8. **No pre-upgrade snapshot on Helm (FAR-2675 confirmed).** A failed migration
-   leaves the schema at K (0378 here) with no partial objects; old release
-   stayed able to serve once the database was back; fix-forward upgraded to
-   0384. Without an operator's out-of-band `pg_dump`, a destructive migration
-   or data corruption has no chart-owned recovery point.
+8. **No pre-upgrade snapshot on Helm (FAR-2675 at the time of that run).** A
+   failed migration left the schema at K (0378 here) with no partial objects;
+   old release stayed able to serve once the database was back; fix-forward
+   upgraded to 0384. Without an operator's out-of-band `pg_dump`, a destructive
+   migration or data corruption had no chart-owned recovery point then; the
+   chart now takes the pre-upgrade snapshot on the separate PVC (FAR-2675).
 
 ## Reproduce
 

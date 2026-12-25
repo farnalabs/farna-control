@@ -8,6 +8,7 @@ code:
   - backend/src/farna/auth/scim_auth.py
   - backend/src/farna/db/crud/scim.py
   - backend/src/farna/db/migrations/versions/0387_scim_user_attributes.py
+  - backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py
   - backend/src/farna/scim/schema.py
   - backend/src/farna/core/feature_flags.py
 unit-tests:
@@ -52,14 +53,15 @@ redirect, Caddy `@scim` matching both the bare path and the subtree) that proxie
 to the backend instead of the SPA, so the front door is ready for the switch-on
 and an IdP SCIM request to those front doors is never answered 200 HTML; the
 backend router itself stays off until
-`FARNA_CONTROL_SCIM_ENABLED=true` (the native single-port installer's SPA
-fallback for an unmatched `/scim` path when SCIM is disabled is a known gap
-below). `docs/scim/conformance-matrix.yaml` (with its
-readable companion `docs/scim/conformance-matrix.md`) is the source of truth for
-what this build implements, partially implements or deliberately does not support
-against RFC 7643 and RFC 7644, and the tests that prove each row. The `status:
-partial` frontmatter is DERIVED from the behaviour bindings (the unchecked gaps
-below and in the conformance matrix), not a claim that the feature is available.
+`FARNA_CONTROL_SCIM_ENABLED=true`; the native single-port installer's SPA
+fallback also excludes the `/scim` path space, so an unmatched `/scim` path is
+a 404 rather than `index.html` whether SCIM is enabled or disabled.
+`docs/scim/conformance-matrix.yaml` (with its readable companion
+`docs/scim/conformance-matrix.md`) is the source of truth for what this build
+implements, partially implements or deliberately does not support against
+RFC 7643 and RFC 7644, and the tests that prove each row. The `status: partial`
+frontmatter is DERIVED from the behaviour bindings (the unchecked pending live
+IdP conformance run below), not a claim that the feature is available.
 
 API-only SCIM 2.0 provisioning surface (`/scim/v2/*`) that, when enabled, lets an
 Enterprise identity provider (Okta, Microsoft Entra ID, ...) push users and groups
@@ -102,40 +104,55 @@ resolution strictly org-scoped and truthful.
       (`totalResults` / `itemsPerPage` / `startIndex` / `Resources`), paginated
       by `startIndex` (>= 1) and `count` (1-100, default 20), with an optional
       SCIM `filter`; `GET /scim/v2/Groups` mirrors it for teams. Exclusion of
-      tombstoned memberships, service principals and break-glass accounts is
+      SCIM-deleted memberships, service principals and break-glass accounts is
       applied in the same SQL predicate as the count, page and filter BEFORE
-      paging, so `totalResults` is the exact live count, `itemsPerPage` is the
-      number actually returned and the list reports membership-scoped `active`
-      (never the operator-only global `accounts.active` ban). An out-of-range
-      `count` is 400 `invalidValue`
+      paging, so `totalResults` is the exact count, `itemsPerPage` is the
+      number actually returned and the list reports effective `active` (the
+      global `accounts.active` flag AND a live membership, never the global ban
+      alone); a deactivated (`active=false`) membership stays listed. An
+      out-of-range `count` is 400 `invalidValue`
       <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_exceeds_max_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
 - [x] `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new
       account is created with `auth_provider="scim"`, a NULL `password_hash` (a
       password login on a SCIM account is 401 by design) and an org membership
       at the default `runner` role; an existing account without a membership is
-      attached, and a tombstoned (soft-deleted) membership is REVIVED (tombstone
-      cleared, account re-activated) so an IdP delete-then-recreate is reversible
-      rather than a permanent 409; a duplicate LIVE membership or a collision
-      with a break-glass/service account is 409 with the same generic message;
-      `active=false` on create tombstones the membership and echoes `active:
-      false` without writing `accounts.active` (`backend/src/farna/db/crud/scim.py`;
-      `test_scim_provisioning.py`, `test_scim_postgres_conformance.py`)
+      attached, and a SCIM-deleted membership is REVIVED (both
+      `deactivated_at` and `scim_deleted_at` cleared, membership reactivated —
+      the global `accounts.active` flag is untouched) so
+      an IdP delete-then-recreate is reversible rather than a permanent 409; a
+      duplicate visible membership (live OR deactivated `active=false`) or a
+      collision with a break-glass/service account is 409 with the same generic
+      message; `active=false` on create deactivates the membership and echoes
+      `active: false` without writing `accounts.active`
+      (`backend/src/farna/db/crud/scim.py`; `test_scim_provisioning.py`,
+      `test_scim_postgres_conformance.py`)
       <!-- behaviour: scim-provisioning-04 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_returns_201, backend/tests/unit/scim/test_scim_provisioning.py::test_create_with_active_false_echoes_active_false, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_uses_the_formatted_name, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_without_a_name_uses_the_user_name, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_of_undisclosable_account_is_conflict, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_on_a_tombstoned_membership_revives_it, backend/tests/unit/scim/test_scim_provisioning.py::test_duplicate_returns_409, backend/tests/unit/scim/test_scim_provisioning.py::test_create_over_a_non_live_membership_proceeds, backend/tests/unit/scim/test_scim_provisioning.py::test_rejects_external_id_longer_than_the_column_bound, backend/tests/unit/scim/test_scim_break_glass.py::test_create_email_collision_returns_a_generic_conflict, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_active_false_leaves_accounts_active_true, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_create_with_break_glass_email_is_a_generic_conflict, backend/tests/bdd/features/scim/scim_provisioning.feature -->
-- [x] `GET` / `PUT` / `PATCH` / `DELETE /scim/v2/Users/{user_id}` lifecycle: a
-      SCIM User exists only while its org membership is live. `GET` returns 200
-      for a live membership and 404 `noTarget` for an unknown, tombstoned,
-      service-principal or break-glass id; `PUT` replaces writable attributes;
-      `PATCH` applies add/replace/remove operations; `DELETE` tombstones the
-      membership and returns 204, and a repeat `DELETE` is an idempotent 204
-      with no second mutation. Deactivation (`PUT`/`PATCH active=false`) is
-      membership-scoped: the membership is tombstoned (`deactivated_at`) and
-      `accounts.active` (the operator-only global ban) is never written; a
-      tombstoned membership is excluded from `GET` (404) and `LIST`; `PUT`/`PATCH
-      active=true` revives the tombstone without lifting an operator ban; a
+- [x] `GET` / `PUT` / `PATCH` / `DELETE /scim/v2/Users/{user_id}` lifecycle
+      (FAR-3228/FAR-3549): deactivation (`active=false` through PUT/PATCH) and
+      SCIM deletion (`DELETE`) are distinct. `active=false` revokes membership
+      access (`deactivated_at`) only: the resource stays VISIBLE - GET 200 with
+      `active=false`, LIST includes it, `active eq false` matches and
+      `active eq true` excludes it, and userName/externalId lookups still find
+      it; `active=true` reactivates a deactivated membership. `DELETE` stamps
+      BOTH `deactivated_at` and `scim_deleted_at` and returns 204: GET is 404
+      `noTarget`, LIST and filters exclude it, PUT/PATCH by id are 404, and a
+      repeat DELETE on the still-deactivated membership is an idempotent 204
+      with no second mutation (a membership is SCIM-deleted only while BOTH
+      markers are set, so an external non-SCIM reactivation that clears
+      `deactivated_at` makes the resource visible again and a later DELETE
+      re-runs the guarded deactivation instead of short-circuiting; a SCIM
+      `active=false` on such a row clears the stale delete marker so it stays
+      readable as `active=false`); POST with the
+      same `externalId`/`userName` revives the membership clearing both
+      markers (a deactivated visible user stays an existing resource and POST
+      answers 200 unchanged). The rendered `active` is the global
+      `accounts.active` flag AND a live membership, never the global flag
+      alone, so an operator ban keeps `active=false` and is never lifted; a
       break-glass account is 404 to reads and every lifecycle operation and is
-      never mutated (`test_scim_lifecycle.py`, `test_scim_active_real_session.py`,
-      `test_scim_break_glass.py`, `scim_provisioning.feature`)
-      <!-- behaviour: scim-provisioning-05 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_tombstoned_membership_get_is_404_no_target, backend/tests/unit/scim/test_scim_provisioning.py::test_live_get_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_active_true_revives_via_membership_update, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_active_true_revives_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes, backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_unknown_id_is_404, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_marks_the_user_gone_from_get_and_list, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_revive_never_lifts_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_break_glass_stays_404_for_every_lifecycle_operation, backend/tests/unit/scim/test_scim_active_real_session.py::test_put_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_patch_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_deactivation_echo_reports_inactive_and_following_get_is_404, backend/tests/unit/scim/test_scim_active_real_session.py::test_revive_does_not_lift_an_operator_ban, backend/tests/unit/scim/test_scim_active_real_session.py::test_break_glass_user_is_still_404, backend/tests/unit/scim/test_scim_break_glass.py::test_get_returns_404_like_an_unknown_id, backend/tests/unit/scim/test_scim_break_glass.py::test_put_returns_404_and_never_updates, backend/tests/unit/scim/test_scim_break_glass.py::test_put_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_patch_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_delete_returns_404_and_never_deletes, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_404, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_patch_active_false_echoes_false_and_get_is_404, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_revive_does_not_lift_an_operator_ban, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_cycle_leaves_accounts_active_unchanged, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_operator_ban_survives_a_full_cycle, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_sweep_leaves_break_glass_row_unchanged, backend/tests/bdd/features/scim/scim_provisioning.feature -->
+      never mutated (`test_scim_lifecycle.py`,
+      `test_scim_active_real_session.py`, `test_scim_break_glass.py`,
+      `scim_provisioning.feature`)
+      <!-- behaviour: scim-provisioning-05 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_deactivated_membership_get_is_200_with_active_false, backend/tests/unit/scim/test_scim_provisioning.py::test_scim_deleted_membership_get_is_404_no_target, backend/tests/unit/scim/test_scim_provisioning.py::test_live_get_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_active_true_revives_via_membership_update, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_active_true_revives_tombstoned_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_then_get_is_404_no_target_and_list_excludes, backend/tests/unit/scim/test_scim_lifecycle.py::test_repeat_delete_is_an_idempotent_204_without_a_second_mutation, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_deactivated_user_stamps_scim_deleted_and_hides_it, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_after_external_reactivation_re_runs_the_guarded_delete, backend/tests/unit/scim/test_scim_lifecycle.py::test_deactivation_after_external_reactivation_keeps_the_user_visible, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_on_externally_reactivated_deleted_user_returns_visible_resource, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_banned_user_after_delete_keeps_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_migration_0391_backfill_hides_only_pre_existing_tombstones, backend/tests/unit/scim/test_scim_lifecycle.py::test_delete_of_unknown_id_is_404, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_keeps_the_user_visible_and_inactive, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_false_external_id_lookup_still_finds_the_visible_user, backend/tests/unit/scim/test_scim_lifecycle.py::test_scim_deleted_user_is_absent_for_put_and_patch_by_id, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_clears_both_lifecycle_markers, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_user_name_without_external_id_clears_both_markers, backend/tests/unit/scim/test_scim_lifecycle.py::test_recreate_with_external_id_on_deactivated_visible_user_does_not_change_state, backend/tests/unit/scim/test_scim_lifecycle.py::test_group_add_rejects_a_deactivated_member, backend/tests/unit/scim/test_scim_lifecycle.py::test_active_true_revives_a_deactivated_membership, backend/tests/unit/scim/test_scim_lifecycle.py::test_revive_never_lifts_the_operator_ban, backend/tests/unit/scim/test_scim_lifecycle.py::test_break_glass_stays_404_for_every_lifecycle_operation, backend/tests/unit/scim/test_scim_active_real_session.py::test_put_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_patch_active_true_revives_a_tombstoned_membership, backend/tests/unit/scim/test_scim_active_real_session.py::test_deactivation_echo_reports_inactive_and_following_get_is_200_inactive, backend/tests/unit/scim/test_scim_active_real_session.py::test_revive_does_not_lift_an_operator_ban, backend/tests/unit/scim/test_scim_active_real_session.py::test_break_glass_user_is_still_404, backend/tests/unit/scim/test_scim_break_glass.py::test_get_returns_404_like_an_unknown_id, backend/tests/unit/scim/test_scim_break_glass.py::test_put_returns_404_and_never_updates, backend/tests/unit/scim/test_scim_break_glass.py::test_put_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_patch_deactivate_returns_404_and_never_deactivates, backend/tests/unit/scim/test_scim_break_glass.py::test_delete_returns_404_and_never_deletes, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_delete_then_get_404_list_excludes_filter_never_resurrects_and_repeat_delete_is_idempotent, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_put_active_false_echoes_false_and_get_is_200_inactive, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_patch_active_false_echoes_false_and_get_is_200_inactive, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_scim_deleted_user_is_404_for_put_and_patch, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_recreate_with_external_id_clears_both_markers, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_revive_does_not_lift_an_operator_ban, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_cycle_leaves_accounts_active_unchanged, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_operator_ban_survives_a_full_cycle, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_full_sweep_leaves_break_glass_row_unchanged, backend/tests/bdd/features/scim/scim_provisioning.feature -->
 - [x] Deprovisioning fails closed around the last-admin invariant: SCIM
       authenticates with a shared token and has no per-user identity, so the
       SECURITY DEFINER caller is resolved to the org's first active
@@ -150,7 +167,8 @@ resolution strictly org-scoped and truthful.
       members and renames the group; `GET` reads a group (404 for unknown);
       `DELETE` removes the team (404 for unknown). Group member refs are
       STRICTLY resolved against the caller's org before any mutation: a non-UUID,
-      unknown, out-of-org, tombstoned, service-principal or break-glass ref is
+      unknown, out-of-org, deactivated or SCIM-deleted, service-principal or
+      break-glass ref is
       400 `invalidValue` (generic detail naming only the supplied value), a
       mixed valid/invalid request adds none, duplicates collapse preserving
       first-seen order, the assigned role is the deterministic `viewer`, and a
@@ -205,10 +223,14 @@ resolution strictly org-scoped and truthful.
       values quoted or bare, and escaped-string handling. Malformed or
       unsupported grammar, an unknown attribute, an over-long or too-deep
       filter is 400 `invalidFilter`; allowed attributes are a fixed per-resource
-      allowlist and values bind as data (never SQL interpolation). The known gap
-      is secondary-email filtering (`emails.value` matches only the primary
-      account email) below (`test_scim_filter.py`, `test_scim_provisioning.py`)
-      <!-- behaviour: scim-provisioning-11 | tests: backend/tests/unit/scim/test_scim_filter.py::test_user_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_group_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_keywords_and_operators_are_case_insensitive, backend/tests/unit/scim/test_scim_filter.py::test_boolean_value_may_be_quoted, backend/tests/unit/scim/test_scim_filter.py::test_malformed_filter_raises, backend/tests/unit/scim/test_scim_filter.py::test_unknown_attribute_names_the_attribute, backend/tests/unit/scim/test_scim_filter.py::test_unsupported_operator_names_the_operator, backend/tests/unit/scim/test_scim_filter.py::test_group_allowlist_rejects_a_user_attribute, backend/tests/unit/scim/test_scim_filter.py::test_user_allowlist_rejects_a_group_attribute, backend/tests/unit/scim/test_scim_filter.py::test_over_long_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_too_deep_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_equality_binds_the_payload_and_never_interpolates_it, backend/tests/unit/scim/test_scim_filter.py::test_co_escapes_like_metacharacters, backend/tests/unit/scim/test_scim_filter.py::test_user_filter_matches, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_user_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_group_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_over_long_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_media_and_errors.py::test_400_on_a_filter_request_is_invalid_filter, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_the_primary_account_email -->
+      allowlist and values bind as data (never SQL interpolation); explicitly
+      unassigned `displayName`, `emails.value` and `active` do not match their
+      former fallback values. `emails.value` matches every stored SCIM email
+      value (case-insensitively), falls back to the account email only when no
+      list is stored, and matches nothing when unassigned
+      (`test_scim_filter.py`, `test_scim_email_filter_real_session.py`,
+      `test_scim_provisioning.py`, `test_scim_user_attributes_postgres.py`)
+      <!-- behaviour: scim-provisioning-11 | tests: backend/tests/unit/scim/test_scim_filter.py::test_user_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_group_filter_parses, backend/tests/unit/scim/test_scim_filter.py::test_keywords_and_operators_are_case_insensitive, backend/tests/unit/scim/test_scim_filter.py::test_boolean_value_may_be_quoted, backend/tests/unit/scim/test_scim_filter.py::test_malformed_filter_raises, backend/tests/unit/scim/test_scim_filter.py::test_unknown_attribute_names_the_attribute, backend/tests/unit/scim/test_scim_filter.py::test_unsupported_operator_names_the_operator, backend/tests/unit/scim/test_scim_filter.py::test_group_allowlist_rejects_a_user_attribute, backend/tests/unit/scim/test_scim_filter.py::test_user_allowlist_rejects_a_group_attribute, backend/tests/unit/scim/test_scim_filter.py::test_over_long_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_too_deep_filter_is_rejected, backend/tests/unit/scim/test_scim_filter.py::test_equality_binds_the_payload_and_never_interpolates_it, backend/tests/unit/scim/test_scim_filter.py::test_co_escapes_like_metacharacters, backend/tests/unit/scim/test_scim_filter.py::test_user_filter_matches, backend/tests/unit/scim/test_scim_filter.py::test_emails_value_filter_matches_stored_entries, backend/tests/unit/scim/test_scim_filter.py::test_unassigned_emails_excludes_every_operator, backend/tests/unit/scim/test_scim_filter.py::test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_matches_stored_secondary_and_primary, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_presence_and_negation, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_respects_stored_list_fallback_and_unassigned, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_user_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_bad_group_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_provisioning.py::test_over_long_filter_is_invalid_filter, backend/tests/unit/scim/test_scim_media_and_errors.py::test_400_on_a_filter_request_is_invalid_filter, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_every_stored_email_value, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_unassigned_emails_match_no_emails_value_filter -->
 - [x] PATCH path grammar and application: `add`, `replace` and `remove`
       operation names are case-insensitive; paths resolve top-level
       attributes, sub-attributes, value filters and a schema URN prefix;
@@ -233,24 +255,31 @@ resolution strictly org-scoped and truthful.
       (Users) or team (Groups), is echoed when present and omitted when NULL,
       is writable through POST/PUT/PATCH, is filterable, and is unique within
       an organisation (partial unique indexes). It is the create-idempotency
-      key: a repeat POST carrying a live resource's externalId returns that
-      resource with 200 and no state change; a new externalId creates a
-      distinct resource with 201; a tombstoned membership carrying the same
-      externalId is revived in place (201), never duplicated; the same
-      externalId in a different organisation does not collide
+      key: a repeat POST carrying a visible resource's externalId (live, or
+      deactivated active=false) returns that resource with 200 and no state
+      change; a new externalId creates a
+      distinct resource with 201; a SCIM-deleted membership carrying the same
+      externalId is revived in place (201), never duplicated; a deactivated
+      (`active=false`) visible membership stays an existing resource (200
+      unchanged); the same externalId in a different organisation does not
+      collide
       (`test_scim_postgres_conformance.py`, `test_scim_provisioning.py`)
       <!-- behaviour: scim-provisioning-14 | tests: backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_external_id_is_persisted_echoed_filtered_and_patchable, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_user_create_is_idempotent_on_external_id, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_recreate_with_external_id_and_new_user_name_revives_membership, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_external_id_persists_is_idempotent_filtered_and_patchable, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_same_external_id_in_a_different_org_does_not_collide, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_partial_unique_indexes_enforce_per_org_external_id, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_persists_and_echoes_it, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_existing_external_id_returns_existing_resource, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_new_external_id_creates_a_distinct_resource, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_with_external_id_on_a_tombstoned_membership_revives_it, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_persists_and_echoes_external_id, backend/tests/unit/scim/test_scim_provisioning.py::test_replace_without_external_id_clears_it, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_external_id_persists_and_echoes_it, backend/tests/unit/scim/test_scim_provisioning.py::test_external_id_filter_is_accepted, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_external_id_only_updates_meta_timestamp -->
 - [x] User attributes, EnterpriseUser extension, read-only groups and `meta`:
       stored SCIM attributes (displayName, name parts, emails, enterprise
-      department/division/organization/employeeNumber/manager.value with a
-      resolved manager.displayName) are persisted on the membership and echoed
+      department/division/organization/employeeNumber and manager with value,
+      its echoed `$ref` URI and a resolved displayName, the latter omitted when
+      the manager explicitly removed its own displayName) are persisted on the
+      membership and echoed
       with documented precedence and fallbacks (displayName/name/emails derive
-      from the account when unset); `groups` is computed read-only in bulk from
+      from the account when unset; manager.displayName resolves only when the
+      manager has a display name of its own, not merely the userName fallback);
+      `groups` is computed read-only in bulk from
       team memberships; `meta` carries resourceType, created, lastModified and
       location (never `meta.version`, because ETag is not supported); values
       are bounded to column limits (test_scim_user_attributes.py,
       test_scim_schema_registry.py, test_scim_user_attributes_postgres.py)
-      <!-- behaviour: scim-provisioning-15 | tests: backend/tests/unit/scim/test_scim_schema_registry.py::test_user_schema_declares_the_core_attribute_flags, backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_extension_declares_the_supported_subset, backend/tests/unit/scim/test_scim_schema_registry.py::test_external_id_is_implemented_on_both_resources, backend/tests/unit/scim/test_scim_schema_registry.py::test_group_schema_urn_and_resource_type, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_omits_display_name_when_unresolved_and_never_echoes_ref, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_emails_fall_back_to_primary_work_address, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_emails_replace_add_remove_and_value_filter, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_sets_display_name_and_all_name_parts, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_enterprise_scalar_attributes_and_remove, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_create_persists_and_echoes_every_user_attribute, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_replace_replaces_and_clears_absent_attributes, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_groups_are_computed_from_team_memberships_and_read_only, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_list_users_resolves_groups_in_one_bulk_query, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace -->
+      <!-- behaviour: scim-provisioning-15 | tests: backend/tests/unit/scim/test_scim_schema_registry.py::test_user_schema_declares_the_core_attribute_flags, backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_extension_declares_the_supported_subset, backend/tests/unit/scim/test_scim_schema_registry.py::test_external_id_is_implemented_on_both_resources, backend/tests/unit/scim/test_scim_schema_registry.py::test_group_schema_urn_and_resource_type, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member, backend/tests/unit/scim/test_scim_user_attributes.py::test_projection_accepts_the_manager_ref_sub_attribute, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_emails_fall_back_to_primary_work_address, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_emails_replace_add_remove_and_value_filter, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_sets_display_name_and_all_name_parts, backend/tests/unit/scim/test_scim_user_attributes.py::test_patch_enterprise_scalar_attributes_and_remove, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_create_persists_and_echoes_every_user_attribute, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_replace_replaces_and_clears_absent_attributes, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_groups_are_computed_from_team_memberships_and_read_only, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_list_users_resolves_groups_in_one_bulk_query, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_omits_manager_display_name_derived_from_user_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_keeps_manager_display_name_with_its_own_name, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_manager_ref_excludes_user_name_fallback_display_name -->
 - [x] Media types and the SCIM error envelope: success and error responses use
       `application/scim+json`, request bodies may be `application/scim+json` or
       `application/json`, and every failure is the
@@ -280,30 +309,40 @@ resolution strictly org-scoped and truthful.
       its OpenAPI paths are absent by default and present only when
       `FARNA_CONTROL_SCIM_ENABLED` is enabled (the canonical env alias is
       honoured). An unknown `/scim` path is a SCIM 404 when the feature is on
-      and falls through to Problem Details when off (the native single-port
-      installer's SPA fallback is a known gap below)
-      <!-- behaviour: scim-provisioning-18 | tests: backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_current_tree_passes, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_nginx_template_is_valid, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_caddy_template_is_valid, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_absent_by_default, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled, backend/tests/architecture/test_scim_feature_switch.py::test_scim_switch_reads_its_canonical_alias, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_a_scim_404, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_problem_details_when_feature_off -->
+      and a 404 Problem Details response when off, including on the native
+      single-port installer whose SPA fallback excludes the `/scim` path space
+      (`test_spa_serving.py`, `test_spa_static_files_405.py`)
+      <!-- behaviour: scim-provisioning-18 | tests: backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_current_tree_passes, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_registry_covers_every_real_front_door, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_nginx_template_is_valid, backend/tests/unit/scripts/test_check_scim_frontdoor_parity.py::test_caddy_template_is_valid, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_absent_by_default, backend/tests/architecture/test_scim_feature_switch.py::test_scim_router_and_paths_are_present_when_enabled, backend/tests/architecture/test_scim_feature_switch.py::test_scim_switch_reads_its_canonical_alias, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_a_scim_404, backend/tests/unit/scim/test_scim_media_and_errors.py::test_unknown_scim_path_is_problem_details_when_feature_off, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_is_a_json_404_not_the_spa_shell, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_when_scim_disabled_is_the_problem_404, backend/tests/unit/api/test_spa_static_files_405.py::test_scim_paths_are_not_served_the_spa_shell -->
 - [ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239);
       the fixture/replay harness exists but the IdP conformance runs have not
       been executed and are a prerequisite before the feature is offered
       (unshipped deferral; see Known Gaps).
       <!-- behaviour: scim-provisioning-19 | tests: none -->
-- [ ] Secondary-email filtering (`emails-filter-secondary` in the conformance
-      matrix): additional stored emails are echoed on the User resource, but
-      `emails.value` filters match only the primary account email (Known Gap).
-      <!-- behaviour: scim-provisioning-20 | tests: none -->
-- [ ] The Enterprise User extension does not echo `manager.$ref`: it stores and
-      echoes `manager.value` and a resolved `manager.displayName` only
-      (`manager-ref-not-echoed` in the conformance matrix; Known Gap).
-      <!-- behaviour: scim-provisioning-21 | tests: none -->
-- [ ] Mixed-case write keys are honoured case-insensitively but write payloads
-      are not rewritten to canonical attribute-name case
-      (`mixed-case-keys-not-remapped` in the conformance matrix; Known Gap).
-      <!-- behaviour: scim-provisioning-22 | tests: none -->
-- [ ] On the native single-port installer an unmatched `/scim` path can fall
-      through to the SPA fallback `index.html` when SCIM is disabled
-      (`single-port-spa-fallback` in the conformance matrix; Known Gap).
-      <!-- behaviour: scim-provisioning-23 | tests: none -->
+- [x] `emails.value` filters match every stored SCIM email value
+      (case-insensitively, `eq`/`ne`/`co`/`sw`/`ew`/`pr`), fall back to the
+      account `userName` email only when no email list is stored, and match
+      nothing when emails is explicitly unassigned; the SQL expands the JSON
+      list per dialect (PostgreSQL `jsonb_array_elements`, SQLite `json_each`)
+      preserving FAR-3551 unassigned semantics.
+      <!-- behaviour: scim-provisioning-20 | tests: backend/tests/unit/scim/test_scim_filter.py::test_emails_value_filter_matches_stored_entries, backend/tests/unit/scim/test_scim_filter.py::test_unassigned_emails_excludes_every_operator, backend/tests/unit/scim/test_scim_filter.py::test_postgresql_dialect_uses_jsonb_array_elements_and_sqlite_uses_json_each, backend/tests/unit/scim/test_scim_email_filter_real_session.py::test_emails_value_filter_matches_stored_secondary_and_primary, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_emails_filter_matches_every_stored_email_value -->
+- [x] The Enterprise User manager echoes `value` and `$ref` (the URI of the
+      manager User resource) whenever a manager value is stored, with
+      `displayName` resolved only for an organisation member with a display name
+      of its own (not merely the userName fallback); the
+      registry and discovery mark `manager.$ref` implemented, and a non-member
+      manager still carries `$ref` without `displayName`.
+      <!-- behaviour: scim-provisioning-21 | tests: backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_manager_echoes_ref_and_omits_unresolved_display_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_get_user_manager_ref_is_echoed_without_display_name_when_not_a_member, backend/tests/unit/scim/test_scim_schema_registry.py::test_enterprise_manager_matches_rfc_7643_mutability_and_types, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_manager_display_name_omitted_when_manager_is_not_an_org_member, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_omits_manager_display_name_derived_from_user_name, backend/tests/unit/scim/test_scim_user_attributes.py::test_user_projection_keeps_manager_display_name_with_its_own_name, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_extension_root_manager_ref_excludes_user_name_fallback_display_name -->
+- [x] Mixed-case write attribute keys are accepted on User and Group create,
+      replace and PATCH (including nested name/emails/members entry keys,
+      extension objects and extension attribute keys) and persisted and rendered
+      with canonical attribute-name case while attribute values keep their case.
+      <!-- behaviour: scim-provisioning-22 | tests: backend/tests/unit/scim/test_scim_validation.py::test_canonicalize_resource_payload_canonicalises_user_and_extension_keys, backend/tests/unit/scim/test_scim_validation.py::test_canonicalize_resource_payload_canonicalises_group_member_keys, backend/tests/unit/scim/test_scim_provisioning.py::test_create_user_mixed_case_payload_persists_canonical_attributes, backend/tests/unit/scim/test_scim_provisioning.py::test_patch_user_mixed_case_envelope_and_value_objects_persist_canonical_attributes, backend/tests/unit/scim/test_scim_provisioning.py::test_create_group_mixed_case_payload_persists_canonical_values, backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_case_varied_attribute_names_round_trip_on_create_and_replace, backend/tests/integration/scim/test_scim_postgres_conformance.py::test_group_mixed_case_write_payloads_round_trip_canonical -->
+- [x] The native single-port SPA fallback excludes the `/scim` path space
+      (first segment equal to `scim`, not lookalikes such as `/scimfoo`), so an
+      unmatched `/scim` path is a 404 rather than `index.html` whether SCIM is
+      enabled or disabled, while `/` and ordinary SPA deep links still serve
+      the shell.
+      <!-- behaviour: scim-provisioning-23 | tests: backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_is_a_json_404_not_the_spa_shell, backend/tests/unit/api/test_spa_serving.py::test_unmatched_scim_path_when_scim_disabled_is_the_problem_404, backend/tests/unit/api/test_spa_static_files_405.py::test_scim_paths_are_not_served_the_spa_shell, backend/tests/unit/api/test_spa_static_files_405.py::test_root_deep_links_and_scim_lookalikes_still_serve_index, backend/tests/unit/api/test_spa_static_files_405.py::test_spa_deep_link_still_serves_index_html_for_get -->
 
 ## Known Gaps
 
@@ -317,13 +356,12 @@ resolution strictly org-scoped and truthful.
   single-organisation install, and needs real IdP conformance against Okta and
   Microsoft Entra before it is advertised again (those FAR-3239 runs are
   pending).
-- **Conformance matrix known gaps.** `docs/scim/conformance-matrix.yaml`
-  records four partial rows to close before advertising: secondary-email
-  filtering (only the primary account email is filtered), `manager.$ref` is
-  not echoed, mixed-case attribute write keys are not remapped to canonical
-  case, and the native single-port SPA fallback for an unmatched `/scim` path
-  when SCIM is disabled. The routing claim is pinned by the parity gate and
-  router tests.
+- **Conformance matrix.** `docs/scim/conformance-matrix.yaml` now records the
+  four FAR-3554 supported-subset rows (filtering, extension/manager `$ref`,
+  attributes and the native single-port SPA fallback) as implemented with no
+  known gaps; the deliberate non-goals and unimplemented RFC 7643 attributes
+  above remain the supported-subset boundary. The routing claim is pinned by
+  the parity gate and router tests.
 - **A per-tenant token model is a prerequisite for any shared deployment.** Auth
   is one shared secret, so anyone holding it can provision into the configured
   organisation; per-tenant tokens (hashed at rest, with create/rotate/revoke and
@@ -348,6 +386,25 @@ resolution strictly org-scoped and truthful.
 
 ## QA History
 
+- 2026-12-24: **FAR-3554 close the remaining SCIM supported-subset gaps** -
+  `emails.value` now filters every stored SCIM email (per-dialect PostgreSQL
+  JSONB / SQLite JSON expansion, unassigned guard, primary fallback only when
+  never stored); `manager.$ref` echoes the manager User URI whenever a manager
+  value is stored (registry/discovery marked implemented, displayName still
+  only for organisation members); create/replace/PATCH accept mixed-case attribute
+  keys and persist/render canonical attribute-name case; and the native
+  single-port SPA fallback excludes the `/scim` path space so unmatched SCIM
+  paths are 404 not `index.html`. Ticked behaviours 20-23 with proving tests and
+  removed the four conformance-matrix known gaps.
+- 2026-12-22: **FAR-3549 SCIM active=false vs DELETE distinction** - separated
+  deactivation (`deactivated_at`) from SCIM deletion (`scim_deleted_at`,
+  migration 0391) so `active=false` stays a visible inactive resource while
+  DELETE hides (404/list-excluded); effective `active` is the global account
+  flag AND a live membership; POST revives a SCIM-deleted membership clearing
+  both markers. Updated behaviour 05 and its proving tests.
+  DELETE on a membership that an external non-SCIM reactivation made live
+  again re-runs the guarded deactivation instead of short-circuiting as an
+  idempotent no-op.
 - 2026-12-22: **FAR-3241 merge reconciliation** - merged the FAR-3241 SCIM
   product-map rewrite with the Improve Architecture walk (#4625). Kept #4625's
   schema-registry single-source, discovery, user-attribute, lifecycle and

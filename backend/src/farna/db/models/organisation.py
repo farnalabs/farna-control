@@ -1,4 +1,5 @@
 import uuid
+from collections.abc import Mapping
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -11,12 +12,15 @@ from sqlalchemy import (
     Numeric,
     String,
     Uuid,
+    event,
     func,
     text,
 )
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, Base, SoftDeleteMixin
+from farna.workspace_rules import WorkspaceRulesArtefactImmutableError, workspace_rules_compiled_fields_changed
 
 # The nil-UUID sentinel organisation — the SYSTEM / no-tenant sentinel
 # (seeded by migration 0172, ``0172_seed_orphan_organisation``, whose parent
@@ -119,3 +123,20 @@ class Organisation(SoftDeleteMixin, Base):
     # Guardrail config-as-code snapshot pin (FAR-219 T3): applied/proposed
     # content hashes, serialized YAML and status. Absence = never applied.
     guardrail_pins_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True, default=None)
+    # Read-only Workspace rules state (RULES-01/02): repository source, compiled
+    # rule artefact, pinned digest and compiled digest. The compiled fields are
+    # immutable in the product; only the repository source may change.
+    workspace_rules_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True, default=dict, active_history=True)
+
+
+@event.listens_for(Organisation, "before_update")
+def _block_workspace_rules_compiled_update(_mapper: object, _connection: object, target: Organisation) -> None:
+    history = sa_inspect(target).attrs.workspace_rules_json.history
+    if not history.has_changes():
+        return
+    old: Any = history.deleted[0] if history.deleted else {}
+    new: Any = history.added[0] if history.added else {}
+    if (isinstance(old, Mapping) or isinstance(new, Mapping)) and workspace_rules_compiled_fields_changed(old, new):
+        raise WorkspaceRulesArtefactImmutableError(
+            f"Organisation {getattr(target, 'id', '?')} compiled workspace rule artefact cannot be updated in place",
+        )

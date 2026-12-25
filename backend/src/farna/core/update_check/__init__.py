@@ -7,6 +7,7 @@ from farna.core.update_check.models import (
     UpdateCheckStatus,
 )
 from farna.core.update_check.service import (
+    UpdateCheckEgressDisabledError,
     UpdateCheckError,
     UpdateCheckService,
     UpdateCheckVerificationError,
@@ -16,6 +17,7 @@ __all__ = [
     "AdvisoryView",
     "PersistedCheckResult",
     "UpdateCheckConfig",
+    "UpdateCheckEgressDisabledError",
     "UpdateCheckError",
     "UpdateCheckService",
     "UpdateCheckStatus",

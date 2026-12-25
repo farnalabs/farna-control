@@ -517,7 +517,7 @@ async def test_execute_terminalizes_on_pin_fingerprint_mismatch() -> None:
     assert update_mock.await_count == 1
     call = update_mock.await_args
     assert call.args[2] == "check_failed"
-    assert call.kwargs["error_code"] == "check_blocked"
+    assert call.kwargs["error_code"] == "check.blocked"
     assert POLICY_GATE_PIN_MISMATCH_MARKER in call.kwargs["error_detail"]
     assert call.kwargs["claim_token"] == "tok-claim-abc"
     assert load_defs.await_count == 0, "the check-def build must never run on a mismatch"
@@ -607,7 +607,7 @@ async def test_resume_terminalizes_on_pin_fingerprint_mismatch() -> None:
     check_failed_calls = [c for c in update_mock.await_args_list if len(c.args) >= 3 and c.args[2] == "check_failed"]
     assert len(check_failed_calls) == 1
     call = check_failed_calls[0]
-    assert call.kwargs["error_code"] == "check_blocked"
+    assert call.kwargs["error_code"] == "check.blocked"
     assert POLICY_GATE_PIN_MISMATCH_MARKER in call.kwargs["error_detail"]
     assert call.kwargs["claim_token"] == "tok"
     assert load_defs.await_count == 0, "the check-def build must never run on a mismatch"

@@ -7,7 +7,7 @@ import sys
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.responses import StreamingResponse
@@ -61,7 +61,9 @@ from farna.core.workspace_selection import (
 )
 from farna.db.bundled_runner_template import TEMPLATE_CONFIG_JSON
 from farna.db.crud.environment_profile import (
+    collect_environment_profile_references,
     create_environment_profile,
+    find_environment_profile_references,
     get_environment_profile,
     list_environment_profiles,
     restore_environment_profile,
@@ -71,7 +73,9 @@ from farna.db.crud.environment_profile import (
 from farna.db.crud.team_scope import team_blind_org_scope
 from farna.db.models.environment_profile import PROVIDER_TYPES, EnvironmentProfile
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.db.soft_delete import include_soft_deleted
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.util import WorkspaceNetworkValidationError
 
@@ -104,14 +108,7 @@ def _get_hub() -> RuntimeProviderHub:
     (or setting its runtime override) and rebuilding the hub is enough to
     switch from local to sandboxed execution.
     """
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import effective_local_concurrency, get_settings
-
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable — the runtime
-    # override wins over the boot-time Settings value on each fresh hub.
-    concurrency = override_int_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", settings.max_local_concurrency)
-    return build_hub(max_local_concurrency=effective_local_concurrency(concurrency))
+    return build_hub()
 
 
 # Provider_type request validation derives from the model's PROVIDER_TYPES
@@ -420,7 +417,7 @@ async def get_profile(
     return _to_response(profile)
 
 
-async def _assert_scope_change_keeps_bindings_eligible(
+async def _assert_scope_change_keeps_bindings_eligible(  # NOSONAR S3776 - one documented scope-change binding eligibility contract
     session: AsyncSession,
     *,
     profile_id: uuid.UUID,
@@ -497,13 +494,47 @@ async def _assert_scope_change_keeps_bindings_eligible(
                 )
             )
         ).all()
-    stranded = [row.id for row in bound_rows if environment_profile_team_mismatch(new_visibility, new_owner_team_id, row.owner_team_id)]
+        references_map = await collect_environment_profile_references(session, org_id)
+        pipeline_rows = (await session.execute(include_soft_deleted(cast(Any, select(Pipeline.id, Pipeline.owner_team_id).where(Pipeline.organisation_id == org_id))))).all()
+        snapshot_rows = (await session.execute(select(PipelineSnapshot.id, PipelineSnapshot.pipeline_id).where(PipelineSnapshot.organisation_id == org_id))).all()
+    stranded: list[str] = []
+    for row in bound_rows:
+        owner_team = getattr(row, "owner_team_id", None)
+        if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner_team):
+            stranded.append(str(getattr(row, "id", "pipeline")))
+    pipeline_owner_by_id: dict[str, uuid.UUID | None] = {}
+    for row in pipeline_rows:
+        try:
+            pid, owner = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        pipeline_owner_by_id[str(pid)] = owner
+    snapshot_pipeline_by_id: dict[str, str] = {}
+    for row in snapshot_rows:
+        try:
+            sid, pid = row[0], row[1]
+        except (TypeError, KeyError, IndexError):
+            continue
+        snapshot_pipeline_by_id[str(sid)] = str(pid)
+    for ref in references_map.get(str(profile_id), []):
+        if ref.startswith(("pipeline_node:", "snapshot:", "snapshot_node:", "snapshot_pin:")):
+            parts = ref.split(":")
+            if ref.startswith("pipeline_node:"):
+                owner = pipeline_owner_by_id.get(parts[1]) if len(parts) > 1 else None
+            else:
+                snapshot_id = parts[1] if len(parts) > 1 else ""
+                pipeline_id = snapshot_pipeline_by_id.get(snapshot_id)
+                owner = pipeline_owner_by_id.get(pipeline_id) if pipeline_id is not None else None
+            if environment_profile_team_mismatch(new_visibility, new_owner_team_id, owner):
+                stranded.append(ref)
+        elif ref.startswith("composite_template:"):
+            stranded.append(ref)
     if stranded:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=(
-                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is bound to "
-                f"{len(stranded)} pipeline(s) whose owner team would not match the "
+                f"{ENVIRONMENT_PROFILE_BINDING_TEAM_MISMATCH}: this profile is referenced by "
+                f"{len(stranded)} pipeline, composite-template or snapshot binding(s) whose owner team would not match the "
                 "team-private scope; rebind or unbind them first (PATCH "
                 "/api/v1/pipelines/{pipeline_id} with environment_profile_id, null to "
                 "clear) before changing the profile's visibility or owner team"
@@ -708,6 +739,26 @@ async def delete_profile(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            # Verify existence/visibility in the caller's own RLS context first:
+            # a team-private profile the caller cannot see must 404, never reveal
+            # that it exists via a 409 reference check.
+            visible_profile = await get_environment_profile(session, profile_id)
+            if visible_profile is None or getattr(visible_profile, "organisation_id", None) != principal.organisation_id:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ENVIRONMENT_PROFILE_NOT_FOUND)
+            async with team_blind_org_scope(session, principal.organisation_id):
+                references = await find_environment_profile_references(session, principal.organisation_id, profile_id)
+            if references:
+                # Full labels stay in the server log only; the response is a
+                # generic in-use refusal (no team-private resource identifiers).
+                _log.warning(
+                    "environment_profile.delete_refused profile_id=%s references=%s",
+                    profile_id,
+                    references,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"environment_profile_in_use: environment profile {profile_id} is still referenced by one or more resources",
+                )
             deleted = await soft_delete_environment_profile(session, profile_id)
     except ProgrammingError:
         _log.exception(_CODE_ENVIRONMENT_PROFILES_DELETE_PROFILE)
@@ -722,6 +773,8 @@ async def delete_profile(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_ERROR_OCCURRED_PLEASE,
         ) from None
+    except HTTPException:
+        raise
     except Exception as exc:
         _log.exception("Unexpected error deleting environment profile: %s", exc)
         raise HTTPException(

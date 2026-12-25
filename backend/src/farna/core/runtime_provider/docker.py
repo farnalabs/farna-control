@@ -15,7 +15,15 @@ from typing import Any
 import aiodocker
 
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
-from farna.core.runtime_provider import ExecProcess, ExecResult, ExecStreamChunk, RuntimeProvider, RuntimeProviderError, WorkspaceSpec
+from farna.core.runtime_provider import (
+    WORKSPACE_DIR_PREFIX,
+    ExecProcess,
+    ExecResult,
+    ExecStreamChunk,
+    RuntimeProvider,
+    RuntimeProviderError,
+    WorkspaceSpec,
+)
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
@@ -25,7 +33,8 @@ from farna.core.workspace_paths import WorkspacePathValidationError, validate_do
 _log = logging.getLogger(__name__)
 
 _DEFAULT_IMAGE = "python:3.13-slim"
-_WORKSPACE_PREFIX = "modulo-workspace-"
+# The container-name prefix is the shared workspace prefix owned by the
+# runtime_provider package (one definition for both tiers' workspace naming).
 _UUID_TRUNC_LEN = 12
 _CLOSE_DESTROY_TIMEOUT_S = 30
 # Bound for confirming an already-initiated container removal (AutoRemove
@@ -481,7 +490,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
         memory_mb = self._resolve_memory_mb(spec.resource_limits.get("memory_mb", _DEFAULT_HARDENING_MEMORY_MB))
-        container_name = f"{_WORKSPACE_PREFIX}{ref}"
+        container_name = f"{WORKSPACE_DIR_PREFIX}{ref}"
 
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)

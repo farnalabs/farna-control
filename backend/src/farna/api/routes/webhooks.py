@@ -49,6 +49,7 @@ from farna.api.routes._trigger_events import (
     write_paused_trigger_event,
 )
 from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.services.ticket_to_pr_delivery import execute_ticket_to_pr_trigger_delivery
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.api.trigger_busy import (
     BUSY_ACK_DETAIL,
@@ -63,6 +64,7 @@ from farna.auth.secret_storage import SecretStorageError
 from farna.core.audit_coverage import audited, audited_system, bind_audit_actor_source, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.core.dispatch import dispatch_run
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotLockNotAvailableError, TriggersPausedError
 from farna.core.library.branch_fixer import PushMode, PushModeError, extract_push_mode
@@ -931,7 +933,13 @@ async def _receive_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            # FAR-3512: a mint-time node environment-profile refusal is a typed
+            # 422 validation failure; the transaction unwinds (no snapshot/run row).
+            _log.warning("webhooks.receive_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1048,7 +1056,11 @@ async def _replay_webhook_intake(
         if trigger.active:
             await ensure_triggers_resumable(session, org_id, trigger_id=trigger_id, trigger_type="webhook")
 
-        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        try:
+            snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=trigger.pipeline_id, account_id=None)
+        except EnvironmentProfileBindingError as exc:
+            _log.warning("webhooks.replay_webhook environment_profile_binding_invalid trigger=%s: %s", trigger_id, exc.error_code)
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
         if snapshot is None:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1737,7 +1749,11 @@ async def _create_tracker_snapshot(session: AsyncSession, pipeline_id: uuid.UUID
     and the concurrency cap — so a refused, replayed or paused delivery never
     performs durable snapshot work (FAR-2960 review).
     """
-    snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    try:
+        snapshot = await pipeline_snapshot.create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("webhooks.receive_tracker_event environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from None
     if snapshot is None:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1977,9 +1993,30 @@ async def _run_tracker_intake(
         )
 
 
+async def _dispatch_ticket_to_pr_delivery(
+    run_id: str,
+    org_id: str,
+    engine: AsyncEngine,
+    raw_config: Any,
+) -> None:
+    try:
+        await execute_ticket_to_pr_trigger_delivery(
+            engine=engine,
+            organisation_id=uuid.UUID(str(org_id)),
+            run_id=uuid.UUID(str(run_id)),
+            raw_config=raw_config,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("webhooks.ticket_to_pr_delivery_failed run=%s", run_id)
+
+
 def _finish_tracker_intake(
     state: _TrackerState,
     background_tasks: BackgroundTasks,
+    *,
+    engine: AsyncEngine | None = None,
 ) -> TrackerIntakeResponse:
     """Answer a committed tracker delivery: paused, refusal, duplicate or run.
 
@@ -2013,6 +2050,16 @@ def _finish_tracker_intake(
             detail=_GUARDRAIL_BLOCKED_DETAIL,
         )
     background_tasks.add_task(_dispatch_webhook_run, str(state.run.id), str(state.org_id))
+    ticket_to_pr_cfg = _trigger_engine.ticket_to_pr_config(state.trigger) if state.trigger is not None else None
+    if ticket_to_pr_cfg is not None:
+        engine = engine if engine is not None else get_or_create_engine(get_settings())
+        background_tasks.add_task(
+            _dispatch_ticket_to_pr_delivery,
+            str(state.run.id),
+            str(state.org_id),
+            engine,
+            ticket_to_pr_cfg,
+        )
     return TrackerIntakeResponse(run_id=state.run.id, status="accepted")
 
 
@@ -2060,7 +2107,12 @@ async def receive_tracker_event(
 
     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
-    state), and ``tracker_mapping`` (per-field dotted-path overrides).
+    state), ``tracker_mapping`` (per-field dotted-path overrides), and
+    ``ticket_to_pr`` (repository, base branch and the tracker and source-host
+    connector instance ids; after acceptance a background task schedules the
+    governed ticket-to-PR delivery, which selects the named adapter for each
+    bound connector type, records policy decisions and writes the branch, pull
+    request and ticket linkage).
 
     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
     non-actionable event; 401 on an authentication failure.
@@ -2092,7 +2144,7 @@ async def receive_tracker_event(
     if state.authenticated or state.run is not None or state.duplicate or state.guardrail_block_detail is not None:
         bind_audit_actor_source(request, "signature_verified")
 
-    return _finish_tracker_intake(state, background_tasks)
+    return _finish_tracker_intake(state, background_tasks, engine=_engine)
 
 
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): same gap as

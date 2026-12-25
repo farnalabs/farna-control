@@ -884,6 +884,7 @@ class TestDeleteProfile:
 
     def test_delete_profile_returns_204(self, client: TestClient) -> None:
         with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile(visibility="team", owner_team_id=_TEAM_A))),
             patch(f"{_ROUTES}.soft_delete_environment_profile") as mock_delete,
             patch(f"{_ROUTES}.set_rls_org"),
         ):
@@ -893,6 +894,7 @@ class TestDeleteProfile:
 
     def test_delete_profile_not_found(self, client: TestClient) -> None:
         with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
             patch(f"{_ROUTES}.soft_delete_environment_profile") as mock_delete,
             patch(f"{_ROUTES}.set_rls_org"),
         ):
@@ -900,6 +902,44 @@ class TestDeleteProfile:
             resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Environment profile not found"
+
+    def test_delete_hidden_cross_team_profile_returns_404_without_reference_scan(self, client: TestClient) -> None:
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=None)),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock()) as find_refs,
+            patch(f"{_ROUTES}.soft_delete_environment_profile", new=AsyncMock()) as delete,
+            patch(f"{_ROUTES}.set_rls_org"),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Environment profile not found"
+        find_refs.assert_not_awaited()
+        delete.assert_not_awaited()
+
+    def test_delete_referenced_profile_returns_generic_409_and_logs_full_labels(
+        self,
+        client: TestClient,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        import logging
+
+        labels = ["pipeline:hidden-pipeline", "composite_template:hidden-template:leaf"]
+        with (
+            patch(f"{_ROUTES}.get_environment_profile", new=AsyncMock(return_value=_fake_profile())),
+            patch(f"{_ROUTES}.find_environment_profile_references", new=AsyncMock(return_value=labels)),
+            patch(f"{_ROUTES}.soft_delete_environment_profile", new=AsyncMock()) as delete,
+            patch(f"{_ROUTES}.set_rls_org"),
+            caplog.at_level(logging.WARNING, logger=_ROUTES),
+        ):
+            resp = client.delete(f"{self.URL}/{_PROFILE_ID}")
+        assert resp.status_code == 409
+        detail = resp.json()["detail"]
+        assert "environment_profile_in_use" in detail
+        assert "hidden-pipeline" not in detail
+        assert "hidden-template" not in detail
+        assert "hidden-pipeline" in caplog.text
+        assert "hidden-template" in caplog.text
+        delete.assert_not_awaited()
 
 
 class TestRestoreProfile:
@@ -1526,13 +1566,16 @@ def test_get_hub_applies_runs_worker_concurrency_split(monkeypatch: pytest.Monke
     from farna.api.routes import environment_profiles as routes
 
     captured: list[int] = []
+    real_build_hub = routes.build_hub
 
-    def fake_build_hub(*, max_local_concurrency: int) -> SimpleNamespace:
-        captured.append(max_local_concurrency)
-        return SimpleNamespace()
+    def fake_build_hub(max_local_concurrency: int | None = None) -> Any:
+        hub = real_build_hub(max_local_concurrency=max_local_concurrency)
+        captured.append(hub.get("local")._max_concurrency)
+        return hub
 
     monkeypatch.setattr(routes, "build_hub", fake_build_hub)
-    monkeypatch.setattr(key_bridge, "override_int_or", lambda key, fallback: 3)
+    monkeypatch.delenv("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", raising=False)
+    monkeypatch.setattr(key_bridge, "get_override", lambda key: "3" if key == "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY" else None)
     monkeypatch.setattr(settings_module, "get_settings", lambda: SimpleNamespace(max_local_concurrency=2))
     monkeypatch.setenv("SAQ_RUNS_WORKER_COUNT", "2")
     monkeypatch.delenv("SAQ_RUNS_WORKER_INDEX", raising=False)
@@ -1803,6 +1846,8 @@ def _team_scope_session(
             return _team_scope_result(first=(queried,) if queried in existing_teams else None)
         if "FROM pipelines" in sql:
             return _team_scope_result(all_rows=bound_pipelines)
+        if "composite_templates" in sql:
+            return _team_scope_result(all_rows=[])
         if "pipeline_snapshots" in sql:
             result = MagicMock()
             result.all.return_value = list(bound_pipelines or [])

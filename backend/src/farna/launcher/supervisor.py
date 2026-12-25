@@ -4139,6 +4139,21 @@ def _apply_runtime_status(data_dir: Path, status: dict[str, Any], state: Any) ->
     _apply_api_component_status(status, state, holder)
 
 
+def _apply_restore_protocol_status(data_dir: Path, status: dict[str, Any]) -> None:
+    """Attach the recorded restore-protocol state to the status payload.
+
+    Strictly read-only and credential-free: ``farna.launcher.restore`` exposes
+    only the marker's non-secret fields. A pending marker whose credential
+    re-encryption step has not completed is the mixed-key state and is flagged
+    as ``mixed_key_pending`` so it cannot go unnoticed.
+    """
+    from farna.launcher.restore import restore_status
+
+    restore = restore_status(data_dir)
+    if restore is not None:
+        status["restore"] = restore
+
+
 def collect_status(data_dir: Path) -> dict[str, Any]:
     """Assemble the ``farna-control status`` payload (state + pids + lock holder).
 
@@ -4156,6 +4171,7 @@ def collect_status(data_dir: Path) -> dict[str, Any]:
     # surfaced even when state.json is unreadable (it is the launcher's
     # last-word record about WHY it stopped).
     _apply_degraded_record(data_dir, status)
+    _apply_restore_protocol_status(data_dir, status)
     if state is None:
         return status
     status["initialized"] = True

@@ -429,7 +429,9 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/onboarding/SpotlightOverlay.vue",
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
+        "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/OnboardingModelStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
         "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
@@ -445,6 +447,7 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
+    "/workspace-rules": "frontend/src/views/WorkspaceRulesView.vue",
     "/system-maps": (
         "frontend/src/views/SystemMapsView.vue",
         "frontend/src/components/shared/PageHeader.vue",
@@ -641,6 +644,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunNotProven.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
@@ -813,6 +817,7 @@ OWNED_PAGES = {
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents": "frontend/src/views/AgentCatalogueView.vue",
     # FAR-2901: one form view serves the agent create and edit routes.
     "/agents/new": "frontend/src/views/AgentEditorView.vue",
     "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",

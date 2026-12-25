@@ -483,6 +483,7 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     composite_parameter_values: dict[str, Any] | None = None
     composite_input_mapping: dict[str, Any] | None = None
     composite_output_mapping: dict[str, Any] | None = None
+    environment_profile_id: uuid.UUID | None = None
     parameter_set_id: uuid.UUID | None = None
     parameter_overrides: dict[str, Any] | None = None
     template_id: str | None = None
@@ -574,6 +575,13 @@ class ApplyGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     def _default_commands_concatenation_string(cls, v: Any) -> Any:
         """Normalise absent/empty/null joiner to the runtime default (API twin)."""
         return v if isinstance(v, str) and v else " && "
+
+    @model_validator(mode="after")
+    def _validate_environment_profile_binding(self) -> ApplyGraphNode:
+        if self.environment_profile_id is not None and self.node_type not in ("sandbox_agent", "composite"):
+            msg = "environment_profile_id is only allowed on sandbox_agent and composite nodes"
+            raise ValueError(msg)
+        return self
 
     @model_validator(mode="after")
     def _default_dispatch_binding_operation(self) -> ApplyGraphNode:

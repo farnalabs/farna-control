@@ -24,6 +24,7 @@ import farna.core.runner_capacity as _rc
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.runner_capacity import (
     RUNNER_PROVIDER_DOCKER,
+    RUNNER_PROVIDER_LOCAL,
     RunnerCapacityDeniedError,
     acquire_runner_dispatch_slot,
     build_dispatch_marker,
@@ -330,6 +331,62 @@ async def test_gate_admits_exactly_cap_of_concurrent_dispatches(
         provider="e2b",
     )
     assert slot.status == "acquired"
+
+
+async def test_gate_denies_over_cap_dispatch_for_local_provider(
+    db_engine: AsyncEngine,
+    migrated_db_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", migrated_db_url)
+    _gate_flags(monkeypatch, flag_on=False)
+
+    org_id, user_id = await _seed_org_account(db_engine, "LocalD8Cap1", cap=1)
+    pipe = await _seed_pipeline(db_engine, org_id, "PipeLocal", user_id)
+    snap = await _seed_snapshot(db_engine, org_id, pipe)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False, autobegin=False)
+
+    first = await _seed_run(db_engine, org_id, pipe, snap)
+    second = await _seed_run(db_engine, org_id, pipe, snap)
+    slot = await acquire_runner_dispatch_slot(
+        factory,
+        org_id=org_id,
+        run_id=str(first),
+        claim_token=f"tok-{first.hex[:12]}",
+        node_id="n1",
+        provider=RUNNER_PROVIDER_LOCAL,
+    )
+    assert slot.status == "acquired"
+
+    with pytest.raises(RunnerCapacityDeniedError, match="at capacity"):
+        await acquire_runner_dispatch_slot(
+            factory,
+            org_id=org_id,
+            run_id=str(second),
+            claim_token=f"tok-{second.hex[:12]}",
+            node_id="n1",
+            provider=RUNNER_PROVIDER_LOCAL,
+        )
+    denied_row = await _run_row(db_engine, org_id, second)
+    assert denied_row["marker"] is None, "a denied local dispatch committed a reservation marker"
+
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await session.execute(
+            text("UPDATE runs SET status = 'complete', completed_at = now() WHERE id = :rid"),
+            {"rid": str(first)},
+        )
+    retry = await acquire_runner_dispatch_slot(
+        factory,
+        org_id=org_id,
+        run_id=str(second),
+        claim_token=f"tok-{second.hex[:12]}",
+        node_id="n1",
+        provider=RUNNER_PROVIDER_LOCAL,
+    )
+    assert retry.status == "acquired"
+    acquired_row = await _run_row(db_engine, org_id, second)
+    assert acquired_row["marker"] is not None
 
 
 async def test_gate_flag_off_absent_key_is_no_gate(
@@ -763,7 +820,7 @@ async def test_sweep_clears_terminal_non_fence_and_transitions_stale_running(
     row = await _run_row(db_engine, org_id, stale_running)
     assert row["marker"] is None
     assert row["status"] == "failed", "a stale non-terminal RUNNING run transitions terminal"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
 
     row = await _run_row(db_engine, org_id, stale_awaiting)
     assert row["marker"] is None, "a stale non-fence awaiting_human leak is cleared"
@@ -1150,7 +1207,7 @@ async def test_sweep_far1808_reclaims_node_started_leak_frees_slot(
 
     row = await _run_row(db_engine, org_id, run_id)
     assert row["status"] == "failed"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
     assert row["marker"] is None, "the reclaimed run's marker must be nulled"
 
     _cap_after, active_after = await _live_capacity(db_engine, org_id)
@@ -1258,7 +1315,7 @@ async def test_sweep_far2122_checkpointless_dispatcherless_node_started_reclaime
 
     row = await _run_row(db_engine, org_id, run_id)
     assert row["status"] == "failed"
-    assert row["error_code"] == "worker_lost"
+    assert row["error_code"] == "harness.dispatch_failed"
     assert row["marker"] is None
 
 

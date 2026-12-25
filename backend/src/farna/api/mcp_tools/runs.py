@@ -78,6 +78,7 @@ from farna.api.mcp_tools._patch_surface import (
     validate_current_auth,
 )
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
     DeploymentDrainError,
     OrgDeletedError,
@@ -201,6 +202,14 @@ def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, d
     return _parse_uuid_param(pipeline_id, "pipeline_id")
 
 
+def _binding_refused_detail(exc: BindingRefusedError) -> str:
+    from farna.composition_root.execution_environment import execution_environment_refusal_message
+
+    if exc.detail:
+        return exc.detail
+    return execution_environment_refusal_message(exc.decision)
+
+
 class _EmptyPipelineGraphError(RuntimeError):
     """Internal refusal: the live graph froze to an empty node set.
 
@@ -309,6 +318,13 @@ async def _trigger_pipeline_impl(
     }
 
 
+def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
+    _log.exception("trigger_pipeline failed — organisation deleted or missing")
+    if exc.deleted:
+        return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
+    return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
@@ -356,10 +372,7 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
         return {"error": "deployment_drain", "detail": str(exc)}
     except OrgDeletedError as exc:
-        _log.exception("trigger_pipeline failed — organisation deleted or missing")
-        if exc.deleted:
-            return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
-        return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+        return _org_deleted_error_response(exc)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,
@@ -391,10 +404,14 @@ async def trigger_pipeline(
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
         return {"error": "binding_unbound", "detail": str(exc)}
     except BindingRefusedError as exc:
-        from farna.composition_root.execution_environment import execution_environment_refusal_message
-
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": execution_environment_refusal_message(exc.decision)}
+        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+    except EnvironmentProfileBindingError as exc:
+        # FAR-3512: mint-time per-node environment-profile validation refusal is a
+        # structured validation error (never a generic tool failure). Caught at the
+        # tool level so the enclosing _session transaction rolls back the snapshot.
+        _log.warning("trigger_pipeline refused — environment profile binding invalid code=%s", exc.error_code)
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}

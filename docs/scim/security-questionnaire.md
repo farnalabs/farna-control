@@ -100,7 +100,9 @@ Evidence: `backend/src/farna/api/routes/scim.py` (`_is_break_glass`,
 **Q: Does a SCIM deactivation disable the account globally?**
 
 A: No. SCIM deactivation, deletion and reactivation are membership-scoped: they
-set or clear `org_memberships.deactivated_at` for the configured organisation
+set or clear `org_memberships.deactivated_at` (and set/clear
+`org_memberships.scim_deleted_at` for a SCIM delete or re-create) for the
+configured organisation
 through the caller-bound `deactivate_break_glass` SECURITY DEFINER or the
 membership revive path. They never write the account-global `accounts.active`
 flag, which is the operator-only global ban. A SCIM reactivation never lifts an
@@ -121,7 +123,7 @@ blocked).
 
 A: Every successful user and group mutation that changes state writes exactly
 one audit event inside the same database transaction as the mutation. A no-op
-idempotent repeat (a re-POST returning the existing live resource, or a repeat
+idempotent repeat (a re-POST returning the existing visible resource, or a repeat
 DELETE) writes no success event. The event types are
 `scim_user_created`, `scim_user_updated`, `scim_user_deleted`,
 `scim_group_created`, `scim_group_updated` and `scim_group_deleted`. SCIM has
@@ -253,23 +255,33 @@ Evidence: `docs/scim/shared-deployment-prerequisites.md`;
 (AC13, real install); `docs/scim/conformance-matrix.yaml`
 (`rfc7644-per-tenant-tokens`).
 
-## 12. Non-goals and known gaps
+## 12. Non-goals and supported-subset boundary
 
 **Q: What does SCIM deliberately not support?**
 
 A: Bulk operations (`/Bulk`), sorting, ETags/conditional requests, `/Me`,
 `POST /.search`, password change and per-tenant tokens are deliberately not
-supported and are advertised as unsupported in `ServiceProviderConfig`. Known
-gaps: additional stored emails are echoed but `emails.value` filters only the
-primary account email; `manager.$ref` is not echoed; mixed-case write payload
-keys are not remapped to canonical case; and on the native single-port installer
-an unmatched `/scim` path falls through to the SPA fallback when SCIM is
+supported and are advertised as unsupported in `ServiceProviderConfig`. The
+surface is a supported subset of RFC 7643 and RFC 7644, not full protocol
+coverage, and the conformance matrix records no known gaps. The four
+supported-subset gaps previously recorded are closed: `emails.value` filters
+every stored SCIM email value (falling back to the account `userName` email only
+when no email list is stored and matching nothing when emails is explicitly
+unassigned); `manager.$ref` is echoed as the URI of the manager User resource
+whenever a manager value is stored and is accepted on write, with
+`manager.displayName` resolved only for an organisation member with a display
+name of its own (not merely the userName fallback);
+mixed-case write attribute keys are persisted and rendered in canonical
+attribute-name case while values keep their case; and the native single-port
+SPA fallback excludes the `/scim` path space so an unmatched `/scim` path is a
+404 JSON/SCIM error rather than `index.html` whether SCIM is enabled or
 disabled.
 
 Evidence: `docs/scim/conformance-matrix.yaml` (`non_goals`, `known_gaps`);
 `docs/scim/conformance-matrix.md`; `backend/src/farna/api/routes/scim.py`
 (`get_service_provider_config`); `backend/src/farna/api/scim/filter.py`;
-`backend/src/farna/api/scim/patch.py`.
+`backend/src/farna/api/scim/validation.py`; `backend/src/farna/api/scim/patch.py`;
+`backend/src/farna/api/main.py`.
 
 ## 13. Validation status
 

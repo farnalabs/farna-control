@@ -41,6 +41,7 @@ from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
 from farna.db.rls import set_rls_org
 from farna.launcher.env_contract import LOCAL_WORKSPACE_DIR_ENV, LOCAL_WORKSPACE_HOST_DIR_ENV
+from farna.policy_bundle_pin import control_plane_policy_bundle_pin
 from tests.unit.core.runtime_provider._fake_executor import make_fake_sandbox
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
@@ -234,6 +235,9 @@ class _CapturingProvider:
         self.created.append(spec)
         return "provider-ref"
 
+    async def exec_command(self, _ref: str, _command: list[str], *, cmd_timeout: int | None = None) -> SimpleNamespace:
+        return SimpleNamespace(exit_code=0, stdout="", stderr="")
+
 
 async def test_provision_workspace_passes_selected_folder_to_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     selected = SelectedWorkspaceFolder(id=_ALLOWED_ID, name="Allowed project", path="/srv/workspace", read_only=False)
@@ -267,6 +271,7 @@ async def test_provision_workspace_passes_selected_folder_to_provider(monkeypatc
         input_json="{}",
         raw_input={},
         rendered_prompt="prompt",
+        policy_bundle_pin=control_plane_policy_bundle_pin(),
     )
 
     result = await _provision_workspace(None, request)
@@ -794,6 +799,7 @@ async def test_provision_workspace_without_selection_emits_no_mount_audit(monkey
         input_json="{}",
         raw_input={},
         rendered_prompt="prompt",
+        policy_bundle_pin=control_plane_policy_bundle_pin(),
     )
 
     result = await _provision_workspace(None, request)

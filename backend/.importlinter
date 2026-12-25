@@ -213,6 +213,11 @@ ignore_imports =
     # exceptions above: db.crud.run exposes the terminal write, classify.py is
     # the pure decision function.
     farna.db.crud.run -> farna.core.pipeline_engine.classify
+    # FAR-3057: write-time run error-code canonicalisation at the shared
+    # run-status boundary (update_run_status / transition_run / cancel_run)
+    # invokes the pure dependency-free mapping helper; all taxonomy logic
+    # stays in core.
+    farna.db.crud.run -> farna.core.pipeline_engine.error_codes
     # FAR-795: the create-time journey hydration write consults the per-org
     # agent-mint budget (consume_agent_mint_budget) before minting agent-sourced
     # journey rows, so the budget cap is enforced at the create path too. The
@@ -262,6 +267,12 @@ ignore_imports =
     # helper (no core business logic flows into db), the same narrow
     # cross-boundary category as the pure-decision-function exemptions above.
     farna.db.seed_demo -> farna.core.demo
+    # FAR-3577 — the shared demo-account predicate (configured demo email or
+    # demo-org membership) lives in db.crud.account so the CLI recovery path and
+    # the admin system-admin grant/revoke route reuse ONE definition. It only
+    # READS the same neutral core.demo gate constants/config helper (same narrow
+    # category as the FAR-535 seed_demo exemption above).
+    farna.db.crud.account -> farna.core.demo
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,
     # templates, onboarding, library install, workflow import, clone)

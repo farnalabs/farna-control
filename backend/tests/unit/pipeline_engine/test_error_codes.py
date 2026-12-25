@@ -14,8 +14,11 @@ from farna.core.pipeline_engine.error_codes import (
     ERROR_CODE_REGISTRY,
     KNOWN_FIXES,
     LEGACY_ALIASES,
+    canonicalize_error_code_for_write,
+    canonicalize_error_for_write,
     class_for,
     error_code_map_conflicts,
+    exception_error_code,
     expand_code_variants,
     is_check_blocked_code,
     is_retryable,
@@ -23,6 +26,7 @@ from farna.core.pipeline_engine.error_codes import (
     map_legacy_code,
     match_known_fixes,
     present_error,
+    resolve_known_error_code,
     sanitize_error_text,
 )
 
@@ -129,7 +133,7 @@ def test_check_blocked_variants_and_guard_accept_current_and_legacy_spellings():
     assert is_check_blocked_code("check_blocked") is True
     assert is_check_blocked_code("eval_blocked") is True
     assert is_check_blocked_code("eval_suite_blocked") is True
-    assert is_check_blocked_code("check.blocked") is False
+    assert is_check_blocked_code("check.blocked") is True
     assert is_check_blocked_code("check_failed") is False
     assert is_check_blocked_code(None) is False
 
@@ -317,14 +321,17 @@ def test_known_error_codes_complement_is_the_unknown_fallback_set():
     # The analytics "Unknown error" slice shows every raw code whose
     # map_legacy_code falls back to harness.unknown — precisely the codes NOT
     # in known_error_codes(). Known spellings (dotted, legacy, raw class names)
-    # resolve to a known canonical; unmapped spellings resolve to harness.unknown.
+    # resolve to a known canonical; unmapped lowercase spellings resolve to
+    # harness.unknown and unmapped raw exception class shapes resolve to the
+    # same harness.executor_failed fallback the write boundary uses.
     known = known_error_codes()
     for code in ("task_failure", "executor_stalled", "agent.failed", "RateLimitError", "harness.unknown"):
         assert code in known
         assert map_legacy_code(code) != "harness.unknown" or code == "harness.unknown"
     for code in ("ValueError", "ConnectionRefusedError", "SomeMysteryError"):
         assert code not in known
-        assert map_legacy_code(code) == "harness.unknown"
+        assert map_legacy_code(code) == "harness.executor_failed"
+    assert map_legacy_code("some_mystery_code") == "harness.unknown"
 
 
 def test_known_error_codes_unknown_slice_excludes_harness_unknown_literal():
@@ -808,6 +815,24 @@ def test_workspace_folder_refused_exception_class_name_maps_to_dispatch_unbound(
     assert not error_code_map_conflicts()
 
 
+def test_sandbox_capability_refused_exception_class_name_maps_to_dispatch_unbound():
+    """``SandboxCapabilityRefusedError`` (a ``SandboxDispatchUnboundError``
+    subclass raised before dispatch when a required execution-environment
+    capability is absent) publishes its own class name via
+    ``type(exc).__name__``. It resolves to ``sandbox.dispatch_unbound`` and is
+    pinned to the real exception class so a rename cannot silently drop the
+    refusal into ``harness.unknown``."""
+    raw_name = "SandboxCapabilityRefusedError"
+    assert map_legacy_code(raw_name) == "sandbox.dispatch_unbound"
+    assert LEGACY_ALIASES[raw_name] == "sandbox.dispatch_unbound"
+    assert raw_name not in ERROR_CODE_REGISTRY
+    assert not error_code_map_conflicts()
+    from farna.core.bundled_runner.runner_dispatch import SandboxCapabilityRefusedError
+
+    assert SandboxCapabilityRefusedError.__name__ == raw_name
+    assert SandboxCapabilityRefusedError.__name__ in LEGACY_ALIASES
+
+
 def test_dispatch_unbound_code_is_registered_terminal_and_config_classed():
     """Registry integrity for ``sandbox.dispatch_unbound``: a deterministic
     profile/binding refusal like its sibling ``sandbox.tier_refused`` — config
@@ -897,12 +922,12 @@ def _clean_unmapped_signal():
 
 @pytest.mark.usefixtures("_clean_unmapped_signal")
 def test_unmapped_fallback_signal_carries_the_class_name(caplog):
-    """The harness.unknown fallback choke point emits the distinct, queryable
-    ``harness.unknown.fallback`` event carrying the unmapped code � analytics
+    """The fallback choke point emits the distinct, queryable
+    ``harness.unknown.fallback`` event carrying the unmapped code — analytics
     canonicalizes unknown classes away, so the log event is the only place the
     raw name survives."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.unknown"
+        assert map_legacy_code("SomeUnmappedCapacityError") == "harness.executor_failed"
     records = [r for r in caplog.records if r.getMessage() == "harness.unknown.fallback"]
     assert len(records) == 1
     assert getattr(records[0], "unmapped_code", None) == "SomeUnmappedCapacityError"
@@ -914,11 +939,11 @@ def test_unmapped_fallback_signal_emits_once_per_distinct_code(caplog):
     FIRST occurrence of each distinct unmapped code per process and never
     floods on repeats."""
     with caplog.at_level("WARNING"):
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         first_events = [r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]
         assert len(first_events) == 1
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
-        assert map_legacy_code("RepeatUnmappedError") == "harness.unknown"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
+        assert map_legacy_code("RepeatUnmappedError") == "harness.executor_failed"
         assert len([r for r in caplog.records if r.getMessage().startswith("harness.unknown.fallback")]) == 1
 
 
@@ -1138,6 +1163,88 @@ def test_router_no_match_registry_entry_and_aliases():
     # canonical code must not break this assertion (review feedback).
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= expand_code_variants("router.no_match")
     assert {"router.no_match", "router_no_match", "NoMatchingConditionError"} <= known_error_codes()
+
+
+def test_docker_error_class_name_maps_to_sandbox_spawn_not_unknown():
+    """A raw Docker runtime exception resolves to a specific dotted code."""
+    assert map_legacy_code("DockerError") == "sandbox.spawn"
+    assert map_legacy_code("DockerError") != "harness.unknown"
+    assert class_for("DockerError") == "sandbox"
+    assert "DockerError" in expand_code_variants("sandbox.spawn")
+    assert not error_code_map_conflicts()
+
+
+def test_exception_error_code_canonicalizes_known_and_unknown_classes():
+    """The write-boundary helper never returns a raw exception class name."""
+
+    class DockerError(Exception):
+        pass
+
+    class _UnknownFailureError(Exception):
+        pass
+
+    assert exception_error_code(DockerError("boom")) == "sandbox.spawn"
+    assert exception_error_code(_UnknownFailureError("boom")) == "harness.executor_failed"
+    assert LEGACY_ALIASES["SandboxNodeFailedError"] == "sandbox.no_output_json"
+    assert class_for("SandboxNodeFailedError") == "sandbox"
+
+
+def test_canonicalize_error_for_write_keeps_raw_class_as_detail():
+    """A raw class name becomes the canonical code and survives in detail."""
+    code, detail = canonicalize_error_for_write("DockerError", "container create failed")
+    assert code == "sandbox.spawn"
+    assert detail == "DockerError: container create failed"
+
+    code_existing, detail_existing = canonicalize_error_for_write("ValueError", "ValueError: bad input")
+    assert code_existing == "harness.executor_failed"
+    assert detail_existing == "ValueError: bad input"
+
+    code_legacy, detail_legacy = canonicalize_error_for_write("executor_stalled", "went silent")
+    assert code_legacy == "agent.stall"
+    assert detail_legacy == "went silent"
+
+
+def test_canonicalize_error_code_for_write_passes_plain_unknown_literals():
+    assert canonicalize_error_code_for_write(None) is None
+    assert canonicalize_error_code_for_write("  ") == "  "
+    assert canonicalize_error_code_for_write("harness.executor_failed") == "harness.executor_failed"
+    assert canonicalize_error_code_for_write("some_legacy_literal") == "some_legacy_literal"
+    assert canonicalize_error_code_for_write("sandbox.spawn") == "sandbox.spawn"
+    assert canonicalize_error_code_for_write("E_TIMEOUT") == "E_TIMEOUT"
+    assert canonicalize_error_code_for_write("some-mystery-code") == "some-mystery-code"
+
+
+def test_canonicalize_error_for_write_covers_no_code_clean_and_blank_inputs():
+    assert canonicalize_error_for_write(None, "detail") == (None, "detail")
+    assert canonicalize_error_for_write("  ", "detail") == ("  ", "detail")
+    assert canonicalize_error_for_write("sandbox.spawn", "DockerError: detail") == ("sandbox.spawn", "DockerError: detail")
+
+
+def test_exception_error_code_covers_attribute_and_mro_paths():
+    class AttrAliasError(Exception):
+        error_code = "executor_stalled"
+
+    class AttrRegistryError(Exception):
+        error_code = "sandbox.spawn"
+
+    class AttrUnknownError(Exception):
+        error_code = "not_a_known_code"
+
+    script_alias = type("ScriptBudgetKilledError", (Exception,), {})
+    registry_named = type("agent.failed", (Exception,), {})
+    assert exception_error_code(AttrAliasError("x")) == "agent.stall"
+    assert exception_error_code(AttrRegistryError("x")) == "sandbox.spawn"
+    assert exception_error_code(AttrUnknownError("x")) == "harness.executor_failed"
+    assert exception_error_code(script_alias("x")) == "script.budget_killed"
+    assert exception_error_code(registry_named("x")) == "agent.failed"
+
+
+def test_resolve_known_error_code_does_not_collapse_unknown_spellings():
+    assert resolve_known_error_code("executor_stalled") == "agent.stall"
+    assert resolve_known_error_code("SandboxNodeFailedError") == "sandbox.no_output_json"
+    assert resolve_known_error_code("SomeMysteryError") == "SomeMysteryError"
+    assert not resolve_known_error_code("  ")
+    assert resolve_known_error_code(None) is None
 
 
 def test_egress_token_mint_denied_exception_class_name_maps_to_broker_token_denied():

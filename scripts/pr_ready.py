@@ -2305,8 +2305,55 @@ def run_verify(
         report.check("verify", "pass", f"{len(report.verify['ran'])} file(s) passed")
 
 
-def _kill_process_group(process: subprocess.Popen[str]) -> None:
-    """Kill *process* and every descendant in its session/process group."""
+def _descendant_pids(root_pid: int) -> list[int]:
+    """Return every descendant PID of *root_pid* from ``/proc`` (empty elsewhere)."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    children: dict[int, list[int]] = {}
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            stat = (entry / "stat").read_text(encoding="utf-8")
+            ppid = int(stat.rsplit(")", 1)[1].split()[1])
+        except (OSError, IndexError, ValueError):
+            continue
+        children.setdefault(ppid, []).append(int(entry.name))
+    descendants: list[int] = []
+    pending = [root_pid]
+    while pending:
+        for child in children.get(pending.pop(), ()):
+            descendants.append(child)
+            pending.append(child)
+    return descendants
+
+
+def _process_group_pids(pgid: int) -> list[int]:
+    """Return live (non-zombie) PIDs whose process group is *pgid*."""
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return []
+    pids: list[int] = []
+    for entry in proc.iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            fields = (entry / "stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()
+            if fields[0] != "Z" and int(fields[2]) == pgid:
+                pids.append(int(entry.name))
+        except (OSError, IndexError, ValueError):
+            continue
+    return pids
+
+
+def _kill_process_group(process: subprocess.Popen[str]) -> int | None:
+    """Kill *process* and every descendant in its session/process group.
+
+    Returns the POSIX process-group id so the caller can sweep it again after
+    reaping the leader: a child forked concurrently with the initial group
+    signal can otherwise survive in the same group.
+    """
     if os.name == "nt":
         try:
             subprocess.run(
@@ -2319,12 +2366,37 @@ def _kill_process_group(process: subprocess.Popen[str]) -> None:
         except (OSError, subprocess.SubprocessError):
             with contextlib.suppress(OSError):
                 process.kill()
-        return
+        return None
     try:
-        os.killpg(process.pid, signal.SIGKILL)
+        pgid = os.getpgid(process.pid)
+    except OSError:
+        pgid = process.pid
+    descendants = _descendant_pids(process.pid)
+    for pid in descendants:
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGKILL)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
     except OSError:
         with contextlib.suppress(OSError):
             process.kill()
+    return pgid
+
+
+def _sweep_process_group(pgid: int) -> None:
+    """Keep signalling *pgid* until no live member remains (bounded)."""
+    if pgid == os.getpgrp():
+        return
+    for _ in range(25):
+        pids = _process_group_pids(pgid)
+        if not pids:
+            return
+        with contextlib.suppress(OSError):
+            os.killpg(pgid, signal.SIGKILL)
+        for pid in pids:
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.02)
 
 
 def _run_process_group(command: list[str], *, cwd: Path, env: dict[str, str], timeout: int) -> tuple[int, str, str]:
@@ -2354,13 +2426,15 @@ def _run_process_group(command: list[str], *, cwd: Path, env: dict[str, str], ti
     try:
         stdout, stderr = process.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        _kill_process_group(process)
+        pgid = _kill_process_group(process)
         with contextlib.suppress(subprocess.TimeoutExpired):
             process.wait(timeout=5)
         if process.poll() is None:
             process.kill()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
+        if pgid is not None:
+            _sweep_process_group(pgid)
         for stream in (process.stdout, process.stderr):
             if stream is not None:
                 with contextlib.suppress(OSError):

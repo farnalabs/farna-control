@@ -69,6 +69,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -84,6 +85,12 @@ from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_clai
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+_SAMPLE_MODEL_BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _write_org_backend_id(org_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"contract-write-org-backend/{org_id}")
+
 
 #: Sentinel returned by ``_ts_operation_response_type`` when a route's success
 #: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
@@ -225,6 +232,30 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "verification_key_endpoint_api_v1_admin_audit_verification_key_get",
     },
     {
+        "path": "/api/v1/admin/audit/verify",
+        "method": "get",
+        "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
+        "path": "/api/v1/agents/catalogue",
+        "method": "get",
+        "operation_id": "list_agent_catalogue_bundles_endpoint_api_v1_agents_catalogue_get",
+    },
+    {
+        "path": "/api/v1/agents",
+        "method": "get",
+        "operation_id": "list_agents_endpoint_api_v1_agents_get",
+        "params": {"catalogue_only": "true"},
+    },
+    {
+        "path": "/api/v1/agents/catalogue/{identifier}/copy",
+        "request_path": "/api/v1/agents/catalogue/persona-pull-request-reviewer/copy",
+        "method": "post",
+        "operation_id": "copy_agent_catalogue_bundle_endpoint_api_v1_agents_catalogue__identifier__copy_post",
+        "expected_status": 201,
+        "no_request_body": True,
+    },
+    {
         # FLOOR-03: the detection-only outputs read returns reported provenance
         # labels and detection-only wording; the seed records one hook output so
         # the live response carries a real item.
@@ -232,6 +263,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "method": "get",
         "operation_id": "list_detection_only_outputs_endpoint_api_v1_runs__run_id__detection_only_outputs_get",
         "seed": "detection_only_run",
+    },
+    {
+        # RULES-01/02/03: the read-only Workspace rules surface answers 200 with
+        # reported provenance and detection-only wording (source_missing on a
+        # fresh org).
+        "path": "/api/v1/workspace-rules",
+        "method": "get",
+        "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
     },
     {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
@@ -246,7 +285,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
         "method": "post",
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
-        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "request_json": {
+            "name": "Contract Roundtrip Pipeline",
+            "description": "Created from the library template",
+            "model_backend_id": str(_SAMPLE_MODEL_BACKEND_ID),
+        },
         "expected_status": 201,
     },
     {
@@ -325,6 +368,15 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_run_status_api_v1_runs__run_id__get",
         "seed": "run",
     },
+    {
+        # FAR-3057 canonicalises the attempt's stored error_code at the read
+        # boundary. Seed a real run with one attempt carrying a legacy raw
+        # spelling so the live response proves the canonicalisation.
+        "path": "/api/v1/runs/{run_id}/attempts",
+        "method": "get",
+        "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
+        "seed": "run_attempt",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -398,6 +450,19 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
             "recipients": ["ops@example.com"],
         },
         "expected_status": 201,
+    },
+    {
+        # FAR-3496 changed ``login`` to apply the durable per-account lockout
+        # before password verification. Seed the fresh write-org account with a
+        # real password hash, then call the actual pre-auth route with its
+        # email/password JSON body. The route declares an inline ``unknown``
+        # success body, so the token shape is asserted semantically below.
+        "path": "/api/v1/auth/login",
+        "method": "post",
+        "operation_id": "login_api_v1_auth_login_post",
+        "seed": "login_session",
+        "request_json": {"email": "placeholder@example.com", "password": _REFRESH_SESSION_PASSWORD},
+        "expected_status": 200,
     },
     {
         # FAR-3094 changed ``refresh`` (the rotated access token now carries the
@@ -481,6 +546,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/model-backends/{backend_id}",
         "method": "get",
         "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}/health-check",
+        "method": "post",
+        "operation_id": "recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post",
     },
     {
         # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
@@ -683,6 +753,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_run_events_api_v1_runs__run_id__events_get",
     },
     {
+        # Workspace lifecycle events require a seeded run and audit-event rows,
+        # so pin the response wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/workspace-events",
+        "method": "get",
+        "operation_id": "get_run_workspace_events_api_v1_runs__run_id__workspace_events_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/adapt",
         "method": "post",
         "operation_id": "copy_to_adapt_endpoint_api_v1_libraries__primitive_id__adapt_post",
@@ -753,6 +830,49 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/pipelines/{pipeline_id}/snapshots/by-version/{snapshot_version}",
         "method": "get",
         "operation_id": "get_snapshot_by_version_endpoint_api_v1_pipelines__pipeline_id__snapshots_by_version__snapshot_version__get",
+    },
+    {
+        # FAR-3512 re-validated the environment-profile binding on pipeline and
+        # composite writes. These routes need seeded rows, so their wire shapes
+        # are pinned deterministically against the named response models.
+        "path": "/api/v1/pipelines/{pipeline_id}",
+        "method": "patch",
+        "operation_id": "update_pipeline_endpoint_api_v1_pipelines__pipeline_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph",
+        "method": "put",
+        "operation_id": "replace_pipeline_graph_endpoint_api_v1_pipelines__pipeline_id__graph_put",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}",
+        "method": "patch",
+        "operation_id": "patch_pipeline_graph_node_endpoint_api_v1_pipelines__pipeline_id__graph_nodes__node_id__patch",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/save-as-composite",
+        "method": "post",
+        "operation_id": "save_as_composite_endpoint_api_v1_pipelines__pipeline_id__save_as_composite_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots",
+        "method": "post",
+        "operation_id": "save_edit_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback",
+        "method": "post",
+        "operation_id": "rollback_snapshot_endpoint_api_v1_pipelines__pipeline_id__snapshots__snapshot_id__rollback_post",
+    },
+    {
+        "path": "/api/v1/composite-templates",
+        "method": "post",
+        "operation_id": "create_composite_template_endpoint_api_v1_composite_templates_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "put",
+        "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
     },
     {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
@@ -946,6 +1066,12 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "status": "201",
     },
     {
+        "path": "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}",
+        "method": "post",
+        "operation_id": "add_catalogue_agent_to_pipeline_endpoint_api_v1_pipelines__pipeline_id__catalogue_agents__identifier__post",
+        "status": "201",
+    },
+    {
         # FAR-3152 changed ``submit_manual_output`` (the run-scoped
         # ``hitl.gate_decided`` evidence). A live call needs a seeded run paused
         # at a claimed manual node plus a working resume executor, which a
@@ -1109,6 +1235,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/users/{user_id}",
         "method": "put",
         "operation_id": "admin_update_user_api_v1_admin_users__user_id__put",
+    },
+    {
+        "path": "/api/v1/admin/users/{user_id}/system-admin",
+        "method": "put",
+        "operation_id": "admin_update_system_admin_api_v1_admin_users__user_id__system_admin_put",
     },
     {
         # FAR-3137 added the opt-in version-notification admin surface. Every
@@ -1328,7 +1459,40 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
+    {
+        # RULES-02: historical reads resolve the compiled rule digest from a
+        # seeded run snapshot, so pin the deterministic wire shape.
+        "path": "/api/v1/runs/{run_id}/workspace-rules",
+        "method": "get",
+        "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
 )
+
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
 #: with a non-2xx status and declare only that status. There is no response
@@ -1360,6 +1524,12 @@ REFUSAL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "request_org_deletion_api_v1_admin_org_deletion_request_post",
         "refusal_status": "403",
     },
+    {
+        "path": "/scim/v2/.search",
+        "method": "post",
+        "operation_id": "search_resources_scim_v2__search_post",
+        "refusal_status": "501",
+    },
 )
 
 #: Every route id the ratchet considers covered, live or contract-only.
@@ -1375,7 +1545,8 @@ ALL_SAMPLED_ROUTES: tuple[dict[str, str], ...] = SAMPLED_ROUTES + CONTRACT_SAMPL
 #: OpenAPI and generated-frontend-type checks validate the full wire shape.
 _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "running_version": "1.0.0",
-    "enabled": False,
+    "egress_allowed": False,
+    "auto_check_enabled": False,
     "feed_url": "",
     "interval_seconds": 86400,
     "last_check_at": None,
@@ -1384,7 +1555,7 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "latest_version": None,
     "update_available": None,
     "state": "disabled",
-    "message": "Update check disabled, latest unknown",
+    "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
 }
 
@@ -1499,6 +1670,76 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "max_autonomy_level": None,
         "run_context_defaults": None,
     },
+    "/api/v1/pipelines/{pipeline_id}": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
+    "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
+        "id": "00000000-0000-0000-0000-000000000031",
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 1,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "edit",
+        "created_kind": "edit",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/pipelines/{pipeline_id}/snapshots/{snapshot_id}/rollback": {
+        "id": "00000000-0000-0000-0000-000000000022",
+        "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "snapshot_version": 2,
+        "tag": None,
+        "notes": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "created_by": None,
+        "version_kind": "rollback",
+        "created_kind": "rollback",
+        "draft": False,
+        "channel": "none",
+        "environment_profile_id": None,
+    },
+    "/api/v1/composite-templates": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
     # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
     # honest ``not_ready`` runner answer and no completed step.
@@ -1560,6 +1801,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_system_admin": False,
         "must_change_password": False,
     },
+    # FAR-3496: the login route declares an inline ``unknown`` 200 body; the
+    # minted browser token pair is the whole success payload.
+    "/api/v1/auth/login": {
+        "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
+        "token_type": "bearer",
+        "requires_bootstrap": False,
+        "must_change_password": False,
+    },
     # The refresh route declares an inline ``unknown`` 200 body; the rotated
     # access token (a JWT) is the whole success payload.
     "/api/v1/auth/refresh": {
@@ -1603,6 +1852,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "algorithm": "ed25519",
         "public_key_pem": "-----BEGIN PUBLIC KEY-----\nkey\n-----END PUBLIC KEY-----\n",
         "key_id": "a" * 16,
+    },
+    "/api/v1/admin/audit/verify": {
+        "valid": True,
+        "total_events": 0,
+        "checked_events": 0,
+        "continuity": {
+            "status": "unverified",
+            "reason": "no audit events have been recorded for this organisation yet",
+            "last_verified_at": None,
+            "last_event_at": None,
+            "continuous_since": None,
+            "gap": None,
+            "expected_activity": {"active_runs": 0, "gap_threshold_minutes": 60},
+        },
     },
     "/api/v1/pipelines/from-template/{template_id}": {
         "pipeline_id": "00000000-0000-0000-0000-000000000004",
@@ -2089,6 +2352,19 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
     },
+    "/api/v1/runs/{run_id}/attempts": {
+        "items": [
+            {
+                "attempt_index": 0,
+                "started_at": "2026-01-02T03:04:05Z",
+                "ended_at": "2026-01-02T03:05:05Z",
+                "terminal_reason": "stall",
+                "model_used": "contract-model",
+                "error_code": "agent.stall",
+            }
+        ],
+        "total": 1,
+    },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
             {
@@ -2154,6 +2430,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             },
         ],
     },
+    "/api/v1/runs/{run_id}/workspace-events": [
+        {
+            "event": "created",
+            "detail": "workspace ready",
+            "timestamp": "2026-01-02T03:04:05Z",
+        },
+    ],
     # The changed upload handler returns the analysis of the extracted bundle.
     # ``pipeline_name`` and ``bundle_json`` are the required wire keys the
     # generated frontend type marks non-optional; the rest default to empty.
@@ -2184,6 +2467,84 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "base_url_providers": ["openai"],
     },
+    "/api/v1/connectors/{connector_id}/code-source": {
+        "provider": "github",
+        "capabilities": ["list_repositories", "list_branches", "read_file"],
+        "terminology": {
+            "repository": "repository",
+            "pull_request": "pull request",
+            "review": "review",
+        },
+    },
+    "/api/v1/connectors/{connector_id}/code-source/repositories": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 10,
+                "name": "owner/repo",
+                "url": "https://github.com/owner/repo",
+                "default_branch": "main",
+                "commit_sha": None,
+                "protected": None,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/branches": {
+        "provider": "github",
+        "items": [
+            {
+                "id": None,
+                "name": "main",
+                "url": None,
+                "default_branch": None,
+                "commit_sha": "abc123",
+                "protected": False,
+                "number": None,
+                "title": None,
+                "state": None,
+                "source_branch": None,
+                "target_branch": None,
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/pull-requests": {
+        "provider": "github",
+        "items": [
+            {
+                "id": 12,
+                "name": None,
+                "url": "https://github.com/owner/repo/pull/12",
+                "default_branch": None,
+                "commit_sha": None,
+                "protected": None,
+                "number": 12,
+                "title": "Fix",
+                "state": "open",
+                "source_branch": "feature",
+                "target_branch": "main",
+            },
+        ],
+        "next_cursor": None,
+        "limit": 50,
+    },
+    "/api/v1/connectors/{connector_id}/code-source/operations": {
+        "operation": "get_repository",
+        "result": {
+            "id": 10,
+            "name": "owner/repo",
+            "url": "https://github.com/owner/repo",
+            "default_branch": "main",
+        },
+    },
     "/api/v1/model-backends": {
         "items": [
             {
@@ -2194,6 +2555,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "provider": "openai",
                 "model_id": "gpt-4",
                 "has_credentials": True,
+                "status": "active",
                 "base_url": None,
                 "default_params": {},
                 "visibility": "org",
@@ -2219,6 +2581,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "provider": "openai",
         "model_id": "gpt-4",
         "has_credentials": True,
+        "status": "active",
         "base_url": None,
         "default_params": {},
         "visibility": "org",
@@ -2230,6 +2593,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2025-01-01T00:00:00Z",
         "validation_level": None,
         "pipeline_count": 3,
+    },
+    "/api/v1/model-backends/{backend_id}/health-check": {
+        "status": "healthy",
+        "detail": None,
+        "reason_code": None,
+        "checked_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
@@ -2563,6 +2932,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
+    "get /api/v1/agents": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
+    },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
     # (``schema_profile``) are omitted so the declared shape is proven, and
@@ -2593,6 +2968,100 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "/api/v1/agents/catalogue": {
+        "items": [
+            {
+                "identifier": "persona-pull-request-reviewer",
+                "name": "Pull Request Reviewer",
+                "kind": "persona",
+                "version": "1.0.0",
+                "digest": "sha256:" + "a" * 64,
+                "provenance_class": "observed",
+                "description": "Reviews a pull request.",
+                "prompt_template": "You review a pull request diff.",
+                "agent_commands": None,
+                "required_environment_capabilities": [],
+                "connector_type_refs": [],
+                "target_stack_tuple": "python-uv-pytest",
+                "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
+            }
+        ],
+        "total": 1,
+    },
+    "/api/v1/agents/catalogue/{identifier}/copy": {
+        "id": "00000000-0000-0000-0000-000000000051",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Pull Request Reviewer",
+        "description": "Reviews a pull request.",
+        "is_executable": True,
+        "input_schema_id": None,
+        "input_schema_version": None,
+        "output_schema_id": None,
+        "output_schema_version": None,
+        "prompt_template": "You review a pull request diff.",
+        "prompt_version_history": [],
+        "model_backend_id": None,
+        "connector_type_refs": [],
+        "checks": None,
+        "retry_policy": {},
+        "token_budget": None,
+        "max_input_length": None,
+        "library_id": None,
+        "prompt_always_visible": False,
+        "required_environment_capabilities": [],
+        "template_id": None,
+        "agent_commands": None,
+        "catalogue_source": {
+            "identifier": "persona-pull-request-reviewer",
+            "version": "1.0.0",
+            "digest": "sha256:" + "a" * 64,
+            "provenance_class": "observed",
+        },
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
+    },
+    "/api/v1/pipelines/{pipeline_id}/catalogue-agents/{identifier}": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000052",
+        "node_id": "00000000-0000-0000-0000-000000000053",
+        "node_type": "agent",
+        "agent": {
+            "id": "00000000-0000-0000-0000-000000000051",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Specification Implementer",
+            "description": "Implements a written specification.",
+            "is_executable": True,
+            "input_schema_id": None,
+            "input_schema_version": None,
+            "output_schema_id": None,
+            "output_schema_version": None,
+            "prompt_template": "You implement a written specification.",
+            "prompt_version_history": [],
+            "model_backend_id": None,
+            "connector_type_refs": [],
+            "checks": None,
+            "retry_policy": {},
+            "token_budget": None,
+            "max_input_length": None,
+            "library_id": None,
+            "prompt_always_visible": False,
+            "required_environment_capabilities": [],
+            "template_id": None,
+            "agent_commands": None,
+            "catalogue_source": {
+                "identifier": "persona-specification-implementer",
+                "version": "1.0.0",
+                "digest": "sha256:" + "b" * 64,
+                "provenance_class": "observed",
+            },
+            "created_by": "00000000-0000-0000-0000-000000000002",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+            "diverged_from_source": False,
+        },
     },
     # FAR-3177 admin route round-trip payloads (required keys + types,
     # validated against both the OpenAPI schema and the generated frontend
@@ -2626,12 +3095,13 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": ""},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": ""},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so
@@ -2776,6 +3246,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
     },
+    "/api/v1/workspace-rules": {
+        "stack_tuple": "python-uv-pytest",
+        "repository_source": {
+            "url": "https://github.com/farnalabs/farna-control",
+            "ref": "main",
+            "files": [{"path": ".farna/resources/rules/house.md", "content": "House rule."}],
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_artefact": {
+            "stack_tuple": "python-uv-pytest",
+            "source_digest": "sha256:" + "a" * 64,
+            "digest": "sha256:" + "b" * 64,
+            "source_digests": [{"path": ".farna/resources/rules/house.md", "digest": "sha256:" + "c" * 64}],
+            "documents": [{"target_path": "AGENTS.md"}],
+            "read_only": True,
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_at": "2026-12-24T12:00:00Z",
+        "drift": {
+            "state": "in_sync",
+            "label": "In sync",
+            "source_digest": "sha256:" + "a" * 64,
+            "compiled_digest": "sha256:" + "b" * 64,
+            "detail": "repository rule source and compiled rule artefact are in sync",
+        },
+        "projected_files": [
+            {
+                "path": "AGENTS.md",
+                "content": "House rule.",
+                "content_digest": "sha256:" + "d" * 64,
+                "author": "python-workspace-rules",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+            }
+        ],
+        "detection_only_outputs": [],
+        "provenance": {
+            "provenance_class": "reported",
+            "author": "python-workspace-rules",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "slot": "rules_projection",
+        "compiled_artefact_digest": "sha256:" + "b" * 64,
+        "snapshot_available": True,
+        "resolved_from": "run_snapshot",
+        "digest_provenance": "derived",
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
     "/api/v1/plan": {
         "license": {"tier": "community"},
         "dev_mode": False,
@@ -2897,6 +3431,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
     },
     "patch /api/v1/checks/{check_id}/mute-policy": {"check_id": "00000000-0000-0000-0000-0000000000a1", "is_muted": False},
     "/api/v1/checks/{check_id}/policy-gate/toggle": {
@@ -2933,6 +3468,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
+        "diverged_from_source": False,
     },
     "/api/v1/agents/{agent_id}/prompts/{version}/optimize": {
         "suggested_prompt": "contract-roundtrip",
@@ -3087,7 +3623,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
                 "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
                 "'{}'::json, 'enabled', 'org', 'native')",
             ),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+            {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
 
@@ -4644,7 +5180,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run"}:
+    if seed in {"run", "detection_only_run", "run_attempt"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -4659,6 +5195,20 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "run_attempt":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.run_attempts import close_attempt, start_attempt
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                await start_attempt(session, uuid.UUID(run_id), model_used="contract-model")
+                await close_attempt(
+                    session,
+                    uuid.UUID(run_id),
+                    terminal_reason="stall",
+                    error_code="executor_stalled",
                 )
         return url.replace("{run_id}", run_id)
     if seed == "failed_run":
@@ -4690,17 +5240,8 @@ async def _seed_run_start(
     return url.replace("{batch_id}", fired.json()["batch_id"])
 
 
-async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
-    """Log in through the real API to mint a genuine refresh cookie.
-
-    The refresh route reads its only credential from the httpOnly cookie a
-    password login issues, so the live case cannot forge it. The ``write_org``
-    account is seeded with a literal ``'hash'`` placeholder that cannot
-    authenticate, so stamp a real bcrypt hash first, then log in and set the
-    issued cookie on the client (the recommended path; per-request ``cookies=``
-    is deprecated) for the refresh call to carry.
-    """
-    from farna.api.routes.auth import REFRESH_COOKIE
+async def _seed_login_account(db_engine: Any, account_id: uuid.UUID) -> str:
+    """Give the fresh write-org account a real password for the login sample."""
     from farna.auth.passwords import hash_password
 
     async with db_engine.connect() as conn, conn.begin():
@@ -4709,6 +5250,22 @@ async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id:
             text("UPDATE accounts SET password_hash = :hash WHERE id = :id"),
             {"hash": hash_password(_REFRESH_SESSION_PASSWORD), "id": str(account_id)},
         )
+    return str(email)
+
+
+async def _seed_refresh_session(client: AsyncClient, db_engine: Any, account_id: uuid.UUID) -> None:
+    """Log in through the real API to mint a genuine refresh cookie.
+
+    The refresh route reads its only credential from the httpOnly cookie a real
+    password login issues, so the live case cannot forge it. The ``write_org``
+    account is seeded with a literal ``'hash'`` placeholder that cannot
+    authenticate, so stamp a real bcrypt hash first, then log in and set the
+    issued cookie on the client (the recommended path; per-request ``cookies=``
+    is deprecated) for the refresh call to carry.
+    """
+    from farna.api.routes.auth import REFRESH_COOKIE
+
+    email = await _seed_login_account(db_engine, account_id)
     login = await client.post("/api/v1/auth/login", json={"email": email, "password": _REFRESH_SESSION_PASSWORD})
     assert login.status_code == 200, f"seed POST /api/v1/auth/login -> {login.status_code}: {login.text}"
     refresh_token = login.cookies.get(REFRESH_COOKIE)
@@ -4759,6 +5316,9 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    request_json = sample.get("request_json")
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
+        request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -4770,6 +5330,11 @@ async def test_live_response_matches_openapi_and_generated_type(
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.
         await _seed_refresh_session(integration_client, db_engine, account_id)
+    elif sample.get("seed") == "login_session":
+        # The login route authenticates against the stored bcrypt hash; the
+        # fresh write_org account has a non-loggable placeholder, so stamp a
+        # real password and target that account's actual email in the body.
+        request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -4803,7 +5368,7 @@ async def test_live_response_matches_openapi_and_generated_type(
     else:
         # A sample that declares no request body (``no_request_body``) or carries
         # no ``request_json`` sends no body; everything else sends its payload.
-        request_kwargs = {} if sample.get("no_request_body") or sample.get("request_json") is None else {"json": sample["request_json"]}
+        request_kwargs = {} if sample.get("no_request_body") or request_json is None else {"json": request_json}
         response = await integration_client.request(sample["method"].upper(), url, headers=headers, **request_kwargs)
     expected_status = sample.get("expected_status", 200)
     assert response.status_code == expected_status, f"{sample['method'].upper()} {url} -> {response.status_code}: {response.text}"
@@ -4837,12 +5402,45 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
 
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline":
+        agent_ids = [entity["entity_id"] for entity in body["installed_entities"] if entity["entity_type"] == "agent"]
+        assert agent_ids, "onboarding install returned no agent entities"
+        async with db_engine.connect() as conn:
+            for agent_id in agent_ids:
+                bound_backend = (await conn.execute(sqlalchemy.text("SELECT model_backend_id FROM agents WHERE id = :id"), {"id": agent_id})).scalar_one()
+                assert str(bound_backend) == str(_write_org_backend_id(org_id))
+
     if sample["path"] == "/api/v1/admin/audit/evidence-pack":
         # A real run now backs the sample, so the pack must carry that run's
         # signed delivery record as an extra file (FAR-2814) - a SEMANTIC claim
         # the wire/OpenAPI checks cannot assert.
         assert body["manifest"]["run_record_file"] == "run-record.json"
         assert "run-record.json" in body["files"]
+
+    if sample["path"] == "/api/v1/admin/audit/verify":
+        assert isinstance(body.get("continuity"), dict), body
+        assert body["continuity"]["status"] in {"verified", "lapse_detected", "broken_chain", "unverified"}, body
+        assert "expected_activity" in body["continuity"], body
+
+    if sample["path"] == "/api/v1/auth/login":
+        # The login success body is inline ``unknown`` (the handler returns a
+        # JSONResponse), so the generic wire checks accept anything. The minted
+        # browser token pair and httpOnly refresh cookie ARE the round-trip
+        # (FAR-3496 wrapped the handler in the durable per-account lockout):
+        # assert the access token decodes for the account that logged in and
+        # the httpOnly refresh cookie is still issued.
+        from farna.api.routes.auth import REFRESH_COOKIE
+
+        access_token = body.get("access_token")
+        assert isinstance(access_token, str), f"login body carries no access_token: {body!r}"
+        assert access_token.count(".") == 2, f"access_token is not a JWT: {access_token!r}"
+        assert body.get("token_type") == "bearer", body
+        assert body.get("requires_bootstrap") is False, body
+        assert body.get("must_change_password") is False, body
+        principal = decode_principal(access_token, _VALID_32)
+        assert principal.account_id == account_id, f"login token is for {principal.account_id}, not {account_id}"
+        assert principal.is_system_admin is False, "the sample account is not a system admin"
+        assert response.cookies.get(REFRESH_COOKIE), "login did not set the refresh cookie"
 
     if sample["path"] == "/api/v1/auth/refresh":
         # The route's success body is inline ``unknown`` in the contract, so the
@@ -4857,6 +5455,15 @@ async def test_live_response_matches_openapi_and_generated_type(
         principal = decode_principal(access_token, _VALID_32)
         assert principal.account_id == account_id, f"rotated token is for {principal.account_id}, not {account_id}"
         assert principal.is_system_admin is False, "the sample account is not a system admin"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/attempts":
+        # FAR-3057 SEMANTIC round-trip: the seeded legacy raw spelling
+        # (``executor_stalled``) is presented as its canonical dotted code.
+        assert body["total"] == 1
+        assert len(body["items"]) == 1
+        assert body["items"][0]["attempt_index"] == 0
+        assert body["items"][0]["terminal_reason"] == "stall"
+        assert body["items"][0]["error_code"] == "agent.stall"
 
     if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
         # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
@@ -5072,6 +5679,17 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "delete_node_category_endpoint_api_v1_node_categories__category_id__delete",
         "response_shape": "empty",
         "seed": "node_category",
+    },
+    {
+        # FAR-3512 extended the reference scan to graph nodes, composite
+        # templates and snapshot pins; the handler still answers 204 with no
+        # body, so it is a shaped ``empty`` case seeded through the same API.
+        "path": "/api/v1/environment-profiles/{profile_id}",
+        "request_path": "/api/v1/environment-profiles/{profile_id}",
+        "method": "delete",
+        "operation_id": "delete_profile_api_v1_environment_profiles__profile_id__delete",
+        "response_shape": "empty",
+        "seed": "environment_profile",
     },
 )
 
@@ -5604,6 +6222,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/node-categories -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{category_id}", seeded.json()["id"])
+    elif sample.get("seed") == "environment_profile":
+        seeded = await integration_client.post(
+            "/api/v1/environment-profiles",
+            json={"name": f"contract-profile-{uuid.uuid4().hex[:8]}", "provider_type": "local_docker"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{profile_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

@@ -18,9 +18,6 @@ MXC's process backends share the host kernel: this is an OS *process* sandbox,
 **not a VM boundary**. Docker and E2B remain the recommended default tiers for
 untrusted agent code.
 
-Concurrency is capped by a module-level ``asyncio.Semaphore`` (default 2)
-configurable via ``FARNA_CONTROL_MAX_LOCAL_CONCURRENCY``.
-
 File-I/O primitives are overridden to operate on the workspace directory
 **directly** (the trusted backend writes the prompt before the grant and reads
 ``output.json`` after the run), mapping the container-shaped ``/home/user/...``
@@ -41,12 +38,14 @@ import sys
 import tempfile
 import time
 import uuid
+import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from farna.core.runtime_provider import (
+    WORKSPACE_DIR_PREFIX,
     ExecProcess,
     ExecResult,
     ExecStreamChunk,
@@ -77,6 +76,92 @@ _DESTROY_WAIT_TIMEOUT = 30.0
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
 _METADATA_READONLY_PATHS = "farna.sandbox.readonly_paths"
 _METADATA_EXTRA_ENV_PREFIX = "farna.sandbox.env."
+
+_PROCESS_CONCURRENCY_SEMAPHORES: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[int, asyncio.Semaphore]] = weakref.WeakKeyDictionary()
+
+
+def _positive_concurrency(source: str, raw: object) -> int | None:
+    if raw is None:
+        return None
+    try:
+        value = int(str(raw))
+    except (TypeError, ValueError):
+        value = 0
+    if value < 1:
+        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value %r from %s, ignoring it", raw, source)
+        return None
+    return value
+
+
+def resolve_max_local_concurrency() -> int:
+    from farna.core.runtime_config.key_bridge import get_override
+    from farna.settings import get_settings
+
+    resolved = _positive_concurrency("runtime override", get_override("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    resolved = _positive_concurrency("environment", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY"))
+    if resolved is not None:
+        return effective_local_concurrency(resolved)
+    try:
+        settings_value: object = get_settings().max_local_concurrency
+    except (RuntimeError, ValueError) as exc:
+        _log.warning("Could not read max_local_concurrency from settings (%s); falling back to 2", exc)
+        return effective_local_concurrency(2)
+    resolved = _positive_concurrency("settings", settings_value)
+    return effective_local_concurrency(resolved if resolved is not None else 2)
+
+
+def _process_concurrency_semaphore(max_concurrency: int) -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    by_limit = _PROCESS_CONCURRENCY_SEMAPHORES.get(loop)
+    if by_limit is None:
+        by_limit = {}
+        _PROCESS_CONCURRENCY_SEMAPHORES[loop] = by_limit
+    semaphore = by_limit.get(max_concurrency)
+    if semaphore is None:
+        semaphore = asyncio.Semaphore(max_concurrency)
+        by_limit[max_concurrency] = semaphore
+    return semaphore
+
+
+async def _acquire_semaphore_or_abort(
+    semaphore: asyncio.Semaphore,
+    abort_event: asyncio.Event | None,
+) -> bool:
+    if abort_event is None:
+        await semaphore.acquire()
+        return True
+    if abort_event.is_set():
+        return False
+    held = False
+    keep = False
+    succeeded = False
+
+    async def _acquire() -> None:
+        nonlocal held
+        await semaphore.acquire()
+        held = True
+
+    acquire_task: asyncio.Task[None] = asyncio.create_task(_acquire())
+    abort_task: asyncio.Task[bool] = asyncio.create_task(abort_event.wait())
+    try:
+        try:
+            await asyncio.wait(
+                {acquire_task, abort_task},
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            keep = held and not abort_event.is_set()
+        finally:
+            abort_task.cancel()
+            if not acquire_task.done():
+                acquire_task.cancel()
+        await asyncio.gather(acquire_task, abort_task, return_exceptions=True)
+        succeeded = keep
+        return keep
+    finally:
+        if held and not succeeded:
+            semaphore.release()
 
 
 @dataclass(frozen=True)
@@ -295,7 +380,6 @@ class LocalRuntimeProvider(RuntimeProvider):
 
     def __init__(self, max_concurrency: int = 2, *, sandbox: ProcessSandbox | None = None, platform: str | None = None) -> None:
         self._max_concurrency = max_concurrency
-        self._semaphore = asyncio.Semaphore(max_concurrency)
         self._workspaces: dict[str, str] = {}
         self._configs: dict[str, _WorkspaceSandboxConfig] = {}
         # Refs backed by an allowlisted host folder. destroy_workspace
@@ -387,7 +471,7 @@ class LocalRuntimeProvider(RuntimeProvider):
                     raise RuntimeProviderError(f"Allowlisted workspace folder {selected.id} no longer resolves to its selected path; refusing the local mount.")
             else:
                 try:
-                    workspace_dir = tempfile.mkdtemp(prefix=f"modulo-workspace-{spec.environment_profile_id}-")
+                    workspace_dir = tempfile.mkdtemp(prefix=f"{WORKSPACE_DIR_PREFIX}{spec.environment_profile_id}-")
                 except OSError as exc:
                     raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
             ref = str(uuid.uuid4())
@@ -743,22 +827,26 @@ class LocalRuntimeProvider(RuntimeProvider):
             extra_env=config.extra_env,
         )
         container_id = f"farna-control-{uuid.uuid4().hex[:16]}"
-        async with self._semaphore:
-            start = time.monotonic()
-            try:
-                if abort_event is not None and getattr(self._sandbox, "supports_abort", False):
-                    return await self._sandbox.run(policy, command, container_id=container_id, abort_event=abort_event)
-                return await self._sandbox.run(policy, command, container_id=container_id)
-            except SandboxExecutorUnavailableError:
-                raise
-            except RuntimeProviderError:
-                raise
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                _log.exception("LocalRuntimeProvider sandbox exec failed")
-                duration = int((time.monotonic() - start) * 1000)
-                return ExecResult(exit_code=-1, stdout="", stderr=f"Command execution failed: {type(exc).__name__}: {exc}", duration_ms=duration)
+        semaphore = _process_concurrency_semaphore(self._max_concurrency)
+        if not await _acquire_semaphore_or_abort(semaphore, abort_event):
+            return ExecResult(exit_code=-1, stdout="", stderr="Command cancelled before start (sandbox torn down)", duration_ms=0)
+        start = time.monotonic()
+        try:
+            if abort_event is not None and getattr(self._sandbox, "supports_abort", False):
+                return await self._sandbox.run(policy, command, container_id=container_id, abort_event=abort_event)
+            return await self._sandbox.run(policy, command, container_id=container_id)
+        except SandboxExecutorUnavailableError:
+            raise
+        except RuntimeProviderError:
+            raise
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            _log.exception("LocalRuntimeProvider sandbox exec failed")
+            duration = int((time.monotonic() - start) * 1000)
+            return ExecResult(exit_code=-1, stdout="", stderr=f"Command execution failed: {type(exc).__name__}: {exc}", duration_ms=duration)
+        finally:
+            semaphore.release()
 
 
 def _read_bytes(path: str) -> bytes:
@@ -802,13 +890,4 @@ def _build_windows_shell_argv(workspace_dir: str, command: str, host_log: str | 
 
 def create_local_provider_from_env(*, sandbox: ProcessSandbox | None = None) -> LocalRuntimeProvider:
     """Build a LocalRuntimeProvider configured from the runtime store / environment."""
-    from farna.core.runtime_config.key_bridge import override_or
-
-    raw = override_or("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", os.environ.get("FARNA_CONTROL_MAX_LOCAL_CONCURRENCY", "2"))
-    try:
-        max_concurrency = max(1, int(raw))
-    except ValueError:
-        _log.warning("Invalid FARNA_CONTROL_MAX_LOCAL_CONCURRENCY value '%s', falling back to 2", raw)
-        max_concurrency = 2
-    max_concurrency = effective_local_concurrency(max_concurrency)
-    return LocalRuntimeProvider(max_concurrency=max_concurrency, sandbox=sandbox)
+    return LocalRuntimeProvider(max_concurrency=resolve_max_local_concurrency(), sandbox=sandbox)

@@ -76,6 +76,7 @@ from farna.core.egress_broker import (
     collect_provider_secret_values,
     decode_context_files_for_inspection,
 )
+from farna.core.policy_bundle import BAKED_CONTROL_PLANE_POLICY_BUNDLE, control_plane_policy_bundle_pin
 from farna.core.runtime_provider import (
     ExecProcess,
     ProviderNotConfiguredError,
@@ -94,7 +95,7 @@ from farna.core.workspace_selection import (
     reject_unsupported_workspace_selection,
     resolve_selected_workspace,
 )
-from farna.ports import UnboundSlotError
+from farna.ports import REFUSAL_MISSING_REQUIRED_CAPABILITY, SLOT_EXECUTION_ENVIRONMENT, BindingDecision, UnboundSlotError
 from farna.settings import MAX_NODE_TIMEOUT_SECONDS
 from farna.util import validate_workspace_network
 from farna.util.sandbox_render import TemplateRenderError, render_template
@@ -145,8 +146,48 @@ class AirGapSubstrateRefusedError(SandboxDispatchUnboundError):
         super().__init__(f"Air-gap mode is enabled, but the execution substrate provider type '{provider_type}' is not air-gap capable: it dispatches outside the network perimeter. Bind an in-perimeter provider (runner_docker or kubernetes) to the pipeline, or turn air-gap mode off.")
 
 
+class SandboxCapabilityRefusedError(SandboxDispatchUnboundError):
+    """A required execution-environment capability is absent before dispatch.
+
+    Subclasses :class:`SandboxDispatchUnboundError` so every existing
+    dispatch-unbound handler catches it, and names the port, missing
+    capability and adapter. Raised before any provider is used or workspace is
+    created; ``code`` matches the capability-binding refusal code.
+    """
+
+    code = REFUSAL_MISSING_REQUIRED_CAPABILITY
+
+    def __init__(
+        self,
+        *,
+        adapter_identity: str,
+        missing_capabilities: tuple[str, ...],
+        port: str = SLOT_EXECUTION_ENVIRONMENT,
+    ) -> None:
+        self.port = port
+        self.adapter_identity = adapter_identity
+        self.missing_capabilities = tuple(sorted(missing_capabilities))
+        missing = ", ".join(self.missing_capabilities)
+        super().__init__(
+            f"Execution environment binding refused at dispatch: adapter '{adapter_identity}' on port '{port}' does not provide required capabilities: {missing}; no job was started.",
+        )
+
+
 class SandboxDispatchTimeoutValidationError(ValueError):
     """Loud validation error for an out-of-range legacy timeout at dispatch."""
+
+
+class EnvironmentProfilePinMismatchError(SandboxDispatchUnboundError):
+    """The effective profile runtime digest no longer matches the snapshot pin."""
+
+    error_code = "environment_profile_pin_mismatch"
+
+    def __init__(self, *, node_id: str | None, profile_id: str | None, pinned_digest: str | None, current_digest: str | None) -> None:
+        self.node_id = node_id
+        self.profile_id = profile_id
+        self.pinned_digest = pinned_digest
+        self.current_digest = current_digest
+        super().__init__(f"environment_profile_pin_mismatch: environment profile '{profile_id}' for node '{node_id or 'unknown'}' changed after the snapshot was minted (pinned runtime digest {pinned_digest!r}, current {current_digest!r}); start a new run to re-pin the profile")
 
 
 _UNSET_PROFILE = object()
@@ -387,6 +428,30 @@ def _assert_kubernetes_image_ref(profile: Any) -> None:
     )
 
 
+def _dispatch_capability_refusal(decision: BindingDecision, *, adapter_identity: str) -> SandboxDispatchUnboundError:
+    """Map an ineligible execution-environment binding to a named dispatch refusal."""
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY and decision.missing_required:
+        return SandboxCapabilityRefusedError(
+            adapter_identity=adapter_identity,
+            missing_capabilities=decision.missing_required,
+        )
+    missing_note = f"; missing required capabilities: {', '.join(decision.missing_required)}" if decision.missing_required else ""
+    return SandboxDispatchUnboundError(
+        f"Execution environment binding refused at dispatch ({decision.refusal_code or 'ineligible'}) for adapter '{adapter_identity}' on port '{decision.port}'{missing_note}; no job was started.",
+    )
+
+
+def _require_dispatch_provider_capabilities(provider: Any) -> None:
+    """Fail closed when the bound provider lacks a required execution capability."""
+    from farna.composition_root.binding_validation import require_execution_environment_binding
+    from farna.ports import BindingRefusedError
+
+    try:
+        require_execution_environment_binding(provider)
+    except BindingRefusedError as exc:
+        raise _dispatch_capability_refusal(exc.decision, adapter_identity=exc.adapter_identity) from exc
+
+
 async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     """Build a fresh hub (concurrency-wired) and select *profile* through the composition root.
 
@@ -394,22 +459,15 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
     execution-environment slot fails closed as :class:`UnboundSlotError`
     naming the slot and requirement, which this dispatch seam surfaces as the
     typed :class:`SandboxDispatchUnboundError` (never a silent fallback).
-    The fresh hub is disposed before raising so a refused dispatch leaks no
+    A bound provider that lacks a required capability fails closed with the
+    named :class:`SandboxCapabilityRefusedError` before any job starts. The
+    fresh hub is disposed before raising so a refused dispatch leaks no
     provider client.
     """
     from farna.composition_root.selection import select_execution_environment_provider
-    from farna.core.runtime_config.key_bridge import override_int_or
-    from farna.settings import effective_local_concurrency, get_settings
 
-    settings = get_settings()
-    # FAR-1135: FARNA_CONTROL_MAX_LOCAL_CONCURRENCY is hot-reloadable.
-    concurrency = override_int_or(
-        "FARNA_CONTROL_MAX_LOCAL_CONCURRENCY",
-        int(getattr(settings, "max_local_concurrency", 2) or 2),
-    )
-    concurrency = effective_local_concurrency(concurrency)
     try:
-        hub = build_hub(max_local_concurrency=concurrency)
+        hub = build_hub()
     except ProviderNotConfiguredError as exc:
         raise SandboxDispatchUnboundError(str(exc)) from exc
     try:
@@ -418,9 +476,13 @@ async def _build_dispatch_hub_provider(profile: Any) -> tuple[Any, Any]:
             hub=hub,
             unbound_error_types=(ProviderNotConfiguredError,),
         )
+        _require_dispatch_provider_capabilities(provider)
     except (UnboundSlotError, ProviderNotConfiguredError) as exc:
         await hub.aclose()
         raise SandboxDispatchUnboundError(str(exc)) from exc
+    except Exception:
+        await hub.aclose()
+        raise
     return hub, provider
 
 
@@ -490,7 +552,7 @@ async def _resolve_local_dispatch_route(profile: Any) -> RunnerDispatchRoute:
     )
 
 
-async def resolve_sandbox_dispatch_route(
+async def resolve_sandbox_dispatch_route(  # NOSONAR S3776 - ordered per-node binding resolution contract
     session_factory: Callable[..., Any] | None,
     org_id_raw: Any,
     environment_profile_id_raw: Any,
@@ -539,11 +601,61 @@ async def resolve_sandbox_dispatch_route(
     to ``None`` and a team-private profile is refused (fail closed).
     Org-visible profiles and NULL bindings are unaffected.
     """
+    from farna.core.environment_profile_pinning import (
+        NODE_ENV_PROFILE_INVALID,
+        PIPELINE_ENV_PROFILE_INVALID,
+        canonical_profile_runtime_digest,
+        get_node_profile_binding_context,
+    )
+
+    node_ctx = get_node_profile_binding_context()
+    if node_ctx is not None:
+        effective_raw = node_ctx.effective_profile_id
+        if effective_raw is None:
+            return RunnerDispatchRoute(provider_type="none", profile=None)
+        effective_uuid = _parse_uuid(effective_raw)
+        if effective_uuid is None:
+            raise SandboxDispatchUnboundError(f"{NODE_ENV_PROFILE_INVALID}: node '{node_ctx.node_id}' declares an invalid environment_profile_id '{effective_raw}'.")
+        org_uuid = _parse_uuid(org_id_raw)
+        profile = await load_environment_profile(session_factory, org_uuid, effective_uuid)
+        if profile is None:
+            code = PIPELINE_ENV_PROFILE_INVALID if node_ctx.scope_source == "pipeline_default" else NODE_ENV_PROFILE_INVALID
+            raise SandboxDispatchUnboundError(f"{code}: environment profile '{effective_uuid}' for node '{node_ctx.node_id}' (scope {node_ctx.scope_source or 'node'}) does not resolve to a usable same-organisation environment profile; refusing dispatch.")
+        if node_ctx.has_pin:
+            current_digest = canonical_profile_runtime_digest(profile)
+            if node_ctx.pinned_digest is None or current_digest != node_ctx.pinned_digest:
+                raise EnvironmentProfilePinMismatchError(
+                    node_id=node_ctx.node_id,
+                    profile_id=str(effective_uuid),
+                    pinned_digest=node_ctx.pinned_digest,
+                    current_digest=current_digest,
+                )
+        await _assert_team_scope_backstop(session_factory, org_uuid, pipeline_id, profile)
+        await _reject_unsupported_workspace_selection(
+            profile,
+            org_id_raw=org_id_raw,
+            session_factory=session_factory,
+        )
+        route = await _resolve_route_for_profile(profile)
+        return _attach_pending_workspace_selection(
+            route,
+            profile,
+            org_id_raw=org_id_raw,
+            session_factory=session_factory,
+        )
+
     org_uuid = _parse_uuid(org_id_raw)
     profile_uuid = _parse_uuid(environment_profile_id_raw)
-    profile = await load_environment_profile(session_factory, org_uuid, profile_uuid) if frozen_profile is _UNSET_PROFILE else frozen_profile
+    if environment_profile_id_raw is not None and profile_uuid is None:
+        raise SandboxDispatchUnboundError(f"{PIPELINE_ENV_PROFILE_INVALID}: environment_profile_id '{environment_profile_id_raw}' is not a valid profile identifier; refusing dispatch.")
+    if frozen_profile is _UNSET_PROFILE:
+        profile = await load_environment_profile(session_factory, org_uuid, profile_uuid)
+    else:
+        profile = frozen_profile
     if profile is None:
-        return RunnerDispatchRoute(provider_type="none", profile=None)
+        if environment_profile_id_raw is None:
+            return RunnerDispatchRoute(provider_type="none", profile=None)
+        raise SandboxDispatchUnboundError(f"{PIPELINE_ENV_PROFILE_INVALID}: environment profile '{environment_profile_id_raw}' does not resolve to a usable same-organisation environment profile; refusing the default route.")
     # FAR-1598: the backstop runs FIRST, before any provider branch, so a
     # drifted/forged cross-team binding can never select a provider or reach
     # the default route. The owner-team read is skipped unless the profile is
@@ -551,34 +663,27 @@ async def resolve_sandbox_dispatch_route(
     # org-visible one, so the org/NULL path issues no extra query and behaves
     # exactly as before.
     await _assert_team_scope_backstop(session_factory, org_uuid, pipeline_id, profile)
+    await _reject_unsupported_workspace_selection(
+        profile,
+        org_id_raw=org_id_raw,
+        session_factory=session_factory,
+    )
+    route = await _resolve_route_for_profile(profile)
+    return _attach_pending_workspace_selection(
+        route,
+        profile,
+        org_id_raw=org_id_raw,
+        session_factory=session_factory,
+    )
+
+
+async def _resolve_route_for_profile(profile: Any) -> RunnerDispatchRoute:
     provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
     if provider_type == "local_docker":
         raise SandboxDispatchUnboundError(f"Pipeline-level environment profile '{getattr(profile, 'name', profile)}' is bound to provider 'local_docker' which is not dispatch-relevant — re-bind the pipeline to a Runner provider (runner_docker or e2b), or unbind it.")
     if is_air_gap_mode_enabled() and not provider_type_is_air_gap_capable(provider_type):
         raise AirGapSubstrateRefusedError(provider_type)
     validate_persistence_for_provider(profile)
-    try:
-        _reject_workspace_selection_for_unsupported_provider(profile, provider_type)
-    except WorkspaceFolderRefusedError as refusal:
-        # Emit the path-free refusal audit before re-raising: this refusal is
-        # raised at route resolution (no run/node ids are available here), so
-        # it must still leave a trail rather than failing silently.
-        if org_uuid is not None:
-            cfg = getattr(profile, "config_json", None)
-            raw_folder_id = cfg.get("workspace_folder_id") if isinstance(cfg, dict) else None
-            await _emit_workspace_mount_audit(
-                session_factory,
-                org_uuid,
-                event_type="runner_workspace_mount_refused",
-                resource_id=_parse_uuid(raw_folder_id),
-                payload=build_workspace_audit_payload(
-                    provider_type=provider_type,
-                    profile_id=str(getattr(profile, "id", "") or ""),
-                    folder_id=_parse_uuid(raw_folder_id),
-                    code=refusal.code,
-                ),
-            )
-        raise
     if provider_type == "e2b":
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
@@ -588,106 +693,8 @@ async def resolve_sandbox_dispatch_route(
             hub=hub,
         )
     if provider_type == "local":
-        # A Docker-less native install dispatches on an OS-sandboxed
-        # local runner. Guarded: requires an explicit sandbox setting and a
-        # discovered, usable executor; refuses unsupported controls. No
-        # unsandboxed fallback exists.
-        local_route = await _resolve_local_dispatch_route(profile)
-        # The local tier provisions through the legacy sandbox provisioning
-        # seam, which builds a bare WorkspaceSpec. Carry the RAW selection to
-        # the provider; the bound callbacks resolve_selected_workspace against
-        # the CURRENT allowlist immediately before create_workspace (so a
-        # folder removed after route resolution is refused at mount time) with
-        # real run/node ids and emit the mount audit only after successful
-        # creation. The callbacks keep the DB/audit imports out of the runtime
-        # provider module (import-linter: connectors -> runtime_provider must
-        # not reach the API layer).
-        profile_config = getattr(profile, "config_json", None)
-        config_copy = dict(profile_config) if isinstance(profile_config, dict) else {}
-
-        async def _resolve_local_selection(
-            *,
-            org_id: Any,
-            session_factory: Any,
-            run_id: str,
-            node_id: str,
-            profile_id: str,
-        ) -> Any | None:
-            try:
-                return await resolve_selected_workspace(
-                    profile_config=config_copy,
-                    org_id=org_id,
-                    session_factory=session_factory,
-                    provider_type="local",
-                )
-            except WorkspaceSelectionRefusedError as refusal:
-                org_uuid = _parse_uuid(org_id)
-                if org_uuid is not None:
-                    await _emit_workspace_mount_audit(
-                        session_factory,
-                        org_uuid,
-                        event_type="runner_workspace_mount_refused",
-                        resource_id=refusal.folder_id,
-                        payload=build_workspace_audit_payload(
-                            provider_type="local",
-                            run_id=run_id,
-                            node_id=node_id,
-                            profile_id=profile_id,
-                            folder_id=refusal.folder_id,
-                            code=refusal.code,
-                        ),
-                    )
-                raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
-
-        async def _audit_local_mount(
-            *,
-            event_type: str,
-            folder: Any,
-            run_id: str,
-            node_id: str,
-            profile_id: str,
-            code: str | None = None,
-        ) -> None:
-            org_uuid = _parse_uuid(org_id_raw)
-            if org_uuid is None:
-                return
-            await _emit_workspace_mount_audit(
-                session_factory,
-                org_uuid,
-                event_type=event_type,
-                resource_id=folder.id,
-                payload=build_workspace_audit_payload(
-                    provider_type="local",
-                    run_id=run_id,
-                    node_id=node_id,
-                    profile_id=profile_id,
-                    folder_id=folder.id,
-                    is_default=getattr(folder, "is_default", None),
-                    read_only=getattr(folder, "read_only", None),
-                    code=code,
-                ),
-            )
-
-        pending_selection = PendingWorkspaceSelection(
-            profile_config=config_copy,
-            org_id=str(org_id_raw) if org_id_raw is not None else None,
-            session_factory=session_factory,
-            resolve=_resolve_local_selection,
-            audit=_audit_local_mount,
-        )
-        return replace(
-            local_route,
-            pending_workspace_selection=pending_selection,
-        )
+        return await _resolve_local_dispatch_route(profile)
     if provider_type == "runner_docker":
-        # Fail-loud (and documented) when the profile still carries the release-
-        # advanced placeholder digest: such a profile cannot provision a
-        # workspace (the pinned image does not exist in any registry), so a
-        # pipeline re-pointed onto the Bundled Runner — e.g. the legacy
-        # modulo-dev row — would otherwise fail at container-create with an
-        # opaque pull error. This is a known GA follow-up (the GHCR publish job
-        # bumps the real digest); surface it explicitly rather than silently
-        # breaking the dispatch. See docs/security/bundled-runner-operator-guide.md.
         _assert_bundled_runner_image_provisionable(profile)
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
@@ -697,42 +704,13 @@ async def resolve_sandbox_dispatch_route(
             hub=hub,
         )
     if provider_type == "kubernetes":
-        # FAR-1051: mirrors the runner_docker branch's hub resolution EXACTLY
-        # (fresh hub -> composition-root binding selection -> typed config
-        # error on failure), because route resolution is where an unregistered
-        # provider must fail LOUD — naming the unbound execution-environment
-        # slot and requirement plus the remediation env var — rather than deep
-        # inside node_runner's provisioning path. Deliberately NOT mirrored from
-        # docker: no placeholder-digest check (that pins the Bundled Runner's
-        # own image ref), and no E2B timeout validation (Kubernetes
-        # provisioning is provider-managed, ADR 029).
-        #
-        # Error family: selection wraps the hub's ProviderNotConfiguredError /
-        # UnknownProviderTypeError into UnboundSlotError, and this handler maps
-        # that to the typed dispatch-unbound error; the ADR 040 new-family
-        # errors (RateLimitedError and friends, RuntimeProviderError) are not
-        # caught and propagate unwrapped (error-family site map A).
-        #
-        # FAR-1051 review: the Kubernetes tier requires an explicit pod image.
-        # ``node_runner`` falls back to the node's E2B ``template_id`` when the
-        # route carries no image_ref, and a template_id is not a container
-        # image — the pod then ImagePullBackOffs mid-run. Fail LOUD here,
-        # BEFORE building the hub (mirroring the runner_docker
-        # placeholder-digest check above), so the operator is told to set the
-        # profile's image_ref rather than discovering it from a stuck pod.
         _assert_kubernetes_image_ref(profile)
-        # The returned provider + hub are consumed by ``node_runner``: the
-        # provider becomes the dispatch's provider (one client per dispatch)
-        # and the hub is aclosed in the dispatch's finally.
         hub, provider = await _build_dispatch_hub_provider(profile)
         return RunnerDispatchRoute(
             provider_type="kubernetes",
             profile=profile,
             provider=provider,
             hub=hub,
-            # FAR-1051 review: the operator's declared image_ref governs the pod
-            # image, matching the bundled-runner mapper — so the sandbox route
-            # never silently substitutes the node's E2B template_id.
             image_ref_override=getattr(profile, "image_ref", None),
         )
     raise SandboxDispatchUnboundError(f"Environment profile provider_type '{provider_type}' is not dispatchable.")
@@ -839,6 +817,140 @@ async def _resolve_workspace_folder_for_dispatch(
                 ),
             )
         raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
+
+
+async def _reject_unsupported_workspace_selection(
+    profile: Any,
+    *,
+    org_id_raw: Any,
+    session_factory: Callable[..., Any] | None,
+) -> None:
+    """Refuse a workspace selection on a provider that cannot mount it.
+
+    Runs before provider selection (route resolution), and emits the path-free
+    ``runner_workspace_mount_refused`` audit event when the organisation context
+    is present before re-raising the typed refusal.
+    """
+    provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
+    try:
+        _reject_workspace_selection_for_unsupported_provider(profile, provider_type)
+    except WorkspaceFolderRefusedError as refusal:
+        org_uuid = _parse_uuid(org_id_raw)
+        if org_uuid is not None:
+            cfg = getattr(profile, "config_json", None)
+            raw_folder_id = cfg.get("workspace_folder_id") if isinstance(cfg, dict) else None
+            await _emit_workspace_mount_audit(
+                session_factory,
+                org_uuid,
+                event_type="runner_workspace_mount_refused",
+                resource_id=_parse_uuid(raw_folder_id),
+                payload=build_workspace_audit_payload(
+                    provider_type=provider_type,
+                    profile_id=str(getattr(profile, "id", "") or ""),
+                    folder_id=_parse_uuid(raw_folder_id),
+                    code=refusal.code,
+                ),
+            )
+        raise
+
+
+def _attach_pending_workspace_selection(
+    route: RunnerDispatchRoute,
+    profile: Any,
+    *,
+    org_id_raw: Any,
+    session_factory: Callable[..., Any] | None,
+) -> RunnerDispatchRoute:
+    """Carry the raw workspace selection to a resolved local route.
+
+    The local tier provisions through the legacy sandbox provisioning seam,
+    which builds a bare WorkspaceSpec. Carry the RAW selection to the provider;
+    the bound callbacks resolve_selected_workspace against the CURRENT allowlist
+    immediately before create_workspace (so a folder removed after route
+    resolution is refused at mount time) with real run/node ids and emit the
+    mount audit only after successful creation. The callbacks keep the DB/audit
+    imports out of the runtime provider module (import-linter: connectors ->
+    runtime_provider must not reach the API layer).
+    """
+    if getattr(route, "provider_type", None) != "local":
+        return route
+    profile_config = getattr(profile, "config_json", None)
+    config_copy = dict(profile_config) if isinstance(profile_config, dict) else {}
+
+    async def _resolve_local_selection(
+        *,
+        org_id: Any,
+        session_factory: Any,
+        run_id: str,
+        node_id: str,
+        profile_id: str,
+    ) -> Any | None:
+        try:
+            return await resolve_selected_workspace(
+                profile_config=config_copy,
+                org_id=org_id,
+                session_factory=session_factory,
+                provider_type="local",
+            )
+        except WorkspaceSelectionRefusedError as refusal:
+            org_uuid = _parse_uuid(org_id)
+            if org_uuid is not None:
+                await _emit_workspace_mount_audit(
+                    session_factory,
+                    org_uuid,
+                    event_type="runner_workspace_mount_refused",
+                    resource_id=refusal.folder_id,
+                    payload=build_workspace_audit_payload(
+                        provider_type="local",
+                        run_id=run_id,
+                        node_id=node_id,
+                        profile_id=profile_id,
+                        folder_id=refusal.folder_id,
+                        code=refusal.code,
+                    ),
+                )
+            raise WorkspaceFolderRefusedError(refusal.code, refusal.detail) from refusal
+
+    async def _audit_local_mount(
+        *,
+        event_type: str,
+        folder: Any,
+        run_id: str,
+        node_id: str,
+        profile_id: str,
+        code: str | None = None,
+    ) -> None:
+        org_uuid = _parse_uuid(org_id_raw)
+        if org_uuid is None:
+            return
+        await _emit_workspace_mount_audit(
+            session_factory,
+            org_uuid,
+            event_type=event_type,
+            resource_id=folder.id,
+            payload=build_workspace_audit_payload(
+                provider_type="local",
+                run_id=run_id,
+                node_id=node_id,
+                profile_id=profile_id,
+                folder_id=folder.id,
+                is_default=getattr(folder, "is_default", None),
+                read_only=getattr(folder, "read_only", None),
+                code=code,
+            ),
+        )
+
+    pending_selection = PendingWorkspaceSelection(
+        profile_config=config_copy,
+        org_id=str(org_id_raw) if org_id_raw is not None else None,
+        session_factory=session_factory,
+        resolve=_resolve_local_selection,
+        audit=_audit_local_mount,
+    )
+    return replace(
+        route,
+        pending_workspace_selection=pending_selection,
+    )
 
 
 def _workspace_spec_for_dispatch(
@@ -986,6 +1098,13 @@ def _workspace_spec_for_dispatch(
 async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, content: str) -> None:
     """Write a file into the workspace via a base64 exec (container archive
     endpoints stay outside the socket-proxy allowlist on purpose)."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        PolicyBundleImmutabilityError,
+        is_protected_policy_bundle_path,
+    )
+
+    if is_protected_policy_bundle_path(path):
+        raise PolicyBundleImmutabilityError(operation="write", reason=f"protected_policy_bundle_path:{path}")
     payload = base64.b64encode(content.encode("utf-8")).decode("ascii")
     parent = path.rsplit("/", 1)[0] or "/"
     cmd = [
@@ -1490,6 +1609,35 @@ class _ProvisionRequest:
     node_egress_policy: str | None = None
     node_egress_allowlist: list[dict[str, str | int]] | None = None
     secret_values: tuple[str, ...] = ()
+    policy_bundle_pin: Any = None
+
+
+async def _write_context_files(
+    provider: Any,
+    provider_ref: str,
+    request: _ProvisionRequest,
+    *,
+    session_factory: Callable[..., Any] | None,
+) -> None:
+    """Write the request's context files, refusing protected policy bundle paths."""
+    from farna.core.bundled_runner.policy_bundle_guard import (
+        is_protected_policy_bundle_path,
+        reject_policy_bundle_modification,
+    )
+
+    for raw_path, raw_content in request.context_files.items():
+        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
+        if is_protected_policy_bundle_path(write_path):
+            await reject_policy_bundle_modification(
+                session_factory=session_factory,
+                org_id=request.org_uuid,
+                run_id=request.run_id,
+                pin=request.policy_bundle_pin,
+                operation="replace",
+                target_path=write_path,
+            )
+        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
+        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
 
 
 async def _provision_workspace(
@@ -1600,10 +1748,19 @@ async def _provision_workspace(
         provider=request.route.provider_type,
     )
 
-    for raw_path, raw_content in request.context_files.items():
-        write_path = raw_path.removesuffix(".b64") if raw_path.endswith(".b64") else raw_path
-        write_content = base64.b64decode(raw_content).decode() if raw_path.endswith(".b64") else raw_content
-        await _write_file_via_exec(provider, provider_ref, write_path, write_content)
+    from farna.core.bundled_runner.policy_bundle_guard import install_read_only_policy_bundle
+
+    await install_read_only_policy_bundle(
+        provider,
+        provider_ref,
+        pin=request.policy_bundle_pin,
+        bundle_bytes=BAKED_CONTROL_PLANE_POLICY_BUNDLE,
+        session_factory=session_factory,
+        org_id=request.org_uuid,
+        run_id=request.run_id,
+    )
+
+    await _write_context_files(provider, provider_ref, request, session_factory=session_factory)
     if request.sandbox_mode == "script":
         await _write_file_via_exec(provider, provider_ref, _INPUT_JSON_PATH, request.input_json)
     else:
@@ -2339,9 +2496,6 @@ async def run_bundled_runner_node(
         if gate_result is not None:
             return gate_result
 
-        # FLOOR-01: enforce the control-plane policy decision recorded at run
-        # mint against the read-only baked policy bundle BEFORE any workspace
-        # or job starts. Absence or disagreement fails closed.
         from farna.core.bundled_runner.policy_gate import enforce_runner_dispatch_policy
 
         await enforce_runner_dispatch_policy(
@@ -2349,6 +2503,7 @@ async def run_bundled_runner_node(
             org_id=org_uuid,
             run_id=run_id,
         )
+        policy_bundle_pin = control_plane_policy_bundle_pin()
 
         run_context: dict[str, Any] = state.get("run_context") or {}
         raw_input: Any = run_context.get("input", {})
@@ -2419,6 +2574,7 @@ async def run_bundled_runner_node(
                 node_egress_policy=node_def.get("egress_policy"),
                 node_egress_allowlist=node_def.get("egress_allowlist"),
                 secret_values=_provider_secret_values,
+                policy_bundle_pin=policy_bundle_pin,
             ),
         )
         attempt_key = provision.attempt_key
@@ -2494,6 +2650,18 @@ async def run_bundled_runner_node(
         )
         stream_broker = _run_broker_for(run_id)
 
+        from farna.core.bundled_runner.policy_bundle_guard import verify_read_only_policy_bundle
+
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="pre_exec",
+        )
+
         start_time = time.monotonic()
         exec_process = await provider.exec_command_stream(
             provider_ref,
@@ -2519,6 +2687,15 @@ async def run_bundled_runner_node(
         )
         agent_stdout_raw = "".join(data for (stream_name, data) in collected if stream_name == "stdout")
         agent_stderr_raw = "".join(data for (stream_name, data) in collected if stream_name == "stderr")
+        await verify_read_only_policy_bundle(
+            provider,
+            provider_ref,
+            pin=policy_bundle_pin,
+            session_factory=session_factory,
+            org_id=org_uuid,
+            run_id=run_id,
+            phase="post_exec",
+        )
         elapsed = time.monotonic() - start_time
         # FAR-792 + FAR-811: resolve the node's effective stdout/stderr retention
         # cap early so both the envelope artifacts AND the raw-output retention

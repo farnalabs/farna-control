@@ -66,6 +66,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # before any org context exists, so it carries no organisation_id and
         # deliberately has no RLS.
         "schema_release",
+        "login_lockouts",
     }
 )
 
@@ -87,6 +88,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "licence_gate_baselines",
         "licence_gate_verdicts",
         "licence_gate_waivers",
+        "login_lockouts",
         "observation_captures",
         "organisation_cost_state",
         "organisations",
@@ -104,6 +106,11 @@ def test_initial_schema_contains_required_tables() -> None:
         "accounts",
         "agents",
         "agent_runner_bindings",
+        "agent_versions",
+        "agent_version_files",
+        "agent_version_mcp_servers",
+        "agent_version_secret_refs",
+        "agent_version_snippets",
         "audit_chain_heads",
         "audit_events",
         "chat_messages",
@@ -143,6 +150,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "licence_gate_waivers",
         "lifecycle_maps",
         "lifecycle_map_stages",
+        "login_lockouts",
         "mcp_servers",
         "mcp_setup_tokens",
         "metrics_staging",
@@ -191,6 +199,10 @@ def test_initial_schema_contains_required_tables() -> None:
         "runs",
         "scheduled_reports",
         "snapshot_schema_pins",
+        "snippet_folders",
+        "snippet_tags",
+        "snippet_versions",
+        "snippets",
         "schema_folders",
         "schema_release",
         "schema_versions",
@@ -209,8 +221,10 @@ def test_initial_schema_contains_required_tables() -> None:
         "system_map_attribution_bindings",
         "system_map_loop_admission_attempts",
         "system_map_loop_reservations",
+        "tags",
         "team_memberships",
         "teams",
+        "ticket_to_pr_deliveries",
         "tier_catalog",
         "token_families",
         "trigger_event_findings",
