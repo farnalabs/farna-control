@@ -34,13 +34,15 @@ Agents and Snippets navigation, routes and product-map scaffolding, the
 FAR-3527 agent management UI part A and the FAR-3528 inheritance, preview and
 resource editors. `/agents` is the Agents list route in the CONFIGURATION
 sidebar group with Agents and Snippets tabs; `/agents/snippets` hosts the
-snippet library, and the existing agent create and edit routes are re-parented
-under `/agents` alongside the agent detail and version-history routes. FAR-3527
-part A delivers the management UIs for `/agents`, `/agents/:id` and
-`/agents/:id/versions`, while `/agents/snippets` remains the placeholder for
-FAR-3526. The four routes (`/agents`, `/agents/snippets`, `/agents/:id`,
-`/agents/:id/versions`) remain `visibility: unreleased` (dev-mode only);
-`/agents/new` and `/agents/:id/edit` stay live.
+snippet library, and the agent detail and version-history routes live under
+`/agents`, while the existing agent create and edit routes stay live and keep
+their live `/pipelines` parent so cancelling or following the breadcrumb never
+bounces a normal-mode user to the Dashboard. FAR-3527 part A delivers the
+management UIs for `/agents`, `/agents/:id` and `/agents/:id/versions`, while
+`/agents/snippets` remains the placeholder for FAR-3526. The four routes
+(`/agents`, `/agents/snippets`, `/agents/:id`, `/agents/:id/versions`) remain
+`visibility: unreleased` (dev-mode only); `/agents/new` and `/agents/:id/edit`
+stay live.
 
 ## Behaviors
 

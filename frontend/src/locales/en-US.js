@@ -1103,6 +1103,9 @@ export default {
         "error": "Error"
       },
       "categories": {
+        "audit": {
+          "chain_lapse": "Audit chain continuity lapse"
+        },
         "capacity": {
           "backpressure": "Capacity backpressure",
           "queue_critical": "Queue critical",
@@ -1301,7 +1304,22 @@ export default {
       "export_jsonl": "Export JSONL",
       "chain_valid": "Chain Integrity: \u2705 Valid",
       "chain_broken": "Chain Integrity: \u274c Broken",
+      "chain_inconclusive": "Chain Integrity: \u26a0\ufe0f Inconclusive",
       "events_verified": "{count} events verified",
+      "chain_health_title": "Chain Health",
+      "chain_health_loading": "Checking chain health...",
+      "chain_health_error": "Chain health could not be loaded:",
+      "chain_health_status_verified": "Verified",
+      "chain_health_status_lapse_detected": "Lapse detected",
+      "chain_health_status_broken_chain": "Broken chain",
+      "chain_health_status_unverified": "Unverified",
+      "chain_health_status_unknown": "Unknown",
+      "chain_health_last_verified": "Last verified",
+      "chain_health_last_event": "Last event",
+      "chain_health_continuous_since": "Continuous since",
+      "chain_health_detected_gap": "Detected gap",
+      "chain_health_no_gap": "No gap detected",
+      "chain_health_not_available": "Not available",
       "actor": "Actor",
       "from": "From",
       "to": "To",
@@ -1595,13 +1613,13 @@ export default {
       "this_action_cannot_be_undone": "This action cannot be undone."
     },
     "AgentsPageHeader": {
-      "title": "Agents",
+      "title": "Agent definitions",
       "subtitle": "Define reusable agents and the guidance snippets they compose.",
-      "tab_agents": "Agents",
+      "tab_agents": "Agent definitions",
       "tab_snippets": "Snippets"
     },
     "AgentsListView": {
-      "placeholder_title": "Agents",
+      "placeholder_title": "Agent definitions",
       "placeholder_description": "Agent management is not yet available on this page.",
       "search": "Search agents",
       "search_placeholder": "Search by name or description",
@@ -1780,7 +1798,6 @@ export default {
       "executable_help": "Uncheck to keep the agent as a template that cannot run on its own.",
       "create_agent": "Create agent",
       "save_changes": "Save changes",
-      "back_to_agents": "Back to agents",
       "back_to_pipelines": "Back to pipelines",
       "validation_failed": "Some fields need attention before this can be saved.",
       "resources": "Guidance and resources",
@@ -3880,6 +3897,7 @@ export default {
       "capacity_redis_pressure": "Queue Store Memory Pressure",
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
+      "audit_chain_lapse": "Audit Chain Continuity Alert",
       "response_body": "Response Body",
       "admin_view_of_all_webhook_notification_deliveries": "Admin view of all webhook notification deliveries",
       "failed_to_load_delivery_logs": "Failed to load delivery logs:",
@@ -4803,6 +4821,16 @@ export default {
       "user_deactivated": "User {email} deactivated",
       "user_reactivated": "User {email} reactivated",
       "role_changed_to": "Role changed to {role} for {email}",
+      "system_admin_badge": "System admin",
+      "grant_system_admin": "Grant system admin",
+      "revoke_system_admin": "Revoke system admin",
+      "grant_system_admin_title": "Grant system admin?",
+      "revoke_system_admin_title": "Revoke system admin?",
+      "confirm_grant_system_admin": "Grant the instance-wide system admin role to {email}? The change takes effect on the user's next sign-in or token refresh.",
+      "confirm_revoke_system_admin": "Revoke the instance-wide system admin role from {email}? The change takes effect on the user's next sign-in or token refresh.",
+      "system_admin_granted": "{email} is now a system admin",
+      "system_admin_revoked": "{email} is no longer a system admin",
+      "failed_to_update_system_admin": "Failed to update system admin",
       "copy": "Copy",
       "reveal_password": "Reveal",
       "hide_password": "Hide",
@@ -6515,6 +6543,7 @@ export default {
       "item_my_pipelines": "Pipelines",
       "item_library": "Library",
       "item_agents": "Agents",
+      "item_agents_catalogue": "Agent catalogue",
       "item_system_maps": "System Maps",
       "item_determination": "Determination",
       "item_copy_pipeline": "Copy Pipeline",
@@ -6644,7 +6673,8 @@ export default {
       "capacity_recovered": "Capacity Recovered",
       "capacity_redis_pressure": "Queue Store Memory Pressure",
       "pipeline_decay": "Pipeline Degraded",
-      "pipeline_decay_recovered": "Pipeline Recovered"
+      "pipeline_decay_recovered": "Pipeline Recovered",
+      "audit_chain_lapse": "Audit Chain Continuity Alert"
     },
     "NotificationBell": {
       "notifications": "Notifications",

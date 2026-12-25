@@ -23,10 +23,10 @@ from farna.core.runtime_config.store import (
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 # WARNING: system.config.manage is currently ONLY assignable to is_system_admin
-# users. There is NO in-product path to grant is_system_admin. Self-hosted
-# single-org deployments that lock themselves out will need manual DB
-# intervention to recover. A follow-up design decision is needed for an
-# emergency-recovery path before this permission can be safely broadened.
+# users. A system admin can grant or revoke is_system_admin via
+# PUT /api/v1/admin/users/{user_id}/system-admin (guarded against removing the
+# last active system admin); an install with no system admin recovers with
+# `farna-control users grant-system-admin`.
 _CODE_RUNTIME_CONFIG_MANAGE = "system.config.manage"
 
 

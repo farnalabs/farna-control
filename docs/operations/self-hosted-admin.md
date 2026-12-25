@@ -145,14 +145,18 @@ The command sets `accounts.is_system_admin` and records a `user_system_admin_gra
 audit event on the org audit chain. It refuses an unknown email, service
 accounts (which can never hold the flag), and the demo user; it is idempotent
 (re-running on an existing system admin reports the state and records nothing
-new). It is **grant-only** — there is no revoke command, because revoking the
-last system admin would lock the install out. `farna-control users list` shows a
+new). The CLI command is grant-only: there is no CLI revoke command. A current
+system admin can grant or revoke the flag in the admin users surface
+(`PUT /api/v1/admin/users/{user_id}/system-admin`), which refuses a revoke that
+would leave zero active, non-break-glass human system admins and refuses
+service, break-glass and demo accounts. When an install has no system admin, the CLI
+command remains the recovery path. `farna-control users list` shows a
 `system_admin` column so you can confirm the state.
 
-The flag is read from the JWT at login. The operator's **current** token still
-carries `is_system_admin: false`, and a token refresh does not pick the change up
-either (FAR-3094), so the user must fully **sign out and sign back in** before
-the new privilege takes effect.
+The flag is read from the JWT at login, so the operator's **current** access
+token still carries the previous value until the next sign-in or token refresh:
+login mints the token from the account row, and the refresh endpoint re-reads
+the live `is_system_admin` flag and issues a new access token carrying it.
 
 If `FARNA_CONTROL_USERS` is set — the common Docker / bootstrap case — the
 command refuses before writing anything; pass `--force` to proceed, exactly as
