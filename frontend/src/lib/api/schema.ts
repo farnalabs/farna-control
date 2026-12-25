@@ -6241,10 +6241,11 @@ export interface paths {
          *     Optional ``config_json`` keys: ``tracker_actions`` (an actionable-action
          *     allowlist), ``tracker_states`` (an issue-state allowlist, e.g. a "ready"
          *     state), ``tracker_mapping`` (per-field dotted-path overrides), and
-         *     ``ticket_to_pr`` (repository, base branch and the Linear tracker and GitHub
-         *     source-host connector instance ids; after acceptance a background task
-         *     schedules the governed ticket-to-PR delivery, which records policy
-         *     decisions and writes the branch, pull request and ticket linkage).
+         *     ``ticket_to_pr`` (repository, base branch and the tracker and source-host
+         *     connector instance ids; after acceptance a background task schedules the
+         *     governed ticket-to-PR delivery, which selects the named adapter for each
+         *     bound connector type, records policy decisions and writes the branch, pull
+         *     request and ticket linkage).
          *
          *     Returns 202 on accept, duplicate and paused; 400 on an unparseable or
          *     non-actionable event; 401 on an authentication failure.
