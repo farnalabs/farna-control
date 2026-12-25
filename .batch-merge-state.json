@@ -228,8 +228,8 @@
       "title": "feat(FAR-3522): runner bootstrap wrapper and pinned images"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T09:09:49Z",
+  "updated_at": "2026-12-25T09:09:52Z",
   "version": 1
 }
