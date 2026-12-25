@@ -288,6 +288,25 @@ def _rotation_due_at(now: datetime, rotation_interval_days: int | None) -> datet
     return now + timedelta(days=rotation_interval_days)
 
 
+def _as_utc(value: datetime) -> datetime:
+    """Normalise a datetime (SQLite drops tzinfo) to an aware UTC value."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
+def _expiry_instant_changed(current: datetime | None, incoming: datetime) -> bool:
+    """Return True only when *incoming* is a different instant from *current*.
+
+    An update that echoes the stored expiry (for example a rename carrying the
+    current value back in the PUT payload) must not count as a new expiry
+    window: only a real change resets ``expiry_notice_sent_at``.
+    """
+    if current is None:
+        return True
+    return _as_utc(current) != _as_utc(incoming)
+
+
 async def create_api_key(
     session: AsyncSession,
     *,
@@ -1053,10 +1072,12 @@ async def update_api_key(
         key.role = role
     if team_id is not _UNSET:
         key.team_id = cast(uuid.UUID | None, team_id)
-    if expires_at is not None:
+    if expires_at is not None and _expiry_instant_changed(key.expires_at, expires_at):
         key.expires_at = expires_at
-        # A new expiry is a new notice window: allow the sweep to notify once
-        # for the updated expiry rather than treating the old notice as final.
+        # A changed expiry is a new notice window: allow the sweep to notify
+        # once for the updated expiry. An unchanged expiry (a rename or echo
+        # update carrying the current timestamp) keeps expiry_notice_sent_at
+        # so the next sweep does not send a duplicate notice.
         key.expiry_notice_sent_at = None
     if rotation_interval_days is not _UNSET:
         interval = cast("int | None", rotation_interval_days)

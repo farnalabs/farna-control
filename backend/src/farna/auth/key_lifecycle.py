@@ -22,8 +22,13 @@ deactivated outside the IdP path.
 
 Every function accepts the caller's session so the same code runs in the unit
 SSA, the real-Postgres integration suite, the SCIM seam and the SAQ system
-cron. No function here persists or logs a raw API key value; the only raw
-secret is the one-time ``RotatedKey.full_key`` returned to the caller.
+cron. The production sweep (``run_key_lifecycle_sweep``) owns its transactions:
+a rotation is committed per key BEFORE the one-time secret email is sent, and
+a delivery failure compensates by restoring the old key and dropping the
+undelivered replacement; a later failure (another key, a notice or the audit
+append) can never roll back a rotation whose email was already sent. No
+function here persists or logs a raw API key value; the only raw secret is the
+one-time ``RotatedKey.full_key`` returned to the caller.
 """
 
 from __future__ import annotations
@@ -38,7 +43,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import and_, func, literal, or_, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import defer
 
 from farna.auth.api_key import (
@@ -84,10 +89,6 @@ _IDENTITY_STATE_MISSING_MEMBERSHIP = "missing_membership"
 _IDENTITY_STATE_MISSING_ACCOUNT = "missing_account"
 
 
-class _RotationDeliveryError(Exception):
-    """Internal signal that the replacement secret could not be delivered."""
-
-
 @dataclass(frozen=True)
 class RotatedKey:
     """A rotated key and the one-time replacement secret material.
@@ -98,6 +99,7 @@ class RotatedKey:
     old_key_id: uuid.UUID
     key: OrgApiKey
     full_key: str
+    interval_days: int
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,41 @@ async def _rotation_recipients(session: AsyncSession, *, org_id: uuid.UUID, key:
     return sorted({email for email in rows.scalars().all() if isinstance(email, str) and email})
 
 
+async def _send_rotated_key_email(
+    settings: Any,
+    recipients: list[str],
+    *,
+    org_id: uuid.UUID,
+    key_id: uuid.UUID,
+    key_name: str,
+    full_key: str,
+    sender: Callable[..., bool] | None = None,
+) -> bool:
+    """Send the one-time rotated-key email; never persists or logs the secret."""
+    email_sender: Callable[..., bool]
+    if sender is not None:
+        email_sender = sender
+    else:
+        from farna.core.email_service import send_email
+
+        email_sender = send_email
+    subject = f"Farna Control API key rotated — {key_name}"
+    safe_name = html.escape(key_name)
+    safe_key = html.escape(full_key)
+    body_text = f'API key "{key_name}" was rotated. The previous key has been revoked.\n\nNew API key (shown once): {full_key}\n\nStore it now; it is not persisted and cannot be shown again.'
+    body_html = f"<p>API key &quot;{safe_name}&quot; was rotated. The previous key has been revoked.</p><p>New API key (shown once): <code>{safe_key}</code></p><p>Store it now; it is not persisted and cannot be shown again.</p>"
+    try:
+        delivered = await asyncio.to_thread(email_sender, settings, recipients, subject, body_html, body_text)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("api_key.rotation_delivery_failed", extra={"org_id": str(org_id), "key_id": str(key_id)})
+        return False
+    if not delivered:
+        _log.warning("api_key.rotation_delivery_rejected", extra={"org_id": str(org_id), "key_id": str(key_id)})
+    return bool(delivered)
+
+
 async def deliver_rotated_key_email(
     session: AsyncSession,
     *,
@@ -297,15 +334,20 @@ async def deliver_rotated_key_email(
     full_key: str,
     settings: Any | None = None,
     sender: Callable[..., bool] | None = None,
+    recipients: list[str] | None = None,
 ) -> bool:
     """Deliver a rotated key's one-time secret by email without persisting it.
 
-    Scheduled rotation must not revoke the old key when nobody can receive the
-    replacement. This function returns ``False`` when SMTP is unconfigured, no
-    deliverable recipient exists, or the send fails — leaving the caller's
-    savepoint to roll the rotation back so the old key stays active. The raw
-    key appears only in the transient email body; it is never stored, logged,
-    or included in the audit summary.
+    Returns ``False`` when SMTP is unconfigured, no deliverable recipient
+    exists, or the send fails. The default lifecycle sweep resolves recipients
+    and closes its read transaction BEFORE calling this function with
+    ``recipients`` supplied, and only calls it AFTER the rotation has been
+    durably committed; a failed delivery triggers the compensation path (restore the old key, drop the undelivered
+    replacement) rather than rolling back an already-committed transaction.
+    Never call this inside the rotation transaction: an email cannot be rolled
+    back, so a send-before-commit would let a rollback strand a delivered
+    secret. The raw key appears only in the transient email body; it is never
+    stored, logged, or included in the audit summary.
     """
     if settings is None:
         from farna.settings import get_settings
@@ -314,32 +356,83 @@ async def deliver_rotated_key_email(
     if not getattr(settings, "smtp_host", ""):
         _log.warning("api_key.rotation_delivery_disabled_no_smtp", extra={"org_id": str(org_id), "key_id": str(key.id)})
         return False
-    recipients = await _rotation_recipients(session, org_id=org_id, key=key)
-    if not recipients:
+    resolved_recipients = recipients if recipients is not None else await _rotation_recipients(session, org_id=org_id, key=key)
+    if not resolved_recipients:
         _log.warning("api_key.rotation_delivery_no_recipients", extra={"org_id": str(org_id), "key_id": str(key.id)})
         return False
-    email_sender: Callable[..., bool]
-    if sender is not None:
-        email_sender = sender
-    else:
-        from farna.core.email_service import send_email
+    return await _send_rotated_key_email(
+        settings,
+        resolved_recipients,
+        org_id=org_id,
+        key_id=key.id,
+        key_name=key.name,
+        full_key=full_key,
+        sender=sender,
+    )
 
-        email_sender = send_email
-    subject = f"Farna Control API key rotated — {key.name}"
-    safe_name = html.escape(key.name)
-    safe_key = html.escape(full_key)
-    body_text = f'API key "{key.name}" was rotated. The previous key has been revoked.\n\nNew API key (shown once): {full_key}\n\nStore it now; it is not persisted and cannot be shown again.'
-    body_html = f"<p>API key &quot;{safe_name}&quot; was rotated. The previous key has been revoked.</p><p>New API key (shown once): <code>{safe_key}</code></p><p>Store it now; it is not persisted and cannot be shown again.</p>"
-    try:
-        delivered = await asyncio.to_thread(email_sender, settings, recipients, subject, body_html, body_text)
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.exception("api_key.rotation_delivery_failed", extra={"org_id": str(org_id), "key_id": str(key.id)})
-        return False
-    if not delivered:
-        _log.warning("api_key.rotation_delivery_rejected", extra={"org_id": str(org_id), "key_id": str(key.id)})
-    return bool(delivered)
+
+def _rotation_due_filters(*, org_id: uuid.UUID, moment: datetime) -> tuple[Any, ...]:
+    """SQL predicates selecting active, due, unexpired user-managed keys."""
+    return (
+        OrgApiKey.organisation_id == org_id,
+        OrgApiKey.revoked_at.is_(None),
+        OrgApiKey.run_id.is_(None),
+        OrgApiKey.expires_at > moment,
+        ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
+        OrgApiKey.rotation_interval_days.is_not(None),
+        OrgApiKey.rotation_interval_days > 0,
+        or_(OrgApiKey.rotation_due_at.is_(None), OrgApiKey.rotation_due_at <= moment),
+    )
+
+
+def _rotation_interval_if_due(key: OrgApiKey, moment: datetime) -> int | None:
+    """Return the key's interval when it is due for rotation, else None."""
+    interval_days = key.rotation_interval_days
+    if not isinstance(interval_days, int) or interval_days < 1:
+        return None
+    due_at = _as_utc(key.rotation_due_at)
+    if due_at is None:
+        created_at = _as_utc(key.created_at)
+        due_at = created_at + timedelta(days=interval_days) if created_at is not None else None
+    if due_at is not None and due_at > moment:
+        return None
+    return interval_days
+
+
+async def _rotate_key_row(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    key: OrgApiKey,
+    interval_days: int,
+    moment: datetime,
+    pending_delivery: bool,
+) -> tuple[OrgApiKey, str]:
+    """Create the replacement and revoke *key* in the caller's transaction.
+
+    When *pending_delivery* is true the replacement's ``rotation_due_at`` is
+    left at *moment* (due immediately) until its secret is delivered. If the
+    process dies between commit and delivery, the next sweep rotates the
+    replacement again and re-delivers a fresh secret instead of stranding the
+    owner with a key nobody received.
+    """
+    replacement, full_key = await create_api_key(
+        session,
+        org_id=org_id,
+        name=key.name,
+        role=key.role,
+        account_id=key.account_id,
+        team_id=key.team_id,
+        expires_at=moment + _retained_lifetime(key, moment),
+        scope=_scope_for_key(key),
+        grants=_replacement_grants(key),
+        rotation_interval_days=interval_days,
+    )
+    replacement.rotation_due_at = moment if pending_delivery else moment + timedelta(days=interval_days)
+    key.revoked_at = moment
+    key.revocation_reason = REVOCATION_REASON_KEY_ROTATION
+    await session.flush()
+    return replacement, full_key
 
 
 async def run_scheduled_rotation(
@@ -348,93 +441,391 @@ async def run_scheduled_rotation(
     org_id: uuid.UUID,
     now: datetime | None = None,
     limit: int = 100,
-    deliver: Callable[[OrgApiKey, str], Awaitable[bool]] | None = None,
+    key_id: uuid.UUID | None = None,
+    pending_delivery: bool = False,
 ) -> ScheduledRotationResult:
-    """Rotate every active, unexpired key whose scheduled rotation is due.
+    """Rotate active, unexpired keys whose scheduled rotation is due in this transaction.
 
-    The replacement keeps the old key's owner, name, role, scope, team and
-    grant set, receives a fresh lifetime, and inherits the same rotation
-    interval. The old key is revoked in the same transaction with
-    ``key_rotation`` so the replacement is immediate and the old secret stops
-    validating at once. An already-expired key is never rotated (rotation must
-    not revive an expired credential). ``full_key`` is returned once to the
-    caller and is never written to the database or logs.
+    Performs the rotation in the caller's transaction and sends no email. The
+    replacement keeps the old key's owner, name, role, scope, team and grant
+    set, receives a fresh lifetime, and inherits the same rotation interval.
+    The old key is revoked in the same transaction with ``key_rotation`` so
+    the replacement is immediate and the old secret stops validating at once.
+    An already-expired key is never rotated (rotation must not revive an
+    expired credential). ``full_key`` is returned once to the caller and is
+    never written to the database or logs.
 
-    When *deliver* is supplied, the replacement is created and the old key
-    revoked inside a per-key SAVEPOINT, then *deliver* must accept the one-time
-    secret. A refused/failed delivery rolls that key's savepoint back and the
-    old key stays active — a scheduled rotation never destroys a credential
-    nobody received.
+    ``key_id`` narrows the sweep to one key under a row lock (used by the
+    per-key committed sweep); ``pending_delivery`` leaves the replacement due
+    immediately until its one-time secret is delivered. Production email
+    delivery lives in :func:`run_key_lifecycle_sweep`, which commits each
+    rotation before sending and compensates on delivery failure; an email
+    callback is deliberately not accepted here because it would run inside a
+    rollback-capable transaction.
     """
     moment = now or datetime.now(UTC)
-    stmt = (
-        select(OrgApiKey)
-        .where(
-            OrgApiKey.organisation_id == org_id,
-            OrgApiKey.revoked_at.is_(None),
-            OrgApiKey.run_id.is_(None),
-            OrgApiKey.expires_at > moment,
-            ~OrgApiKey.name.like(_RUN_API_KEY_NAME_LIKE),
-            OrgApiKey.rotation_interval_days.is_not(None),
-            OrgApiKey.rotation_interval_days > 0,
-            or_(OrgApiKey.rotation_due_at.is_(None), OrgApiKey.rotation_due_at <= moment),
-        )
-        .order_by(OrgApiKey.created_at.asc(), OrgApiKey.id.asc())
-        .limit(limit)
-    )
+    stmt = select(OrgApiKey).where(*_rotation_due_filters(org_id=org_id, moment=moment))
+    if key_id is not None:
+        stmt = stmt.where(OrgApiKey.id == key_id).with_for_update()
+    stmt = stmt.order_by(OrgApiKey.created_at.asc(), OrgApiKey.id.asc()).limit(limit)
     keys = list((await session.execute(stmt)).scalars().all())
     rotated: list[RotatedKey] = []
     for key in keys:
-        key_id = key.id
-        interval_days = key.rotation_interval_days
-        if not isinstance(interval_days, int) or interval_days < 1:
-            # Defensive: the DB CHECK refuses this, but a malformed row in a
-            # test-only backend must never loop or divide by zero.
+        row_id = key.id
+        interval_days = _rotation_interval_if_due(key, moment)
+        if interval_days is None:
             continue
-        due_at = _as_utc(key.rotation_due_at)
-        if due_at is None:
-            created_at = _as_utc(key.created_at)
-            due_at = created_at + timedelta(days=interval_days) if created_at is not None else None
-        if due_at is not None and due_at > moment:
-            continue
-        lifetime = _retained_lifetime(key, moment)
-        try:
-            async with session.begin_nested():
-                replacement, full_key = await create_api_key(
-                    session,
-                    org_id=org_id,
-                    name=key.name,
-                    role=key.role,
-                    account_id=key.account_id,
-                    team_id=key.team_id,
-                    expires_at=moment + lifetime,
-                    scope=_scope_for_key(key),
-                    grants=_replacement_grants(key),
-                    rotation_interval_days=interval_days,
-                )
-                replacement.rotation_due_at = moment + timedelta(days=interval_days)
-                key.revoked_at = moment
-                key.revocation_reason = REVOCATION_REASON_KEY_ROTATION
-                await session.flush()
-                if deliver is not None and not await deliver(replacement, full_key):
-                    raise _RotationDeliveryError
-        except _RotationDeliveryError:
-            _log.warning(
-                "api_key.scheduled_rotation_delivery_failed",
-                extra={"org_id": str(org_id), "key_id": str(key_id)},
+        async with session.begin_nested():
+            replacement, full_key = await _rotate_key_row(
+                session,
+                org_id=org_id,
+                key=key,
+                interval_days=interval_days,
+                moment=moment,
+                pending_delivery=pending_delivery,
             )
-            continue
-        rotated.append(RotatedKey(old_key_id=key_id, key=replacement, full_key=full_key))
+        rotated.append(
+            RotatedKey(
+                old_key_id=row_id,
+                key=replacement,
+                full_key=full_key,
+                interval_days=interval_days,
+            )
+        )
         _log.info(
             "api_key.scheduled_rotation",
             extra={
                 "org_id": str(org_id),
-                "old_key_id": str(key_id),
+                "old_key_id": str(row_id),
                 "new_key_id": str(replacement.id),
                 "lookup_prefix": _masked_prefix(replacement),
             },
         )
     return ScheduledRotationResult(rotated=tuple(rotated))
+
+
+async def _commit_rotation_for_key(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    key_id: uuid.UUID,
+    moment: datetime,
+) -> tuple[uuid.UUID, OrgApiKey, str, int] | None:
+    """Rotate one due key in its own committed transaction.
+
+    Returns ``(old_key_id, replacement, full_key, interval_days)`` after the
+    commit, or None when the key is no longer due (re-checked under a row
+    lock so concurrent sweeps cannot double-rotate).
+    """
+    async with session_factory() as session, session.begin():
+        result = await run_scheduled_rotation(
+            session,
+            org_id=org_id,
+            now=moment,
+            limit=1,
+            key_id=key_id,
+            pending_delivery=True,
+        )
+        if result.count == 0:
+            return None
+        rotated = result.rotated[0]
+        return rotated.old_key_id, rotated.key, rotated.full_key, rotated.interval_days
+
+
+async def _restore_old_key_and_drop_replacement(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    old_key_id: uuid.UUID,
+    replacement_id: uuid.UUID,
+    moment: datetime,
+) -> bool:
+    """Undo one committed rotation whose secret could not be delivered.
+
+    Only reverses the exact rotation this sweep performed (old key revoked at
+    *moment* with ``key_rotation``); if something else has changed the old key
+    in the meantime the compensation is skipped and logged, never forced.
+    """
+    old_key = await session.get(OrgApiKey, old_key_id)
+    replacement = await session.get(OrgApiKey, replacement_id)
+    old_is_our_rotation = old_key is not None and old_key.organisation_id == org_id and old_key.revoked_at is not None and old_key.revocation_reason == REVOCATION_REASON_KEY_ROTATION and _as_utc(old_key.revoked_at) == moment
+    if not old_is_our_rotation:
+        return False
+    assert old_key is not None
+    old_key.revoked_at = None
+    old_key.revocation_reason = None
+    if replacement is not None and replacement.organisation_id == org_id and replacement.revoked_at is None:
+        await session.delete(replacement)
+    await session.flush()
+    return True
+
+
+async def _compensate_failed_delivery(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    old_key_id: uuid.UUID,
+    replacement_id: uuid.UUID,
+    moment: datetime,
+) -> None:
+    """Compensate a committed rotation whose replacement secret was not delivered."""
+    extra = {
+        "org_id": str(org_id),
+        "old_key_id": str(old_key_id),
+        "new_key_id": str(replacement_id),
+    }
+    try:
+        async with session_factory() as session, session.begin():
+            compensated = await _restore_old_key_and_drop_replacement(
+                session,
+                org_id=org_id,
+                old_key_id=old_key_id,
+                replacement_id=replacement_id,
+                moment=moment,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception("api_key.scheduled_rotation_compensation_failed", extra=extra)
+        return
+    if not compensated:
+        _log.warning("api_key.scheduled_rotation_compensation_skipped", extra=extra)
+        return
+    _log.warning("api_key.scheduled_rotation_delivery_failed", extra=extra)
+
+
+async def _finalize_delivered_rotation(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    replacement_id: uuid.UUID,
+    moment: datetime,
+    interval_days: int,
+) -> None:
+    """Commit the replacement's next due time after its secret was delivered."""
+    async with session_factory() as session, session.begin():
+        replacement = await session.get(OrgApiKey, replacement_id)
+        if replacement is None or replacement.organisation_id != org_id or replacement.revoked_at is not None:
+            raise RuntimeError("rotated replacement key disappeared before delivery was finalized")
+        replacement.rotation_due_at = moment + timedelta(days=interval_days)
+        await session.flush()
+
+
+async def _attempt_delivery(
+    deliver: Callable[[OrgApiKey, str], Awaitable[bool]],
+    replacement: OrgApiKey,
+    full_key: str,
+    *,
+    org_id: uuid.UUID,
+) -> bool:
+    try:
+        return bool(await deliver(replacement, full_key))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "api_key.scheduled_rotation_delivery_error",
+            extra={"org_id": str(org_id), "key_id": str(replacement.id)},
+        )
+        return False
+
+
+async def _rotate_one_due_key(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    key_id: uuid.UUID,
+    moment: datetime,
+    deliver: Callable[[OrgApiKey, str], Awaitable[bool]],
+) -> RotatedKey | None:
+    """Commit one key's rotation, then deliver its secret and compensate on failure."""
+    try:
+        committed = await _commit_rotation_for_key(
+            session_factory,
+            org_id=org_id,
+            key_id=key_id,
+            moment=moment,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "api_key.scheduled_rotation_key_failed",
+            extra={"org_id": str(org_id), "key_id": str(key_id)},
+        )
+        return None
+    if committed is None:
+        return None
+    old_key_id, replacement, full_key, interval_days = committed
+    replacement_id = replacement.id
+    try:
+        delivered = await _attempt_delivery(deliver, replacement, full_key, org_id=org_id)
+    except asyncio.CancelledError:
+        await _compensate_failed_delivery(
+            session_factory,
+            org_id=org_id,
+            old_key_id=old_key_id,
+            replacement_id=replacement_id,
+            moment=moment,
+        )
+        raise
+    if not delivered:
+        await _compensate_failed_delivery(
+            session_factory,
+            org_id=org_id,
+            old_key_id=old_key_id,
+            replacement_id=replacement_id,
+            moment=moment,
+        )
+        return None
+    try:
+        await _finalize_delivered_rotation(
+            session_factory,
+            org_id=org_id,
+            replacement_id=replacement_id,
+            moment=moment,
+            interval_days=interval_days,
+        )
+        replacement.rotation_due_at = moment + timedelta(days=interval_days)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # The secret was already emailed and the rotation is committed; leave
+        # the replacement due so the next sweep rotates it again rather than
+        # stranding the owner with an unknown key.
+        _log.exception(
+            "api_key.scheduled_rotation_finalize_failed",
+            extra={"org_id": str(org_id), "old_key_id": str(old_key_id), "new_key_id": str(replacement_id)},
+        )
+    _log.info(
+        "api_key.scheduled_rotation",
+        extra={
+            "org_id": str(org_id),
+            "old_key_id": str(old_key_id),
+            "new_key_id": str(replacement_id),
+            "lookup_prefix": _masked_prefix(replacement),
+        },
+    )
+    return RotatedKey(
+        old_key_id=old_key_id,
+        key=replacement,
+        full_key=full_key,
+        interval_days=interval_days,
+    )
+
+
+async def _sweep_scheduled_rotation(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    moment: datetime,
+    deliver: Callable[[OrgApiKey, str], Awaitable[bool]],
+    limit: int,
+) -> ScheduledRotationResult:
+    async with session_factory() as session, session.begin():
+        candidate_ids = list((await session.execute(select(OrgApiKey.id).where(*_rotation_due_filters(org_id=org_id, moment=moment)).order_by(OrgApiKey.created_at.asc(), OrgApiKey.id.asc()).limit(limit))).scalars())
+    rotated: list[RotatedKey] = []
+    for key_id in candidate_ids:
+        rotated_key = await _rotate_one_due_key(
+            session_factory,
+            org_id=org_id,
+            key_id=key_id,
+            moment=moment,
+            deliver=deliver,
+        )
+        if rotated_key is not None:
+            rotated.append(rotated_key)
+    return ScheduledRotationResult(rotated=tuple(rotated))
+
+
+def _make_email_delivery(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+) -> Callable[[OrgApiKey, str], Awaitable[bool]]:
+    """Build the default delivery callback: email the secret after the commit."""
+
+    async def _deliver(replacement: OrgApiKey, full_key: str) -> bool:
+        from farna.settings import get_settings
+
+        replacement_id = replacement.id
+        settings = get_settings()
+        async with session_factory() as session, session.begin():
+            current = await session.get(OrgApiKey, replacement_id)
+            if current is None or current.organisation_id != org_id:
+                return False
+            if not getattr(settings, "smtp_host", ""):
+                _log.warning(
+                    "api_key.rotation_delivery_disabled_no_smtp",
+                    extra={"org_id": str(org_id), "key_id": str(replacement_id)},
+                )
+                return False
+            recipients = await _rotation_recipients(session, org_id=org_id, key=current)
+            if not recipients:
+                _log.warning(
+                    "api_key.rotation_delivery_no_recipients",
+                    extra={"org_id": str(org_id), "key_id": str(replacement_id)},
+                )
+                return False
+        # The read transaction is closed (the rotation itself was committed
+        # before delivery began); a commit failure here cannot turn an
+        # already-accepted email into a false delivery failure.
+        return await deliver_rotated_key_email(
+            session,
+            org_id=org_id,
+            key=replacement,
+            full_key=full_key,
+            settings=settings,
+            recipients=recipients,
+        )
+
+    return _deliver
+
+
+async def run_key_lifecycle_sweep(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    org_id: uuid.UUID,
+    now: datetime | None = None,
+    deliver: Callable[[OrgApiKey, str], Awaitable[bool]] | None = None,
+    limit: int = 100,
+) -> KeyLifecycleRunResult:
+    """Transaction-owning lifecycle sweep for one organisation (system cron path).
+
+    Runs the three lifecycle actions in separate committed transactions so an
+    external side effect can never be undone by a later failure:
+
+    1. reconcile orphaned keys (revoke with ``account_decommissioned``);
+    2. rotate due keys one per committed transaction, then deliver each
+       replacement secret (email by default) and compensate on a failed
+       delivery by restoring the old key and dropping the undelivered
+       replacement;
+    3. emit expiry notices.
+
+    A later key failure, notice failure or audit failure cannot roll back a
+    rotation whose email was already sent. *deliver* is injectable for tests;
+    the default sends the one-time secret via :func:`deliver_rotated_key_email`
+    only after the rotation transaction has committed.
+    """
+    moment = now or datetime.now(UTC)
+    async with session_factory() as session, session.begin():
+        reconciliation = await reconcile_orphaned_keys(session, org_id=org_id, now=moment)
+    delivery = deliver if deliver is not None else _make_email_delivery(session_factory, org_id=org_id)
+    rotation = await _sweep_scheduled_rotation(
+        session_factory,
+        org_id=org_id,
+        moment=moment,
+        deliver=delivery,
+        limit=limit,
+    )
+    async with session_factory() as session, session.begin():
+        notices = await send_expiry_notices(session, org_id=org_id, now=moment)
+    return KeyLifecycleRunResult(
+        organisation_id=org_id,
+        orphan_reconciliation=reconciliation,
+        rotation=rotation,
+        expiry_notices=notices,
+    )
 
 
 def _identity_state(account: Account | None, membership: OrgMembership | None, *, now: datetime) -> str:
@@ -460,67 +851,102 @@ def _identity_state(account: Account | None, membership: OrgMembership | None, *
     return _IDENTITY_STATE_ACTIVE
 
 
+def _observed_timestamp(field: str, value: datetime | None, *, missing_reason: str) -> ProvenanceRecord:
+    """Record an emitted timestamp field as observed, or unavailable when absent."""
+    if value is None:
+        return ProvenanceRecord(
+            field=field,
+            provenance_class=ProvenanceClass.UNAVAILABLE,
+            reason=missing_reason,
+        )
+    normalised = _as_utc(value)
+    return ProvenanceRecord(
+        field=field,
+        provenance_class=ProvenanceClass.OBSERVED,
+        value=normalised.isoformat() if normalised is not None else None,
+    )
+
+
 def _entry_provenance(
     key: OrgApiKey,
     account: Account | None,
     state: str,
 ) -> tuple[ProvenanceRecord, ...]:
+    """Per-field provenance keyed by the emitted entry field name.
+
+    Every field in ``OrphanedKeyEntry.to_dict()`` (other than
+    ``field_provenance`` itself) has exactly one record: directly read key
+    facts are observed, masked/derived facts carry a named method, and facts
+    that cannot be read are unavailable with a reason.
+    """
     records: list[ProvenanceRecord] = [
-        ProvenanceRecord(field="key.id", provenance_class=ProvenanceClass.OBSERVED, value=str(key.id)),
-        ProvenanceRecord(field="key.name", provenance_class=ProvenanceClass.OBSERVED, value=key.name),
-        ProvenanceRecord(field="key.role", provenance_class=ProvenanceClass.OBSERVED, value=key.role),
-        ProvenanceRecord(field="key.scope", provenance_class=ProvenanceClass.OBSERVED, value=_scope_for_key(key)),
+        ProvenanceRecord(field="key_id", provenance_class=ProvenanceClass.OBSERVED, value=str(key.id)),
+        ProvenanceRecord(field="name", provenance_class=ProvenanceClass.OBSERVED, value=key.name),
+        ProvenanceRecord(field="role", provenance_class=ProvenanceClass.OBSERVED, value=key.role),
+        ProvenanceRecord(field="scope", provenance_class=ProvenanceClass.OBSERVED, value=_scope_for_key(key)),
         ProvenanceRecord(
-            field="key.lookup_prefix_masked",
+            field="lookup_prefix",
             provenance_class=ProvenanceClass.DERIVED,
             value=_masked_prefix(key),
             method="mask_api_key_lookup_prefix",
         ),
         ProvenanceRecord(
-            field="key.owner_account_id",
+            field="owner_account_id",
             provenance_class=ProvenanceClass.OBSERVED,
             value=str(key.account_id),
         ),
         ProvenanceRecord(
-            field="owner.identity_state",
+            field="identity_state",
             provenance_class=ProvenanceClass.DERIVED,
             value=state,
             method="reconcile_key_owner_against_account_and_org_membership",
         ),
     ]
     if account is None:
+        missing_reason = "Owner account row is missing for this key."
         records.append(
             ProvenanceRecord(
-                field="owner.display_name",
+                field="owner_display_name",
                 provenance_class=ProvenanceClass.UNAVAILABLE,
-                reason="Owner account row is missing for this key.",
+                reason=missing_reason,
+            )
+        )
+        records.append(
+            ProvenanceRecord(
+                field="owner_kind",
+                provenance_class=ProvenanceClass.UNAVAILABLE,
+                reason=missing_reason,
             )
         )
     else:
         records.append(
             ProvenanceRecord(
-                field="owner.display_name",
+                field="owner_display_name",
                 provenance_class=ProvenanceClass.OBSERVED,
                 value=account.display_name,
             )
         )
-    last_login = getattr(account, "last_login", None) if account is not None else None
-    if last_login is not None:
         records.append(
             ProvenanceRecord(
-                field="owner.last_login",
+                field="owner_kind",
                 provenance_class=ProvenanceClass.OBSERVED,
-                value=last_login.isoformat(),
+                value=account.kind,
             )
         )
-    else:
-        records.append(
-            ProvenanceRecord(
-                field="owner.last_login",
-                provenance_class=ProvenanceClass.UNAVAILABLE,
-                reason=("Owner account row is missing for this key." if account is None else "Owner account has no recorded sign-in."),
-            )
+    records.append(
+        _observed_timestamp(
+            "expires_at",
+            key.expires_at,
+            missing_reason="Key has no expiry timestamp.",
         )
+    )
+    records.append(
+        _observed_timestamp(
+            "last_used_at",
+            key.last_used_at,
+            missing_reason="Key has not been used.",
+        )
+    )
     return tuple(records)
 
 
@@ -604,23 +1030,33 @@ async def build_orphaned_key_report(
         )
     report_provenance = (
         ProvenanceRecord(
-            field="report.generated_at",
+            field="organisation_id",
+            provenance_class=ProvenanceClass.OBSERVED,
+            value=str(org_id),
+        ),
+        ProvenanceRecord(
+            field="generated_at",
             provenance_class=ProvenanceClass.OBSERVED,
             value=moment.isoformat(),
         ),
         ProvenanceRecord(
-            field="report.active_identities",
+            field="keys_evaluated",
+            provenance_class=ProvenanceClass.OBSERVED,
+            value=len(key_rows),
+        ),
+        ProvenanceRecord(
+            field="active_identities",
             provenance_class=ProvenanceClass.OBSERVED,
             value=active_identities,
         ),
         ProvenanceRecord(
-            field="report.orphaned_keys",
+            field="orphaned_keys",
             provenance_class=ProvenanceClass.DERIVED,
             value=len(orphaned),
             method="reconcile_key_owners_against_active_identities",
         ),
         ProvenanceRecord(
-            field="report.reconciled_active_keys",
+            field="reconciled_active_keys",
             provenance_class=ProvenanceClass.DERIVED,
             value=reconciled_active_keys,
             method="reconcile_key_owners_against_active_identities",
@@ -760,39 +1196,3 @@ async def send_expiry_notices(
             extra={"org_id": str(org_id), "notices": len(notices)},
         )
     return ExpiryNoticeResult(notices=tuple(notices))
-
-
-async def run_key_lifecycle_automation(
-    session: AsyncSession,
-    *,
-    org_id: uuid.UUID,
-    now: datetime | None = None,
-    deliver_rotated_keys: bool = False,
-) -> KeyLifecycleRunResult:
-    """Run the scheduled lifecycle actions for one organisation.
-
-    Order matters: orphaned keys are reconciled first so an inactive owner's
-    key is revoked rather than rotated or notified; scheduled rotation then
-    processes keys still owned by active identities; expiry notices run last
-    over the surviving active keys. When *deliver_rotated_keys* is true (the
-    system cron path), each rotated key's one-time secret is emailed to its
-    owner/admins and a delivery failure rolls that rotation back rather than
-    revoking the old key.
-    """
-    moment = now or datetime.now(UTC)
-    reconciliation = await reconcile_orphaned_keys(session, org_id=org_id, now=moment)
-    deliver: Callable[[OrgApiKey, str], Awaitable[bool]] | None = None
-    if deliver_rotated_keys:
-
-        async def _deliver(replacement: OrgApiKey, full_key: str) -> bool:
-            return await deliver_rotated_key_email(session, org_id=org_id, key=replacement, full_key=full_key)
-
-        deliver = _deliver
-    rotation = await run_scheduled_rotation(session, org_id=org_id, now=moment, deliver=deliver)
-    notices = await send_expiry_notices(session, org_id=org_id, now=moment)
-    return KeyLifecycleRunResult(
-        organisation_id=org_id,
-        orphan_reconciliation=reconciliation,
-        rotation=rotation,
-        expiry_notices=notices,
-    )

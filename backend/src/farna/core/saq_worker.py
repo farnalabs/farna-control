@@ -2495,18 +2495,25 @@ async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
     ``account_decommissioned``), rotate keys whose scheduled rotation is due,
     and emit one expiry notice per key entering the notice window. Uses the
     dedicated ``farna_control_system`` session factory (BYPASSRLS) because the
-    sweep is cross-org; each org's work runs in its own transaction under
-    ``_bound_org`` so an error log is attributed and one org cannot abort the
-    fleet. Each organisation whose sweep performed an action writes ONE
-    metadata-only ``api_key_lifecycle_run`` system audit event (counts and key
-    ids, never key material). Rotated key secrets are delivered by the
+    sweep is cross-org; each org's work runs under ``_bound_org`` for error
+    attribution and one org cannot abort the fleet.
+
+    The sweep owns its transactions: each rotation commits before its one-time
+    secret email is sent, so a later failure (another key, a notice or the
+    audit append) cannot roll back a rotation whose email was already sent. If
+    delivery fails, the sweep compensates by restoring the old key and
+    dropping the undelivered replacement. Each organisation whose sweep
+    performed an action writes ONE metadata-only ``api_key_lifecycle_run``
+    system audit event in its own transaction (counts and key ids, never key
+    material); an audit-append failure is logged and counted but does NOT undo
+    an already-delivered rotation. Rotated key secrets are delivered by the
     lifecycle service's email seam and are never persisted or logged. A
     per-organisation failure is logged and counted without aborting the
     remaining organisations.
     """
     from sqlalchemy import select as sa_select
 
-    from farna.auth.key_lifecycle import run_key_lifecycle_automation as _run_for_org
+    from farna.auth.key_lifecycle import run_key_lifecycle_sweep as _sweep_for_org
     from farna.core.cron_helpers import _bound_org
     from farna.core.system_audit_logger import append_system_audit_event
     from farna.db.models.organisation import Organisation
@@ -2525,22 +2532,34 @@ async def key_lifecycle_automation(_ctx: dict[str, Any]) -> dict[str, Any]:
     for org_id in org_ids:
         async with _bound_org(org_id):
             try:
-                async with factory() as session, session.begin():
-                    result = await _run_for_org(session, org_id=org_id, deliver_rotated_keys=True)
-                    summary = result.summary()
-                    if result.has_actions:
-                        await append_system_audit_event(
-                            session,
-                            event_type="api_key_lifecycle_run",
-                            org_id=org_id,
-                            resource_type="organisation",
-                            resource_id=org_id,
-                            payload_json=summary,
-                        )
+                result = await _sweep_for_org(factory, org_id=org_id)
+                summary = result.summary()
                 totals["rotated"] += summary["rotated"]
                 totals["expiry_notices"] += summary["expiry_notices"]
                 totals["orphaned_keys_found"] += summary["orphaned_keys_found"]
                 totals["orphaned_keys_revoked"] += summary["orphaned_keys_revoked"]
+                if result.has_actions:
+                    try:
+                        async with factory() as audit_session, audit_session.begin():
+                            await append_system_audit_event(
+                                audit_session,
+                                event_type="api_key_lifecycle_run",
+                                org_id=org_id,
+                                resource_type="organisation",
+                                resource_id=org_id,
+                                payload_json=summary,
+                            )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        # The lifecycle actions already committed (and any
+                        # rotation email was already sent): an audit failure is
+                        # surfaced loudly but never rolls them back.
+                        totals["errors"] += 1
+                        _log.exception(
+                            "saq.key_lifecycle_automation_audit_failed",
+                            extra={"org_id": str(org_id), "event_type": "api_key_lifecycle_run"},
+                        )
             except asyncio.CancelledError:
                 raise
             except Exception:

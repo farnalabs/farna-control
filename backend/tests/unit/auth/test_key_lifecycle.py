@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.auth import key_lifecycle as key_lifecycle_module
 from farna.auth.api_key import (
     ApiKeyInvalidError,
     ApiKeyLifecyclePolicyError,
@@ -29,7 +30,7 @@ from farna.auth.key_lifecycle import (
     build_orphaned_key_report,
     deliver_rotated_key_email,
     reconcile_orphaned_keys,
-    run_key_lifecycle_automation,
+    run_key_lifecycle_sweep,
     run_scheduled_rotation,
     send_expiry_notices,
 )
@@ -72,7 +73,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 async def _seed_org(session: AsyncSession, label: str = "lifecycle") -> uuid.UUID:
     org_id = uuid.uuid4()
-    session.add(Organisation(id=org_id, name=f"Org {label}", slug=f"org-{label}-{org_id.hex[:8]}"))
+    session.add(Organisation(id=org_id, name=f"Org {label}", slug=f"org-{label}-{org_id.hex[:8]}", status="active"))
     await session.flush()
     return org_id
 
@@ -166,6 +167,16 @@ async def _mint(
     )
 
 
+def _aware(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _make_expiry_aware(row: OrgApiKey) -> OrgApiKey:
+    if row.expires_at is not None and row.expires_at.tzinfo is None:
+        row.expires_at = row.expires_at.replace(tzinfo=UTC)
+    return row
+
+
 # ---------------------------------------------------------------------------
 # Policy fields on create/update
 # ---------------------------------------------------------------------------
@@ -244,6 +255,70 @@ async def test_update_api_key_sets_clears_policy_and_resets_expiry_notice(sessio
             rotation_interval_days=0,
         )
     assert key.rotation_interval_days is None
+
+
+async def test_update_api_key_unchanged_expiry_keeps_notice_stamp_and_change_resets(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label="policy-expiry-echo")
+    now = datetime.now(UTC)
+    expiring_at = now + timedelta(days=3)
+    key, _raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name="expiry-echo-key",
+        expires_at=expiring_at,
+    )
+    stamp = now - timedelta(hours=1)
+    key.expiry_notice_sent_at = stamp
+    await session.flush()
+
+    # An echo update (rename carrying the stored expiry back) must not reset
+    # the notice stamp, so the next sweep does not send a duplicate notice.
+    echoed = await update_api_key(
+        session,
+        key.id,
+        org_id,
+        actor_account_id=owner,
+        actor_role="admin",
+        name="renamed-key",
+        expires_at=expiring_at,
+    )
+    assert echoed is key
+    assert key.name == "renamed-key"
+    assert _aware(key.expiry_notice_sent_at) == stamp
+    await session.refresh(key)
+    unchanged = await update_api_key(
+        session,
+        key.id,
+        org_id,
+        actor_account_id=owner,
+        actor_role="admin",
+        expires_at=expiring_at,
+    )
+    assert unchanged is key
+    assert _aware(key.expiry_notice_sent_at) == stamp
+    duplicate_check = await send_expiry_notices(session, org_id=org_id, now=now)
+    assert duplicate_check.count == 0
+
+    # A real expiry change is a new notice window: the stamp resets and the
+    # sweep emits one fresh notice.
+    moved_expiry = now + timedelta(days=4)
+    changed = await update_api_key(
+        session,
+        key.id,
+        org_id,
+        actor_account_id=owner,
+        actor_role="admin",
+        expires_at=moved_expiry,
+    )
+    assert changed is key
+    assert key.expiry_notice_sent_at is None
+    assert key.expires_at is not None
+    assert key.expires_at.replace(tzinfo=UTC) == moved_expiry
+    fresh_notice = await send_expiry_notices(session, org_id=org_id, now=now)
+    assert fresh_notice.count == 1
+    assert fresh_notice.notices[0].key_id == key.id
 
 
 # ---------------------------------------------------------------------------
@@ -411,7 +486,10 @@ async def test_run_scheduled_rotation_skips_expired_key(session: AsyncSession) -
     assert expired_raw.startswith("mk_")
 
 
-async def test_run_scheduled_rotation_rolls_back_when_delivery_fails(session: AsyncSession) -> None:
+async def test_run_scheduled_rotation_sweep_delivery_failure_compensates_committed_rotation(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
     org_id = await _seed_org(session)
     owner = await _seed_owner(session, org_id, label="rotation-delivery")
     now = datetime.now(UTC)
@@ -425,25 +503,122 @@ async def test_run_scheduled_rotation_rolls_back_when_delivery_fails(session: As
     )
     key.rotation_due_at = now - timedelta(days=1)
     await session.flush()
-    deliver = AsyncMock(return_value=False)
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
 
-    failed = await run_scheduled_rotation(session, org_id=org_id, now=now, deliver=deliver)
+    observed: dict[str, object] = {}
 
-    assert failed.count == 0
-    assert deliver.await_count == 1
-    await session.refresh(key)
-    assert key.revoked_at is None
-    if key.expires_at is not None and key.expires_at.tzinfo is None:
-        key.expires_at = key.expires_at.replace(tzinfo=UTC)
-    assert await validate_api_key(session, raw, org_id) is key
+    async def failing_deliver(replacement: OrgApiKey, full_key: str) -> bool:
+        # Delivery runs AFTER the rotation commit: a separate session must see
+        # the old key revoked and the replacement row durably present.
+        async with maker() as check_session, check_session.begin():
+            old_row = await check_session.get(OrgApiKey, key.id)
+            replacement_row = await check_session.get(OrgApiKey, replacement.id)
+            old_revoked = old_row is not None and old_row.revoked_at is not None
+            replacement_present = replacement_row is not None
+            observed["old_revoked"] = old_revoked
+            observed["replacement_present"] = replacement_present
+            observed["secret_not_persisted"] = replacement_present and full_key not in str(replacement_row.__dict__)
+            observed["secret_shape"] = full_key.startswith("mk_")
+        return False
 
-    deliver.return_value = True
-    succeeded = await run_scheduled_rotation(session, org_id=org_id, now=now, deliver=deliver)
+    failed = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=failing_deliver)
 
-    assert succeeded.count == 1
-    assert succeeded.rotated[0].key.name == "delivery-key"
-    with pytest.raises(ApiKeyInvalidError):
-        await validate_api_key(session, raw, org_id)
+    assert failed.rotation.count == 0
+    assert observed == {
+        "old_revoked": True,
+        "replacement_present": True,
+        "secret_not_persisted": True,
+        "secret_shape": True,
+    }
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is None
+        assert old_row.revocation_reason is None
+        remaining = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
+        assert [row.id for row in remaining] == [key.id]
+        _make_expiry_aware(old_row)
+        assert await validate_api_key(check_session, raw, org_id) is old_row
+
+    async def succeeding_deliver(replacement: OrgApiKey, full_key: str) -> bool:
+        return True
+
+    succeeded = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=succeeding_deliver)
+
+    assert succeeded.rotation.count == 1
+    assert succeeded.rotation.rotated[0].key.name == "delivery-key"
+    async with maker() as check_session, check_session.begin():
+        with pytest.raises(ApiKeyInvalidError):
+            await validate_api_key(check_session, raw, org_id)
+        succeeded_row = await check_session.get(OrgApiKey, succeeded.rotation.rotated[0].key.id)
+        assert succeeded_row is not None
+        _make_expiry_aware(succeeded_row)
+        assert (await validate_api_key(check_session, succeeded.rotation.rotated[0].full_key, org_id)) is succeeded_row
+
+
+async def test_run_key_lifecycle_sweep_later_key_failure_keeps_earlier_rotation(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label="rotation-later-failure")
+    now = datetime.now(UTC)
+    first_key, first_raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name="first-due-key",
+        expires_at=now + timedelta(days=30),
+        rotation_interval_days=7,
+    )
+    second_key, second_raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name="second-due-key",
+        expires_at=now + timedelta(days=30),
+        rotation_interval_days=7,
+    )
+    first_key.rotation_due_at = now - timedelta(days=2)
+    second_key.rotation_due_at = now - timedelta(days=1)
+    await session.flush()
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    real_create = key_lifecycle_module.create_api_key
+    calls = {"count": 0}
+
+    async def flaky_create(db_session: AsyncSession, **kwargs: object) -> tuple[OrgApiKey, str]:
+        calls["count"] += 1
+        if calls["count"] == 1:
+            return await real_create(db_session, **kwargs)  # type: ignore[arg-type]
+        raise RuntimeError("second key rotation failed")
+
+    async def deliver_ok(replacement: OrgApiKey, full_key: str) -> bool:
+        return True
+
+    with patch.object(key_lifecycle_module, "create_api_key", new=flaky_create):
+        result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_ok)
+
+    assert calls["count"] == 2
+    assert result.rotation.count == 1
+    rotated = result.rotation.rotated[0]
+    async with maker() as check_session, check_session.begin():
+        rotated_old = await check_session.get(OrgApiKey, rotated.old_key_id)
+        assert rotated_old is not None
+        assert rotated_old.revoked_at is not None
+        assert rotated_old.revocation_reason == REVOCATION_REASON_KEY_ROTATION
+        remaining_old = second_key if rotated.old_key_id == first_key.id else first_key
+        remaining_raw = second_raw if rotated.old_key_id == first_key.id else first_raw
+        failed_old = await check_session.get(OrgApiKey, remaining_old.id)
+        assert failed_old is not None
+        assert failed_old.revoked_at is None
+        _make_expiry_aware(failed_old)
+        assert await validate_api_key(check_session, remaining_raw, org_id) is failed_old
+        rotated_replacement = await check_session.get(OrgApiKey, rotated.key.id)
+        assert rotated_replacement is not None
+        _make_expiry_aware(rotated_replacement)
+        assert (await validate_api_key(check_session, rotated.full_key, org_id)) is rotated_replacement
 
 
 async def test_deliver_rotated_key_email_checks_smtp_and_handles_sends(session: AsyncSession) -> None:
@@ -788,6 +963,109 @@ async def test_build_orphaned_key_report_reconciles_owners_with_negative_case(se
     assert active_key.id not in {entry.key_id for entry in report.orphaned_keys}
 
 
+async def test_orphaned_key_report_per_field_provenance_matches_emitted_fields(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    now = datetime.now(UTC)
+    active_owner = await _seed_owner(session, org_id, label="provenance-active")
+    deactivated_owner = await _seed_owner(
+        session,
+        org_id,
+        label="provenance-deactivated",
+        membership_deactivated_at=now - timedelta(days=1),
+    )
+    deactivated_account = await session.get(Account, deactivated_owner)
+    assert deactivated_account is not None
+    deactivated_account.last_login = now - timedelta(days=2)
+    await _mint(session, org_id=org_id, account_id=active_owner, name="provenance-active-key", expires_at=now + timedelta(days=30))
+    orphan_key, _orphan_raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=deactivated_owner,
+        name="provenance-orphan-key",
+        expires_at=now + timedelta(days=30),
+    )
+    orphan_key.last_used_at = now - timedelta(hours=3)
+    missing_account_key, _missing_raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=uuid.uuid4(),
+        name="provenance-missing-account-key",
+        expires_at=now + timedelta(days=30),
+    )
+    await session.flush()
+
+    report = await build_orphaned_key_report(session, org_id=org_id, now=now)
+
+    expected_report_classes = {
+        "organisation_id": "observed",
+        "generated_at": "observed",
+        "keys_evaluated": "observed",
+        "active_identities": "observed",
+        "orphaned_keys": "derived",
+        "reconciled_active_keys": "derived",
+    }
+    report_by_field = {record.field: record for record in report.provenance}
+    assert {field: record.provenance_class.value for field, record in report_by_field.items()} == expected_report_classes
+    assert report_by_field["orphaned_keys"].method == "reconcile_key_owners_against_active_identities"
+    assert report_by_field["reconciled_active_keys"].method == "reconcile_key_owners_against_active_identities"
+    assert set(report.to_dict()) - {"provenance"} == set(report_by_field)
+
+    by_name = {entry.name: entry for entry in report.orphaned_keys}
+    expected_entry_classes = {
+        "key_id": "observed",
+        "name": "observed",
+        "role": "observed",
+        "scope": "observed",
+        "lookup_prefix": "derived",
+        "owner_account_id": "observed",
+        "owner_display_name": "observed",
+        "owner_kind": "observed",
+        "identity_state": "derived",
+        "expires_at": "observed",
+        "last_used_at": "observed",
+    }
+    observed_entry = by_name["provenance-orphan-key"]
+    observed_records = {record.field: record for record in observed_entry.field_provenance}
+    assert {field: record.provenance_class.value for field, record in observed_records.items()} == expected_entry_classes
+    assert observed_records["lookup_prefix"].method == "mask_api_key_lookup_prefix"
+    assert observed_records["identity_state"].method == "reconcile_key_owner_against_account_and_org_membership"
+    assert set(observed_entry.to_dict()) - {"field_provenance"} == set(observed_records)
+
+    missing_entry = by_name["provenance-missing-account-key"]
+    missing_records = {record.field: record for record in missing_entry.field_provenance}
+    expected_missing_classes = dict(expected_entry_classes)
+    expected_missing_classes["owner_display_name"] = "unavailable"
+    expected_missing_classes["owner_kind"] = "unavailable"
+    expected_missing_classes["last_used_at"] = "unavailable"
+    assert {field: record.provenance_class.value for field, record in missing_records.items()} == expected_missing_classes
+    for unavailable_field in ("owner_display_name", "owner_kind", "last_used_at"):
+        assert missing_records[unavailable_field].reason
+        assert missing_records[unavailable_field].value is None
+    assert set(missing_entry.to_dict()) - {"field_provenance"} == set(missing_records)
+
+    all_fields = set(report_by_field) | set(observed_records) | set(missing_records)
+    assert "last_login" not in all_fields
+    assert "owner.last_login" not in all_fields
+    assert missing_entry.key_id == missing_account_key.id
+
+
+def test_entry_provenance_marks_missing_expiry_unavailable() -> None:
+    key = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="no-expiry",
+        role="operator",
+        scope="org",
+        lookup_prefix="abcd1234",
+        account_id=uuid.uuid4(),
+        expires_at=None,
+        last_used_at=None,
+    )
+    records = {record.field: record for record in key_lifecycle_module._entry_provenance(key, None, "missing_account")}
+    assert records["expires_at"].provenance_class.value == "unavailable"
+    assert records["expires_at"].reason
+    assert records["last_used_at"].provenance_class.value == "unavailable"
+
+
 async def test_reconcile_orphaned_keys_revokes_only_orphans(session: AsyncSession) -> None:
     org_id = await _seed_org(session)
     now = datetime.now(UTC)
@@ -833,7 +1111,10 @@ async def test_reconcile_orphaned_keys_reports_zero_when_update_matches_nothing(
     assert not result.revoked_key_ids
 
 
-async def test_run_key_lifecycle_automation_orders_orphan_rotation_and_notices(session: AsyncSession) -> None:
+async def test_run_key_lifecycle_sweep_orders_orphan_rotation_and_notices(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
     org_id = await _seed_org(session)
     now = datetime.now(UTC)
     active_owner = await _seed_owner(session, org_id, label="automation-active")
@@ -862,13 +1143,20 @@ async def test_run_key_lifecycle_automation_orders_orphan_rotation_and_notices(s
     )
     orphan_key.rotation_due_at = now - timedelta(days=1)
     await session.flush()
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
 
-    result = await run_key_lifecycle_automation(session, org_id=org_id, now=now)
+    async def deliver_ok(replacement: OrgApiKey, full_key: str) -> bool:
+        return True
+
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_ok)
 
     assert result.orphan_reconciliation.revoked_count == 1
-    await session.refresh(orphan_key)
-    assert orphan_key.revoked_at is not None
-    assert orphan_key.revocation_reason == REVOCATION_REASON_ACCOUNT_DECOMMISSIONED
+    async with maker() as check_session, check_session.begin():
+        orphan_row = await check_session.get(OrgApiKey, orphan_key.id)
+        assert orphan_row is not None
+        assert orphan_row.revoked_at is not None
+        assert orphan_row.revocation_reason == REVOCATION_REASON_ACCOUNT_DECOMMISSIONED
     assert result.rotation.count == 1
     assert result.rotation.rotated[0].key.name == "active-rotating"
     assert result.expiry_notices.count == 0
@@ -879,16 +1167,27 @@ async def test_run_key_lifecycle_automation_orders_orphan_rotation_and_notices(s
     assert "full_key" not in summary
 
 
-async def test_run_key_lifecycle_automation_empty_org_has_no_actions(session: AsyncSession) -> None:
+async def test_run_key_lifecycle_sweep_empty_org_has_no_actions(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
     org_id = await _seed_org(session)
-    result = await run_key_lifecycle_automation(session, org_id=org_id, now=datetime.now(UTC))
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=datetime.now(UTC))
     assert result.has_actions is False
     assert result.summary()["rotated"] == 0
 
 
-async def test_run_key_lifecycle_automation_delivers_rotated_keys_when_requested(session: AsyncSession) -> None:
+async def test_run_key_lifecycle_sweep_delivers_rotated_keys_after_commit(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
     org_id = await _seed_org(session)
     owner = await _seed_owner(session, org_id, label="automation-delivery")
+    owner_account = await session.get(Account, owner)
+    assert owner_account is not None
+    owner_email = owner_account.email
     now = datetime.now(UTC)
     key, _raw = await _mint(
         session,
@@ -900,16 +1199,20 @@ async def test_run_key_lifecycle_automation_delivers_rotated_keys_when_requested
     )
     key.rotation_due_at = now - timedelta(days=1)
     await session.flush()
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    settings = SimpleNamespace(smtp_host="smtp.example")
 
-    with patch(
-        "farna.auth.key_lifecycle.deliver_rotated_key_email",
-        new=AsyncMock(return_value=True),
-    ) as deliver:
-        result = await run_key_lifecycle_automation(session, org_id=org_id, now=now, deliver_rotated_keys=True)
+    with (
+        patch("farna.settings.get_settings", return_value=settings),
+        patch("farna.core.email_service.send_email", return_value=True) as send_email,
+    ):
+        result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now)
 
     assert result.rotation.count == 1
-    assert deliver.await_count == 1
-    assert deliver.await_args.kwargs["org_id"] == org_id
+    assert send_email.call_count == 1
+    assert send_email.call_args.args[1] == [owner_email]
+    assert result.rotation.rotated[0].key.rotation_due_at == now + timedelta(days=7)
 
 
 # ---------------------------------------------------------------------------
@@ -1014,7 +1317,7 @@ async def test_key_lifecycle_automation_cron_aggregates_org_results() -> None:
 
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_FakeFactory([org_a, org_b])),
-        patch("farna.auth.key_lifecycle.run_key_lifecycle_automation", new=AsyncMock(return_value=result)) as run,
+        patch("farna.auth.key_lifecycle.run_key_lifecycle_sweep", new=AsyncMock(return_value=result)) as run,
         patch("farna.core.system_audit_logger.append_system_audit_event", new=AsyncMock()) as audit,
     ):
         totals = await sw.key_lifecycle_automation({})
@@ -1026,7 +1329,67 @@ async def test_key_lifecycle_automation_cron_aggregates_org_results() -> None:
     assert totals["expiry_notices"] == 4
     assert totals["orphaned_keys_revoked"] == 2
     assert audit.await_args.kwargs["event_type"] == "api_key_lifecycle_run"
-    assert run.await_args.kwargs["deliver_rotated_keys"] is True
+    assert run.await_args.kwargs["org_id"] == org_b
+
+
+async def test_key_lifecycle_automation_cron_audit_failure_does_not_undo_delivered_rotation(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    import farna.core.saq_worker as sw
+
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label="cron-audit-failure")
+    now = datetime.now(UTC)
+    key, raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name="audit-failure-key",
+        expires_at=now + timedelta(days=30),
+        rotation_interval_days=7,
+    )
+    key.rotation_due_at = now - timedelta(days=1)
+    await session.flush()
+    await session.commit()
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+
+    with (
+        patch.object(sw, "_make_system_session_factory", return_value=maker),
+        patch("farna.settings.get_settings", return_value=SimpleNamespace(smtp_host="smtp.example")),
+        patch("farna.auth.key_lifecycle._send_rotated_key_email", new=AsyncMock(return_value=True)) as deliver,
+        patch(
+            "farna.core.system_audit_logger.append_system_audit_event",
+            new=AsyncMock(side_effect=RuntimeError("audit down")),
+        ) as audit,
+    ):
+        totals = await sw.key_lifecycle_automation({})
+
+    assert totals["rotated"] == 1
+    assert totals["errors"] == 1
+    assert deliver.await_count == 1
+    assert audit.await_count == 1
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is not None
+        assert old_row.revocation_reason == REVOCATION_REASON_KEY_ROTATION
+        live_rows = list(
+            (
+                await check_session.execute(
+                    select(OrgApiKey).where(
+                        OrgApiKey.organisation_id == org_id,
+                        OrgApiKey.revoked_at.is_(None),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert len(live_rows) == 1
+        assert live_rows[0].name == "audit-failure-key"
+        with pytest.raises(ApiKeyInvalidError):
+            await validate_api_key(check_session, raw, org_id)
 
 
 async def test_key_lifecycle_automation_cron_isolates_org_failures() -> None:
@@ -1046,7 +1409,7 @@ async def test_key_lifecycle_automation_cron_isolates_org_failures() -> None:
 
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_FakeFactory([org_a, org_b])),
-        patch("farna.auth.key_lifecycle.run_key_lifecycle_automation", new=run),
+        patch("farna.auth.key_lifecycle.run_key_lifecycle_sweep", new=run),
         patch("farna.core.system_audit_logger.append_system_audit_event", new=AsyncMock()) as audit,
     ):
         totals = await sw.key_lifecycle_automation({})
@@ -1072,7 +1435,7 @@ async def test_key_lifecycle_automation_cron_skips_audit_when_no_actions() -> No
 
     with (
         patch.object(sw, "_make_system_session_factory", return_value=_FakeFactory([org_a])),
-        patch("farna.auth.key_lifecycle.run_key_lifecycle_automation", new=AsyncMock(return_value=result)),
+        patch("farna.auth.key_lifecycle.run_key_lifecycle_sweep", new=AsyncMock(return_value=result)),
         patch("farna.core.system_audit_logger.append_system_audit_event", new=AsyncMock()) as audit,
     ):
         totals = await sw.key_lifecycle_automation({})
@@ -1080,3 +1443,378 @@ async def test_key_lifecycle_automation_cron_skips_audit_when_no_actions() -> No
     assert audit.await_count == 0
     assert totals["rotated"] == 0
     assert totals["organisations"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Sweep failure-path coverage (commit/delivery/compensation/finalize edge cases)
+# ---------------------------------------------------------------------------
+
+
+class _ScalarRowsResult:
+    def __init__(self, rows: list[object]) -> None:
+        self._rows = rows
+
+    def scalars(self) -> _ScalarRowsResult:
+        return self
+
+    def all(self) -> list[object]:
+        return self._rows
+
+
+class _SingleRowSession:
+    def __init__(self, row: object) -> None:
+        self._row = row
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        return None
+
+    def begin(self) -> _SingleRowSession:
+        return self
+
+    async def execute(self, _stmt: object) -> _ScalarRowsResult:
+        return _ScalarRowsResult([self._row])
+
+
+class _SingleRowFactory:
+    def __init__(self, row: object) -> None:
+        self._row = row
+
+    def __call__(self) -> _SingleRowSession:
+        return _SingleRowSession(self._row)
+
+
+class _RaisingSessionFactory:
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    def __call__(self) -> object:
+        raise self._exc
+
+
+async def _seed_due_key(
+    session: AsyncSession,
+    *,
+    label: str,
+    name: str = "sweep-edge-key",
+) -> tuple[uuid.UUID, OrgApiKey, str]:
+    org_id = await _seed_org(session)
+    owner = await _seed_owner(session, org_id, label=label)
+    now = datetime.now(UTC)
+    key, raw = await _mint(
+        session,
+        org_id=org_id,
+        account_id=owner,
+        name=name,
+        expires_at=now + timedelta(days=30),
+        rotation_interval_days=7,
+    )
+    key.rotation_due_at = now - timedelta(days=1)
+    await session.flush()
+    await session.commit()
+    return org_id, key, raw
+
+
+async def test_sweep_commit_rotation_returns_none_for_missing_or_malformed_key(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, _key, _raw = await _seed_due_key(session, label="missing-row")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    missing = await key_lifecycle_module._commit_rotation_for_key(
+        maker,
+        org_id=org_id,
+        key_id=uuid.uuid4(),
+        moment=now,
+    )
+    assert missing is None
+    skipped = await key_lifecycle_module._rotate_one_due_key(
+        maker,
+        org_id=org_id,
+        key_id=uuid.uuid4(),
+        moment=now,
+        deliver=AsyncMock(return_value=True),
+    )
+    assert skipped is None
+
+    malformed_row = SimpleNamespace(id=uuid.uuid4(), rotation_interval_days=None, rotation_due_at=None, created_at=now)
+    malformed = await key_lifecycle_module._commit_rotation_for_key(
+        _SingleRowFactory(malformed_row),
+        org_id=org_id,
+        key_id=uuid.uuid4(),
+        moment=now,
+    )
+    assert malformed is None
+
+
+async def test_sweep_compensation_skipped_when_old_key_state_changed(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, raw = await _seed_due_key(session, label="comp-skip", name="comp-skip-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_after_foreign_revocation(replacement: OrgApiKey, full_key: str) -> bool:
+        async with maker() as foreign_session, foreign_session.begin():
+            old_row = await foreign_session.get(OrgApiKey, key.id)
+            assert old_row is not None
+            old_row.revocation_reason = "operator"
+        return False
+
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_after_foreign_revocation)
+
+    assert result.rotation.count == 0
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is not None
+        assert old_row.revocation_reason == "operator"
+        keys = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
+        assert len(keys) == 2
+        with pytest.raises(ApiKeyInvalidError):
+            await validate_api_key(check_session, raw, org_id)
+
+
+async def test_sweep_compensation_keeps_already_revoked_replacement(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, raw = await _seed_due_key(session, label="comp-revoked-replacement", name="comp-revoked-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_after_replacement_revoked(replacement: OrgApiKey, full_key: str) -> bool:
+        async with maker() as foreign_session, foreign_session.begin():
+            replacement_row = await foreign_session.get(OrgApiKey, replacement.id)
+            assert replacement_row is not None
+            replacement_row.revoked_at = datetime.now(UTC)
+            replacement_row.revocation_reason = "operator"
+        return False
+
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_after_replacement_revoked)
+
+    assert result.rotation.count == 0
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is None
+        kept = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
+        assert len(kept) == 2
+        revoked_replacement = next(row for row in kept if row.id != key.id)
+        assert revoked_replacement.revoked_at is not None
+        _make_expiry_aware(old_row)
+        assert await validate_api_key(check_session, raw, org_id) is old_row
+
+
+async def test_compensation_failure_paths_log_and_propagate_cancel() -> None:
+    now = datetime.now(UTC)
+    await key_lifecycle_module._compensate_failed_delivery(
+        _RaisingSessionFactory(RuntimeError("db down")),
+        org_id=uuid.uuid4(),
+        old_key_id=uuid.uuid4(),
+        replacement_id=uuid.uuid4(),
+        moment=now,
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await key_lifecycle_module._compensate_failed_delivery(
+            _RaisingSessionFactory(asyncio.CancelledError()),
+            org_id=uuid.uuid4(),
+            old_key_id=uuid.uuid4(),
+            replacement_id=uuid.uuid4(),
+            moment=now,
+        )
+
+
+async def test_sweep_delivery_exception_compensates(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, raw = await _seed_due_key(session, label="delivery-exception", name="delivery-exception-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_raises(replacement: OrgApiKey, full_key: str) -> bool:
+        raise RuntimeError("delivery blew up")
+
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_raises)
+
+    assert result.rotation.count == 0
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is None
+        keys = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
+        assert [row.id for row in keys] == [key.id]
+        _make_expiry_aware(old_row)
+        assert await validate_api_key(check_session, raw, org_id) is old_row
+
+
+async def test_sweep_delivery_cancellation_compensates_and_propagates(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, raw = await _seed_due_key(session, label="delivery-cancel", name="delivery-cancel-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_cancelled(replacement: OrgApiKey, full_key: str) -> bool:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_cancelled)
+
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is None
+        keys = list((await check_session.execute(select(OrgApiKey).where(OrgApiKey.organisation_id == org_id))).scalars().all())
+        assert [row.id for row in keys] == [key.id]
+        _make_expiry_aware(old_row)
+        assert await validate_api_key(check_session, raw, org_id) is old_row
+
+
+async def test_rotate_one_due_key_propagates_commit_cancellation(engine: AsyncEngine) -> None:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    with (
+        patch.object(
+            key_lifecycle_module,
+            "_commit_rotation_for_key",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await key_lifecycle_module._rotate_one_due_key(
+            maker,
+            org_id=uuid.uuid4(),
+            key_id=uuid.uuid4(),
+            moment=datetime.now(UTC),
+            deliver=AsyncMock(return_value=True),
+        )
+
+
+async def test_sweep_finalize_failure_leaves_rotation_committed_and_logged(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, _raw = await _seed_due_key(session, label="finalize-failure", name="finalize-failure-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_then_revoke_replacement(replacement: OrgApiKey, full_key: str) -> bool:
+        async with maker() as change_session, change_session.begin():
+            replacement_row = await change_session.get(OrgApiKey, replacement.id)
+            assert replacement_row is not None
+            replacement_row.revoked_at = datetime.now(UTC)
+            replacement_row.revocation_reason = "operator"
+        return True
+
+    result = await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_then_revoke_replacement)
+
+    assert result.rotation.count == 1
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is not None
+        replacement_row = await check_session.get(OrgApiKey, result.rotation.rotated[0].key.id)
+        assert replacement_row is not None
+        assert replacement_row.revoked_at is not None
+
+
+async def test_sweep_finalize_cancellation_propagates(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, _raw = await _seed_due_key(session, label="finalize-cancel", name="finalize-cancel-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+
+    async def deliver_ok(replacement: OrgApiKey, full_key: str) -> bool:
+        return True
+
+    with (
+        patch.object(
+            key_lifecycle_module,
+            "_finalize_delivered_rotation",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await run_key_lifecycle_sweep(maker, org_id=org_id, now=now, deliver=deliver_ok)
+
+    async with maker() as check_session, check_session.begin():
+        old_row = await check_session.get(OrgApiKey, key.id)
+        assert old_row is not None
+        assert old_row.revoked_at is not None
+
+
+async def test_make_email_delivery_rejects_missing_or_foreign_replacement(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, _raw = await _seed_due_key(session, label="email-delivery-guard", name="email-guard-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    delivery = key_lifecycle_module._make_email_delivery(maker, org_id=org_id)
+
+    missing_target = SimpleNamespace(id=uuid.uuid4())
+    assert await delivery(missing_target, "mk_never_sent") is False  # type: ignore[arg-type]
+
+    foreign_org_delivery = key_lifecycle_module._make_email_delivery(maker, org_id=uuid.uuid4())
+    assert await foreign_org_delivery(key, "mk_never_sent") is False
+
+
+async def test_make_email_delivery_handles_disabled_smtp_and_no_recipients(
+    engine: AsyncEngine,
+    session: AsyncSession,
+) -> None:
+    org_id, key, _raw = await _seed_due_key(session, label="email-delivery-disabled", name="email-disabled-key")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    delivery = key_lifecycle_module._make_email_delivery(maker, org_id=org_id)
+
+    with patch("farna.settings.get_settings", return_value=SimpleNamespace(smtp_host="")):
+        disabled = await delivery(key, "mk_never_sent")
+    assert disabled is False
+
+    enabled = SimpleNamespace(smtp_host="smtp.example")
+    with (
+        patch("farna.settings.get_settings", return_value=enabled),
+        patch.object(key_lifecycle_module, "_rotation_recipients", new=AsyncMock(return_value=[])),
+    ):
+        no_recipients = await delivery(key, "mk_never_sent")
+    assert no_recipients is False
+
+
+async def test_key_lifecycle_automation_cron_propagates_sweep_cancellation() -> None:
+    import farna.core.saq_worker as sw
+
+    org_a = uuid.uuid4()
+    with patch.object(sw, "_make_system_session_factory", return_value=_FakeFactory([org_a])), patch("farna.auth.key_lifecycle.run_key_lifecycle_sweep", new=AsyncMock(side_effect=asyncio.CancelledError())), pytest.raises(asyncio.CancelledError):
+        await sw.key_lifecycle_automation({})
+
+
+async def test_key_lifecycle_automation_cron_propagates_audit_cancellation() -> None:
+    import farna.core.saq_worker as sw
+
+    org_a = uuid.uuid4()
+    result = MagicMock()
+    result.has_actions = True
+    result.summary.return_value = {
+        "rotated": 0,
+        "expiry_notices": 0,
+        "orphaned_keys_found": 0,
+        "orphaned_keys_revoked": 0,
+    }
+    with (
+        patch.object(sw, "_make_system_session_factory", return_value=_FakeFactory([org_a])),
+        patch("farna.auth.key_lifecycle.run_key_lifecycle_sweep", new=AsyncMock(return_value=result)),
+        patch(
+            "farna.core.system_audit_logger.append_system_audit_event",
+            new=AsyncMock(side_effect=asyncio.CancelledError()),
+        ),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await sw.key_lifecycle_automation({})
