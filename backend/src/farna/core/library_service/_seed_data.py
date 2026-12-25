@@ -2292,9 +2292,6 @@ _BUILTIN_PRIMITIVES.extend(
     ]
 )
 
-# ---------------------------------------------------------------------------
-# Onboarding starter job: Review a Pull Request
-# ---------------------------------------------------------------------------
 _BUILTIN_PRIMITIVES.extend(
     [
         _make_native(

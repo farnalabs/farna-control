@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -368,7 +368,7 @@ async def test_azure_helper_edge_cases() -> None:
 
     client = _FakeClient()
     query = ConnectorQuery(resource="pr_files", filters={"project": "p", "repo": "r", "pull_number": "1"})
-    entries = await _azure_pr_change_entries(client, query)  # type: ignore[arg-type]
+    entries = await _azure_pr_change_entries(cast(httpx.AsyncClient, client), query)
     assert entries[0]["item"]["path"] == "/a"
     assert not _entry_path({"item": None})
     assert not _entry_path({"item": {"path": None}})

@@ -74,7 +74,6 @@ EXPECTED_DEFINITIONS: dict[str, dict[str, Any]] = {
         },
         "required": ["decision", "summary"],
     },
-    # FAR-3563: the onboarding Review a PR decision schema ships verbatim too.
     "onboarding-review-decision": onboarding_review_pr.REVIEW_DECISION_SCHEMA,
     # FAR-2933: ships ``definition_json`` verbatim (no ``fields`` conversion), so
     # the installed definition is the seed schema unchanged.
