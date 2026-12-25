@@ -292,22 +292,47 @@ routes:
         deprecated: false
 
     /agents:
-        name: agent-catalogue
+        name: agent-list
         breadcrumb: Agents
         parent: /
-        product_map: [feat-agents-catalogue]
+        product_map: [feat-agents]
         sidebar_group: configuration
         sidebar_order: 35
         type: list_page
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
+        deprecated: false
+
+    /agents/snippets:
+        name: agent-snippets
+        breadcrumb: Snippets
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
+        <<: *admin_viewer
+        required_permissions: [snippet.list]
+        visibility: unreleased
+        deprecated: false
+
+    /agents/catalogue:
+        name: agent-catalogue
+        breadcrumb: Agents catalogue
+        parent: /agents
+        product_map: [feat-agents-catalogue]
+        sidebar_group:
+        sidebar_order:
+        type: list_page
         <<: *community
         deprecated: false
-        exact: true
 
     /agents/new:
         name: agent-create
         breadcrumb: New Agent
         parent: /pipelines
-        product_map: [feat-pipelines]
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -315,11 +340,27 @@ routes:
         required_permissions: [agent.create]
         deprecated: false
 
+    /agents/:id:
+        name: agent-detail
+        breadcrumb: Agent
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: detail_page
+        pattern: /agents/:id
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
+        deprecated: false
+
     /agents/:id/edit:
         name: agent-edit
         breadcrumb: Edit Agent
         parent: /pipelines
-        product_map: [feat-pipelines]
+        product_map: [feat-agents]
         sidebar_group:
         sidebar_order:
         type: form_page
@@ -328,6 +369,22 @@ routes:
           - id
         <<: *community
         required_permissions: [agent.update]
+        deprecated: false
+
+    /agents/:id/versions:
+        name: agent-versions
+        breadcrumb: Agent Versions
+        parent: /agents
+        product_map: [feat-agents]
+        sidebar_group:
+        sidebar_order:
+        type: page
+        pattern: /agents/:id/versions
+        dynamic_params:
+          - id
+        <<: *admin_viewer
+        required_permissions: [agent.list]
+        visibility: unreleased
         deprecated: false
 
     /runs/:id:
@@ -8433,6 +8490,40 @@ elements:
         type: element
         dynamic_testid: false
     /agents:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agents-list-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/snippets:
+      - testid: agents-tab-agents
+        type: button
+        dynamic_testid: false
+      - testid: agents-tab-snippets
+        type: button
+        dynamic_testid: false
+      - testid: agent-snippets-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id:
+      - testid: agent-detail-back-link
+        type: link
+        dynamic_testid: false
+      - testid: agent-detail-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/:id/versions:
+      - testid: agent-versions-back-link
+        type: link
+        dynamic_testid: false
+      - testid: agent-versions-placeholder
+        type: element
+        dynamic_testid: false
+    /agents/catalogue:
       - testid: agent-catalogue
         type: element
         dynamic_testid: false
@@ -9284,12 +9375,24 @@ features:
         behaviours:
             - "[x] The /admin/update-check page reports the running version, whether outbound egress is allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED), whether automatic checks are enabled, the configured feed URL and interval, the last check time and result, the latest known version, and the security advisories with an affected or not-affected badge for the running version sorted by severity; the state headline is the server's own message rendered verbatim, so an egress-blocked (disabled) or never-run (unknown) check reads exactly as the server intends and never as up to date (GET /api/v1/admin/update-check, org.config viewer read; frontend/src/views/AdminUpdateCheckView.vue)"
             - "[x] The controls save the stored automatic-check toggle (auto_check_enabled), feed URL and interval, run a manual check, and import a signed manifest from a file for an air-gapped instance (PUT /api/v1/admin/update-check/config, POST .../run, POST .../import multipart); the Check for updates button is visible to system administrators only and is disabled with copy naming FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED when egress is blocked; the mutating endpoints are gated on the system.config.manage permission and a 403 renders a clear permission state rather than an error toast; every action reports its result through a persistent polite (success) or assertive (failure) live region, and a failed check surfaces the server error (frontend/src/views/AdminUpdateCheckView.vue, frontend/src/__tests__/AdminUpdateCheckView.spec.ts)"
+    feat-agents:
+        description: Farna Agents management, versioned agent definitions and the reusable guidance snippet library
+        status: partial
+        behaviours:
+            - "[x] Agents and Snippets navigation scaffolding is registered at /agents and /agents/snippets in the CONFIGURATION sidebar group beside Runners, gated for viewer, operator and admin roles behind agent.list and snippet.list, with agent detail and version-history routes, while the existing agent create and edit routes stay live and keep their live /pipelines parent so cancelling or following the breadcrumb never bounces a normal-mode user to the Dashboard. The four placeholder routes (/agents, /agents/snippets, /agents/:id, /agents/:id/versions) are visibility: unreleased (dev-mode only, hidden from the sidebar and normal navigation until FAR-3526/FAR-3527 deliver the UIs)"
+            - "[x] Agents are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
+            - "[ ] Agent list, detail, create, edit, publish and version history management UI"
+            - "[ ] Snippet library list, search, folder navigation, editor and delete flows"
+            - "[ ] Pipeline node picker selects an exact published agent version and runner profile"
+            - "[ ] Run detail shows dispatched agent version, resolved digest and runner provenance"
+        deferrals:
+            - "Agent management UI is delivered by FAR-3527"
+            - "Snippet library UI is delivered by FAR-3526"
     feat-pipelines:
         description: Visual pipeline editor, composite editor, and node categories
         status: covered
         behaviours:
             - "[x] The pipeline editor creates, edits, and saves pipeline graphs with nodes and edges"
-            - "[x] Agent definitions are authored in the product UI (FAR-2901) instead of only through the API: /agents/new creates one behind agent.create and /agents/:id/edit updates one behind agent.update, both sending the exact AgentCreate/AgentUpdate body the REST endpoints require, including required_environment_capabilities and template_id which have no default and 422 when omitted. An edit only sends a schema id that actually changed, so an unchanged pinned binding is never silently moved to the org's latest version. The pipeline editor's bind-agent picker links here when the org has no agents, gated on the agent catalog having actually loaded so a failed fetch never claims the org has none. Both routes are reachable from the Cmd+K command palette: a permission-gated New Agent entry behind agent.create, and one edit entry per existing agent behind agent.update, so neither authoring page is stranded outside the palette."
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"

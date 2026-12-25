@@ -504,7 +504,7 @@ function normalizeTemplateId(raw: string): string | null {
 }
 
 function backToPipelines(): void {
-  void router.push({ name: 'pipelines' })
+  void router.push({ name: 'pipeline-list' })
 }
 
 async function createAgent(): Promise<void> {

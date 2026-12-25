@@ -92,6 +92,7 @@ _TABLE_NAMES = {
     "audit_chain_heads",
     "connector_instances",
     "checks",
+    "composite_templates",
     "organisations",
     "org_memberships",
     "pipeline_edges",

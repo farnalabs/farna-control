@@ -3907,6 +3907,291 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/agents/{agent_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Agent Versions Endpoint */
+        get: operations["list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get"];
+        put?: never;
+        /** Create Agent Version Endpoint */
+        post: operations["create_agent_version_endpoint_api_v1_agents__agent_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Agent Version Endpoint */
+        get: operations["get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Agent Version Endpoint */
+        patch: operations["update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Publish Agent Version Endpoint */
+        post: operations["publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Archive Agent Version Endpoint */
+        post: operations["archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/versions/{version_id}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Preview Agent Version Endpoint */
+        get: operations["preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agents/{agent_id}/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export Agent Version Endpoint */
+        get: operations["export_agent_version_endpoint_api_v1_agents__agent_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippet-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Snippet Folders Endpoint */
+        get: operations["list_snippet_folders_endpoint_api_v1_snippet_folders_get"];
+        put?: never;
+        /** Create Snippet Folder Endpoint */
+        post: operations["create_snippet_folder_endpoint_api_v1_snippet_folders_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippet-folders/{folder_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Snippet Folder Endpoint */
+        get: operations["get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Snippet Folder Endpoint */
+        delete: operations["delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Snippet Folder Endpoint */
+        patch: operations["update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/snippets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Snippets Endpoint */
+        get: operations["list_snippets_endpoint_api_v1_snippets_get"];
+        put?: never;
+        /** Create Snippet Endpoint */
+        post: operations["create_snippet_endpoint_api_v1_snippets_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippets/{snippet_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Snippet Endpoint */
+        get: operations["get_snippet_endpoint_api_v1_snippets__snippet_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Snippet Endpoint */
+        delete: operations["delete_snippet_endpoint_api_v1_snippets__snippet_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Snippet Endpoint */
+        patch: operations["update_snippet_endpoint_api_v1_snippets__snippet_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/snippets/{snippet_id}/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Snippet Versions Endpoint */
+        get: operations["list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get"];
+        put?: never;
+        /** Create Snippet Version Endpoint */
+        post: operations["create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippets/{snippet_id}/versions/{version}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Snippet Version Endpoint */
+        get: operations["get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/snippets/{snippet_id}/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Snippet Tags Endpoint */
+        put: operations["set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tags Endpoint */
+        get: operations["list_tags_endpoint_api_v1_tags_get"];
+        put?: never;
+        /** Create Tag Endpoint */
+        post: operations["create_tag_endpoint_api_v1_tags_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tags/{tag_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Tag Endpoint */
+        delete: operations["delete_tag_endpoint_api_v1_tags__tag_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/agent-versions/{version_id}/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Agent Version Bundle
+         * @description Return the exact stored canonical bundle bytes for the grant's version.
+         */
+        get: operations["get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/parameter-schemas": {
         parameters: {
             query?: never;
@@ -12748,6 +13033,38 @@ export interface components {
             schema_profile?: ("verbatim" | "provider-strict" | "runtime-sdk") | null;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
+            /** Kind */
+            kind?: string | null;
+            /** Slug */
+            slug?: string | null;
+        };
+        /** AgentExportFile */
+        AgentExportFile: {
+            /** Path */
+            path: string;
+            /** Content */
+            content: string;
+        };
+        /** AgentExportResponse */
+        AgentExportResponse: {
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /**
+             * Agent Version Id
+             * Format: uuid
+             */
+            agent_version_id: string;
+            /** Version No */
+            version_no: number;
+            /** Format */
+            format: string;
+            /** Bundle Digest */
+            bundle_digest: string;
+            /** Files */
+            files: components["schemas"]["AgentExportFile"][];
         };
         /** AgentListResponse */
         AgentListResponse: {
@@ -12831,6 +13148,15 @@ export interface components {
             /** Schema Profile */
             schema_profile?: string | null;
             /**
+             * Kind
+             * @default inline_llm
+             */
+            kind: string;
+            /** Slug */
+            slug?: string | null;
+            /** Current Version Id */
+            current_version_id?: string | null;
+            /**
              * Created By
              * Format: uuid
              */
@@ -12894,6 +13220,342 @@ export interface components {
             output_schema_version?: string | null;
             /** Parameter Schema Id */
             parameter_schema_id?: string | null;
+            /** Slug */
+            slug?: string | null;
+        };
+        /** AgentVersionCreate */
+        AgentVersionCreate: {
+            /** Kind */
+            kind?: string | null;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
+            /** Prompt Template */
+            prompt_template?: string | null;
+            /** Agent Commands */
+            agent_commands?: string[] | null;
+            /** Token Budget */
+            token_budget?: number | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
+            /** Input Schema Id */
+            input_schema_id?: string | null;
+            /** Input Schema Version */
+            input_schema_version?: string | null;
+            /** Output Schema Id */
+            output_schema_id?: string | null;
+            /** Output Schema Version */
+            output_schema_version?: string | null;
+            /** Schema Profile */
+            schema_profile?: string | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities?: string[];
+            /** Permissions Json */
+            permissions_json?: {
+                [key: string]: unknown;
+            };
+            /** Snippets */
+            snippets?: components["schemas"]["AgentVersionSnippetSpec"][];
+            /** Files */
+            files?: components["schemas"]["AgentVersionFileSpec"][];
+            /** Mcp Servers */
+            mcp_servers?: components["schemas"]["AgentVersionMcpServerSpec"][];
+            /** Secret Refs */
+            secret_refs?: components["schemas"]["AgentVersionSecretRefSpec"][];
+        };
+        /** AgentVersionFileResponse */
+        AgentVersionFileResponse: {
+            /** Path */
+            path: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
+            /** Content */
+            content?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /** AgentVersionFileSpec */
+        AgentVersionFileSpec: {
+            /** Path */
+            path: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "remove";
+            /** Content */
+            content?: string | null;
+            /** Sha256 */
+            sha256?: string | null;
+        };
+        /** AgentVersionListResponse */
+        AgentVersionListResponse: {
+            /** Items */
+            items: components["schemas"]["AgentVersionResponse"][];
+            /** Total */
+            total: number;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+        };
+        /** AgentVersionMcpServerResponse */
+        AgentVersionMcpServerResponse: {
+            /**
+             * Mcp Server Id
+             * Format: uuid
+             */
+            mcp_server_id: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
+            /** Tools Hash */
+            tools_hash?: string | null;
+            /** Allowed Tools */
+            allowed_tools?: string[] | null;
+        };
+        /** AgentVersionMcpServerSpec */
+        AgentVersionMcpServerSpec: {
+            /**
+             * Mcp Server Id
+             * Format: uuid
+             */
+            mcp_server_id: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "repin" | "remove";
+            /** Tools Hash */
+            tools_hash?: string | null;
+            /** Allowed Tools */
+            allowed_tools?: string[] | null;
+        };
+        /** AgentVersionPreviewResponse */
+        AgentVersionPreviewResponse: {
+            /** Resolved Json */
+            resolved_json: {
+                [key: string]: unknown;
+            };
+            /** Resolved Digest */
+            resolved_digest: string;
+            /** Bundle Digest */
+            bundle_digest: string;
+            /** Provenance */
+            provenance: {
+                [key: string]: unknown;
+            };
+        };
+        /** AgentVersionResponse */
+        AgentVersionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /**
+             * Agent Id
+             * Format: uuid
+             */
+            agent_id: string;
+            /** Version No */
+            version_no: number;
+            /** Status */
+            status: string;
+            /** Kind */
+            kind: string;
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
+            /** Prompt Template */
+            prompt_template?: string | null;
+            /** Agent Commands */
+            agent_commands?: string[] | null;
+            /** Token Budget */
+            token_budget?: number | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
+            /** Input Schema Id */
+            input_schema_id?: string | null;
+            /** Input Schema Version */
+            input_schema_version?: string | null;
+            /** Output Schema Id */
+            output_schema_id?: string | null;
+            /** Output Schema Version */
+            output_schema_version?: string | null;
+            /** Schema Profile */
+            schema_profile?: string | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities?: string[];
+            /** Permissions Json */
+            permissions_json?: {
+                [key: string]: unknown;
+            };
+            /** Resolved Json */
+            resolved_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Resolved Digest */
+            resolved_digest?: string | null;
+            /** Bundle Digest */
+            bundle_digest?: string | null;
+            /**
+             * Source
+             * @default authored
+             */
+            source: string;
+            /** Created By */
+            created_by?: string | null;
+            /** Published By */
+            published_by?: string | null;
+            /** Published At */
+            published_at?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Snippets */
+            snippets?: components["schemas"]["AgentVersionSnippetResponse"][];
+            /** Files */
+            files?: components["schemas"]["AgentVersionFileResponse"][];
+            /** Mcp Servers */
+            mcp_servers?: components["schemas"]["AgentVersionMcpServerResponse"][];
+            /** Secret Refs */
+            secret_refs?: components["schemas"]["AgentVersionSecretRefResponse"][];
+        };
+        /** AgentVersionSecretRefResponse */
+        AgentVersionSecretRefResponse: {
+            /** Env Var */
+            env_var: string;
+            /**
+             * Mode
+             * @default include
+             */
+            mode: string;
+            /** Secret Key */
+            secret_key?: string | null;
+            /** Purpose */
+            purpose?: string | null;
+        };
+        /** AgentVersionSecretRefSpec */
+        AgentVersionSecretRefSpec: {
+            /** Env Var */
+            env_var: string;
+            /**
+             * Mode
+             * @default include
+             * @enum {string}
+             */
+            mode: "include" | "override" | "remove";
+            /** Secret Key */
+            secret_key?: string | null;
+            /** Purpose */
+            purpose?: string | null;
+        };
+        /** AgentVersionSnippetResponse */
+        AgentVersionSnippetResponse: {
+            /**
+             * Snippet Version Id
+             * Format: uuid
+             */
+            snippet_version_id: string;
+            /** Mode */
+            mode: string;
+            /** Target Key */
+            target_key: string;
+            /** Ordinal */
+            ordinal: number;
+        };
+        /** AgentVersionSnippetSpec */
+        AgentVersionSnippetSpec: {
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "include" | "override" | "append" | "remove";
+            /** Target Key */
+            target_key: string;
+            /** Snippet Version Id */
+            snippet_version_id?: string | null;
+            /**
+             * Ordinal
+             * @default 0
+             */
+            ordinal: number;
+        };
+        /** AgentVersionUpdate */
+        AgentVersionUpdate: {
+            /** Parent Version Id */
+            parent_version_id?: string | null;
+            /** Harness */
+            harness?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
+            /** Prompt Template */
+            prompt_template?: string | null;
+            /** Agent Commands */
+            agent_commands?: string[] | null;
+            /** Token Budget */
+            token_budget?: number | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
+            /** Input Schema Id */
+            input_schema_id?: string | null;
+            /** Input Schema Version */
+            input_schema_version?: string | null;
+            /** Output Schema Id */
+            output_schema_id?: string | null;
+            /** Output Schema Version */
+            output_schema_version?: string | null;
+            /** Schema Profile */
+            schema_profile?: string | null;
+            /** Required Environment Capabilities */
+            required_environment_capabilities?: string[] | null;
+            /** Permissions Json */
+            permissions_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Snippets */
+            snippets?: components["schemas"]["AgentVersionSnippetSpec"][] | null;
+            /** Files */
+            files?: components["schemas"]["AgentVersionFileSpec"][] | null;
+            /** Mcp Servers */
+            mcp_servers?: components["schemas"]["AgentVersionMcpServerSpec"][] | null;
+            /** Secret Refs */
+            secret_refs?: components["schemas"]["AgentVersionSecretRefSpec"][] | null;
         };
         /**
          * AirGapCategoryReadiness
@@ -20709,6 +21371,11 @@ export interface components {
              * @description Optional EnvironmentProfile binding for a sandbox_agent node, or a default runner scope for sandbox nodes inside a composite node.
              */
             environment_profile_id?: string | null;
+            /**
+             * Agent Version Id
+             * @description Optional exact published agent version pin for a sandbox_agent (harness version) or agent (inline_llm version) node. There is no runtime 'latest' resolution.
+             */
+            agent_version_id?: string | null;
             /** Parameter Set Id */
             parameter_set_id?: string | null;
             /** Parameter Overrides */
@@ -20956,6 +21623,8 @@ export interface components {
             description?: string | null;
             /** Environment Profile Id */
             environment_profile_id?: string | null;
+            /** Agent Version Id */
+            agent_version_id?: string | null;
             /**
              * Timeout Seconds
              * @description Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.
@@ -24477,6 +25146,10 @@ export interface components {
             environment_profile_pins_json?: {
                 [key: string]: unknown;
             } | null;
+            /** Agent Pins Json */
+            agent_pins_json?: {
+                [key: string]: unknown;
+            } | null;
             /** Default Autonomy Level */
             default_autonomy_level?: string | null;
             /** Max Autonomy Level */
@@ -24636,6 +25309,197 @@ export interface components {
             tag?: string | null;
             /** Notes */
             notes?: string | null;
+        };
+        /** SnippetCreate */
+        SnippetCreate: {
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "role" | "guidance";
+            /** Folder Id */
+            folder_id?: string | null;
+            /** Body */
+            body?: string | null;
+            /** Config Json */
+            config_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Tags */
+            tags?: string[] | null;
+        };
+        /** SnippetFolderCreate */
+        SnippetFolderCreate: {
+            /** Name */
+            name: string;
+            /** Parent Id */
+            parent_id?: string | null;
+        };
+        /** SnippetFolderResponse */
+        SnippetFolderResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Name */
+            name: string;
+            /** Parent Id */
+            parent_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** SnippetFolderUpdate */
+        SnippetFolderUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Parent Id */
+            parent_id?: string | null;
+        };
+        /** SnippetListResponse */
+        SnippetListResponse: {
+            /** Items */
+            items: components["schemas"]["SnippetResponse"][];
+            /** Total */
+            total: number;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+        };
+        /** SnippetResponse */
+        SnippetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Folder Id */
+            folder_id?: string | null;
+            /** Name */
+            name: string;
+            /** Slug */
+            slug: string;
+            /** Kind */
+            kind: string;
+            /** Tags */
+            tags?: string[];
+            latest_version?: components["schemas"]["SnippetVersionResponse"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** SnippetTagsRequest */
+        SnippetTagsRequest: {
+            /** Tags */
+            tags?: string[];
+        };
+        /** SnippetTagsResponse */
+        SnippetTagsResponse: {
+            /**
+             * Snippet Id
+             * Format: uuid
+             */
+            snippet_id: string;
+            /** Tags */
+            tags: string[];
+        };
+        /** SnippetUpdate */
+        SnippetUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Folder Id */
+            folder_id?: string | null;
+        };
+        /** SnippetVersionCreate */
+        SnippetVersionCreate: {
+            /** Body */
+            body: string;
+            /** Config Json */
+            config_json?: {
+                [key: string]: unknown;
+            } | null;
+        };
+        /** SnippetVersionListResponse */
+        SnippetVersionListResponse: {
+            /** Items */
+            items: components["schemas"]["SnippetVersionResponse"][];
+            /** Total */
+            total: number;
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+        };
+        /** SnippetVersionResponse */
+        SnippetVersionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /**
+             * Snippet Id
+             * Format: uuid
+             */
+            snippet_id: string;
+            /** Version No */
+            version_no: number;
+            /** Body */
+            body: string;
+            /** Body Sha256 */
+            body_sha256: string;
+            /** Config Json */
+            config_json: {
+                [key: string]: unknown;
+            };
+            /** Created By */
+            created_by?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /**
          * SourceInventoryChanges
@@ -25738,6 +26602,36 @@ export interface components {
             visibility?: ("org" | "team") | null;
             /** Default Map */
             default_map?: boolean | null;
+        };
+        /** TagCreate */
+        TagCreate: {
+            /** Name */
+            name: string;
+        };
+        /** TagResponse */
+        TagResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Name */
+            name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** TargetInjection */
         TargetInjection: {
@@ -34840,6 +35734,7 @@ export interface operations {
                 page?: number;
                 page_size?: number;
                 catalogue_only?: boolean;
+                kind?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -35308,6 +36203,900 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get: {
+        parameters: {
+            query?: {
+                status?: string | null;
+                cursor?: string | null;
+                limit?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_agent_version_endpoint_api_v1_agents__agent_id__versions_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentVersionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentVersionUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentVersionPreviewResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    export_agent_version_endpoint_api_v1_agents__agent_id__export_get: {
+        parameters: {
+            query?: {
+                version?: string | null;
+                format?: string;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                agent_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentExportResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_snippet_folders_endpoint_api_v1_snippet_folders_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetFolderResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_snippet_folder_endpoint_api_v1_snippet_folders_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetFolderCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                folder_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetFolderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetFolderResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_snippets_endpoint_api_v1_snippets_get: {
+        parameters: {
+            query?: {
+                folder_id?: string | null;
+                tag?: string | null;
+                search?: string | null;
+                cursor?: string | null;
+                limit?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_snippet_endpoint_api_v1_snippets_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_snippet_endpoint_api_v1_snippets__snippet_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_snippet_endpoint_api_v1_snippets__snippet_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_snippet_endpoint_api_v1_snippets__snippet_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get: {
+        parameters: {
+            query?: {
+                cursor?: string | null;
+                limit?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetVersionListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetVersionCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+                version: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetVersionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                snippet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SnippetTagsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SnippetTagsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_tags_endpoint_api_v1_tags_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_tag_endpoint_api_v1_tags_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_tag_endpoint_api_v1_tags__tag_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                tag_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
             };
             /** @description Validation Error */
             422: {

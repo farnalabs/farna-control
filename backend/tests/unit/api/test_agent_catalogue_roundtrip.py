@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
+import farna.db.models  # noqa: F401  (registers every table on Base.metadata)
 from farna.api.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
@@ -44,6 +45,7 @@ _TABLE_NAMES = {
     "audit_events",
     "audit_chain_heads",
     "checks",
+    "composite_templates",
     "connector_instances",
     "organisations",
     "org_memberships",

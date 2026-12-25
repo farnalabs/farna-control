@@ -1612,6 +1612,34 @@ export default {
       "edit_node_category": "Edit Node Category",
       "this_action_cannot_be_undone": "This action cannot be undone."
     },
+    "AgentsPageHeader": {
+      "title": "Agents",
+      "subtitle": "Define reusable agents and the guidance snippets they compose.",
+      "tab_agents": "Agents",
+      "tab_snippets": "Snippets"
+    },
+    "AgentsListView": {
+      "placeholder_title": "Agents",
+      "placeholder_description": "Agent management is not yet available on this page."
+    },
+    "AgentSnippetsView": {
+      "placeholder_title": "Snippets",
+      "placeholder_description": "The snippet library is not yet available on this page."
+    },
+    "AgentDetailView": {
+      "title": "Agent Details",
+      "subtitle": "Inspect the agent's current published version, resolved guidance and version history.",
+      "back_to_agents": "Back to agents",
+      "placeholder_title": "Agent details",
+      "placeholder_description": "Agent detail is not yet available on this page."
+    },
+    "AgentVersionsView": {
+      "title": "Agent Versions",
+      "subtitle": "Review the agent's published versions and compare their resolved configuration.",
+      "back_to_agents": "Back to agents",
+      "placeholder_title": "Agent versions",
+      "placeholder_description": "Agent version history is not yet available on this page."
+    },
     "AgentEditorView": {
       "create_title": "New Agent",
       "create_subtitle": "Define an agent once, then bind it to agent and runner nodes across your pipelines.",
@@ -6287,6 +6315,8 @@ export default {
       "item_evidence_redaction": "Evidence Redaction",
       "item_feature_flags": "Features",
       "item_runners": "Runners",
+      "item_agents": "Agents",
+      "item_snippets": "Snippets",
       "item_run_retention": "Run Retention",
       "item_error_dashboard": "Error Dashboard",
       "item_notification_log": "Webhook Deliveries",
@@ -6548,6 +6578,8 @@ export default {
       "label": "Command palette",
       "search_placeholder": "Search pages...",
       "no_results": "No results found",
+      "new_agent": "New Agent",
+      "edit_agent": "Edit {name}",
       "section_pages": "Pages",
       "reason_feature_instance": "Disabled",
       "reason_feature_organisation": "Disabled for your organization",

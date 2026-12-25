@@ -5,7 +5,7 @@ from collections.abc import Collection
 from typing import Any, TypedDict, Unpack
 
 from sqlalchemy import func, select, update
-from sqlalchemy.exc import IntegrityError, ProgrammingError
+from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.base import PageResult, apply_updates
@@ -20,14 +20,14 @@ from farna.util import validate_workspace_network
 from farna.util.uuid import canonical_uuid_text
 
 
-class EnvironmentProfileInUseError(IntegrityError):
+class EnvironmentProfileInUseError(RuntimeError):
     """A hard/soft delete was refused because the profile is still referenced."""
 
     def __init__(self, profile_id: uuid.UUID, references: list[str]) -> None:
         self.profile_id = profile_id
         self.references = list(references)
-        detail = f"environment_profile_in_use: environment profile {profile_id} is referenced by {', '.join(references)}"
-        super().__init__("environment_profile_in_use", None, Exception(detail))
+        self.detail = f"environment_profile_in_use: environment profile {profile_id} is referenced by {', '.join(references)}"
+        super().__init__(self.detail)
 
 
 def validate_runner_docker_persistence(provider_type: str, persistence_policy: str) -> None:

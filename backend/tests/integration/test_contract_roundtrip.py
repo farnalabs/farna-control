@@ -1492,6 +1492,121 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "get",
+        "operation_id": "list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "post",
+        "operation_id": "create_agent_version_endpoint_api_v1_agents__agent_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "get",
+        "operation_id": "get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "patch",
+        "operation_id": "update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/publish",
+        "method": "post",
+        "operation_id": "publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/archive",
+        "method": "post",
+        "operation_id": "archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/preview",
+        "method": "get",
+        "operation_id": "preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/export",
+        "method": "get",
+        "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "get",
+        "operation_id": "list_snippet_folders_endpoint_api_v1_snippet_folders_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "post",
+        "operation_id": "create_snippet_folder_endpoint_api_v1_snippet_folders_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "get",
+        "operation_id": "get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "get",
+        "operation_id": "list_snippets_endpoint_api_v1_snippets_get",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "post",
+        "operation_id": "create_snippet_endpoint_api_v1_snippets_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "get",
+        "operation_id": "get_snippet_endpoint_api_v1_snippets__snippet_id__get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_endpoint_api_v1_snippets__snippet_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/tags",
+        "method": "put",
+        "operation_id": "set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "get",
+        "operation_id": "list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "post",
+        "operation_id": "create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions/{version}",
+        "method": "get",
+        "operation_id": "get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "get",
+        "operation_id": "list_tags_endpoint_api_v1_tags_get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "post",
+        "operation_id": "create_tag_endpoint_api_v1_tags_post",
+        "status": "201",
+    },
 )
 
 
@@ -2933,12 +3048,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
-    "get /api/v1/agents": {
-        "items": [],
-        "total": 0,
-        "page": 1,
-        "page_size": 20,
-    },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
     # (``schema_profile``) are omitted so the declared shape is proven, and
@@ -2966,6 +3075,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": "00000000-0000-0000-0000-000000000055",
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3031,6 +3141,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "catalogue_source": {
             "identifier": "persona-pull-request-reviewer",
             "version": "1.0.0",
@@ -3069,6 +3180,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "catalogue_source": {
                 "identifier": "persona-specification-implementer",
                 "version": "1.0.0",
@@ -3446,6 +3558,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3483,6 +3596,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3512,6 +3626,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "created_by": "contract-roundtrip",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
@@ -3627,6 +3742,216 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "get /api/v1/agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000051",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Agent",
+                "description": None,
+                "is_executable": True,
+                "input_schema_id": "00000000-0000-0000-0000-000000000052",
+                "input_schema_version": "latest",
+                "output_schema_id": "00000000-0000-0000-0000-000000000053",
+                "output_schema_version": "latest",
+                "prompt_template": "You are a contract round-trip agent.",
+                "prompt_version_history": [],
+                "model_backend_id": "00000000-0000-0000-0000-000000000054",
+                "connector_type_refs": [],
+                "checks": None,
+                "retry_policy": {},
+                "token_budget": None,
+                "max_input_length": None,
+                "library_id": None,
+                "prompt_always_visible": False,
+                "required_environment_capabilities": [],
+                "template_id": None,
+                "agent_commands": None,
+                "kind": "inline_llm",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "diverged_from_source": False,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/agents/{agent_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents/{agent_id}/versions": {"items": [], "total": 0, "has_more": False},
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "published",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/archive": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "archived",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/preview": {
+        "resolved_json": {},
+        "resolved_digest": "a" * 64,
+        "bundle_digest": "b" * 64,
+        "provenance": {},
+    },
+    "/api/v1/agents/{agent_id}/export": {
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "agent_version_id": "00000000-0000-0000-0000-000000000061",
+        "version_no": 1,
+        "format": "farna",
+        "bundle_digest": "b" * 64,
+        "files": [],
+    },
+    "/api/v1/snippet-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippet-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Review guidance",
+            "parent_id": None,
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/snippet-folders/{folder_id}": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "/api/v1/snippets/{snippet_id}": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/tags": {
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "tags": [],
+    },
+    "/api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets/{snippet_id}/versions": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/versions/{version}": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/tags": {
+        "id": "00000000-0000-0000-0000-000000000091",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "python",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/tags": [
+        {
+            "id": "00000000-0000-0000-0000-000000000091",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "python",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
 }
 
 
@@ -5740,6 +6065,30 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "environment_profile",
     },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "request_path": "/api/v1/snippets/{snippet_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_endpoint_api_v1_snippets__snippet_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "request_path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet_folder",
+    },
+    {
+        "path": "/api/v1/tags/{tag_id}",
+        "request_path": "/api/v1/tags/{tag_id}",
+        "method": "delete",
+        "operation_id": "delete_tag_endpoint_api_v1_tags__tag_id__delete",
+        "response_shape": "empty",
+        "seed": "tag",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -6279,6 +6628,30 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet":
+        seeded = await integration_client.post(
+            "/api/v1/snippets",
+            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{snippet_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet_folder":
+        seeded = await integration_client.post(
+            "/api/v1/snippet-folders",
+            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{folder_id}", seeded.json()["id"])
+    elif sample.get("seed") == "tag":
+        seeded = await integration_client.post(
+            "/api/v1/tags",
+            json={"name": f"contract-tag-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{tag_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 
