@@ -18,6 +18,7 @@ from farna.catalogue_bundle_requirements import (
     SlotCapabilityFacts,
     catalogue_bundle_compatible_stack_names,
     get_catalogue_bundle_requirements,
+    resolve_catalogue_bundle_pin,
     validate_catalogue_bundle_requirements,
 )
 from farna.core.agent_catalogue import (
@@ -28,7 +29,6 @@ from farna.core.agent_catalogue import (
     catalogue_source_payload,
     get_agent_catalogue_bundle,
     list_agent_catalogue_bundles,
-    resolve_pinned_agent_catalogue_bundle,
 )
 
 _IDENTIFIER = "runtime-repository"
@@ -128,11 +128,14 @@ def test_pinned_historical_version_resolves_after_deprecation(monkeypatch: pytes
     assert current is not None
     assert current.version == _NEW_VERSION
     assert current.deprecated is False
-    resolved = resolve_pinned_agent_catalogue_bundle(_IDENTIFIER, _OLD_VERSION, old_digest)
+    resolved_requirements = resolve_catalogue_bundle_pin(_IDENTIFIER, _OLD_VERSION, old_digest)
+    assert resolved_requirements.version == _OLD_VERSION
+    assert resolved_requirements.deprecated is True
+    assert resolved_requirements.deprecation_notice == "Version 1.0.0 is deprecated. Use version 1.1.0."
+    assert resolved_requirements.replaced_by_version == _NEW_VERSION
+    resolved = get_agent_catalogue_bundle(_IDENTIFIER, _OLD_VERSION)
+    assert resolved is not None
     assert resolved.version == _OLD_VERSION
-    assert resolved.deprecated is True
-    assert resolved.deprecation_notice == "Version 1.0.0 is deprecated. Use version 1.1.0."
-    assert resolved.replaced_by_version == _NEW_VERSION
     assert resolved.description == old_bundle.description
     assert bundle_digest(resolved) == old_digest
 
@@ -179,7 +182,10 @@ def test_current_payload_carries_deprecation_notice_when_current_version_is_depr
 def test_pinned_historical_version_keeps_its_own_compatibility_declaration(monkeypatch: pytest.MonkeyPatch) -> None:
     old_bundle, _new_requirements = _register_new_current_version(monkeypatch, compatible_stack_tuples=("typescript-pnpm-vitest",))
     old_digest = bundle_digest(old_bundle)
-    resolved = resolve_pinned_agent_catalogue_bundle(_IDENTIFIER, _OLD_VERSION, old_digest)
+    resolved_requirements = resolve_catalogue_bundle_pin(_IDENTIFIER, _OLD_VERSION, old_digest)
+    assert resolved_requirements.compatible_stack_tuples == ("python-uv-pytest",)
+    resolved = get_agent_catalogue_bundle(_IDENTIFIER, _OLD_VERSION)
+    assert resolved is not None
     entry = {"agent_id": "a1", "catalogue_source": catalogue_source_payload(resolved)}
     validate_catalogue_bundle_requirements(_workspace_slots(), (entry,), run_stack_tuple="python-uv-pytest")
     current = get_agent_catalogue_bundle(_IDENTIFIER)
@@ -207,7 +213,7 @@ def test_pinned_version_fails_closed_when_content_digest_drifts_from_its_declara
     updated_content[(_IDENTIFIER, _OLD_VERSION)] = drifted_content
     monkeypatch.setattr(catalogue_bundle_content, "CATALOGUE_BUNDLE_CONTENT_VERSIONS", updated_content)
     with pytest.raises(CatalogueBundlePinMismatchError) as exc_info:
-        resolve_pinned_agent_catalogue_bundle(_IDENTIFIER, _OLD_VERSION, old_digest)
+        resolve_catalogue_bundle_pin(_IDENTIFIER, _OLD_VERSION, old_digest)
     assert exc_info.value.bundle_version == _OLD_VERSION
 
 
@@ -271,7 +277,7 @@ def test_resolve_pinned_bundle_fails_closed_when_content_is_missing(monkeypatch:
     updated_requirements[(_IDENTIFIER, "2.0.0")] = orphan
     monkeypatch.setattr(requirements_module, "CATALOGUE_BUNDLE_REQUIREMENTS", updated_requirements)
     with pytest.raises(CatalogueBundleUnknownError) as exc_info:
-        resolve_pinned_agent_catalogue_bundle(_IDENTIFIER, "2.0.0", orphan.content_digest)
+        resolve_catalogue_bundle_pin(_IDENTIFIER, "2.0.0", orphan.content_digest)
     assert exc_info.value.bundle_version == "2.0.0"
 
 

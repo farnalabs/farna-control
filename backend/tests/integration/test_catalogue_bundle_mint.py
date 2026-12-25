@@ -36,7 +36,6 @@ from farna.core.agent_catalogue import (
     bundle_digest,
     catalogue_source_payload,
     get_agent_catalogue_bundle,
-    resolve_pinned_agent_catalogue_bundle,
 )
 from farna.db.crud.run import create_run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
@@ -319,10 +318,12 @@ async def test_catalogue_pinned_historical_version_resolves_after_deprecation(
         assert current is not None
         assert current.version == "1.1.0"
         assert current.deprecated is False
-        resolved = resolve_pinned_agent_catalogue_bundle("runtime-repository", old_bundle.version, old_digest)
-        assert resolved.version == "1.0.0"
-        assert resolved.deprecated is True
-        assert resolved.deprecation_notice == "Version 1.0.0 is deprecated. Use version 1.1.0."
+        resolved_requirements = catalogue_requirements.resolve_catalogue_bundle_pin("runtime-repository", old_bundle.version, old_digest)
+        assert resolved_requirements.version == "1.0.0"
+        assert resolved_requirements.deprecated is True
+        assert resolved_requirements.deprecation_notice == "Version 1.0.0 is deprecated. Use version 1.1.0."
+        resolved = get_agent_catalogue_bundle("runtime-repository", old_bundle.version)
+        assert resolved is not None
         assert resolved.description == old_bundle.description
         payload = agent_catalogue_bundle_payload(current)
         deprecated_entry = next(entry for entry in payload["available_versions"] if entry["version"] == "1.0.0")

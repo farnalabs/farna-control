@@ -1304,7 +1304,9 @@ async def test_catalogue_pinned_historical_version_mints_after_deprecation(
     current = get_agent_catalogue_bundle("runtime-repository")
     assert current is not None
     assert current.version == "1.1.0"
-    resolved = agent_catalogue.resolve_pinned_agent_catalogue_bundle("runtime-repository", old_bundle.version, old_digest)
-    assert resolved.version == "1.0.0"
-    assert resolved.deprecated is True
+    resolved_requirements = catalogue_requirements.resolve_catalogue_bundle_pin("runtime-repository", old_bundle.version, old_digest)
+    assert resolved_requirements.version == "1.0.0"
+    assert resolved_requirements.deprecated is True
+    resolved = agent_catalogue.get_agent_catalogue_bundle("runtime-repository", old_bundle.version)
+    assert resolved is not None
     assert resolved.description == old_bundle.description
