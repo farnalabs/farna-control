@@ -262,8 +262,16 @@ async def _rotation_recipients(session: AsyncSession, *, org_id: uuid.UUID, key:
     human admins receive it so an operator can hand it to the consumer.
     """
     account = await session.get(Account, key.account_id)
-    if account is not None and account.kind == KIND_HUMAN and account.active is True and isinstance(getattr(account, "email", None), str) and account.email:
-        return [str(account.email)]
+    if account is not None and account.kind == KIND_HUMAN and account.active is True and account.is_break_glass is not True and account.decommissioned_at is None and isinstance(getattr(account, "email", None), str) and account.email:
+        membership_id = await session.scalar(
+            select(OrgMembership.id).where(
+                OrgMembership.account_id == account.id,
+                OrgMembership.organisation_id == org_id,
+                OrgMembership.deactivated_at.is_(None),
+            )
+        )
+        if membership_id is not None:
+            return [str(account.email)]
     rows = await session.execute(
         select(Account.email)
         .join(OrgMembership, OrgMembership.account_id == Account.id)
@@ -273,6 +281,7 @@ async def _rotation_recipients(session: AsyncSession, *, org_id: uuid.UUID, key:
             OrgMembership.deactivated_at.is_(None),
             Account.active.is_(True),
             Account.kind == KIND_HUMAN,
+            Account.is_break_glass.is_(False),
             Account.email.is_not(None),
         )
         .order_by(Account.email.asc())

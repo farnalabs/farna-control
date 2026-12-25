@@ -521,7 +521,7 @@ async def test_deliver_rotated_key_email_uses_default_settings_sender_and_propag
         )
 
 
-async def test_deliver_rotated_key_email_routes_service_key_to_admins(session: AsyncSession) -> None:
+async def test_deliver_rotated_key_email_routes_service_key_to_non_break_glass_admins(session: AsyncSession) -> None:
     org_id = await _seed_org(session)
     service = await _seed_account(session, label="delivery-service", kind="service")
     await _seed_membership(session, org_id=org_id, account_id=service)
@@ -538,6 +538,13 @@ async def test_deliver_rotated_key_email_routes_service_key_to_admins(session: A
     )
     assert no_admin is False
 
+    break_glass = await _seed_account(
+        session,
+        label="delivery-break-glass",
+        is_break_glass=True,
+        break_glass_expires_at=datetime.now(UTC) - timedelta(hours=1),
+    )
+    await _seed_membership(session, org_id=org_id, account_id=break_glass, role="admin")
     admin = await _seed_account(session, label="delivery-admin")
     await _seed_membership(session, org_id=org_id, account_id=admin, role="admin")
     sender = MagicMock(return_value=True)
@@ -547,6 +554,40 @@ async def test_deliver_rotated_key_email_routes_service_key_to_admins(session: A
         key=key,
         full_key=full_key,
         settings=settings,
+        sender=sender,
+    )
+    assert sent is True
+    admin_account = await session.get(Account, admin)
+    assert admin_account is not None
+    assert sender.call_args.args[1] == [admin_account.email]
+    break_glass_account = await session.get(Account, break_glass)
+    assert break_glass_account is not None
+    assert break_glass_account.email not in sender.call_args.args[1]
+
+
+async def test_deliver_rotated_key_email_falls_back_to_admin_for_inactive_membership(session: AsyncSession) -> None:
+    org_id = await _seed_org(session)
+    deactivated = await _seed_owner(
+        session,
+        org_id,
+        label="delivery-inactive-owner",
+        membership_deactivated_at=datetime.now(UTC),
+    )
+    admin = await _seed_account(session, label="delivery-fallback-admin")
+    await _seed_membership(session, org_id=org_id, account_id=admin, role="admin")
+    key, full_key = await _mint(
+        session,
+        org_id=org_id,
+        account_id=deactivated,
+        name="inactive-owner-key",
+    )
+    sender = MagicMock(return_value=True)
+    sent = await deliver_rotated_key_email(
+        session,
+        org_id=org_id,
+        key=key,
+        full_key=full_key,
+        settings=SimpleNamespace(smtp_host="smtp.example"),
         sender=sender,
     )
     assert sent is True
