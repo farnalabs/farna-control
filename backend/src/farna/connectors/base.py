@@ -812,6 +812,16 @@ class ConnectorPermissionError(ValueError):
     """Raised when a connector operation violates its ACL."""
 
 
+class ConnectorPartialWriteError(ValueError):
+    """Raised when a connector write applied one side effect before a later step failed."""
+
+    error_code = "partial_write"
+
+    def __init__(self, message: str, *, posted_id: str | None = None) -> None:
+        self.posted_id = posted_id
+        super().__init__(message)
+
+
 class ConnectorACL:
     """Access-control list for connector operations.
 

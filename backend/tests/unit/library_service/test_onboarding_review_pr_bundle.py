@@ -10,7 +10,8 @@ from jsonschema import Draft202012Validator
 
 from farna.core.library_service import onboarding_review_pr
 from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, NO_QUALITY_CHECK_TAG
-from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins
+from farna.core.library_service.install import CollectionInstallError, _build_bundle_from_pins, _build_connector_checklist
+from farna.core.library_service.runnability import _unmet_connector_requirements
 from farna.core.onboarding_jobs import JobKind, parse_onboarding_job_policy
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -93,6 +94,19 @@ def test_bundle_build_carries_onboarding_job_config() -> None:
     pipeline = bundle["pipeline"]
     assert pipeline["config_json"] == onboarding_review_pr.ONBOARDING_JOB_CONFIG
     assert pipeline["graph_nodes_json"][0]["input_schema_json"] == onboarding_review_pr.REVIEW_INPUT_SCHEMA
+
+
+def test_bundle_connector_checklist_groups_forge_alternatives() -> None:
+    bundle = _build_bundle_from_pins([_schema(), _pipeline()])
+    checklist = _build_connector_checklist(bundle)
+    assert [entry["connector_type_id"] for entry in checklist] == ["github", "gitlab", "gitea", "bitbucket"]
+    assert all(entry["alternative_group"] == "code_source" for entry in checklist)
+    unmet = _unmet_connector_requirements(checklist)
+    assert len(unmet) == 1
+    assert "code_source" in unmet[0].detail
+    checklist[0]["status"] = "configured+bound"
+    assert not _unmet_connector_requirements(checklist)
+    assert not _unmet_connector_requirements([{"connector_type_id": "github", "status": "configured+bound"}, "ignored"])
 
 
 def test_template_rejects_non_object_config_json() -> None:

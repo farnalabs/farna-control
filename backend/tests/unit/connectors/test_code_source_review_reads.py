@@ -10,7 +10,7 @@ import pytest
 import respx
 
 from farna.connectors.azure_repos import AzureReposConnector
-from farna.connectors.base import ConnectorBase, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
+from farna.connectors.base import ConnectorBase, ConnectorPartialWriteError, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
 from farna.connectors.bitbucket import BitbucketConnector
 from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
 from farna.connectors.gitea import GiteaConnector
@@ -302,7 +302,6 @@ async def test_bitbucket_review_decision_posts_body_and_marker_comment() -> None
     result = await adapter.post_pull_request_review("9", "request_changes", body="summary\n<!-- marker -->")
     assert result["id"] == 44
     assert result["state"] == "changes_requested"
-    assert comment_route.called
     posted = json.loads(comment_route.calls[0].request.content)
     assert posted["content"]["raw"] == "summary\n<!-- marker -->"
     second = await adapter.post_pull_request_review("9", "request_changes", body="second")
@@ -316,6 +315,30 @@ async def test_bitbucket_approve_without_body_skips_comment() -> None:
     respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/approve").mock(return_value=httpx.Response(200, json={"approved": True}))
     result = await adapter.post_pull_request_review("9", "approve")
     assert result == {"approved": True}
+
+
+@respx.mock
+async def test_gitlab_partial_review_body_failure_raises_partial_write() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/approve").mock(return_value=httpx.Response(201, json={"id": 42}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(500, json={"message": "boom"}))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("5", "approve", body="review body")
+    assert caught.value.posted_id == "42"
+    assert caught.value.error_code == "partial_write"
+
+
+@respx.mock
+async def test_bitbucket_partial_review_body_failure_raises_partial_write() -> None:
+    connector = BitbucketConnector(token="bb_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.BITBUCKET, owner="team", repository="repo")
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/approve").mock(return_value=httpx.Response(200, json={"id": 9}))
+    respx.post(f"{_BB}/repositories/team/repo/pullrequests/9/comments").mock(return_value=httpx.Response(500, json={"error": "boom"}))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("9", "approve", body="review body")
+    assert caught.value.posted_id == "9"
 
 
 async def test_azure_helper_edge_cases() -> None:

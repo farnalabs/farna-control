@@ -13,6 +13,7 @@ from farna.connectors._safe_page import safe_paging_total as _safe_paging_total
 from farna.connectors._safe_page import safe_records as _safe_records
 from farna.connectors.base import (
     ConnectorBase,
+    ConnectorPartialWriteError,
     ConnectorPayload,
     ConnectorQuery,
     ConnectorResult,
@@ -376,11 +377,18 @@ class BitbucketConnector(ConnectorBase):
                         review_result: dict[str, Any] = action_body if isinstance(action_body, dict) else {"result": action_body}
                         review_body = str(payload.data.get("body") or "")
                         if review_body.strip():
-                            comment_r = await client.post(
-                                f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
-                                json={"content": {"raw": review_body}},
-                            )
-                            comment_r.raise_for_status()
+                            try:
+                                comment_r = await client.post(
+                                    f"/repositories/{workspace}/{repo}/pullrequests/{number}/comments",
+                                    json={"content": {"raw": review_body}},
+                                )
+                                comment_r.raise_for_status()
+                            except httpx.HTTPError as exc:
+                                posted_id = str(review_result.get("id") or "") or None
+                                raise ConnectorPartialWriteError(
+                                    f"Bitbucket review decision succeeded but the review body comment failed: {exc}",
+                                    posted_id=posted_id,
+                                ) from exc
                             comment = comment_r.json()
                             review_result["comment"] = comment
                             if comment.get("id") is not None:

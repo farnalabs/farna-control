@@ -28,6 +28,7 @@ from farna.connectors._retry_headers import (
 )
 from farna.connectors.base import (
     ConnectorBase,
+    ConnectorPartialWriteError,
     ConnectorPayload,
     ConnectorQuery,
     ConnectorResult,
@@ -1413,12 +1414,8 @@ class GitLabConnector(ConnectorBase):
                 # GitLab's approve endpoint carries no body, so the rendered
                 # summary/findings would be invisible on the MR. Post them as a
                 # note; the record then genuinely stores a body that was posted.
-                note_r = await self._call_api(
-                    "POST",
-                    f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
-                    json={"body": body},
-                )
-                result["note"] = _safe_json_object(note_r)
+                posted_id = str(result.get("id") or "") or None
+                result["note"] = await self._post_mr_review_note(encoded, mr_iid, body, posted_id, "approval")
             return result
 
         if not str(body).strip():
@@ -1426,12 +1423,7 @@ class GitLabConnector(ConnectorBase):
                 f"GitLab resource {payload.resource!r}: 'request_changes' requires a non-empty 'body' (the reason)",
             )
         unapproved = await self._unapprove_mr(encoded, mr_iid)
-        r = await self._call_api(
-            "POST",
-            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
-            json={"body": body},
-        )
-        note = _safe_json_object(r)
+        note = await self._post_mr_review_note(encoded, mr_iid, body, None, "approval withdrawal")
         # The note IS the posted review artefact. A note response without an id
         # must not fail AFTER the side effect (a retry would duplicate the note),
         # so fall back to a deterministic id derived from the target.
@@ -1439,6 +1431,20 @@ class GitLabConnector(ConnectorBase):
         if note_id is None:
             note_id = f"mr-{mr_iid}-request-changes"
         return {"decision": "request_changes", "id": note_id, "note": note, "unapproved": unapproved}
+
+    async def _post_mr_review_note(self, encoded: str, mr_iid: Any, body: Any, posted_id: str | None, label: str) -> dict[str, Any]:
+        try:
+            r = await self._call_api(
+                "POST",
+                f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+                json={"body": body},
+            )
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab {label} succeeded but the review body note failed: {exc}",
+                posted_id=posted_id,
+            ) from exc
+        return _safe_json_object(r)
 
     async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
         """Withdraw an existing approval on a merge request.

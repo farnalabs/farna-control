@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from farna.connectors.base import ConnectorPartialWriteError
 from farna.connectors.code_source import (
     CodeSourceAccessDeniedError,
     CodeSourceCapability,
@@ -21,6 +22,7 @@ from farna.core.onboarding_jobs.review_pr import (
     REVIEW_GENERATED_NOT_POSTED_MESSAGE,
     REVIEW_STATUS_ALREADY_POSTED,
     REVIEW_STATUS_GENERATED_NOT_POSTED,
+    REVIEW_STATUS_PARTIALLY_POSTED,
     REVIEW_STATUS_POSTED,
     GeneratedReview,
     ReviewFinding,
@@ -29,6 +31,7 @@ from farna.core.onboarding_jobs.review_pr import (
     ReviewTargetClosedError,
     ReviewTargetMergedError,
     ReviewValidationError,
+    _review_url,
     collect_review_context,
     execute_review_job,
     render_review_body,
@@ -74,6 +77,7 @@ class FakeReviewAdapter:
     file_contents: dict[str, str] = field(default_factory=lambda: {"src/app.py": "value = input()\n"})
     checks: list[dict[str, Any]] = field(default_factory=lambda: [{"name": "unit", "status": "completed", "conclusion": "failure"}])
     reviews: list[dict[str, Any]] = field(default_factory=list)
+    review_pages: dict[str | None, tuple[list[dict[str, Any]], str | None]] | None = None
     post_result: Any = field(default_factory=lambda: {"id": 77})
     post_error: Exception | None = None
     list_reviews_error: Exception | None = None
@@ -108,6 +112,10 @@ class FakeReviewAdapter:
         self.calls.append(("list_pull_request_reviews", number, kwargs))
         if self.list_reviews_error is not None:
             raise self.list_reviews_error
+        if self.review_pages is not None:
+            cursor = kwargs.get("cursor")
+            items, next_cursor = self.review_pages[cursor]
+            return _List(self.provider, list(items), next_cursor=next_cursor)
         return _List(self.provider, list(self.reviews))
 
     async def post_pull_request_review(self, number: str, decision: str, **kwargs: Any) -> Any:
@@ -373,7 +381,52 @@ async def test_execute_review_job_preserves_generated_review_when_existing_revie
         generate_review=_generator(VALID_REVIEW),
     )
     assert outcome.status == REVIEW_STATUS_GENERATED_NOT_POSTED
+    assert outcome.message == REVIEW_GENERATED_NOT_POSTED_MESSAGE
     assert outcome.review == VALID_REVIEW
+    assert "post_pull_request_review" not in {call[0] for call in adapter.calls}
+
+
+async def test_execute_review_job_reports_partial_post_without_false_state() -> None:
+    adapter = FakeReviewAdapter(post_error=ConnectorPartialWriteError("approval posted; note failed", posted_id="12"))
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_PARTIALLY_POSTED
+    assert outcome.message.startswith("review partially posted")
+    assert outcome.message != REVIEW_GENERATED_NOT_POSTED_MESSAGE
+    assert outcome.evidence["error_code"] == "partial_write"
+    assert outcome.evidence["posted_id"] == "12"
+    assert outcome.review == VALID_REVIEW
+    assert outcome.audit_event.event_type.value == "refusal"
+
+
+async def test_execute_review_job_dedupe_paginates_existing_reviews() -> None:
+    adapter = FakeReviewAdapter()
+    key = operation_key(job=JobKind.REVIEW_A_PR, target="owner/repo#7", operation="review.post", run_id="run-1")
+    marker = review_marker(key)
+    adapter.review_pages = {
+        None: ([{"id": 1, "body": "unrelated"}], "page-2"),
+        "page-2": ([{"id": 2, "body": f"summary\n\n{marker}"}], None),
+    }
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="github",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="owner",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.status == REVIEW_STATUS_ALREADY_POSTED
+    assert outcome.review_id == "2"
+    review_calls = [call for call in adapter.calls if call[0] == "list_pull_request_reviews"]
+    assert len(review_calls) == 2
     assert "post_pull_request_review" not in {call[0] for call in adapter.calls}
 
 
@@ -512,6 +565,62 @@ async def test_execute_review_job_uses_source_branch_when_head_sha_missing_and_t
     assert read_call[2]["ref"] == "feature"
     checks_call = next(call for call in adapter.calls if call[0] == "list_checks")
     assert checks_call[2] == "feature"
+
+
+def test_review_url_uses_provider_specific_fragment_only_when_valid() -> None:
+    assert not _review_url(None, "1", "github")
+    assert not _review_url("https://forge/pr/1", None, "github")
+    assert _review_url("https://forge/pr/1", "1", "github") == "https://forge/pr/1#pullrequestreview-1"
+    assert _review_url("https://forge/pr/1", "2", "gitlab") == "https://forge/pr/1#note_2"
+    assert _review_url("https://forge/pr/1", "mr-2-request-changes", "gitlab") == "https://forge/pr/1"
+    assert _review_url("https://forge/pr/1", "3", "bitbucket") == "https://forge/pr/1"
+
+
+async def test_execute_review_job_gitlab_review_url_uses_note_id() -> None:
+    adapter = FakeReviewAdapter(provider=CodeSourceProvider.GITLAB, post_result={"id": 42, "note": {"id": 900}})
+    adapter.pull_request = {
+        "number": "7",
+        "title": "Add feature",
+        "state": "opened",
+        "merged": False,
+        "head_sha": "abc1234",
+        "source_branch": "feature",
+        "url": "https://gitlab.com/group/repo/-/merge_requests/7",
+    }
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="gitlab",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="group",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.review_id == "900"
+    assert outcome.review_url == "https://gitlab.com/group/repo/-/merge_requests/7#note_900"
+
+
+async def test_execute_review_job_bitbucket_review_url_is_pr_url() -> None:
+    adapter = FakeReviewAdapter(provider=CodeSourceProvider.BITBUCKET, post_result={"id": 77})
+    adapter.pull_request = {
+        "number": "7",
+        "title": "Add feature",
+        "state": "OPEN",
+        "merged": False,
+        "head_sha": "abc1234",
+        "source_branch": "feature",
+        "url": "https://bitbucket.org/team/repo/pull-requests/7",
+    }
+    outcome = await execute_review_job(
+        adapter,
+        connector_type="bitbucket",
+        number="7",
+        run_id="run-1",
+        repository="repo",
+        owner="team",
+        generate_review=_generator(VALID_REVIEW),
+    )
+    assert outcome.review_url == "https://bitbucket.org/team/repo/pull-requests/7"
 
 
 def test_validate_generated_review_coverage() -> None:

@@ -8,6 +8,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from farna.connectors.base import ConnectorPartialWriteError
 from farna.connectors.code_source import (
     CodeSourceAccessDeniedError,
     CodeSourceAdapter,
@@ -31,7 +32,9 @@ MERGED_STATES = ("merged", "completed")
 REVIEW_STATUS_POSTED = "posted"
 REVIEW_STATUS_ALREADY_POSTED = "already_posted"
 REVIEW_STATUS_GENERATED_NOT_POSTED = "generated_not_posted"
+REVIEW_STATUS_PARTIALLY_POSTED = "partially_posted"
 REVIEW_GENERATED_NOT_POSTED_MESSAGE = "review generated, not posted"
+REVIEW_PARTIALLY_POSTED_MESSAGE = "review partially posted"
 REQUIRED_SCOPE = "pr.review"
 MARKER_PREFIX = "farna-onboarding-review:"
 DEFAULT_MAX_FILES = 10
@@ -308,20 +311,23 @@ async def collect_review_context(
 def _extract_review_id(result: Any) -> str | None:
     if not isinstance(result, Mapping):
         return None
+    for nested_key in ("note", "comment"):
+        nested = result.get(nested_key)
+        if isinstance(nested, Mapping) and nested.get("id") is not None:
+            return str(nested["id"])
     review_id = result.get("id")
-    if review_id is None:
-        for nested_key in ("note", "comment"):
-            nested = result.get(nested_key)
-            if isinstance(nested, Mapping):
-                review_id = nested.get("id")
-                if review_id is not None:
-                    break
     return str(review_id) if review_id is not None else None
 
 
-def _review_url(pr_url: str | None, review_id: str | None) -> str:
+def _review_url(pr_url: str | None, review_id: str | None, provider: str) -> str:
     base = pr_url or ""
-    return f"{base}#pullrequestreview-{review_id}" if base and review_id else ""
+    if not base or not review_id:
+        return ""
+    if provider == "github":
+        return f"{base}#pullrequestreview-{review_id}"
+    if provider == "gitlab" and review_id.isdigit():
+        return f"{base}#note_{review_id}"
+    return base
 
 
 def _evidence(
@@ -367,14 +373,23 @@ def _generated_not_posted(
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     evidence["error_code"] = error_code
     evidence["error_message"] = redact_secrets(str(exc))
+    if isinstance(exc, ConnectorPartialWriteError):
+        evidence["posted_id"] = exc.posted_id
+        status = REVIEW_STATUS_PARTIALLY_POSTED
+        message = f"{REVIEW_PARTIALLY_POSTED_MESSAGE}: {redact_secrets(str(exc))}"
+        refusal_reason = f"review_partially_posted:{error_code}"
+    else:
+        status = REVIEW_STATUS_GENERATED_NOT_POSTED
+        message = REVIEW_GENERATED_NOT_POSTED_MESSAGE
+        refusal_reason = f"review_not_posted:{error_code}"
     audit_event = build_audit_event(
         AuditEventType.REFUSAL,
         job=JobKind.REVIEW_A_PR,
-        details={"refusal_reason": f"review_not_posted:{error_code}"},
+        details={"refusal_reason": refusal_reason},
     )
     return ReviewJobOutcome(
-        status=REVIEW_STATUS_GENERATED_NOT_POSTED,
-        message=REVIEW_GENERATED_NOT_POSTED_MESSAGE,
+        status=status,
+        message=message,
         review=review.to_dict(),
         evidence=evidence,
         operation_key=key,
@@ -397,7 +412,7 @@ def _already_posted(
 ) -> ReviewJobOutcome:
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")
-    review_url = _review_url(pr_url, review_id)
+    review_url = _review_url(pr_url, review_id, context.provider)
     audit_event = build_audit_event(
         AuditEventType.REVIEW_RECORDED,
         job=JobKind.REVIEW_A_PR,
@@ -414,6 +429,25 @@ def _already_posted(
         operation_record=record,
         audit_event=audit_event,
     )
+
+
+async def _find_existing_review(
+    adapter: CodeSourceAdapter,
+    *,
+    number: str,
+    repository: str | None,
+    owner: str | None,
+    marker: str,
+) -> Mapping[str, Any] | None:
+    cursor: str | None = None
+    while True:
+        page = await adapter.list_pull_request_reviews(number, repository=repository, owner=owner, cursor=cursor)
+        for existing in page.items:
+            if marker in str(existing.get("body") or ""):
+                return existing
+        cursor = page.next_cursor
+        if not cursor:
+            return None
 
 
 async def _post_review(
@@ -466,14 +500,13 @@ async def execute_review_job(
         existing_record = next((record for record in records if record.key == key), None)
         return _already_posted(context, review, key=key, target=target, marker=marker, review_id=exc.existing_id, record=existing_record)
     try:
-        existing_reviews = await adapter.list_pull_request_reviews(number, repository=repository, owner=owner)
+        existing = await _find_existing_review(adapter, number=number, repository=repository, owner=owner, marker=marker)
     except CodeSourceError as exc:
         return _generated_not_posted(context, review, key=key, target=target, marker=marker, exc=exc)
-    for existing in existing_reviews.items:
-        if marker in str(existing.get("body") or ""):
-            existing_id = str(existing.get("id")) if existing.get("id") is not None else None
-            record = OperationRecord(key=key, operation="review.post", identifier=existing_id)
-            return _already_posted(context, review, key=key, target=target, marker=marker, review_id=existing_id, record=record)
+    if existing is not None:
+        existing_id = str(existing.get("id")) if existing.get("id") is not None else None
+        record = OperationRecord(key=key, operation="review.post", identifier=existing_id)
+        return _already_posted(context, review, key=key, target=target, marker=marker, review_id=existing_id, record=record)
     try:
         result = await _post_review(adapter, review, number=number, body=body, repository=repository, owner=owner)
     except Exception as exc:
@@ -482,7 +515,7 @@ async def execute_review_job(
     record = OperationRecord(key=key, operation="review.post", identifier=review_id)
     evidence = _evidence(context, review, key=key, target=target, marker=marker)
     pr_url = str(context.pull_request.get("url") or "")
-    review_url = _review_url(pr_url, review_id)
+    review_url = _review_url(pr_url, review_id, context.provider)
     audit_event = build_audit_event(
         AuditEventType.REVIEW_RECORDED,
         job=JobKind.REVIEW_A_PR,
@@ -512,8 +545,10 @@ __all__ = [
     "REQUIRED_SCOPE",
     "REVIEW_DECISIONS",
     "REVIEW_GENERATED_NOT_POSTED_MESSAGE",
+    "REVIEW_PARTIALLY_POSTED_MESSAGE",
     "REVIEW_STATUS_ALREADY_POSTED",
     "REVIEW_STATUS_GENERATED_NOT_POSTED",
+    "REVIEW_STATUS_PARTIALLY_POSTED",
     "REVIEW_STATUS_POSTED",
     "GeneratedReview",
     "ReviewContext",

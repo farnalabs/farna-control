@@ -103,7 +103,7 @@ REVIEW_PROMPT = (
     "Review input:\n{{ input }}"
 )
 
-_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "code_review"]} for forge in SUPPORTED_FORGES]
+_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "code_review"], "alternative_group": "code_source"} for forge in SUPPORTED_FORGES]
 
 REVIEW_AGENT: dict[str, Any] = {
     "name": AGENT_NAME,

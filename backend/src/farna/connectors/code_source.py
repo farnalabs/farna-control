@@ -14,6 +14,7 @@ from typing import Any
 
 from farna.connectors.base import (
     ConnectorBase,
+    ConnectorPartialWriteError,
     ConnectorPayload,
     ConnectorPermissionError,
     ConnectorQuery,
@@ -532,7 +533,7 @@ class CodeSourceAdapter:
         self._require(method)
         try:
             return await self._connector.write_code_source(ConnectorPayload(resource=resource, data=data))
-        except ConnectorPermissionError:
+        except (ConnectorPermissionError, ConnectorPartialWriteError):
             raise
         except Exception as exc:
             raise map_provider_error(self.provider, exc) from exc

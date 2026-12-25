@@ -2177,10 +2177,14 @@ def _build_connector_checklist(
         for ref in agent.get("connector_type_refs", []) or []:
             ctid = connector_ref_type_id(ref)
             if ctid and ctid not in seen:
-                seen[ctid] = {
+                entry: dict[str, Any] = {
                     "connector_type_id": ctid,
                     "status": "pending",
                 }
+                group = ref.get("alternative_group") if isinstance(ref, dict) else None
+                if isinstance(group, str) and group:
+                    entry["alternative_group"] = group
+                seen[ctid] = entry
     return list(seen.values())
 
 
