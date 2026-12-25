@@ -40,7 +40,6 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-compliance-evidence-index': { icon: 'FileText', labelKey: 'components.SidebarNav.item_compliance_evidence_index' },
   notifications: { icon: 'Bell', labelKey: 'components.SidebarNav.item_notifications' },
   library: { icon: 'BookOpen', labelKey: 'components.SidebarNav.item_library' },
-  'agent-catalogue': { icon: 'Bot', labelKey: 'components.SidebarNav.item_agents' },
   'system-maps': { icon: 'Map', labelKey: 'components.SidebarNav.item_system_maps' },
   determination: { icon: 'FlaskConical', labelKey: 'components.SidebarNav.item_determination' },
   'pipeline-list': { icon: 'GitFork', labelKey: 'components.SidebarNav.item_my_pipelines' },
