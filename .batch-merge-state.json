@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "9947324b2757b76b3e76a1d6c592d6b7b9885946",
+  "batch_head_sha": "5b42eb201a6a50e3d0342f55dc0a0e9d26f3d2f9",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -15,23 +15,6 @@
       "pr_number": 4604
     }
   ],
-  "conflict_retries": {
-    "1798189772-dd15bdd1::4653": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "batch_id": "1798189772-dd15bdd1",
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-25T09:41:58Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 4653,
-      "timed_out": false,
-      "timeout_seconds": 900.0
-    }
-  },
   "continuation_run_id": "80c7ab2f-6db8-4ed5-9586-49ae42717d7f",
   "created_at": "2026-12-25T09:09:32Z",
   "dispatched_at": null,
@@ -130,13 +113,7 @@
       ],
       "number": 4652,
       "title": "feat(FAR-3523): systemic secret.use enforcement and grandfathered secret references"
-    }
-  ],
-  "options": {
-    "batch_size": 10,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3525-agents-ui-scaffold",
       "head_sha": "a93af0172be4d40ae3cbbdbc15f9ba118ed50d4e",
@@ -151,7 +128,13 @@
       ],
       "number": 4653,
       "title": "feat(FAR-3525): Agents and Snippets navigation and route scaffolding"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 10,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3524-cli-apply-farna",
       "head_sha": "661aad2f0eb1b212fd3b805725fbe6474ad76887",
@@ -248,6 +231,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T09:43:23Z",
+  "updated_at": "2026-12-25T09:51:12Z",
   "version": 1
 }
