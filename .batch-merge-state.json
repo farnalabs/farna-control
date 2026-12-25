@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "afa1ffee57ea4f50e3d7c69b10d042e767a4ec7c",
-  "batch_head_sha": "72691ab752e6cbd2dbc5e0257bc7c502e1a28a58",
+  "batch_head_sha": "e29cc65b3af014a3570b195dfb65fce4653cfc4a",
   "batch_id": "1798157609-d9f02aab",
   "branch": "batch/1798157609-d9f02aab",
   "checkpointed_at": "2026-12-25T00:13:40Z",
@@ -9,7 +9,7 @@
   "compose_checkpoints": [],
   "continuation_run_id": "8a6855b4-fab2-426d-bd65-12d28a3b2ec0",
   "created_at": "2026-12-25T00:13:29Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-25T00:19:38Z",
   "excluded": [
     {
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -147,13 +147,7 @@
       ],
       "number": 4584,
       "title": "feat(FAR-3513): Farna Agents schema tables, RLS, constraints and immutability"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-assistant-skill-spec",
       "head_sha": "f7f01ae52cafd6e7213e136b535348e37e58015a",
@@ -189,8 +183,14 @@
       "title": "fix(FAR-3554): omit userName-fallback manager displayName and restore strict SCIM gate"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-25T00:18:02Z",
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 100
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 51692953081,
+  "updated_at": "2026-12-25T00:20:09Z",
+  "validation_pr_number": 4750,
   "version": 1
 }
