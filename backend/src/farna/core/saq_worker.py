@@ -2778,7 +2778,7 @@ def _build_worker_ready_app(worker: Worker[Any]) -> Any:
     return app
 
 
-async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:
+async def _startup_worker_heartbeat_hook(ctx: dict[str, Any]) -> None:  # NOSONAR S7503 - SAQ async lifecycle callback seam
     """SAQ ``startup`` hook: refresh the worker heartbeat until the process exits.
 
     Runs unconditionally (not only when the Kubernetes readiness endpoint is
