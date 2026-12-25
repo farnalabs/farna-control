@@ -23,13 +23,7 @@ import threading
 from dataclasses import dataclass
 from typing import Any
 
-from farna.core.secret_patterns import (
-    AWS_ACCESS_KEY_PATTERN,
-    GITHUB_PAT_PATTERN,
-    PRIVATE_KEY_PATTERN,
-    mask_private_key_fragments,
-)
-from farna.credential_redaction import _TOKEN_START
+from farna.credential_redaction import redact_secret_values_in_text
 
 _log = logging.getLogger(__name__)
 
@@ -1670,72 +1664,12 @@ def known_error_codes() -> set[str]:
 # still caps every other sanitizer caller (stack traces, context JSON, ...).
 _ERROR_DETAIL_HARD_LIMIT = 5000
 
-# ``_TOKEN_START`` (imported above) is the shared token-start boundary applied
-# ONLY to the hyphenated ``sk-`` family: a secret value must START a token,
-# never appear inside a longer hyphenated word
-# (``task-orchestration-pipeline`` contains ``sk-orchestration-pipeline``).
-# Every other prefix stays UNBOUNDED so a credential adjacent to filler text is
-# still redacted on the uncapped durable error-detail path (``limit=None``); the
-# default cap truncates BEFORE the regexes, so a token starting at offset 4990
-# is clipped there before a full token can match.
-
-# Redaction patterns — char-class-only, NO alternations with nested quantifiers
-# (the codebase's own (a|b)+ ReDoS lesson). Each pattern is a single anchored
-# literal prefix + a flat char class + a flat quantifier, so worst-case work is
-# linear in the (capped) input. The AWS-key and GitHub fine-grained-PAT formats
-# are sourced from the canonical shared list in
-# :mod:`farna.credential_redaction` (re-exported by
-# :mod:`farna.core.secret_patterns`) so the secret-format knowledge is never
-# duplicated or drifted across redaction sites.
-_SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"Bearer\s+[A-Za-z0-9._~+/=-]+"),
-    # The body class includes ``-`` so the hyphenated vendor segments match:
-    # after the ``sk-`` prefix the current OpenAI key shapes run
-    # ``sk-proj-…``, ``sk-svcacct-…``, ``sk-None-…`` and OpenRouter runs
-    # ``sk-or-v1-…`` — a plain-alphanumeric body stops at the first hyphen
-    # and would leak those keys unredacted (FAR-613: persisted briefing
-    # content passes through this sanitizer). Short innocuous strings are
-    # unaffected: the 8-char minimum still applies to the whole body.
-    re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{8,}"),
-    re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_-]{8,}"),
-    # 20-char minimum (matching the canonical shared list) keeps snake_case
-    # identifiers such as ``risk_live_assessment`` and
-    # ``risk_live_dashboardsettings`` out of the match while still catching
-    # Stripe live/restricted keys adjacent to filler text.
-    re.compile(r"(?:sk|rk)_live_[A-Za-z0-9]{20,}"),
-    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
-    re.compile(r"gh[ousr]_[A-Za-z0-9]{20,}"),
-    re.compile(r"glpat-[A-Za-z0-9_-]{8,}"),
-    AWS_ACCESS_KEY_PATTERN,
-    re.compile(r"AIza[0-9A-Za-z_-]{20,}"),
-    # ``r`` (Slack rotateable tokens) aligned with the canonical shared list
-    # in :mod:`farna.credential_redaction` (re-exported by
-    # :mod:`farna.core.secret_patterns`) (``xox[baprs]-``) — the two sites had
-    # drifted apart and a ``xoxr-`` token escaped this sanitizer.
-    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
-    # Requiring the second segment to start with ``eyJ`` keeps camelCase dotted
-    # paths (``monkeyJson.value.items``, ``apiKeyJson.field.name``) intact while
-    # still catching real JWTs adjacent to filler text.
-    re.compile(r"eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+"),
-    # Canonical full PEM block first; any remaining header (truncated fragment,
-    # or a block cut by the input cap) is masked by mask_private_key_fragments
-    # after the pattern loop, preserving text after a malformed END label.
-    PRIVATE_KEY_PATTERN,
-    re.compile(r"://[^:\s@]*:[^@\s]+@"),
-    re.compile(r"secret_[A-Za-z0-9]{16,}"),
-    re.compile(r"npm_[A-Za-z0-9]{20,}"),
-    GITHUB_PAT_PATTERN,
-    # Vendor connector credential formats (FAR-513 defense-in-depth). These
-    # mirror the credential values the vendor connectors hold so a token that
-    # escapes a connector boundary is still caught by the sanitizer even when
-    # the value-based connector redaction was not applied.
-    re.compile(r"lin_api_[A-Za-z0-9]{20,}"),
-    re.compile(r"(?:DD-API-KEY|DD-APPLICATION-KEY)[\s:=]+[0-9A-Fa-f]{32}"),
-    re.compile(r"(?i)n8n[\s_-]*(?:api[\s_-]*)?(?:key|token)[\s:=]+[A-Z0-9]{20,}"),
-    re.compile(r"u\+[0-9A-Fa-f]{20,}"),
-    re.compile(r"xapp-[A-Za-z0-9-]{10,}"),
-    re.compile(r"(?i)sentry[_-]?(?:auth[_-]?token|token|dsn)[\s:=]+[A-Z0-9]{32,}"),
-)
+# Redaction uses the canonical pattern list from
+# :mod:`farna.credential_redaction` via :func:`redact_secret_values_in_text`, so
+# secret-format knowledge (credit-card keys, tokens, Basic auth, ...) is never
+# duplicated or drifted across redaction sites. The sanitizer still strips
+# control chars first and then applies its own whole-match ``<redacted>``
+# marker.
 
 # Hard control characters (NUL, bell, vertical tab, form feed, C0 except
 # \n \t \r, DEL). Printable text, newlines, tabs and carriage returns pass
@@ -1759,9 +1693,7 @@ def sanitize_error_text(text: Any, limit: int | None = _ERROR_DETAIL_HARD_LIMIT)
         text = str(text)
     capped = text if limit is None else text[:limit]
     sanitized = _CONTROL_CHARS.sub("", capped)
-    for pattern in _SECRET_PATTERNS:
-        sanitized = pattern.sub("<redacted>", sanitized)
-    return mask_private_key_fragments(sanitized, "<redacted>")
+    return redact_secret_values_in_text(sanitized, "<redacted>")
 
 
 def present_error(code: str | None, detail: Any, limit: int) -> tuple[str | None, str | None]:

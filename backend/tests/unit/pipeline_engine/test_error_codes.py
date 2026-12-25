@@ -363,8 +363,8 @@ def test_sanitize_is_noop_for_clean_strings():
 def test_sanitize_redacts_secret_patterns():
     assert "<redacted>" in sanitize_error_text("Bearer tok1234567890")
     assert "Bearer" not in sanitize_error_text("Bearer tok1234567890")
-    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234 here")
-    assert "sk-abcdefghijkl1234" not in sanitize_error_text("key sk-abcdefghijkl1234 here")
+    assert "<redacted>" in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
+    assert "sk-abcdefghijkl1234567890" not in sanitize_error_text("key sk-abcdefghijkl1234567890 here")
     assert "<redacted>" in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "ghp_abcdefghijklmnopqrstuvwxyz12" not in sanitize_error_text("ghp_abcdefghijklmnopqrstuvwxyz12")
     assert "<redacted>" in sanitize_error_text("AKIAABCDEFGHIJKLMNOP")
@@ -391,9 +391,38 @@ def test_sanitize_redacts_hyphenated_sk_key_shapes():
 
 def test_sanitize_sk_pattern_keeps_short_innocuous_strings():
     """The hyphenated body class does not widen the match surface onto short
-    innocuous strings — the 8-char minimum still applies to the whole body."""
+    innocuous strings — the canonical 20-char minimum still applies to the
+    whole body."""
     assert sanitize_error_text("sk-1.5-turbo mode") == "sk-1.5-turbo mode"
     assert sanitize_error_text("sk-or v1 short") == "sk-or v1 short"
+    assert sanitize_error_text("sk-abcdefghijkl1234") == "sk-abcdefghijkl1234"
+
+
+def test_sanitize_redacts_anthropic_underscore_key_tail():
+    """The canonical Anthropic ``sk-ant-`` shape consumes an underscore body in
+    full — no ``_SECRETTAIL`` suffix survives the redaction."""
+    secret = "sk-ant-api03-" + ("a" * 30) + "_SECRETTAIL"
+    sanitized = sanitize_error_text(f"key {secret} here")
+    assert "<redacted>" in sanitized
+    assert "_SECRETTAIL" not in sanitized
+    assert "sk-ant-api03" not in sanitized
+
+
+def test_sanitize_redacts_basic_auth_and_keeps_benign_basic_prose():
+    """The sanitizer now derives from the canonical list, so Basic-auth
+    credentials are masked while benign ``Basic <word>`` prose is preserved."""
+    sanitized = sanitize_error_text("Authorization: Basic Zm9vOmJhcg==")
+    assert "<redacted>" in sanitized
+    assert "Zm9vOmJhcg==" not in sanitized
+    assert sanitize_error_text("HTTP Basic Authentication required") == "HTTP Basic Authentication required"
+    assert sanitize_error_text("Basic Settings") == "Basic Settings"
+
+
+def test_sanitize_long_benign_url_and_email_text_is_not_over_redacted():
+    """A long text with a plain URL, prose and an email must not collapse to a
+    mask before the email domain (contiguous credential token only)."""
+    text = "https://example.com " + ("prose " * 900) + "user@example.com"
+    assert sanitize_error_text(text, limit=None) == text
 
 
 def test_sanitize_does_not_over_redact_hyphenated_prose():
@@ -654,8 +683,8 @@ def test_present_error_truncates_codepoint_safely_with_ellipsis():
 
 
 def test_present_error_sanitizes_before_truncate():
-    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234 " + "y" * 300, 200)
-    assert "sk-abcdefghijkl1234" not in detail
+    _code, detail = present_error("task_failure", "sk-abcdefghijkl1234567890 " + "y" * 300, 200)
+    assert "sk-abcdefghijkl1234567890" not in detail
     assert "<redacted>" in detail
     assert detail.endswith("…")
 

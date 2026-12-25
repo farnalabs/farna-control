@@ -40,16 +40,32 @@ _BOUNDED_WINDOW_HINTS: dict[re.Pattern[str], tuple[str, str, int]] = {
 }
 
 
-def _mask_basic_auth(match: re.Match[str]) -> str:
-    token = match.group(2)
+def _has_valid_basic_auth_credentials(token: str) -> bool:
     padded = token + "=" * (-len(token) % 4)
     try:
         decoded = base64.b64decode(padded, validate=True).decode("utf-8")
     except ValueError:
-        return match.group(0)
-    if ":" not in decoded or not decoded.isprintable():
+        return False
+    return ":" in decoded and decoded.isprintable()
+
+
+def _mask_basic_auth(match: re.Match[str]) -> str:
+    if not _has_valid_basic_auth_credentials(match.group(2)):
         return match.group(0)
     return f"{match.group(1)}{SENSITIVE_VALUE_MASK}"
+
+
+def _mask_basic_auth_with(replacement: str) -> Any:
+    def _replace(match: re.Match[str]) -> str:
+        if not _has_valid_basic_auth_credentials(match.group(2)):
+            return match.group(0)
+        return replacement
+
+    return _replace
+
+
+_BEARER_PATTERN = re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+")
+_BASIC_AUTH_PATTERN = re.compile(r"(?i)(\bBasic[ \t]+)([a-z0-9+/]{2,}={0,2})")
 
 
 # A secret value must START a token, never appear inside a longer hyphenated
@@ -83,11 +99,14 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
     # ``desk_live_configuration`` and ``risk_live_dashboardsettings`` intact.
     (re.compile(r"(?:sk|rk)_live_[0-9A-Za-z]{20,}"), SENSITIVE_VALUE_MASK),
     # The body class includes ``-`` so hyphenated vendor prefixes (sk-proj-…,
-    # sk-or-v1-…, sk-svcacct-…) are matched; the 20-char minimum still leaves
-    # short non-secret strings untouched, and the token-start boundary keeps
-    # ordinary hyphenated prose (``task-orchestration-pipeline``) unmasked.
-    (re.compile(_TOKEN_START + r"sk-[A-Za-z0-9-]{20,}"), SENSITIVE_VALUE_MASK),
+    # sk-or-v1-…, sk-svcacct-…) are matched, and ``_`` so underscore-containing
+    # key bodies are consumed in full instead of leaking their tail. The
+    # Anthropic shape matches first (it shares the ``sk-`` prefix but allows
+    # underscores in its body). The 20-char minimum still leaves short
+    # non-secret strings untouched, and the token-start boundary keeps ordinary
+    # hyphenated prose (``task-orchestration-pipeline``) unmasked.
     (re.compile(_TOKEN_START + r"sk-ant-[A-Za-z0-9_\-]{20,}"), SENSITIVE_VALUE_MASK),
+    (re.compile(_TOKEN_START + r"sk-[A-Za-z0-9_-]{20,}"), SENSITIVE_VALUE_MASK),
     # Label-based patterns mask the token AFTER a credential label (possibly
     # embedded in an env-var name such as ``MY_N8N_API_KEY=``), so they must
     # not require a token-start boundary before the label itself.
@@ -108,14 +127,8 @@ SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], Any]] = [
         CONNECTION_STRING_PATTERN,
         lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}{m.group(3)}",
     ),
-    (
-        re.compile(r"(?i)(Bearer\s+)[^\"'}\s]+"),
-        lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}",
-    ),
-    (
-        re.compile(r"(?i)(\bBasic[ \t]+)([a-z0-9+/]{2,}={0,2})"),
-        _mask_basic_auth,
-    ),
+    (_BEARER_PATTERN, lambda m: f"{m.group(1)}{SENSITIVE_VALUE_MASK}"),
+    (_BASIC_AUTH_PATTERN, _mask_basic_auth),
 ]
 
 _SENSITIVE_ENV_KEYS: frozenset[str] = frozenset({"FARNA_CONTROL_USERS", "DATABASE_URL", "PYPI_TOKEN"})
@@ -327,6 +340,35 @@ def _resolve_overlaps(text: str, matches: Sequence[tuple[int, int, str]]) -> str
     return "".join(parts)
 
 
+def _contiguous_token_bounds(text: str, index: int) -> tuple[int, int]:
+    start = index
+    while start > 0 and not text[start - 1].isspace():
+        start -= 1
+    end = index
+    length = len(text)
+    while end < length and not text[end].isspace():
+        end += 1
+    return start, end
+
+
+def _connection_credential_bounds(text: str, scheme_end: int) -> tuple[int, int] | None:
+    """Bounds of the contiguous credential token around a ``://`` anchor.
+
+    Returns ``None`` when the token is not connection-string shaped: the
+    authority before any path must carry a ``:`` userinfo separator (the
+    canonical pattern's ``scheme://userinfo:`` requirement). This keeps the
+    fail-closed path from swallowing benign prose between a URL and a distant
+    ``@``.
+    """
+    token_start, token_end = _contiguous_token_bounds(text, scheme_end)
+    authority_start = scheme_end + len("://")
+    slash = text.find("/", authority_start, token_end)
+    authority_end = slash if slash != -1 else token_end
+    if text.find(":", authority_start, authority_end) == -1:
+        return None
+    return token_start, token_end
+
+
 def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any) -> str:
     if len(text) <= SECRET_VALUE_REDACT_CHAR_CAP:
         return pattern.sub(replacement, text)
@@ -338,15 +380,23 @@ def _mask_bounded_pattern(text: str, pattern: re.Pattern[str], replacement: Any)
     while (off := text.find(anchor, pos)) != -1:
         pos = off + 1
         window_start = max(0, off - prefix)
-        region_end = window_start + SECRET_VALUE_REDACT_CHAR_CAP
-        close_off = text.rfind(close, off + len(anchor), region_end) if pattern is CONNECTION_STRING_PATTERN else -1
-        if close_off == -1:
+        span_start = window_start
+        if pattern is CONNECTION_STRING_PATTERN:
+            bounds = _connection_credential_bounds(text, off)
+            if bounds is None:
+                continue
+            token_start, token_end = bounds
+            close_off = text.rfind(close, off + len(anchor), token_end)
+            if close_off == -1:
+                continue
+            span_start = token_start
+        else:
             close_off = text.find(close, off + len(anchor))
-        if close_off == -1:
-            continue
+            if close_off == -1:
+                continue
         close_end = _close_marker_end(text, pattern, close_off, close)
-        if close_end - window_start > SECRET_VALUE_REDACT_CHAR_CAP:
-            matches.append((window_start, close_end, span_mask))
+        if close_end - span_start > SECRET_VALUE_REDACT_CHAR_CAP:
+            matches.append((span_start, close_end, span_mask))
             continue
         window = text[window_start:close_end]
         matches.extend((window_start + match.start(), window_start + match.end(), render(match)) for match in pattern.finditer(window))
@@ -397,6 +447,32 @@ def mask_secret_values_in_text(text: str) -> str:
     # marker and must not persist -- run AFTER the full-block pattern so a
     # complete private key block is masked in full, not only its header.
     return mask_private_key_fragments(masked, SENSITIVE_VALUE_MASK)
+
+
+def redact_secret_values_in_text(text: str, replacement: str) -> str:
+    """Mask canonical secret values in *text* with a whole-match *replacement*.
+
+    Shared by the error-text sanitizer so both redaction sites use the SAME
+    canonical pattern list and bounded-window handling. Unlike
+    :func:`mask_secret_values_in_text` every match is replaced wholesale (the
+    sanitizer emits its own ``<redacted>`` marker rather than preserving a
+    ``Bearer``/connection-string prefix). Basic-auth candidates still go through
+    the same base64 credential validation, so benign ``Basic <word>`` prose is
+    left intact.
+    """
+    if not isinstance(text, str) or not text:
+        return text
+    masked = text
+    for pattern, _canonical_replacement in SECRET_VALUE_PATTERNS:
+        if pattern in _BOUNDED_REDACT_PATTERNS:
+            continue
+        sub_replacement: Any = _mask_basic_auth_with(replacement) if pattern is _BASIC_AUTH_PATTERN else replacement
+        masked = pattern.sub(sub_replacement, masked)
+    for pattern, _canonical_replacement in SECRET_VALUE_PATTERNS:
+        if pattern not in _BOUNDED_REDACT_PATTERNS:
+            continue
+        masked = _mask_bounded_pattern(masked, pattern, replacement)
+    return mask_private_key_fragments(masked, replacement)
 
 
 def scrub_text_credentials(text: str | None) -> str | None:

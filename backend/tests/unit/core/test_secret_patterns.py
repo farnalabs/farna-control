@@ -37,6 +37,7 @@ from farna.core.secret_patterns import (
     mask_config_json,
     mask_secret_values_in_text,
 )
+from farna.credential_redaction import _resolve_overlaps
 
 MASK = SENSITIVE_VALUE_MASK
 
@@ -182,6 +183,22 @@ class TestFlatPatternFamilies:
         secret = "sk-ant-" + ("A" * 24)
         masked = mask_secret_values_in_text(secret)
         assert secret not in masked
+        assert MASK in masked
+
+    def test_masks_anthropic_key_with_underscore_body_in_full(self) -> None:
+        # The generic ``sk-`` pattern used to run first with a body class that
+        # excluded ``_``, leaving the tail after the first underscore exposed.
+        secret = "sk-ant-api03-" + ("a" * 30) + "_SECRETTAIL"
+        masked = mask_secret_values_in_text(secret)
+        assert "_SECRETTAIL" not in masked
+        assert "sk-ant-api03" not in masked
+        assert MASK in masked
+
+    def test_masks_openai_style_key_with_underscore_body_in_full(self) -> None:
+        secret = "sk-proj-" + ("a" * 24) + "_tailvalue"
+        masked = mask_secret_values_in_text(secret)
+        assert "_tailvalue" not in masked
+        assert "sk-proj" not in masked
         assert MASK in masked
 
     def test_masks_jwt(self) -> None:
@@ -418,18 +435,43 @@ class TestReDoSBoundedMasking:
         text = "https://host/path" + ("y" * 6000)
         assert mask_secret_values_in_text(text) == text
 
-    def test_conn_close_beyond_bounded_region_masks_whole_span(self) -> None:
-        # When the only ``@`` lies beyond the bounded region, the scan falls
-        # back to the first ``@`` after the anchor; the span then exceeds the
-        # ReDoS cap and is masked wholesale — fail-closed (over-masking), never
-        # a leak of the URL it swallowed.
+    def test_conn_anchor_without_close_at_in_over_cap_token_is_skipped(self) -> None:
+        # A userinfo colon with no closing ``@`` inside the contiguous token is
+        # not a connection string either; the bounded scan must skip it.
+        text = "postgres://user:pass/path" + ("y" * 6000)
+        assert mask_secret_values_in_text(text) == text
+
+    def test_conn_close_beyond_bounded_region_leaves_benign_text_intact(self) -> None:
+        # A ``://`` URL whose token has no userinfo colon before the path is
+        # not a connection string. A distant ``@`` in the same token must not
+        # pull the fail-closed span across the intervening benign text.
         text = "https://host/path" + ("y" * 6000) + "@elsewhere"
+        assert mask_secret_values_in_text(text) == text
+
+    def test_conn_anchor_does_not_swallow_prose_to_a_later_email(self) -> None:
+        # Regression: a long text with a plain URL, prose and an email
+        # collapsed to ``<mask>example.com`` because the fail-closed span ran
+        # from the URL through the email's ``@``. Only contiguous credential
+        # tokens may be masked.
+        text = "https://example.com " + ("prose " * 900) + "user@example.com"
+        assert mask_secret_values_in_text(text) == text
+
+    def test_masks_over_cap_connection_string_credential_token(self) -> None:
+        # A genuine connection-string token whose password exceeds the ReDoS
+        # cap is still masked, bounded to that contiguous credential token.
+        password = "p" * (SECRET_VALUE_REDACT_CHAR_CAP + 200)
+        text = f"postgres://user:{password}@host:5432/db"
         masked = mask_secret_values_in_text(text)
-        assert masked == f"{MASK}elsewhere"
-        assert "host" not in masked
+        assert password not in masked
+        assert masked.endswith("host:5432/db")
+        assert MASK in masked
 
 
 class TestWindowHelpers:
+    def test_resolve_overlaps_skips_already_covered_match(self) -> None:
+        text = "abcdefgh"
+        assert _resolve_overlaps(text, [(0, 5, "X"), (3, 8, "Y")]) == "Xfgh"
+
     def test_close_marker_end_connection_string_is_single_char(self) -> None:
         # Connection strings close on ``@`` (one character) — no extension.
         assert _close_marker_end("xx@yy", CONNECTION_STRING_PATTERN, 2, "@") == 3

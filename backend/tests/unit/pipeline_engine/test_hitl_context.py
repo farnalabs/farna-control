@@ -712,11 +712,11 @@ class TestRedactionAndTextBounds:
 
     async def test_reason_is_redacted(self):
         graph = _hitl_node_graph({"description": "Human confirms the incident resolution."})
-        leaked = {"reason": f"model call failed with key sk-{'x' * 12}"}
+        leaked = {"reason": f"model call failed with key sk-{'x' * 24}"}
         context = await _build(graph, completed_node_outputs={_UUID_SRC: leaked})
         assert context is not None
         assert "sk-" not in context["reason"]
-        assert "<redacted>" in context["reason"]
+        assert SENSITIVE_VALUE_MASK in context["reason"]
 
     async def test_reason_bounded_to_text_field_max(self):
         graph = _hitl_node_graph({"description": "Human confirms the incident resolution."})

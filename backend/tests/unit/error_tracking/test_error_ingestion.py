@@ -207,12 +207,12 @@ class TestIngest:
             await svc.ingest(
                 session,
                 _ORG_ID,
-                {"level": "error", "message": "call failed with sk-abcdefghijkl1234", "source": "backend"},
+                {"level": "error", "message": "call failed with sk-abcdefghijkl1234567890", "source": "backend"},
             )
             await svc.ingest(
                 session,
                 _ORG_ID,
-                {"level": "error", "message": "call failed with sk-zzzzzzzzzzzzzzz9", "source": "backend"},
+                {"level": "error", "message": "call failed with sk-zzzzzzzzzzzzzzzzzzzz", "source": "backend"},
             )
 
         assert created[0]["fingerprint"] == created[1]["fingerprint"]
