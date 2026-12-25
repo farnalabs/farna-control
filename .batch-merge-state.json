@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "951d57d35c25fe2d1667597cf2ee9aa0dca18c31",
+  "batch_head_sha": "48a3a2e684c89348676f28e75a4b21cfcda331ab",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -375,9 +375,18 @@
       "group_total": 12,
       "partial": false,
       "sha": "951d57d35c25fe2d1667597cf2ee9aa0dca18c31"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 12,
+      "partial": false,
+      "sha": "48a3a2e684c89348676f28e75a4b21cfcda331ab"
     }
   ],
-  "repair_commit": "951d57d35c25fe2d1667597cf2ee9aa0dca18c31",
+  "repair_commit": "48a3a2e684c89348676f28e75a4b21cfcda331ab",
   "repair_progress": {
     "groups": [
       {
@@ -478,95 +487,13 @@
       }
     ],
     "groups_done": [
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06"
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
+      "job:Validation: backend non-unit suites"
     ],
     "run_id": 51786495483
   },
-  "repair_retries": {
-    "51786495483::job:Validation: backend non-unit suites": {
-      "agent_returncode": 1,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "ry9rgK\",\"sessionID\":\"ses_d52b619d9ffeuTlPtTDFXnugNK\",\"type\":\"text\",\"text\":\"Implemented the remaining fixes in the working tree:\\n- Added Agents catalogue locale allowlist entries.\\n- Classified `revoke_agent_bundle_grant_sweep` as an exempt derived-state sweep.\\n- Replaced `ModuloCredentialIssuer` references with `default_credential_issuer()`.\\n- Deduplicated permission constants, agent lookup, agent-version loading, pin parsing, and UUID coercion.\\n- Removed `respx` imports from the three CLI test modules via a new `tests/unit/cli/_http_mock.py` helper.\\n\\nGates run:\\n- `git diff --check` passed.\\n- `py_compile` passed on all changed Python files.\\n- Direct duplicate-predicate architecture checks passed.\\n- Ruff was unavailable in the environment.\",\"time\":{\"start\":1798204472806,\"end\":1798204473474}}}\n{\"type\":\"step_finish\",\"timestamp\":1798204473670,\"sessionID\":\"ses_d52b619d9ffeuTlPtTDFXnugNK\",\"part\":{\"id\":\"prt_2ad56c0870016tjyY6MG1MpqC4\",\"reason\":\"stop\",\"messageID\":\"msg_2ad56afb7001IoiBbHPCry9rgK\",\"sessionID\":\"ses_d52b619d9ffeuTlPtTDFXnugNK\",\"type\":\"step-finish\",\"tokens\":{\"total\":64788,\"input\":2294,\"output\":163,\"reasoning\":123,\"cache\":{\"write\":0,\"read\":62208}},\"cost\":0.000702324}}\n",
-        "quick_gate_failure": "s_for,\n42 | |     validate_binding_pair,\n43 | |     validate_target_env_var,\n44 | | )\n   | |_^\n45 |\n46 |   if TYPE_CHECKING:\n   |\nhelp: Organize imports\n\nE501 Line too long (312 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:195:301\n    |\n193 | \u2026\n194 | \u2026\n195 | \u2026ated_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |                                                              ^^^^^^^^^^^^\n196 | \u2026\n197 | \u2026\n    |\n\nE501 Line too long (439 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:199:301\n    |\n197 | \u2026\n198 | \u2026\n199 | \u2026 True, \"default_params\": {}, \"visibility\": \"org\", \"tier\": \"native\", \"created_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n200 | \u2026\n201 | \u2026\n    |\n\nFound 4 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.\n- ruff_format: Would reformat: backend/tests/unit/cli/_http_mock.py\n1 file would be reformatted, 26 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend non-unit suites",
-      "last_failure_at": "2026-12-25T13:14:34Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/api/mcp_tools/farna_agent_versions.py",
-          "backend/src/farna/api/routes/agent_versions.py",
-          "backend/src/farna/api/routes/snippet_folders.py",
-          "backend/src/farna/api/routes/snippets.py",
-          "backend/src/farna/api/routes/tags.py",
-          "backend/src/farna/auth/permissions.py",
-          "backend/src/farna/core/agent_composition.py",
-          "backend/src/farna/core/agent_resolution.py",
-          "backend/src/farna/core/agent_version_service.py",
-          "backend/src/farna/core/bundled_runner/runner_wrapper.py",
-          "backend/src/farna/core/environment_profile_pinning.py",
-          "backend/src/farna/core/graph_validator/__init__.py",
-          "backend/src/farna/core/runner_bindings.py",
-          "backend/src/farna/core/secret_use.py",
-          "backend/src/farna/db/crud/agent_version.py",
-          "backend/src/farna/db/crud/pipeline_snapshot.py",
-          "backend/src/farna/db/models/snapshot_agent_pin.py",
-          "backend/tests/architecture/test_agents_catalogue_copy.py",
-          "backend/tests/architecture/test_background_audit_coverage.py",
-          "backend/tests/integration/test_agent_bundle_endpoint_pg.py",
-          "backend/tests/integration/test_agent_bundle_grants_pg.py",
-          "backend/tests/unit/cli/_http_mock.py",
-          "backend/tests/unit/cli/test_apply_agents.py",
-          "backend/tests/unit/cli/test_apply_snippets.py",
-          "backend/tests/unit/cli/test_farna_io.py",
-          "backend/tests/unit/core/test_agent_bundle_grant_units.py",
-          "backend/tests/unit/core/test_agent_bundle_grants.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "name": "python_syntax",
-            "status": "passed"
-          },
-          {
-            "detail": "nner_binding_constraints import (\n37 | |     RESERVED_ENV_VAR_PREFIXES,\n38 | |     RESERVED_ENV_VARS,\n39 | |     BindingValidationError,\n40 | |     is_reserved_env_var,\n41 | |     known_source_fields_for,\n42 | |     validate_binding_pair,\n43 | |     validate_target_env_var,\n44 | | )\n   | |_^\n45 |\n46 |   if TYPE_CHECKING:\n   |\nhelp: Organize imports\n\nE501 Line too long (312 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:195:301\n    |\n193 | \u2026\n194 | \u2026\n195 | \u2026ated_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |                                                              ^^^^^^^^^^^^\n196 | \u2026\n197 | \u2026\n    |\n\nE501 Line too long (439 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:199:301\n    |\n197 | \u2026\n198 | \u2026\n199 | \u2026 True, \"default_params\": {}, \"visibility\": \"org\", \"tier\": \"native\", \"created_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n200 | \u2026\n201 | \u2026\n    |\n\nFound 4 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check",
-            "status": "failed"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/cli/_http_mock.py\n1 file would be reformatted, 26 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format",
-            "status": "failed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "nner_binding_constraints import (\n37 | |     RESERVED_ENV_VAR_PREFIXES,\n38 | |     RESERVED_ENV_VARS,\n39 | |     BindingValidationError,\n40 | |     is_reserved_env_var,\n41 | |     known_source_fields_for,\n42 | |     validate_binding_pair,\n43 | |     validate_target_env_var,\n44 | | )\n   | |_^\n45 |\n46 |   if TYPE_CHECKING:\n   |\nhelp: Organize imports\n\nE501 Line too long (312 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:195:301\n    |\n193 | \u2026\n194 | \u2026\n195 | \u2026ated_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |                                                              ^^^^^^^^^^^^\n196 | \u2026\n197 | \u2026\n    |\n\nE501 Line too long (439 > 300)\n   --> backend/tests/unit/cli/_http_mock.py:199:301\n    |\n197 | \u2026\n198 | \u2026\n199 | \u2026 True, \"default_params\": {}, \"visibility\": \"org\", \"tier\": \"native\", \"created_at\": \"2026-01-01T00:00:00Z\", \"updated_at\": \"2026-01-01T00:00:00Z\"},\n    |       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n200 | \u2026\n201 | \u2026\n    |\n\nFound 4 errors.\n[*] 2 fixable with the `--fix` option.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_check"
-          },
-          {
-            "detail": "Would reformat: backend/tests/unit/cli/_http_mock.py\n1 file would be reformatted, 26 files already formatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-            "name": "ruff_format"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 51786495483,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 51786495483,
-  "updated_at": "2026-12-25T13:14:37Z",
+  "updated_at": "2026-12-25T13:28:24Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4767,
   "version": 1
