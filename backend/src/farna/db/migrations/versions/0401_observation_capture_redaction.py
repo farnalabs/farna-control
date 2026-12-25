@@ -4,6 +4,13 @@ Adds ``observation_captures.capture_degraded``: true when a scrub failure
 replaced the capture payload with a tombstone. Defaults false for existing rows
 and clean captures.
 
+Shape
+-----
+Expand-only: the column is added NULLABLE with a literal ``false`` server
+default and existing rows are backfilled to false in a bounded UPDATE. The ORM
+declares the final NOT NULL contract; a later release contraction adds the
+NOT NULL constraint once every writer supplies the value.
+
 Revision ID: 0401_observation_capture_redaction
 Revises: 0400_workspace_rules
 Create Date: 2026-12-16
@@ -21,12 +28,15 @@ down_revision: str | None = "0400_workspace_rules"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
+_BACKFILL_CAPTURE_DEGRADED = "UPDATE observation_captures SET capture_degraded = false WHERE capture_degraded IS NULL"
+
 
 def upgrade() -> None:
     op.add_column(
         "observation_captures",
-        sa.Column("capture_degraded", sa.Boolean(), server_default=sa.text("false"), nullable=False),
+        sa.Column("capture_degraded", sa.Boolean(), server_default=sa.text("false"), nullable=True),
     )
+    op.execute(_BACKFILL_CAPTURE_DEGRADED)  # migration-gate: data-only
 
 
 def downgrade() -> None:
