@@ -469,8 +469,8 @@ def test_sanitize_redacts_filler_adjacent_github_pat_on_uncapped_error_detail_pa
 
 def test_sanitize_default_cap_truncates_before_matching_filler_adjacent_token():
     """The default cap runs BEFORE the regexes (ReDoS bound), so a token that
-    begins at offset 4990 is clipped by truncation — the full secret never
-    survives and no pattern matching happens on the clipped remainder."""
+    begins at offset 4990 is clipped to its 10-char prefix by truncation — the
+    full secret never survives and the partial prefix does not match."""
     secret = "github_pat_" + ("A" * 60)
     sanitized = sanitize_error_text(("x" * 4990) + secret)
     assert sanitized == ("x" * 4990) + "github_pat"

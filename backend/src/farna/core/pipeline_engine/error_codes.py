@@ -1674,9 +1674,10 @@ _ERROR_DETAIL_HARD_LIMIT = 5000
 # ONLY to the hyphenated ``sk-`` family: a secret value must START a token,
 # never appear inside a longer hyphenated word
 # (``task-orchestration-pipeline`` contains ``sk-orchestration-pipeline``).
-# Every other prefix stays UNBOUNDED so a credential adjacent to filler text
-# (``"x" * 4990 + token``) is still redacted and cannot persist into a durable
-# sink just because an alphanumeric character precedes it.
+# Every other prefix stays UNBOUNDED so a credential adjacent to filler text is
+# still redacted on the uncapped durable error-detail path (``limit=None``); the
+# default cap truncates BEFORE the regexes, so a token starting at offset 4990
+# is clipped there before a full token can match.
 
 # Redaction patterns — char-class-only, NO alternations with nested quantifiers
 # (the codebase's own (a|b)+ ReDoS lesson). Each pattern is a single anchored

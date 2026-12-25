@@ -84,8 +84,9 @@ class TestFlatPatternFamilies:
         assert mask_secret_values_in_text("github_pat_11ABC") == "github_pat_11ABC"
 
     def test_masks_github_fine_grained_pat_after_filler_text(self) -> None:
-        # FAR-3421: a token adjacent to filler alphanumerics (including across
-        # the 5000-char truncation cut) must still be masked.
+        # FAR-3421: a token adjacent to filler alphanumerics -- including in a
+        # long string past the 5000-char bounded-window threshold -- must still
+        # be masked (the flat patterns run over the whole text, no truncation).
         secret = "github_pat_" + ("A" * 60)
         for text in (("x" * 10) + secret, ("x" * 4990) + secret):
             masked = mask_secret_values_in_text(text)
