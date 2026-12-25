@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "6db243d191f216125ea51357520e43f5d18830b8",
-  "batch_head_sha": "6db243d191f216125ea51357520e43f5d18830b8",
+  "batch_head_sha": "7b671b40e836a5105da4ad6aac4f5183864e9106",
   "batch_id": "1798185688-62cd5de7",
   "branch": "batch/1798185688-62cd5de7",
-  "checkpointed_at": "2026-12-25T08:01:41Z",
+  "checkpointed_at": "2026-12-25T08:01:45Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-25T08:01:45Z",
+      "head_sha": "7b671b40e836a5105da4ad6aac4f5183864e9106",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 4605
+    }
+  ],
   "created_at": "2026-12-25T08:01:28Z",
   "dispatched_at": null,
   "excluded": [
@@ -113,12 +121,7 @@
       "title": "feat(FAR-3421): redact before durable write with capture-degraded tombstone"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "dist/far-3516-agent-backfill",
       "head_sha": "fc720414938d57f84f2ee0c7428bd5839d596682",
@@ -133,7 +136,13 @@
       ],
       "number": 4605,
       "title": "feat(FAR-3516): backfill existing agents as published v1"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3515-node-runner-ui",
       "head_sha": "f39c497c64ffb0523e7378eb4ed16268c325894d",
@@ -165,6 +174,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-25T08:01:41Z",
+  "updated_at": "2026-12-25T08:01:45Z",
   "version": 1
 }
