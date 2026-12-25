@@ -9,18 +9,22 @@
       {{ $t('views.WorkspaceRulesView.intro') }}
     </p>
 
-    <div v-if="loading" class="mt-6 space-y-6" data-testid="workspace-rules-loading">
-      <output class="sr-only" aria-live="polite">{{ $t('views.WorkspaceRulesView.loading') }}</output>
-      <CardSkeleton v-for="n in 4" :key="n" class="p-6" :lines="3" />
-    </div>
+    <TableSkeleton
+      v-if="loading"
+      data-testid="workspace-rules-loading"
+      :columns="6"
+      :rows="3"
+      :aria-label="$t('views.WorkspaceRulesView.loading')"
+      class="mt-6"
+    />
 
     <ErrorAlert
       v-else-if="unavailable"
+      data-testid="workspace-rules-unavailable"
       :message="$t('views.WorkspaceRulesView.unavailable')"
       :on-retry="load"
       retry-test-id="workspace-rules-retry"
       class="mt-6"
-      data-testid="workspace-rules-unavailable"
     />
 
     <div v-else-if="state" class="mt-6 space-y-6" data-testid="workspace-rules-content">
@@ -79,21 +83,21 @@
           :description="$t('views.WorkspaceRulesView.source_help')"
         />
         <a
-          v-if="state.repository_source?.url"
-          :href="state.repository_source.url"
+          v-if="sourceUrl"
+          :href="sourceUrl"
           target="_blank"
           rel="noopener noreferrer"
           class="mt-2 inline-flex text-sm font-medium text-primary-text hover:underline"
           data-testid="workspace-rules-source-link"
         >
-          {{ state.repository_source.url }}
+          {{ sourceUrl }}
         </a>
         <EmptyState
           v-else
-          variant="bare"
-          :title="$t('views.WorkspaceRulesView.source_missing')"
-          class="mt-2"
           data-testid="workspace-rules-source-missing"
+          variant="bare"
+          class="mt-2"
+          :title="$t('views.WorkspaceRulesView.source_missing')"
         />
         <p v-if="state.repository_source?.ref" class="mt-1 text-xs text-muted-foreground">
           {{ $t('views.WorkspaceRulesView.source_ref', { ref: state.repository_source.ref }) }}
@@ -155,10 +159,10 @@
         </template>
         <EmptyState
           v-else
-          variant="bare"
-          :title="$t('views.WorkspaceRulesView.artefact_missing')"
-          class="mt-3"
           data-testid="workspace-rules-artefact-missing"
+          variant="bare"
+          class="mt-3"
+          :title="$t('views.WorkspaceRulesView.artefact_missing')"
         />
       </BaseCard>
 
@@ -170,10 +174,10 @@
         />
         <EmptyState
           v-if="!state.projected_files?.length"
-          variant="bare"
-          :title="$t('views.WorkspaceRulesView.projected_empty')"
-          class="mt-2"
           data-testid="workspace-rules-projected-empty"
+          variant="bare"
+          class="mt-2"
+          :title="$t('views.WorkspaceRulesView.projected_empty')"
         />
         <ul v-else class="mt-2 space-y-2">
           <li
@@ -206,54 +210,38 @@
         />
         <EmptyState
           v-if="!state.detection_only_outputs?.length"
-          variant="bare"
-          :title="$t('views.WorkspaceRulesView.detection_only_outputs_empty')"
-          class="mt-2"
           data-testid="workspace-rules-detection-only-outputs-empty"
+          variant="bare"
+          class="mt-2"
+          :title="$t('views.WorkspaceRulesView.detection_only_outputs_empty')"
         />
-        <ul v-else class="mt-2 space-y-2">
-          <li
-            v-for="(output, index) in state.detection_only_outputs"
-            :key="outputKey(output, index)"
-            class="rounded-md border border-border p-2 text-xs"
-            data-testid="workspace-rules-detection-only-output-row"
-          >
-            <p class="font-mono">{{ output.source_name }}</p>
-            <p class="mt-1 flex flex-wrap items-center gap-2 text-muted-foreground">
-              <span
-                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
-                data-testid="workspace-rules-detection-only-output-kind"
-              >{{ outputSourceLabel(String(output.source_kind ?? '')) }}</span>
-              <span
-                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
-                data-testid="workspace-rules-detection-only-output-provenance"
-              >{{ $t('views.WorkspaceRulesView.provenance_reported') }}</span>
-              <span
-                class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 font-medium text-foreground"
-                data-testid="workspace-rules-detection-only-output-label"
-              >{{ $t('views.WorkspaceRulesView.detection_only_label') }}</span>
-              <span>{{ output.author }}</span>
-            </p>
-            <p v-if="output.summary" class="mt-1 text-muted-foreground">{{ output.summary }}</p>
-          </li>
-        </ul>
+        <DetectionOnlyOutputsTable
+          v-else
+          :outputs="state.detection_only_outputs"
+          table-testid="workspace-rules-detection-only-outputs-table"
+          row-testid="workspace-rules-detection-only-output-row"
+          :caption="$t('views.WorkspaceRulesView.detection_only_outputs_table_caption')"
+          class="mt-2"
+        />
       </BaseCard>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '@/lib/api/client'
 import type { components } from '@/lib/api/client'
+import { safeExternalUrl } from '@/lib/safeUrl'
 import PageHeader from '@/components/shared/PageHeader.vue'
+import DetectionOnlyOutputsTable from '@/components/shared/DetectionOnlyOutputsTable.vue'
 import EmptyState from '@/components/shared/EmptyState.vue'
 import ErrorAlert from '@/components/shared/ErrorAlert.vue'
+import TableSkeleton from '@/components/shared/TableSkeleton.vue'
 import BaseCard from '@/components/ui/BaseCard.vue'
 import Badge from '@/components/ui/Badge.vue'
 import CardHeader from '@/components/ui/CardHeader.vue'
-import CardSkeleton from '@/components/ui/CardSkeleton.vue'
 
 type WorkspaceRulesResponse = components['schemas']['WorkspaceRulesResponse']
 
@@ -261,6 +249,7 @@ const { t } = useI18n()
 const state = ref<WorkspaceRulesResponse | null>(null)
 const loading = ref(false)
 const unavailable = ref(false)
+const sourceUrl = computed(() => safeExternalUrl(state.value?.repository_source?.url))
 
 const DRIFT_KEYS: Record<string, string> = {
   in_sync: 'views.WorkspaceRulesView.drift_in_sync',
@@ -282,20 +271,6 @@ function driftVariant(driftState: string | undefined): 'success' | 'warning' | '
 function documentKey(document: Record<string, unknown>, index: number): string {
   const targetPath = typeof document.target_path === 'string' ? document.target_path : 'document'
   return `${targetPath}-${index}`
-}
-
-function outputKey(output: Record<string, unknown>, index: number): string {
-  const sourceName = typeof output.source_name === 'string' ? output.source_name : 'output'
-  return `${sourceName}-${index}`
-}
-
-const OUTPUT_SOURCE_KEYS: Record<string, string> = {
-  in_harness_hook: 'views.WorkspaceRulesView.output_source_in_harness_hook',
-  projected_rule_file: 'views.WorkspaceRulesView.output_source_projected_rule_file',
-}
-
-function outputSourceLabel(kind: string): string {
-  return t(OUTPUT_SOURCE_KEYS[kind] ?? 'views.WorkspaceRulesView.output_source_unknown')
 }
 
 async function load(): Promise<void> {

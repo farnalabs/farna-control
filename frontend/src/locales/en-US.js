@@ -5420,9 +5420,7 @@ export default {
       "detection_only_outputs_title": "Detection-only outputs",
       "detection_only_outputs_help": "Hook outputs and projected rule outputs reported by their author. They are detection-only data, not prevention.",
       "detection_only_outputs_empty": "No detection-only hook or projected rule outputs are recorded.",
-      "output_source_in_harness_hook": "Hook output",
-      "output_source_projected_rule_file": "Projected rule output",
-      "output_source_unknown": "Unknown output"
+      "detection_only_outputs_table_caption": "Detection-only hook and projected rule outputs recorded for this workspace."
     },
     "GovernanceStackView": {
       "title": "Governance Stack",

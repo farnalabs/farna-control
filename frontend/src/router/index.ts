@@ -346,7 +346,10 @@ const router = createRouter({
       name: 'schema-infer',
       component: SchemaInferenceView,
     },
-    { path: '/onboarding', redirect: '/' },
+    {
+      path: '/onboarding',
+      redirect: '/',
+    },
     {
       path: '/feedback/inbox',
       name: 'feedback-inbox',

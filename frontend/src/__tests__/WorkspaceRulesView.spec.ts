@@ -163,11 +163,13 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     expect(row.get('[data-testid="workspace-rules-projected-detection-only"]').text()).toBe('Detection only')
     expect(row.text()).toContain('python-workspace-rules')
     const outputRow = wrapper.get('[data-testid="workspace-rules-detection-only-output-row"]')
-    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Hook output')
-    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-provenance"]').text()).toBe('Reported')
-    expect(outputRow.get('[data-testid="workspace-rules-detection-only-output-label"]').text()).toBe('Detection only')
-    expect(outputRow.text()).toContain('pre-commit')
-    expect(outputRow.text()).toContain('harness-runner')
+    const outputCells = outputRow.findAll('td')
+    expect(outputCells[0].text()).toBe('In-harness hook')
+    expect(outputCells[1].text()).toBe('pre-commit')
+    expect(outputCells[2].text()).toBe('Detection only')
+    expect(outputCells[3].text()).toBe('Reported')
+    expect(outputCells[4].text()).toBe('harness-runner')
+    expect(outputCells[5].text()).toBe('Hook reported one finding.')
     expect(wrapper.text()).not.toMatch(/prevents|blocks|enforces/i)
   })
 
@@ -193,6 +195,19 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     expect(wrapper.get('[data-testid="workspace-rules-projected-empty"]').text()).toBe('No projected rule files are recorded.')
   })
 
+  it('refuses a javascript: repository source URL and falls back to the missing source wording', async () => {
+    const base = workspaceRules()
+    const wrapper = await mountWith(
+      workspaceRules({
+        repository_source: { ...base.repository_source, url: 'javascript:alert(1)' },
+      }),
+    )
+
+    expect(wrapper.find('[data-testid="workspace-rules-source-link"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="workspace-rules-source-missing"]').text()).toBe('No repository rule source is recorded.')
+    expect(wrapper.text()).not.toContain('javascript:')
+  })
+
   it('announces loading politely and renders an assertive unavailable state that recovers on retry', async () => {
     let resolveRequest: (value: unknown) => void = () => {}
     apiMocks.workspaceRules.mockImplementationOnce(() => new Promise((resolve) => { resolveRequest = resolve }))
@@ -200,9 +215,8 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     await flushPromises()
 
     const loading = wrapper.get('[data-testid="workspace-rules-loading"]')
-    expect(loading.get('output').attributes('aria-live')).toBe('polite')
+    expect(loading.find('[aria-busy="true"]').exists()).toBe(true)
     expect(loading.text()).toBe('Loading workspace rules...')
-    expect(loading.findAll('.animate-pulse').length).toBeGreaterThan(0)
 
     resolveRequest(ok(workspaceRules()))
     await flushPromises()
@@ -231,7 +245,7 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
         detection_only_outputs: [
           {
             source_kind: 'unknown_source',
-            output: {},
+            output: null,
             summary: null,
             author: 'unknown-author',
             provenance_class: 'reported',
@@ -245,9 +259,11 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     expect(wrapper.get('[data-testid="workspace-rules-drift-state"]').text()).toBe('Compiled stale')
     expect(wrapper.get('[data-testid="workspace-rules-document-content"]').text()).toBe('Document without a target path.')
     const row = wrapper.get('[data-testid="workspace-rules-detection-only-output-row"]')
-    expect(row.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Unknown output')
-    expect(row.get('[data-testid="workspace-rules-detection-only-output-provenance"]').text()).toBe('Reported')
-    expect(row.get('[data-testid="workspace-rules-detection-only-output-label"]').text()).toBe('Detection only')
+    const cells = row.findAll('td')
+    expect(cells[0].text()).toBe('Unknown source')
+    expect(cells[2].text()).toBe('Detection only')
+    expect(cells[3].text()).toBe('Reported')
+    expect(cells[5].text()).toBe('{}')
   })
 
   it('handles an absent drift state and an output without a source kind', async () => {
@@ -260,7 +276,8 @@ describe('WorkspaceRulesView (RULES-01/02/03)', () => {
     )
 
     expect(wrapper.get('[data-testid="workspace-rules-drift-state"]').text()).toBe('Compiled stale')
-    expect(wrapper.get('[data-testid="workspace-rules-detection-only-output-kind"]').text()).toBe('Unknown output')
+    const row = wrapper.get('[data-testid="workspace-rules-detection-only-output-row"]')
+    expect(row.findAll('td')[0].text()).toBe('Unknown source')
   })
 
   it('renders the unavailable state when the request rejects and recovers on retry', async () => {
