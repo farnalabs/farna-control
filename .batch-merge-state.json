@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "28b5f74d53ceace3c3c40dce60e3a1f6f9658316",
-  "batch_head_sha": "5882fda0986a95bf1b93c954f94dbef5ecb99ae3",
+  "batch_head_sha": "3f8d128e0b166c0debb46b0527018bf7ba269fd3",
   "batch_id": "1798189772-dd15bdd1",
   "branch": "batch/1798189772-dd15bdd1",
   "checkpointed_at": "2026-12-25T09:09:49Z",
@@ -177,13 +177,7 @@
       ],
       "number": 4654,
       "title": "feat(FAR-3524): CLI apply and .farna import/export for agents and snippets"
-    }
-  ],
-  "options": {
-    "batch_size": 10,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "dist/far-3521-bundle-endpoint-grant",
       "head_sha": "035adea438b41c22bb57ff8dd55c30191170c9af",
@@ -199,7 +193,13 @@
       ],
       "number": 4651,
       "title": "feat(FAR-3521): run-scoped agent bundle endpoint and dedicated fetch grant"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 10,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "dist/far-3522-runner-wrapper",
       "head_sha": "ece1a3353bda0ca13abaa29510edcca0f2adfa17",
@@ -218,6 +218,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-25T12:11:27Z",
+  "updated_at": "2026-12-25T12:18:06Z",
   "version": 1
 }
