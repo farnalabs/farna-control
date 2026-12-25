@@ -2590,6 +2590,33 @@ class TestCopyLibraryPrimitive(_AuthContext):
         mock_library_copy.assert_not_awaited()
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server.get_primitive")
+    @patch("farna.api.mcp_server.library_copy_to_adapt")
+    @patch("farna.api.mcp_server._session")
+    async def test_secret_use_denied_returns_secret_use_required(
+        self,
+        mock_session: AsyncMock,
+        mock_library_copy: AsyncMock,
+        mock_get_primitive: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        primitive = MagicMock()
+        primitive.primitive_type = "pipeline_template"
+        primitive.content_json = {"graph_nodes_json": [{"id": "n", "env_vars": {"K": "{{ secrets.LIB_KEY }}"}}]}
+        mock_get_primitive.return_value = primitive
+        mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        mock_session.return_value = _make_session_context(mock_sesh)
+        token = _ctx_key_grants.set(frozenset({"library.copy"}))
+        try:
+            result = await copy_library_primitive(primitive_id=str(uuid.uuid4()))
+        finally:
+            _ctx_key_grants.reset(token)
+        assert result["error"] == "secret_use_required"
+        mock_library_copy.assert_not_awaited()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server.get_primitive", return_value=None)
     @patch("farna.api.mcp_server.library_copy_to_adapt")
     @patch("farna.api.mcp_server._session")

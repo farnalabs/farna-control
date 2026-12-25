@@ -779,3 +779,28 @@ class TestMintServiceAccountKey:
         ):
             resp = client.post(f"/api/v1/service-accounts/{_SA_ID}/keys", json={"name": "ci key"})
         assert resp.status_code == 403
+
+
+def test_runner_service_key_cannot_self_mint_operator_key(self_mint_client: tuple[TestClient, AsyncMock]) -> None:
+    client, _ = self_mint_client
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: _tenant_principal(
+        org_role="runner",
+        via_api_key=True,
+        account_id=_SA_ID,
+    )
+    with (
+        patch("farna.api.routes.service_accounts.get_account_by_id", AsyncMock(return_value=_service_account())),
+        patch(
+            "farna.api.routes.service_accounts.get_membership_by_account_and_org",
+            AsyncMock(return_value=_membership()),
+        ),
+        patch(
+            "farna.api.routes.service_accounts.resolve_role_from_membership",
+            AsyncMock(return_value="operator"),
+        ),
+        patch("farna.api.routes.service_accounts.create_api_key", AsyncMock()) as mint,
+    ):
+        resp = client.post(f"/api/v1/service-accounts/{_SA_ID}/keys", json={"name": "escalate", "role": "operator"})
+    assert resp.status_code == 403
+    assert "runner" in resp.json()["detail"]
+    mint.assert_not_awaited()

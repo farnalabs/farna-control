@@ -40,7 +40,6 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-compliance-evidence-index': { icon: 'FileText', labelKey: 'components.SidebarNav.item_compliance_evidence_index' },
   notifications: { icon: 'Bell', labelKey: 'components.SidebarNav.item_notifications' },
   library: { icon: 'BookOpen', labelKey: 'components.SidebarNav.item_library' },
-  'agent-catalogue': { icon: 'Bot', labelKey: 'components.SidebarNav.item_agents' },
   'system-maps': { icon: 'Map', labelKey: 'components.SidebarNav.item_system_maps' },
   determination: { icon: 'FlaskConical', labelKey: 'components.SidebarNav.item_determination' },
   'pipeline-list': { icon: 'GitFork', labelKey: 'components.SidebarNav.item_my_pipelines' },
@@ -99,6 +98,8 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   'admin-parameter-schemas': { icon: 'FileText', labelKey: 'components.SidebarNav.item_parameter_schemas' },
   'admin-system-config': { icon: 'Settings', labelKey: 'components.SidebarNav.item_system_config' },
   'admin-system-orgs': { icon: 'Building', labelKey: 'components.SidebarNav.item_organisations' },
+  'agent-list': { icon: 'Bot', labelKey: 'components.SidebarNav.item_agents' },
+  'agent-snippets': { icon: 'FileText', labelKey: 'components.SidebarNav.item_snippets' },
 }
 
 // FAR-2605: the per-group fallback key map is gone. Every declared group in
