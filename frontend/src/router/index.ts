@@ -20,7 +20,6 @@ import {
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
 export type { LockedRouteReason } from './roleTierVisibility'
-
 declare module 'vue-router' {
   interface RouteMeta {
     requiresSystemAdmin?: boolean
