@@ -691,12 +691,13 @@ hiccup must never become a dispatch outage.
   markers count as Docker-tier (fail-safe) and age out via the sweep.
 - **Tier-scoped default:** with the rollout flag
   (`RUNNER_CAPACITY_GATE_ENABLED`) ON and the org key ABSENT, the
-  Docker-tier default 4 gates Docker+Local dispatches only (e2b carries its
+  Docker-tier default 4 gates host-resource dispatches (Docker+Local+Kubernetes)
+  only (e2b carries its
   own platform-side quota and is neither counted into that bucket nor denied
   by it); an explicit value gates ALL runner dispatches; an explicit `null` is
   no gate; `0` is deny-all. Flag OFF keeps the pre-D8 behavior exactly: the
-  pre-D8 count population above (no advisory lock, no lock_timeout,
-  `enforced_cap` semantics; absent key = no gate), the legacy
+  pre-D8 count population above (no advisory lock; the bounded `lock_timeout`
+  applies in both flag states; `enforced_cap` semantics; absent key = no gate), the legacy
   `_uuid_to_lock_keys` keyspace on the resume path, and NO HITL tombstone.
   The flag is short-lived (removed at v1).
 - **HITL boundary (flag ON):** at interrupt handling, before the run enters
@@ -1591,6 +1592,23 @@ architecture copy test (`backend/tests/architecture/test_detection_only_copy.py`
 fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
+
+### Workspace rules surface
+
+The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+`/workspace-rules`) renders the read-only compiled rule artefact and links its
+repository source. `GET /api/v1/workspace-rules` returns the state from
+`organisations.workspace_rules_json` (migration `0400_workspace_rules`),
+evaluates the four named drift states through the rules-projection port and
+labels projected rule files as reported detection-only data. Only GET routes
+exist for the surface, so an edit attempt to the compiled artefact answers 405,
+and the ORM raises when a whole-value update changes a recorded compiled
+artefact field. The run binding
+snapshot records the compiled artefact digest in the `rules_projection` slot at
+mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
+the immutable snapshot rows only. The copy/architecture check
+(`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
+prevention claim is attached to projected rules or hook outputs.
 
 ### Boundary exceptions
 

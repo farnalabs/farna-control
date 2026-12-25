@@ -1057,6 +1057,7 @@
     "agents-catalogue-03": "51509b8398331960",
     "agents-catalogue-04": "47774fdef699d144",
     "agents-catalogue-05": "3ff49193fa6eb65c",
+    "agents-catalogue-06": "7b759f15d8b8b75a",
     "air-gap-ui-01": "0a05b103e3e44c96",
     "air-gap-ui-02": "8fae7f3c11047384",
     "air-gap-ui-03": "1f169c4e0eb8f70a",
@@ -2152,7 +2153,10 @@
     "variants-10": "746e0c24712668c8",
     "variants-11": "3a945038e8cb7667",
     "variants-12": "d4aa7016c39c8494",
-    "variants-13": "ccc5f1ddfc8b8e18"
+    "variants-13": "ccc5f1ddfc8b8e18",
+    "workspace-rules-01": "215bfff38547f6eb",
+    "workspace-rules-02": "b73f01ba3b4e3207",
+    "workspace-rules-03": "de39423250d6cd92"
   },
   "approved_removals": []
 }

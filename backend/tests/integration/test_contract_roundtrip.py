@@ -69,6 +69,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
+import sqlalchemy
 from httpx import AsyncClient
 from sqlalchemy import text
 
@@ -84,6 +85,12 @@ from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_clai
 pytestmark = [pytest.mark.integration, pytest.mark.transport_allow_live_http]
 
 _VALID_32 = "a" * 32
+_SAMPLE_MODEL_BACKEND_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+
+
+def _write_org_backend_id(org_id: uuid.UUID) -> uuid.UUID:
+    return uuid.uuid5(uuid.NAMESPACE_URL, f"contract-write-org-backend/{org_id}")
+
 
 #: Sentinel returned by ``_ts_operation_response_type`` when a route's success
 #: response is emitted inline (``{ [key: string]: unknown; }``) rather than as a
@@ -258,6 +265,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "detection_only_run",
     },
     {
+        # RULES-01/02/03: the read-only Workspace rules surface answers 200 with
+        # reported provenance and detection-only wording (source_missing on a
+        # fresh org).
+        "path": "/api/v1/workspace-rules",
+        "method": "get",
+        "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
+    },
+    {
         "path": "/api/v1/libraries/{primitive_id}/create-pipeline",
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/create-pipeline",
         "method": "post",
@@ -270,7 +285,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_path": f"/api/v1/libraries/{_SIMPLEST_WORKFLOW_ID}/onboarding-pipeline",
         "method": "post",
         "operation_id": "onboarding_pipeline_endpoint_api_v1_libraries__primitive_id__onboarding_pipeline_post",
-        "request_json": {"name": "Contract Roundtrip Pipeline", "description": "Created from the library template"},
+        "request_json": {
+            "name": "Contract Roundtrip Pipeline",
+            "description": "Created from the library template",
+            "model_backend_id": str(_SAMPLE_MODEL_BACKEND_ID),
+        },
         "expected_status": 201,
     },
     {
@@ -527,6 +546,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/model-backends/{backend_id}",
         "method": "get",
         "operation_id": "get_model_backend_endpoint_api_v1_model_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/model-backends/{backend_id}/health-check",
+        "method": "post",
+        "operation_id": "recheck_model_backend_health_endpoint_api_v1_model_backends__backend_id__health_check_post",
     },
     {
         # FAR-3483 changed ``readiness`` (single-flight coalescing); FAR-3028
@@ -1436,6 +1460,13 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
     },
     {
+        # RULES-02: historical reads resolve the compiled rule digest from a
+        # seeded run snapshot, so pin the deterministic wire shape.
+        "path": "/api/v1/runs/{run_id}/workspace-rules",
+        "method": "get",
+        "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
+    },
+    {
         "path": "/api/v1/connectors/{connector_id}/code-source",
         "method": "get",
         "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
@@ -1461,6 +1492,7 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
 )
+
 
 #: REFUSAL samples: routes that carry NO success JSON body - they always refuse
 #: with a non-2xx status and declare only that status. There is no response
@@ -2523,6 +2555,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "provider": "openai",
                 "model_id": "gpt-4",
                 "has_credentials": True,
+                "status": "active",
                 "base_url": None,
                 "default_params": {},
                 "visibility": "org",
@@ -2548,6 +2581,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "provider": "openai",
         "model_id": "gpt-4",
         "has_credentials": True,
+        "status": "active",
         "base_url": None,
         "default_params": {},
         "visibility": "org",
@@ -2559,6 +2593,12 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2025-01-01T00:00:00Z",
         "validation_level": None,
         "pipeline_count": 3,
+    },
+    "/api/v1/model-backends/{backend_id}/health-check": {
+        "status": "healthy",
+        "detail": None,
+        "reason_code": None,
+        "checked_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/runners/status": {
         "aggregate_state": "healthy",
@@ -2944,6 +2984,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "agent_commands": None,
                 "required_environment_capabilities": [],
                 "connector_type_refs": [],
+                "target_stack_tuple": "python-uv-pytest",
+                "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
             }
         ],
         "total": 1,
@@ -3203,6 +3245,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "recorded_at": "2026-12-19T12:00:00Z",
             }
         ],
+    },
+    "/api/v1/workspace-rules": {
+        "stack_tuple": "python-uv-pytest",
+        "repository_source": {
+            "url": "https://github.com/farnalabs/farna-control",
+            "ref": "main",
+            "files": [{"path": ".farna/resources/rules/house.md", "content": "House rule."}],
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_artefact": {
+            "stack_tuple": "python-uv-pytest",
+            "source_digest": "sha256:" + "a" * 64,
+            "digest": "sha256:" + "b" * 64,
+            "source_digests": [{"path": ".farna/resources/rules/house.md", "digest": "sha256:" + "c" * 64}],
+            "documents": [{"target_path": "AGENTS.md"}],
+            "read_only": True,
+            "provenance_class": "reported",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "compiled_at": "2026-12-24T12:00:00Z",
+        "drift": {
+            "state": "in_sync",
+            "label": "In sync",
+            "source_digest": "sha256:" + "a" * 64,
+            "compiled_digest": "sha256:" + "b" * 64,
+            "detail": "repository rule source and compiled rule artefact are in sync",
+        },
+        "projected_files": [
+            {
+                "path": "AGENTS.md",
+                "content": "House rule.",
+                "content_digest": "sha256:" + "d" * 64,
+                "author": "python-workspace-rules",
+                "provenance_class": "reported",
+                "detection_only": True,
+                "label": "detection-only",
+            }
+        ],
+        "detection_only_outputs": [],
+        "provenance": {
+            "provenance_class": "reported",
+            "author": "python-workspace-rules",
+            "detection_only": True,
+            "label": "detection-only",
+        },
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
+    },
+    "/api/v1/runs/{run_id}/workspace-rules": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "slot": "rules_projection",
+        "compiled_artefact_digest": "sha256:" + "b" * 64,
+        "snapshot_available": True,
+        "resolved_from": "run_snapshot",
+        "digest_provenance": "derived",
+        "provenance_class": "reported",
+        "detection_only": True,
+        "label": "detection-only",
+        "disclosure": DETECTION_ONLY_DISCLOSURE,
     },
     "/api/v1/plan": {
         "license": {"tier": "community"},
@@ -3517,7 +3623,7 @@ async def write_org(db_engine: Any) -> tuple[uuid.UUID, uuid.UUID]:
                 "VALUES (:id, :oid, 'stub', 'Stub', 'openai', 'gpt-4', decode('636970686572','hex'), :uid, "
                 "'{}'::json, 'enabled', 'org', 'native')",
             ),
-            {"id": str(uuid.uuid4()), "oid": str(org_id), "uid": str(account_id)},
+            {"id": str(_write_org_backend_id(org_id)), "oid": str(org_id), "uid": str(account_id)},
         )
     return org_id, account_id
 
@@ -5211,6 +5317,8 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
     request_json = sample.get("request_json")
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
+        request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
     if sample.get("seed") == "tier_backend_mapping":
         # Seed a published risk-tiered collection install whose stored mapping is
         # PARTIAL (light bound only), so the response's readiness verdict must
@@ -5293,6 +5401,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["resolved_manifest"]["tier_backend_mapping"] == expected_mapping
         assert body["runnable"] is True
         assert body["readiness"] == {"runnable": True, "unmet": []}
+
+    if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline":
+        agent_ids = [entity["entity_id"] for entity in body["installed_entities"] if entity["entity_type"] == "agent"]
+        assert agent_ids, "onboarding install returned no agent entities"
+        async with db_engine.connect() as conn:
+            for agent_id in agent_ids:
+                bound_backend = (await conn.execute(sqlalchemy.text("SELECT model_backend_id FROM agents WHERE id = :id"), {"id": agent_id})).scalar_one()
+                assert str(bound_backend) == str(_write_org_backend_id(org_id))
 
     if sample["path"] == "/api/v1/admin/audit/evidence-pack":
         # A real run now backs the sample, so the pack must carry that run's

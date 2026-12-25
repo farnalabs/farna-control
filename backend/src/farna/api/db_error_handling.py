@@ -278,7 +278,7 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
 
 def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
     """Build the fail-closed 409 response for a run-creation binding refusal."""
-    detail = binding_refusal_message(exc.decision) if isinstance(exc, BindingRefusedError) else str(exc)
+    detail = (exc.detail or binding_refusal_message(exc.decision)) if isinstance(exc, BindingRefusedError) else str(exc)
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
 
 

@@ -6,7 +6,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Literal, Self, TypeGuard, cast
+from typing import Any, Literal, NoReturn, Self, TypeGuard, cast
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile, status
 from pydantic import BaseModel, Field, ValidationError, model_validator
@@ -108,7 +108,13 @@ from farna.core.lifecycle_map.import_export import (
 )
 from farna.core.lifecycle_map.validation import LifecycleMapContentError, LifecycleMapPipelineConflictError
 from farna.core.pipeline_engine.git_content import GitContentRefError, validate_agent_git_content_values
-from farna.core.team_visibility import extract_connector_bindings, install_visible_to_viewer
+from farna.core.team_visibility import (
+    ModelBackendTeamMismatch,
+    extract_connector_bindings,
+    install_visible_to_viewer,
+    model_backend_team_mismatch,
+    model_backend_team_mismatch_detail,
+)
 from farna.core.workflow_import_export import (
     export_pipeline_bundle,
     export_pipeline_bundle_v2,
@@ -121,7 +127,7 @@ from farna.core.workflow_import_export import (
     resolve_schema,
     suggest_import_name,
 )
-from farna.db.crud.agent import create_agent, list_agents_by_name
+from farna.db.crud.agent import create_agent, get_agent, list_agents_by_name
 from farna.db.crud.base import PageResult
 from farna.db.crud.library_primitive import (
     create_library_primitive,
@@ -152,6 +158,7 @@ from farna.db.crud.rating import (
 )
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
+from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.team import Team
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -710,6 +717,10 @@ class CreatePipelineFromTemplateRequest(BaseModel):
         None,
         max_length=2000,
         description="Overrides the template's default description",
+    )
+    model_backend_id: uuid.UUID | None = Field(
+        default=None,
+        description="The organisation's active model backend id for a materialised companion agent.",
     )
 
 
@@ -2382,6 +2393,8 @@ async def _bind_template_agent_slugs(
     pipeline_nodes: list[dict[str, Any]],
     *,
     account_id: uuid.UUID,
+    model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
 ) -> int:
     """Set ``agent_id`` on nodes whose sibling-agent slug resolves unambiguously.
 
@@ -2425,6 +2438,8 @@ async def _bind_template_agent_slugs(
                     org_id=org_id,
                     account_id=account_id,
                     slug=slug,
+                    model_backend_id=model_backend_id,
+                    caller_team_id=caller_team_id,
                 )
             resolved_by_slug[slug] = agent_id
         agent_id = resolved_by_slug[slug]
@@ -2439,9 +2454,88 @@ async def _bind_template_agent_slugs(
 _CODE_MODEL_BACKEND_REQUIRED = "model_backend_required"
 _CODE_MODEL_BACKEND_CHOICE_REQUIRED = "model_backend_choice_required"
 _CODE_TEMPLATE_AGENT_INVALID = "template_agent_invalid"
+_CODE_MODEL_BACKEND_NOT_FOUND = "model_backend_not_found"
+_CODE_MODEL_BACKEND_INACTIVE = "model_backend_inactive"
+_CODE_MODEL_BACKEND_UNUSABLE = "model_backend_unusable"
 # The page an operator uses to configure a model backend. Named in the refusal
 # so the message is actionable without reading the API docs.
 _TEMPLATE_MODEL_BACKENDS_PATH = "/admin/model-backends"
+
+
+def _model_backend_selection_error(code: str, detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={"error": code, "detail": detail},
+    )
+
+
+def _enforce_selected_model_backend_team(
+    backend: ModelBackend,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> None:
+    if not model_backend_team_mismatch(backend.visibility, backend.owner_team_id, pipeline_owner_team_id):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=model_backend_team_mismatch_detail(
+            [
+                ModelBackendTeamMismatch(
+                    model_backend_id=backend.id,
+                    model_backend_name=backend.name,
+                    model_backend_owner_team_id=backend.owner_team_id,
+                    pipeline_owner_team_id=pipeline_owner_team_id,
+                )
+            ]
+        ),
+    )
+
+
+def _model_backend_eligibility_error(
+    backend: ModelBackend,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+) -> HTTPException | None:
+    team_hidden = team_boundary_blocked(caller_team_id, backend.owner_team_id)
+    if backend.organisation_id != org_id or team_hidden:
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_NOT_FOUND,
+            "The selected model backend was not found in this organisation; choose an active model backend.",
+        )
+    if backend.status != "active":
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_INACTIVE,
+            "The selected model backend is not active; choose an active model backend.",
+        )
+    if backend.tier == "in_dev" or not backend.credentials_ciphertext:
+        return _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_UNUSABLE,
+            "The selected model backend is not usable; choose an active model backend with credentials.",
+        )
+    return None
+
+
+async def _validate_selected_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    model_backend_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool = False,
+    target_pipeline_owner_team_id: uuid.UUID | None = None,
+) -> ModelBackend:
+    backend = await get_model_backend(session, model_backend_id)
+    if backend is None:
+        raise _model_backend_selection_error(
+            _CODE_MODEL_BACKEND_NOT_FOUND,
+            "The selected model backend was not found in this organisation; choose an active model backend.",
+        )
+    refusal = _model_backend_eligibility_error(backend, org_id=org_id, caller_team_id=caller_team_id)
+    if refusal is not None:
+        raise refusal
+    if enforce_pipeline_team:
+        _enforce_selected_model_backend_team(backend, target_pipeline_owner_team_id)
+    return backend
 
 
 def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
@@ -2462,12 +2556,137 @@ def _template_agent_declared_backend(value: Any) -> uuid.UUID | None:
     return None
 
 
+async def _declared_template_agent_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    declared_model_backend_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    declared = await get_model_backend(session, declared_model_backend_id)
+    if declared is None:
+        return None
+    refusal = _model_backend_eligibility_error(declared, org_id=org_id, caller_team_id=caller_team_id)
+    team_mismatch = enforce_pipeline_team and model_backend_team_mismatch(
+        declared.visibility,
+        declared.owner_team_id,
+        target_pipeline_owner_team_id,
+    )
+    if refusal is not None or team_mismatch:
+        return None
+    return declared.id
+
+
+def _template_agent_backend_suitable(
+    candidate: ModelBackend,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> bool:
+    if _model_backend_eligibility_error(candidate, org_id=org_id, caller_team_id=caller_team_id) is not None:
+        return False
+    return not (
+        enforce_pipeline_team
+        and model_backend_team_mismatch(
+            candidate.visibility,
+            candidate.owner_team_id,
+            target_pipeline_owner_team_id,
+        )
+    )
+
+
+def _template_agent_backends_on_page(
+    items: list[ModelBackend],
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+    limit: int,
+) -> list[ModelBackend]:
+    suitable: list[ModelBackend] = []
+    for candidate in items:
+        if _template_agent_backend_suitable(
+            candidate,
+            org_id=org_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+        ):
+            suitable.append(candidate)
+            if len(suitable) >= limit:
+                break
+    return suitable
+
+
+async def _collect_suitable_template_agent_backends(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> tuple[list[ModelBackend], ModelBackend | None]:
+    suitable: list[ModelBackend] = []
+    first_candidate: ModelBackend | None = None
+    page = 1
+    while True:
+        backends = await list_model_backends(session, org_id=org_id, page=page, page_size=100, team_id=caller_team_id)
+        if first_candidate is None and backends.items:
+            first_candidate = backends.items[0]
+        suitable.extend(
+            _template_agent_backends_on_page(
+                backends.items,
+                org_id=org_id,
+                caller_team_id=caller_team_id,
+                enforce_pipeline_team=enforce_pipeline_team,
+                target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+                limit=2 - len(suitable),
+            )
+        )
+        if len(suitable) > 1 or not backends.has_more or not backends.items:
+            break
+        page += 1
+    return suitable, first_candidate
+
+
+def _raise_template_agent_backend_required(
+    first_candidate: ModelBackend | None,
+    *,
+    org_id: uuid.UUID,
+    caller_team_id: uuid.UUID | None,
+    enforce_pipeline_team: bool,
+    target_pipeline_owner_team_id: uuid.UUID | None,
+) -> NoReturn:
+    if first_candidate is not None:
+        refusal = _model_backend_eligibility_error(first_candidate, org_id=org_id, caller_team_id=caller_team_id)
+        if refusal is not None:
+            raise refusal
+        if enforce_pipeline_team:
+            _enforce_selected_model_backend_team(first_candidate, target_pipeline_owner_team_id)
+    raise HTTPException(
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+        detail={
+            "error": _CODE_MODEL_BACKEND_REQUIRED,
+            "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
+        },
+    )
+
+
 async def _select_template_agent_model_backend(
     session: AsyncSession,
     *,
     org_id: uuid.UUID,
     primitive_name: str,
     declared_model_backend_id: uuid.UUID | None = None,
+    preferred_model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
+    enforce_pipeline_team: bool = False,
+    target_pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     """Choose the model backend a materialised companion agent will use.
 
@@ -2482,33 +2701,56 @@ async def _select_template_agent_model_backend(
     The listing excludes ``in_dev``-tier rows exactly as the UI's model-backend
     list does, so the backend count the operator sees is the count used here.
     """
-    if declared_model_backend_id is not None:
-        declared = await get_model_backend(session, declared_model_backend_id)
-        if declared is not None and declared.organisation_id == org_id and declared.tier != "in_dev":
-            return declared.id
-    backends = await list_model_backends(session, org_id=org_id, page=1, page_size=2)
-    if backends.total == 0:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail={
-                "error": _CODE_MODEL_BACKEND_REQUIRED,
-                "detail": (f"This workflow needs an agent, and a new agent needs a model backend. Add a model backend at {_TEMPLATE_MODEL_BACKENDS_PATH}, then create the pipeline again."),
-            },
+    if preferred_model_backend_id is not None:
+        preferred = await _validate_selected_model_backend(
+            session,
+            org_id=org_id,
+            model_backend_id=preferred_model_backend_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
         )
-    if backends.total > 1:
+        return preferred.id
+    if declared_model_backend_id is not None:
+        declared_id = await _declared_template_agent_model_backend(
+            session,
+            org_id=org_id,
+            declared_model_backend_id=declared_model_backend_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+        )
+        if declared_id is not None:
+            return declared_id
+    suitable, first_candidate = await _collect_suitable_template_agent_backends(
+        session,
+        org_id=org_id,
+        caller_team_id=caller_team_id,
+        enforce_pipeline_team=enforce_pipeline_team,
+        target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+    )
+    if not suitable:
+        _raise_template_agent_backend_required(
+            first_candidate,
+            org_id=org_id,
+            caller_team_id=caller_team_id,
+            enforce_pipeline_team=enforce_pipeline_team,
+            target_pipeline_owner_team_id=target_pipeline_owner_team_id,
+        )
+    if len(suitable) > 1:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail={
                 "error": _CODE_MODEL_BACKEND_CHOICE_REQUIRED,
                 "detail": (
-                    f"This organisation has {backends.total} model backends, so the new agent's backend cannot be chosen "
+                    f"This organisation has {len(suitable)} model backends, so the new agent's backend cannot be chosen "
                     f"automatically. Choose the one the agent should use at {_TEMPLATE_MODEL_BACKENDS_PATH}, then either keep "
                     f"only that backend configured or create the '{primitive_name}' agent yourself with it and create the "
                     "pipeline again (an existing same-name agent is bound automatically)."
                 ),
             },
         )
-    return backends.items[0].id
+    return suitable[0].id
 
 
 def _template_agent_schema_uuid(
@@ -2588,6 +2830,8 @@ async def _materialise_template_agent(
     org_id: uuid.UUID,
     account_id: uuid.UUID,
     slug: str,
+    model_backend_id: uuid.UUID | None = None,
+    caller_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID | None:
     """Create the org's companion agent for a workflow's sibling-agent slug.
 
@@ -2658,11 +2902,15 @@ async def _materialise_template_agent(
             detail={"error": _CODE_TEMPLATE_AGENT_INVALID, "detail": f"The library agent '{primitive_name}' cannot be created: {exc}"},
         ) from exc
 
-    model_backend_id = await _select_template_agent_model_backend(
+    selected_model_backend_id = await _select_template_agent_model_backend(
         session,
         org_id=org_id,
         primitive_name=primitive_name,
         declared_model_backend_id=_template_agent_declared_backend(content.get("model_backend_id")),
+        preferred_model_backend_id=model_backend_id,
+        caller_team_id=caller_team_id,
+        enforce_pipeline_team=True,
+        target_pipeline_owner_team_id=None,
     )
     description = entry.get("description")
     if not isinstance(description, str) or not description:
@@ -2682,7 +2930,7 @@ async def _materialise_template_agent(
         name=primitive_name,
         prompt_template=prompt_template,
         description=description,
-        model_backend_id=model_backend_id,
+        model_backend_id=selected_model_backend_id,
         input_schema_id=_template_agent_schema_uuid(entry.get("input_schema_id"), slug=slug, field="input_schema_id"),
         output_schema_id=_template_agent_schema_uuid(entry.get("output_schema_id"), slug=slug, field="output_schema_id"),
         connector_type_refs=_template_agent_connector_refs(entry.get("connector_type_refs")),
@@ -2938,6 +3186,15 @@ async def create_pipeline_from_template_endpoint(
         # from a stale or deleted source.
         async with session.begin():
             await _set_rls_context(session, principal)
+            if req.model_backend_id is not None:
+                await _validate_selected_model_backend(
+                    session,
+                    org_id=principal.organisation_id,
+                    model_backend_id=req.model_backend_id,
+                    caller_team_id=getattr(principal, "team_id", None),
+                    enforce_pipeline_team=True,
+                    target_pipeline_owner_team_id=None,
+                )
 
             primitive = await get_primitive(session, principal.organisation_id, primitive_id)
             if primitive is None:
@@ -2973,6 +3230,8 @@ async def create_pipeline_from_template_endpoint(
                 principal.organisation_id,
                 graph_nodes,
                 account_id=principal.account_id,
+                model_backend_id=req.model_backend_id,
+                caller_team_id=getattr(principal, "team_id", None),
             )
 
             # FAR-2887: a template's connector binding names a TYPE, never a
@@ -3938,6 +4197,10 @@ class OnboardingPipelineRequest(BaseModel):
         default=None,
         description=_TIER_BACKEND_MAPPING_DESCRIPTION,
     )
+    model_backend_id: uuid.UUID | None = Field(
+        default=None,
+        description="The organisation's active model backend id selected in the onboarding model step.",
+    )
 
 
 class OnboardingPipelineResponse(BaseModel):
@@ -3970,6 +4233,7 @@ class _OnboardingInstall:
     pipeline_name: str
     installed_entities: list[dict[str, Any]]
     readiness: Readiness
+    model_backend_bound: bool = False
 
 
 def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UUID:
@@ -3990,6 +4254,85 @@ def _onboarding_pipeline_id(installed_entities: list[dict[str, Any]]) -> uuid.UU
     return uuid.UUID(str(pipeline_entity["entity_id"]))
 
 
+def _onboarding_prior_binding(manifest: dict[str, Any]) -> tuple[set[str], str | None]:
+    prior_binding = manifest.get("onboarding_model_backend")
+    prior = prior_binding if isinstance(prior_binding, dict) else {}
+    raw_bound = prior.get("bound_agent_ids")
+    prior_bound = {value for value in raw_bound if isinstance(value, str)} if isinstance(raw_bound, list) else set()
+    prior_backend_raw = prior.get("model_backend_id")
+    prior_backend_id = str(prior_backend_raw) if prior_backend_raw is not None else None
+    return prior_bound, prior_backend_id
+
+
+def _installed_agent_id(entity: dict[str, Any]) -> uuid.UUID | None:
+    if entity.get("entity_type") != "agent":
+        return None
+    try:
+        return uuid.UUID(str(entity.get("entity_id")))
+    except (TypeError, ValueError):
+        return None
+
+
+async def _bind_installed_agent_model_backend(
+    session: AsyncSession,
+    entity: dict[str, Any],
+    *,
+    org_id: uuid.UUID,
+    prior_bound: set[str],
+    prior_backend_id: str | None,
+    model_backend_id: uuid.UUID,
+    target_backend_key: str,
+) -> str | None:
+    agent_id = _installed_agent_id(entity)
+    if agent_id is None:
+        return None
+    agent = await get_agent(session, agent_id)
+    if agent is None or agent.organisation_id != org_id:
+        return None
+    agent_key = str(agent_id)
+    current_backend_id = str(agent.model_backend_id) if agent.model_backend_id is not None else None
+    eligible = current_backend_id is None or (agent_key in prior_bound and current_backend_id == prior_backend_id)
+    if not eligible or current_backend_id == target_backend_key:
+        return None
+    agent.model_backend_id = model_backend_id
+    return agent_key
+
+
+async def _bind_installed_agents_model_backend(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    install: CollectionInstall,
+    installed_entities: list[dict[str, Any]],
+    model_backend_id: uuid.UUID,
+) -> bool:
+    manifest = dict(install.resolved_manifest or {})
+    prior_bound, prior_backend_id = _onboarding_prior_binding(manifest)
+    target_backend_key = str(model_backend_id)
+    bound_ids: set[str] = set()
+    for entity in installed_entities:
+        agent_key = await _bind_installed_agent_model_backend(
+            session,
+            entity,
+            org_id=org_id,
+            prior_bound=prior_bound,
+            prior_backend_id=prior_backend_id,
+            model_backend_id=model_backend_id,
+            target_backend_key=target_backend_key,
+        )
+        if agent_key is not None:
+            bound_ids.add(agent_key)
+    if not bound_ids:
+        return False
+    manifest["onboarding_model_backend"] = {
+        "model_backend_id": target_backend_key,
+        "bound_agent_ids": sorted(prior_bound | bound_ids),
+    }
+    install.resolved_manifest = manifest
+    await session.flush()
+    return True
+
+
 async def _install_onboarding_pipeline_in_transaction(
     session: AsyncSession,
     principal: TenantPrincipal,
@@ -4006,6 +4349,14 @@ async def _install_onboarding_pipeline_in_transaction(
     """
     async with session.begin():
         await _set_rls_context(session, principal)
+        selected_backend: ModelBackend | None = None
+        if req.model_backend_id is not None:
+            selected_backend = await _validate_selected_model_backend(
+                session,
+                org_id=org_id,
+                model_backend_id=req.model_backend_id,
+                caller_team_id=getattr(principal, "team_id", None),
+            )
         # FAR-2839: a ``library_collection`` install is CONSUMPTION, so it is
         # deliberately UNGATED for exactly the same reason the collection
         # install / uninstall / update-preview / upgrade routes are: the
@@ -4024,7 +4375,18 @@ async def _install_onboarding_pipeline_in_transaction(
             viewer_team_id=getattr(principal, "team_id", None),
         )
         install = result.install
+        if selected_backend is not None:
+            _enforce_selected_model_backend_team(selected_backend, install.owner_team_id)
         installed_entities = await _load_installed_entities(session, install.install_id)
+        model_backend_bound = False
+        if req.model_backend_id is not None:
+            model_backend_bound = await _bind_installed_agents_model_backend(
+                session,
+                org_id=org_id,
+                install=install,
+                installed_entities=installed_entities,
+                model_backend_id=req.model_backend_id,
+            )
         readiness = await compute_readiness(session, install.install_id)
         pipeline_id = _onboarding_pipeline_id(installed_entities)
         pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
@@ -4052,6 +4414,7 @@ async def _install_onboarding_pipeline_in_transaction(
         pipeline_name=pipeline.name,
         installed_entities=installed_entities,
         readiness=readiness,
+        model_backend_bound=model_backend_bound,
     )
 
 
@@ -4152,10 +4515,8 @@ async def onboarding_pipeline_endpoint(
         raise _unavailable_error() from None
 
     if result.already_installed:
-        # MINOR 3: this request wrote nothing (the same version is already
-        # installed), so do not record a "created" success event. The audited
-        # dependency still records the attempt on a failure path.
-        request.state.audit_no_change = True
+        if not result.model_backend_bound:
+            request.state.audit_no_change = True
         response.status_code = status.HTTP_200_OK
 
     return OnboardingPipelineResponse(

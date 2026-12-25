@@ -187,6 +187,7 @@ def _backend_row(provider: str, default_params: dict[str, Any]) -> SimpleNamespa
         credentials_ciphertext=b"encrypted",
         default_params=default_params,
         visibility="org",
+        status="active",
         owner_team_id=None,
         tier="native",
         fallback_backend_ids=None,
@@ -224,8 +225,9 @@ async def test_health_check_on_save_forwards_only_supplied_inputs(
     backend = AsyncMock()
     backend.health_check = AsyncMock(return_value=HealthResult(ok=True))
     with patch("farna.api.routes.model_backends._build_backend", return_value=backend) as build:
-        status, detail = await _run_health_check_on_save("openai", "gpt-4o", api_key, {}, base_url=base_url)
-    assert (status, detail) == ("ok", None)
+        outcome = await _run_health_check_on_save("openai", "gpt-4o", api_key, {}, base_url=base_url)
+    assert outcome.status == "ok"
+    assert outcome.detail is None
     creds: dict[str, Any] = build.call_args.args[2]
     assert creds.get("api_key") == api_key
     assert creds.get("base_url") == base_url
